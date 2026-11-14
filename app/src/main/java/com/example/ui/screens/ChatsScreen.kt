@@ -86,25 +86,44 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material3.FilterChip
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.zIndex
 import coil.compose.rememberAsyncImagePainter
+import com.example.data.AccountSlotUi
 import com.example.data.ChatFilterTab
+import com.example.data.ChatFolderUi
 import com.example.data.ChatItemUi
 import com.example.data.ChatKind
 import com.example.data.ConnectionUiState
+import com.example.data.GroupCallUi
 import com.example.data.StoryContentUi
 import com.example.data.StoryStatusUi
 import com.example.data.TdLibMappers
 import com.example.data.UserProfileUi
 import com.example.localization.FluxStrings
+import com.example.ui.PlayingAudioUi
 import com.example.ui.components.FluxAvatar
 import com.example.ui.components.FluxEdgeRail
 import com.example.ui.components.FluxPastelBanner
 import com.example.ui.components.FluxSearchBar
+import com.example.ui.components.GlobalAudioMiniPlayerBar
 import com.example.ui.components.TypingDotsIndicator
 import com.example.ui.theme.LocalFluxColors
 import com.example.vpn.VpnConnectionState
 import com.example.vpn.VpnUiState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -113,12 +132,28 @@ fun ChatsScreen(
     strings: FluxStrings,
     chats: List<ChatItemUi>,
     storyStatuses: List<StoryStatusUi>,
+    chatFolders: List<ChatFolderUi> = emptyList(),
+    selectedFolderId: Int? = null,
+    playingAudio: PlayingAudioUi? = null,
+    activeGroupCall: GroupCallUi? = null,
+    accounts: List<AccountSlotUi> = emptyList(),
+    activeAccountId: String = "default",
     connectionState: ConnectionUiState,
     vpnState: VpnUiState,
     selectedTab: ChatFilterTab,
     searchQuery: String,
     globalSearchResults: List<ChatItemUi>?,
     onSelectTab: (ChatFilterTab) -> Unit,
+    onSelectFolder: (Int?) -> Unit = {},
+    onCreateFolder: suspend (String, Boolean, Boolean, Boolean, Boolean) -> Result<Unit> = { _, _, _, _, _ -> Result.success(Unit) },
+    onPostPhotoStory: (String, String) -> Unit = { _, _ -> },
+    onPostVideoStory: (String, Double, String) -> Unit = { _, _, _ -> },
+    onTogglePlayPauseAudio: () -> Unit = {},
+    onStopAudioPlayer: () -> Unit = {},
+    onOpenGroupCallSheet: () -> Unit = {},
+    onToggleGroupCallMute: (Int, Boolean) -> Unit = { _, _ -> },
+    onLeaveGroupCall: (Int) -> Unit = {},
+    onSwitchAccount: (String) -> Unit = {},
     onSearchQueryChange: (String) -> Unit,
     onOpenChat: (Long) -> Unit,
     onOpenSettings: () -> Unit,
@@ -136,21 +171,50 @@ fun ChatsScreen(
     onCreateChannel: suspend (String, String) -> Long?,
     onLoadStory: suspend (Long, Int) -> StoryContentUi?
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showNewChatSheet by remember { mutableStateOf(false) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
     var activeStory by remember { mutableStateOf<StoryContentUi?>(null) }
     var loadingStory by remember { mutableStateOf(false) }
+    var storyEditorInput by remember { mutableStateOf<InAppMediaInput?>(null) }
 
-    val displayedChats = remember(chats, selectedTab, searchQuery, globalSearchResults) {
+    val storyMediaLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val mime = context.contentResolver.getType(uri).orEmpty()
+                val isVideo = mime.startsWith("video/")
+                val file = withContext(Dispatchers.IO) {
+                    TdLibMappers.copyUriToTempFile(context, uri, if (isVideo) "story_vid" else "story_img")
+                }
+                if (file != null) {
+                    storyEditorInput = if (isVideo) {
+                        InAppMediaInput.VideoSingle(file.absolutePath, startInEditor = true)
+                    } else {
+                        InAppMediaInput.PhotoGallery(listOf(file.absolutePath), 0, startInEditor = true)
+                    }
+                }
+            }
+        }
+    }
+
+    val displayedChats = remember(chats, selectedTab, selectedFolderId, searchQuery, globalSearchResults) {
         val base = if (searchQuery.isNotBlank() && globalSearchResults != null) {
             globalSearchResults
         } else {
             chats
         }
+        val folderFiltered = if (selectedFolderId != null) {
+            base.filter { selectedFolderId in it.folderIds }
+        } else {
+            base
+        }
         when (selectedTab) {
-            ChatFilterTab.ALL -> base
-            ChatFilterTab.CHANNELS -> base.filter { it.kind == ChatKind.CHANNEL }
-            ChatFilterTab.UNREAD -> base.filter { it.unreadCount > 0 || it.isMarkedAsUnread }
+            ChatFilterTab.ALL -> folderFiltered
+            ChatFilterTab.CHANNELS -> folderFiltered.filter { it.kind == ChatKind.CHANNEL }
+            ChatFilterTab.UNREAD -> folderFiltered.filter { it.unreadCount > 0 || it.isMarkedAsUnread }
         }
     }
 
@@ -161,83 +225,33 @@ fun ChatsScreen(
         chats.count { it.kind == ChatKind.CHANNEL }
     }
 
+    var topHeaderHeightPx by remember { mutableStateOf(0) }
+    val topHeaderHeightDp = with(LocalDensity.current) { topHeaderHeightPx.toDp() }
+
     Row(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .imePadding()
     ) {
-        // Main column (left/center)
-        Column(
+        // Main column (left/center) with floating translucent top strip
+        Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
         ) {
-            // Top pastel header matching Sketch 1: "Чаты и сообщества"
-            FluxPastelBanner {
-                Row(
+            Column(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    contentPadding = PaddingValues(top = topHeaderHeightDp, bottom = 4.dp),
                     modifier = Modifier
+                        .weight(1f)
                         .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .testTag("chats_list")
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = strings.chatsAndCommunities,
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (connectionState != ConnectionUiState.READY || vpnState.enabled) {
-                            val statusText = when {
-                                vpnState.connectionState is VpnConnectionState.Connected -> {
-                                    val s = (vpnState.connectionState as VpnConnectionState.Connected).server
-                                    "VPN: ${s.name}" + if (s.pingMs > 0) " (${s.pingMs} мс)" else ""
-                                }
-                                vpnState.connectionState is VpnConnectionState.SwitchingServer -> {
-                                    val sw = vpnState.connectionState as VpnConnectionState.SwitchingServer
-                                    "VPN → ${sw.nextServer.name}…"
-                                }
-                                vpnState.connectionState is VpnConnectionState.Connecting -> "VPN: подключение…"
-                                connectionState == ConnectionUiState.CONNECTING -> "${strings.connecting} (${strings.vpnEnableAction})"
-                                connectionState == ConnectionUiState.UPDATING -> strings.updating
-                                connectionState == ConnectionUiState.WAITING_FOR_NETWORK -> strings.waitingNetwork
-                                else -> strings.connected
-                            }
-                            Text(
-                                text = statusText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .clickable(onClick = onToggleVpn)
-                                    .padding(vertical = 2.dp)
-                                    .testTag("chats_vpn_status")
-                            )
-                        }
-                    }
+                    item(key = "statuses_header") {
+                        Column(modifier = Modifier.fillMaxWidth()) {
 
-                    IconButton(
-                        onClick = { showNewChatSheet = true },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("new_chat_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = strings.newChat,
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-            }
-
-            // Statuses / Stories row ("Статусы:") matching Sketch 1
+            // Statuses / Stories row ("Статусы:") matching Sketch 1 + "+ Моя история"
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -251,50 +265,77 @@ fun ChatsScreen(
                     modifier = Modifier.padding(end = 10.dp)
                 )
 
-                if (storyStatuses.isEmpty()) {
-                    Text(
-                        text = strings.noActiveStatuses,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                    )
-                } else {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        contentPadding = PaddingValues(end = 12.dp)
-                    ) {
-                        items(storyStatuses, key = { it.chatId }) { st ->
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier
-                                    .width(52.dp)
-                                    .clickable {
-                                        val sid = st.latestStoryId
-                                        if (sid != null) {
-                                            loadingStory = true
-                                            scope.launch {
-                                                activeStory = onLoadStory(st.chatId, sid)
-                                                loadingStory = false
-                                            }
-                                        } else {
-                                            onOpenChat(st.chatId)
-                                        }
-                                    }
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(end = 12.dp)
+                ) {
+                    item {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .width(52.dp)
+                                .clickable {
+                                    storyMediaLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                    )
+                                }
+                                .testTag("add_my_story_button")
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.size(44.dp)
                             ) {
-                                FluxAvatar(
-                                    title = st.title,
-                                    localPath = st.avatarLocalPath,
-                                    size = 44.dp,
-                                    isOnline = st.isOnlineStatus,
-                                    hasUnreadStory = st.hasUnreadStory
-                                )
-                                Text(
-                                    text = st.title,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Rounded.Add,
+                                        contentDescription = strings.myStoryLabel,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
                             }
+                            Text(
+                                text = strings.myStoryLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    items(storyStatuses, key = { it.chatId }) { st ->
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .width(52.dp)
+                                .clickable {
+                                    val sid = st.latestStoryId
+                                    if (sid != null) {
+                                        loadingStory = true
+                                        scope.launch {
+                                            activeStory = onLoadStory(st.chatId, sid)
+                                            loadingStory = false
+                                        }
+                                    } else {
+                                        onOpenChat(st.chatId)
+                                    }
+                                }
+                        ) {
+                            FluxAvatar(
+                                title = st.title,
+                                localPath = st.avatarLocalPath,
+                                size = 44.dp,
+                                isOnline = st.isOnlineStatus,
+                                hasUnreadStory = st.hasUnreadStory
+                            )
+                            Text(
+                                text = st.title,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -311,7 +352,7 @@ fun ChatsScreen(
                 ChatFilterTabItem(
                     label = strings.tabAll,
                     count = 0,
-                    selected = selectedTab == ChatFilterTab.ALL,
+                    selected = selectedTab == ChatFilterTab.ALL && selectedFolderId == null,
                     onClick = { onSelectTab(ChatFilterTab.ALL) },
                     testTag = "tab_all",
                     modifier = Modifier.weight(1f)
@@ -334,52 +375,87 @@ fun ChatsScreen(
                 )
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-
-            // Real Chats List
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-            ) {
-                if (displayedChats.isEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ChatBubbleOutline,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                            modifier = Modifier.size(48.dp)
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = strings.noChatsTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = when (selectedTab) {
-                                ChatFilterTab.UNREAD -> strings.noUnreadSubtitle
-                                ChatFilterTab.CHANNELS -> strings.noChannelsSubtitle
-                                ChatFilterTab.ALL -> strings.noChatsSubtitle
+            if (chatFolders.isNotEmpty() || accounts.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    chatFolders.forEach { folder ->
+                        FilterChip(
+                            selected = selectedFolderId == folder.id,
+                            onClick = {
+                                onSelectFolder(if (selectedFolderId == folder.id) null else folder.id)
                             },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
+                            label = { Text(folder.title) }
                         )
                     }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .testTag("chats_list")
-                    ) {
+                    FilterChip(
+                        selected = false,
+                        onClick = { showCreateFolderDialog = true },
+                        label = { Text("+") },
+                        leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = strings.createFolder, modifier = Modifier.size(16.dp)) }
+                    )
+                    if (accounts.size > 1) {
+                        accounts.forEach { acc ->
+                            FilterChip(
+                                selected = acc.id == activeAccountId,
+                                onClick = { onSwitchAccount(acc.id) },
+                                label = {
+                                    Text(
+                                        acc.displayName.ifBlank { strings.accountsLabel },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                        }
+                    }
+
+                    if (displayedChats.isEmpty()) {
+                        item(key = "empty_state") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 32.dp, vertical = 64.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ChatBubbleOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                                    modifier = Modifier.size(48.dp)
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = strings.noChatsTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = when (selectedTab) {
+                                        ChatFilterTab.UNREAD -> strings.noUnreadSubtitle
+                                        ChatFilterTab.CHANNELS -> strings.noChannelsSubtitle
+                                        ChatFilterTab.ALL -> strings.noChatsSubtitle
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    } else {
                         items(displayedChats, key = { it.id }) { chat ->
                             ChatRowItem(
                                 chat = chat,
@@ -397,7 +473,7 @@ fun ChatsScreen(
                                 onLeaveOrDelete = { onLeaveOrDelete(chat.id) }
                             )
                         }
-                        item {
+                        item(key = "load_more_trigger") {
                             LaunchedEffect(displayedChats.size) {
                                 if (displayedChats.size >= 25) {
                                     onLoadMoreChats()
@@ -406,21 +482,110 @@ fun ChatsScreen(
                         }
                     }
                 }
+
+                // Bottom search bar matching Sketch 1 ("Поиск контактов")
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    FluxSearchBar(
+                        query = searchQuery,
+                        onQueryChange = onSearchQueryChange,
+                        placeholder = strings.searchContacts,
+                        testTag = "chats_search_bar"
+                    )
+                }
             }
 
-            // Bottom search bar matching Sketch 1 ("Поиск контактов")
-            Box(
+            // Floating translucent top pastel header ("Чаты и сообщества")
+            Column(
                 modifier = Modifier
+                    .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .zIndex(2f)
+                    .onSizeChanged { topHeaderHeightPx = it.height }
             ) {
-                FluxSearchBar(
-                    query = searchQuery,
-                    onQueryChange = onSearchQueryChange,
-                    placeholder = strings.searchContacts,
-                    testTag = "chats_search_bar"
-                )
+                FluxPastelBanner(alphaScale = 0.56f) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = strings.chatsAndCommunities,
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (connectionState != ConnectionUiState.READY || vpnState.enabled) {
+                                val statusText = when {
+                                    vpnState.connectionState is VpnConnectionState.Connected -> {
+                                        val s = (vpnState.connectionState as VpnConnectionState.Connected).server
+                                        "VPN: ${s.name}" + if (s.pingMs > 0) " (${s.pingMs} мс)" else ""
+                                    }
+                                    vpnState.connectionState is VpnConnectionState.SwitchingServer -> {
+                                        val sw = vpnState.connectionState as VpnConnectionState.SwitchingServer
+                                        "VPN → ${sw.nextServer.name}…"
+                                    }
+                                    vpnState.connectionState is VpnConnectionState.Connecting -> "VPN: подключение…"
+                                    connectionState == ConnectionUiState.CONNECTING -> "${strings.connecting} (${strings.vpnEnableAction})"
+                                    connectionState == ConnectionUiState.UPDATING -> strings.updating
+                                    connectionState == ConnectionUiState.WAITING_FOR_NETWORK -> strings.waitingNetwork
+                                    else -> strings.connected
+                                }
+                                Text(
+                                    text = statusText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .clickable(onClick = onToggleVpn)
+                                        .padding(vertical = 2.dp)
+                                        .testTag("chats_vpn_status")
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { showNewChatSheet = true },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("new_chat_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = strings.newChat,
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+
+                if (activeGroupCall != null) {
+                    GroupCallFloatingBanner(
+                        groupCall = activeGroupCall,
+                        strings = strings,
+                        onOpenSheet = onOpenGroupCallSheet,
+                        onToggleMute = { onToggleGroupCallMute(activeGroupCall.callId, !activeGroupCall.isMyMuted) },
+                        onLeave = { onLeaveGroupCall(activeGroupCall.callId) }
+                    )
+                }
+                if (playingAudio != null) {
+                    GlobalAudioMiniPlayerBar(
+                        playingAudio = playingAudio,
+                        onTogglePlayPause = onTogglePlayPauseAudio,
+                        onClose = onStopAudioPlayer
+                    )
+                }
             }
         }
 
@@ -487,6 +652,43 @@ fun ChatsScreen(
             onOpenChat = {
                 activeStory = null
                 onOpenChat(story.chatId)
+            }
+        )
+    }
+
+    storyEditorInput?.let { mediaInput ->
+        InAppMediaViewerAndEditor(
+            input = mediaInput,
+            strings = strings,
+            onDismiss = { storyEditorInput = null },
+            onSendPhoto = { path, caption, _ ->
+                storyEditorInput = null
+                onPostPhotoStory(path, caption)
+            },
+            onSendVideo = { path, caption, _, dur, _ ->
+                storyEditorInput = null
+                onPostVideoStory(path, dur.toDouble().coerceAtLeast(1.0), caption)
+            },
+            onPostPhotoStory = { path, caption ->
+                storyEditorInput = null
+                onPostPhotoStory(path, caption)
+            },
+            onPostVideoStory = { path, dur, caption ->
+                storyEditorInput = null
+                onPostVideoStory(path, dur, caption)
+            }
+        )
+    }
+
+    if (showCreateFolderDialog) {
+        CreateFolderDialog(
+            strings = strings,
+            onDismiss = { showCreateFolderDialog = false },
+            onCreate = { title, grp, ch, cnt, bots ->
+                scope.launch {
+                    onCreateFolder(title, grp, ch, cnt, bots)
+                    showCreateFolderDialog = false
+                }
             }
         )
     }
@@ -616,6 +818,15 @@ private fun ChatRowItem(
                                     imageVector = Icons.Rounded.Campaign,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .padding(end = 3.dp)
+                                )
+                            } else if (chat.kind == ChatKind.SECRET) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = strings.secretChatLabel,
+                                    tint = Color(0xFF2E7D32),
                                     modifier = Modifier
                                         .size(16.dp)
                                         .padding(end = 3.dp)

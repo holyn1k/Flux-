@@ -2,6 +2,7 @@ package com.example
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -26,7 +27,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -40,7 +44,9 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.data.AuthUiState
 import com.example.localization.stringsFor
+import com.example.notifications.FluxNotificationHelper
 import com.example.ui.FluxViewModel
+import com.example.ui.screens.AccountsSettingsScreen
 import com.example.ui.screens.AppearanceSettingsScreen
 import com.example.ui.screens.BusinessToolsScreen
 import com.example.ui.screens.CallOverlay
@@ -48,6 +54,7 @@ import com.example.ui.screens.ChatDetailScreen
 import com.example.ui.screens.ChatsScreen
 import com.example.ui.screens.CodeAuthScreen
 import com.example.ui.screens.GiftsSettingsScreen
+import com.example.ui.screens.GroupCallBottomSheet
 import com.example.ui.screens.HelpAboutScreen
 import com.example.ui.screens.LanguageSettingsScreen
 import com.example.ui.screens.MissingCredentialsScreen
@@ -83,17 +90,42 @@ const val ROUTE_PROFILE = "profile/{chatId}"
 const val ROUTE_SETTINGS_SUB = "settings_sub/{section}"
 
 class MainActivity : ComponentActivity() {
+    private var openChatIdState = mutableStateOf<Long?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleNotificationIntent(intent)
         setContent {
-            FluxRootApp()
+            val pendingOpenChatId by openChatIdState
+            FluxRootApp(
+                pendingOpenChatId = pendingOpenChatId,
+                onConsumedOpenChatId = { openChatIdState.value = null }
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationIntent(intent)
+    }
+
+    private fun handleNotificationIntent(intent: Intent?) {
+        val cid = intent?.getLongExtra(FluxNotificationHelper.EXTRA_OPEN_CHAT_ID, 0L) ?: 0L
+        if (cid != 0L) {
+            openChatIdState.value = cid
+            intent?.removeExtra(FluxNotificationHelper.EXTRA_OPEN_CHAT_ID)
         }
     }
 }
 
 @Composable
-fun FluxRootApp(viewModel: FluxViewModel = viewModel()) {
+fun FluxRootApp(
+    viewModel: FluxViewModel = viewModel(),
+    pendingOpenChatId: Long? = null,
+    onConsumedOpenChatId: () -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -113,6 +145,13 @@ fun FluxRootApp(viewModel: FluxViewModel = viewModel()) {
     val isLocked by viewModel.isPasscodeLocked.collectAsStateWithLifecycle()
     val vpnState by viewModel.vpnState.collectAsStateWithLifecycle()
     val activeCall by viewModel.activeCall.collectAsStateWithLifecycle()
+    val activeGroupCall by viewModel.activeGroupCall.collectAsStateWithLifecycle()
+    val callMediaConnected by viewModel.callMediaConnected.collectAsStateWithLifecycle()
+    val callHasRemoteVideo by viewModel.callHasRemoteVideo.collectAsStateWithLifecycle()
+    val selectedFolderId by viewModel.selectedFolderId.collectAsStateWithLifecycle()
+    val playingAudio by viewModel.playingAudio.collectAsStateWithLifecycle()
+
+    var showGroupCallSheet by remember { mutableStateOf(false) }
 
     val strings = stringsFor(prefs.language)
     val navController = rememberNavController()
@@ -184,6 +223,16 @@ fun FluxRootApp(viewModel: FluxViewModel = viewModel()) {
                 popUpTo(0) { inclusive = true }
                 launchSingleTop = true
             }
+        }
+    }
+
+    LaunchedEffect(pendingOpenChatId, authState) {
+        val cid = pendingOpenChatId
+        if (cid != null && cid != 0L && authState is AuthUiState.Ready) {
+            navController.navigate("chat/$cid") {
+                launchSingleTop = true
+            }
+            onConsumedOpenChatId()
         }
     }
 
@@ -304,12 +353,28 @@ fun FluxRootApp(viewModel: FluxViewModel = viewModel()) {
                                 strings = strings,
                                 chats = chats,
                                 storyStatuses = storyStatuses,
+                                chatFolders = chatFolders,
+                                selectedFolderId = selectedFolderId,
+                                playingAudio = playingAudio,
+                                activeGroupCall = activeGroupCall,
+                                accounts = prefs.accounts,
+                                activeAccountId = prefs.activeAccountId,
                                 connectionState = connectionState,
                                 vpnState = vpnState,
                                 selectedTab = selectedTab,
                                 searchQuery = searchQuery,
                                 globalSearchResults = globalSearchResults,
                                 onSelectTab = { viewModel.selectTab(it) },
+                                onSelectFolder = { viewModel.selectFolder(it) },
+                                onCreateFolder = { t, grp, ch, cnt, bots -> viewModel.createChatFolder(t, grp, ch, cnt, bots) },
+                                onPostPhotoStory = { path, cap -> viewModel.postPhotoStoryFile(path, cap) },
+                                onPostVideoStory = { path, dur, cap -> viewModel.postVideoStoryFile(path, dur, cap) },
+                                onTogglePlayPauseAudio = { viewModel.togglePlayPauseAudio() },
+                                onStopAudioPlayer = { viewModel.stopAudioPlayer() },
+                                onOpenGroupCallSheet = { showGroupCallSheet = true },
+                                onToggleGroupCallMute = { id, mute -> viewModel.toggleGroupCallMyMute(id, mute) },
+                                onLeaveGroupCall = { id -> viewModel.leaveGroupCall(id) },
+                                onSwitchAccount = { accId -> viewModel.switchAccount(accId) },
                                 onSearchQueryChange = { viewModel.updateSearchQuery(it) },
                                 onOpenChat = { chatId -> navController.navigate("chat/$chatId") },
                                 onOpenSettings = {
@@ -344,6 +409,9 @@ fun FluxRootApp(viewModel: FluxViewModel = viewModel()) {
                             SettingsScreen(
                                 strings = strings,
                                 currentUser = currentUser,
+                                accounts = prefs.accounts,
+                                activeAccountId = prefs.activeAccountId,
+                                onSwitchAccount = { accId -> viewModel.switchAccount(accId) },
                                 onBackToChats = {
                                     scope.launch {
                                         pagerState.animateScrollToPage(
@@ -364,6 +432,9 @@ fun FluxRootApp(viewModel: FluxViewModel = viewModel()) {
                     SettingsScreen(
                         strings = strings,
                         currentUser = currentUser,
+                        accounts = prefs.accounts,
+                        activeAccountId = prefs.activeAccountId,
+                        onSwitchAccount = { accId -> viewModel.switchAccount(accId) },
                         onBackToChats = { navController.popBackStack() },
                         onOpenSection = { section ->
                             navController.navigate("settings_sub/${section.name}")
@@ -411,6 +482,8 @@ fun FluxRootApp(viewModel: FluxViewModel = viewModel()) {
                         quickReplies = prefs.quickReplies,
                         textSizeSp = prefs.chatTextSizeSp,
                         strings = strings,
+                        activeGroupCall = activeGroupCall,
+                        playingAudio = playingAudio,
                         onBack = { navController.popBackStack() },
                         onWatchChat = { viewModel.watchChat(it) },
                         onCloseChatWatch = { viewModel.closeChatWatch(it) },
@@ -418,7 +491,52 @@ fun FluxRootApp(viewModel: FluxViewModel = viewModel()) {
                         onMarkVisible = { cid, ids -> viewModel.markMessagesVisible(cid, ids) },
                         onTyping = { viewModel.sendTyping(it) },
                         onSendText = { cid, txt, reply -> viewModel.sendTextMessage(cid, txt, reply) },
+                        onSendFormatted = { cid, txt, ents, rep, silent, sched, online, topicId, threadId ->
+                            viewModel.sendFormattedMessage(cid, txt, ents, rep, silent, sched, online, topicId, threadId)
+                        },
                         onSendPhotoUri = { cid, uri -> viewModel.sendPhotoUri(cid, uri) },
+                        onSendEditedPhotoFile = { cid, path, cap, spoiler, topicId ->
+                            viewModel.sendEditedPhotoFile(cid, path, cap, spoiler, forumTopicId = topicId)
+                        },
+                        onSendEditedVideoFile = { cid, path, cap, spoiler, dur, topicId ->
+                            viewModel.sendEditedVideoFile(cid, path, cap, spoiler, dur, forumTopicId = topicId)
+                        },
+                        onSendVideoNoteFile = { cid, path, dur, topicId ->
+                            viewModel.sendVideoNoteFile(cid, path, dur, topicId)
+                        },
+                        onSendAudioUri = { cid, uri, topicId -> viewModel.sendAudioUri(cid, uri, topicId) },
+                        onSendLocation = { cid, lat, lon, acc, topicId ->
+                            viewModel.sendLocation(cid, lat, lon, acc, topicId)
+                        },
+                        onSendContact = { cid, user, topicId -> viewModel.sendContact(cid, user, topicId) },
+                        onPostPhotoStory = { path, cap -> viewModel.postPhotoStoryFile(path, cap) },
+                        onPostVideoStory = { path, dur, cap -> viewModel.postVideoStoryFile(path, dur, cap) },
+                        onFetchSavedGifs = { viewModel.fetchSavedGifs() },
+                        onSearchGifs = { cid, q -> viewModel.searchGifs(cid, q) },
+                        onSendGif = { cid, gif -> viewModel.sendGif(cid, gif) },
+                        onFetchForumTopics = { cid -> viewModel.fetchForumTopics(cid) },
+                        onCreateForumTopic = { cid, name -> viewModel.createForumTopic(cid, name) },
+                        onFetchTopicMessages = { cid, tid -> viewModel.fetchForumTopicMessages(cid, tid) },
+                        onFetchThreadComments = { cid, mid -> viewModel.fetchThreadComments(cid, mid) },
+                        onSetAutoDeleteTime = { cid, sec -> viewModel.setChatAutoDeleteTime(cid, sec) },
+                        onStartOrJoinVoiceChat = { cid, t -> viewModel.startOrJoinVoiceChat(cid, t) },
+                        onOpenGroupCallSheet = { showGroupCallSheet = true },
+                        onToggleGroupCallMute = { id, mute -> viewModel.toggleGroupCallMyMute(id, mute) },
+                        onLeaveGroupCall = { id -> viewModel.leaveGroupCall(id) },
+                        onTriggerCallback = { cid, mid, data -> viewModel.triggerInlineCallback(cid, mid, data) },
+                        onOpenMiniApp = { cid, bid, url -> viewModel.openMiniApp(cid, bid, url) },
+                        onTranslateMessage = { cid, mid -> viewModel.translateMessage(cid, mid) },
+                        onOpenUserChat = { uid ->
+                            val targetCid = viewModel.openPrivateChat(uid)
+                            if (targetCid != null) {
+                                navController.navigate("chat/$targetCid") {
+                                    launchSingleTop = true
+                                }
+                            }
+                        },
+                        onPlayAudioTrack = { p, t, perf -> viewModel.playAudioTrack(p, t, perf) },
+                        onTogglePlayPauseAudio = { viewModel.togglePlayPauseAudio() },
+                        onStopAudioPlayer = { viewModel.stopAudioPlayer() },
                         onSendDocumentUri = { cid, uri -> viewModel.sendDocumentUri(cid, uri) },
                         onSendVoiceFile = { cid, path, dur -> viewModel.sendVoiceFile(cid, path, dur) },
                         onSendSticker = { cid, path, w, h, emoji -> viewModel.sendSticker(cid, path, w, h, emoji) },
@@ -480,6 +598,8 @@ fun FluxRootApp(viewModel: FluxViewModel = viewModel()) {
                         onLeaveOrDelete = { cid -> viewModel.leaveOrDeleteChat(cid) },
                         onAddOrEditContact = { uid, f, l, ph -> viewModel.addOrEditContact(uid, f, l, ph) },
                         onSetBlocked = { uid, blocked -> viewModel.setUserBlocked(uid, blocked) },
+                        onStartSecretChat = { uid -> viewModel.startSecretChat(uid) },
+                        onStartOrJoinVoiceChat = { cid, t -> viewModel.startOrJoinVoiceChat(cid, t) },
                         onShowToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
                     )
                 }
@@ -525,6 +645,16 @@ fun FluxRootApp(viewModel: FluxViewModel = viewModel()) {
                             onSaveBirthdate = { d, m, y -> viewModel.setMyBirthdate(d, m, y) },
                             onUpdatePhotoUri = { uri -> viewModel.updateProfilePhotoUri(uri) },
                             onLogOut = { viewModel.logOut() }
+                        )
+
+                        SettingsSection.ACCOUNTS -> AccountsSettingsScreen(
+                            strings = strings,
+                            accounts = prefs.accounts,
+                            activeAccountId = prefs.activeAccountId,
+                            onBack = onBack,
+                            onSwitchAccount = { accId -> viewModel.switchAccount(accId) },
+                            onAddAccount = { viewModel.addNewAccount() },
+                            onRemoveAccount = { accId -> viewModel.removeAccount(accId) }
                         )
 
                         SettingsSection.SECURITY -> SecuritySettingsScreen(
@@ -574,6 +704,7 @@ fun FluxRootApp(viewModel: FluxViewModel = viewModel()) {
                             quickReplies = prefs.quickReplies,
                             onBack = onBack,
                             onSaveQuickReplies = { viewModel.saveQuickReplies(it) },
+                            onCreateFolder = { t, grp, ch, cnt, bots -> viewModel.createChatFolder(t, grp, ch, cnt, bots) },
                             onOpenSavedMessages = {
                                 scope.launch {
                                     val cid = viewModel.openSavedMessages()
@@ -623,10 +754,39 @@ fun FluxRootApp(viewModel: FluxViewModel = viewModel()) {
                 }
             }
 
+            if (showGroupCallSheet) {
+                val gc = activeGroupCall
+                if (gc != null) {
+                    GroupCallBottomSheet(
+                        groupCall = gc,
+                        strings = strings,
+                        onDismiss = { showGroupCallSheet = false },
+                        onToggleMyMute = { muted -> viewModel.toggleGroupCallMyMute(gc.callId, muted) },
+                        onLeave = {
+                            viewModel.leaveGroupCall(gc.callId)
+                            showGroupCallSheet = false
+                        },
+                        onEndCall = {
+                            viewModel.endGroupCall(gc.callId)
+                            showGroupCallSheet = false
+                        }
+                    )
+                } else {
+                    showGroupCallSheet = false
+                }
+            }
+
             activeCall?.let { call ->
                 CallOverlay(
                     call = call,
                     strings = strings,
+                    isMediaConnected = callMediaConnected,
+                    hasRemoteVideo = callHasRemoteVideo,
+                    eglContext = viewModel.getCallEglContext(),
+                    onAttachVideoSinks = { local, remote -> viewModel.attachCallVideoSinks(local, remote) },
+                    onToggleMicMuted = { muted -> viewModel.setCallMicMuted(muted) },
+                    onToggleVideo = { enabled -> viewModel.toggleCallVideo(enabled) },
+                    onSwitchCamera = { viewModel.switchCallCamera() },
                     onAccept = { callId -> viewModel.acceptCall(callId) },
                     onHangup = { callId, dur, isVid -> viewModel.discardCall(callId, dur, isVid) },
                     onRateCall = { callId, stars, comment -> viewModel.sendCallRating(callId, stars, comment) },

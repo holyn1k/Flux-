@@ -139,7 +139,18 @@ fun StickersPickerSheet(
                                     }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    if (!path.isNullOrBlank() && File(path).exists()) {
+                                    if (!st.localPath.isNullOrBlank() && File(st.localPath).exists()) {
+                                        com.example.ui.components.StickerBubbleView(
+                                            sticker = com.example.data.MessageMediaUi.Sticker(
+                                                fileId = st.fileId,
+                                                localPath = st.localPath,
+                                                emoji = st.emoji,
+                                                format = st.format
+                                            ),
+                                            size = 62.dp,
+                                            onDownloadFile = {}
+                                        )
+                                    } else if (!path.isNullOrBlank() && File(path).exists()) {
                                         Image(
                                             painter = rememberAsyncImagePainter(File(path)),
                                             contentDescription = st.emoji,

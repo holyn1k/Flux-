@@ -171,9 +171,12 @@ fun FluxLogo(
 @Composable
 fun FluxPastelBanner(
     modifier: Modifier = Modifier,
+    alphaScale: Float = 0.72f,
     content: @Composable () -> Unit
 ) {
     val fluxColors = LocalFluxColors.current
+    val surfaceBackdrop = MaterialTheme.colorScheme.background
+    val dividerColor = MaterialTheme.colorScheme.outlineVariant
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -183,25 +186,29 @@ fun FluxPastelBanner(
             val w = size.width
             val h = size.height
             if (w <= 0f || h <= 0f) return@Canvas
+            val a = alphaScale.coerceIn(0.15f, 1.2f)
             clipRect {
+                drawRect(
+                    color = surfaceBackdrop.copy(alpha = (0.76f * a).coerceIn(0f, 0.92f))
+                )
                 drawRect(
                     brush = Brush.horizontalGradient(
                         colors = listOf(
-                            fluxColors.stripeMint.copy(alpha = 0.52f),
-                            fluxColors.stripeLavender.copy(alpha = 0.48f),
-                            fluxColors.stripeMint.copy(alpha = 0.52f)
+                            fluxColors.stripeMint.copy(alpha = (0.18f * a).coerceAtMost(0.45f)),
+                            fluxColors.stripeLavender.copy(alpha = (0.16f * a).coerceAtMost(0.45f)),
+                            fluxColors.stripeSky.copy(alpha = (0.18f * a).coerceAtMost(0.45f))
                         )
                     )
                 )
-                val step = 30.dp.toPx()
-                val strokeW = step * 0.48f
+                val step = 32.dp.toPx()
+                val strokeW = step * 0.42f
                 val pad = strokeW * 1.6f
                 var x = -h - pad
                 var idx = 0
                 while (x < w + h + pad) {
                     drawLine(
-                        color = if (idx % 2 == 0) fluxColors.stripeMint.copy(alpha = 0.52f)
-                        else fluxColors.stripeLavender.copy(alpha = 0.52f),
+                        color = if (idx % 2 == 0) fluxColors.stripeMint.copy(alpha = (0.20f * a).coerceAtMost(0.45f))
+                        else fluxColors.stripeLavender.copy(alpha = (0.20f * a).coerceAtMost(0.45f)),
                         start = Offset(x, h + pad),
                         end = Offset(x + h * 0.95f + pad, -pad),
                         strokeWidth = strokeW,
@@ -211,10 +218,10 @@ fun FluxPastelBanner(
                     idx++
                 }
                 drawLine(
-                    color = fluxColors.stripeLavender.copy(alpha = 0.35f),
+                    color = dividerColor.copy(alpha = 0.28f),
                     start = Offset(0f, h - 0.5.dp.toPx()),
                     end = Offset(w, h - 0.5.dp.toPx()),
-                    strokeWidth = 1.dp.toPx()
+                    strokeWidth = 0.75.dp.toPx()
                 )
             }
         }

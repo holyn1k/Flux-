@@ -32,7 +32,9 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SupervisorAccount
 import androidx.compose.material.icons.rounded.VpnKey
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +50,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.AccountSlotUi
 import com.example.data.UserProfileUi
 import com.example.localization.FluxStrings
 import com.example.ui.components.FluxAvatar
@@ -57,6 +60,7 @@ import com.example.ui.theme.RubikFontFamily
 
 enum class SettingsSection {
     PROFILE,
+    ACCOUNTS,
     SECURITY,
     APPEARANCE,
     NOTIFICATIONS,
@@ -73,6 +77,9 @@ enum class SettingsSection {
 fun SettingsScreen(
     strings: FluxStrings,
     currentUser: UserProfileUi?,
+    accounts: List<AccountSlotUi> = emptyList(),
+    activeAccountId: String = "default",
+    onSwitchAccount: (String) -> Unit = {},
     onBackToChats: () -> Unit,
     onOpenSection: (SettingsSection) -> Unit
 ) {
@@ -153,10 +160,41 @@ fun SettingsScreen(
                 )
             }
 
+            if (accounts.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    accounts.take(3).forEach { acc ->
+                        FilterChip(
+                            selected = acc.id == activeAccountId,
+                            onClick = { onSwitchAccount(acc.id) },
+                            label = {
+                                Text(
+                                    acc.displayName.ifBlank { acc.phone }.ifBlank { strings.accountsLabel },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+
             HorizontalDivider(
                 thickness = 1.2.dp,
                 color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
                 modifier = Modifier.padding(vertical = 6.dp)
+            )
+
+            SettingsMenuRow(
+                icon = Icons.Rounded.SupervisorAccount,
+                title = strings.accountsLabel,
+                moreLabel = "${accounts.size.coerceAtLeast(1)}",
+                onClick = { onOpenSection(SettingsSection.ACCOUNTS) },
+                testTag = "settings_accounts"
             )
 
             SettingsMenuRow(

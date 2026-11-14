@@ -61,7 +61,7 @@ class LocalProxyBridge(
         serverSocket = ss
         boundPort = ss.localPort
         running.set(true)
-        val pool = Executors.newCachedThreadPool()
+        val pool = Executors.newFixedThreadPool(48)
         executor = pool
 
         pool.execute {
@@ -70,7 +70,7 @@ class LocalProxyBridge(
                     val client = ss.accept()
                     client.tcpNoDelay = true
                     pool.execute { handleSocksClient(client) }
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                     if (!running.get()) break
                 }
             }
@@ -139,6 +139,10 @@ class LocalProxyBridge(
                 }
                 3 -> {
                     val len = inStream.read()
+                    if (len <= 0) {
+                        client.close()
+                        return
+                    }
                     val domain = ByteArray(len)
                     readFully(inStream, domain)
                     String(domain, StandardCharsets.UTF_8)
@@ -168,7 +172,8 @@ class LocalProxyBridge(
             outStream.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
             outStream.flush()
 
-            val t1 = Thread {
+            val pool = executor
+            val writeTask = Runnable {
                 try {
                     val buf = ByteArray(16 * 1024)
                     while (running.get()) {
@@ -176,26 +181,30 @@ class LocalProxyBridge(
                         if (read <= 0) break
                         tunnel.writeChunk(buf, 0, read)
                     }
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                 } finally {
-                    try { tunnel.close() } catch (_: Exception) {}
+                    try { tunnel.close() } catch (_: Throwable) {}
                 }
             }
-            t1.start()
+            if (pool != null && !pool.isShutdown) {
+                pool.execute(writeTask)
+            } else {
+                Thread(writeTask).start()
+            }
 
             try {
                 tunnel.readLoop { data, len ->
                     outStream.write(data, 0, len)
                     outStream.flush()
                 }
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             } finally {
-                try { client.close() } catch (_: Exception) {}
-                try { tunnel.close() } catch (_: Exception) {}
+                try { client.close() } catch (_: Throwable) {}
+                try { tunnel.close() } catch (_: Throwable) {}
             }
-        } catch (_: Exception) {
-            try { client.close() } catch (_: Exception) {}
-            try { upstream?.close() } catch (_: Exception) {}
+        } catch (_: Throwable) {
+            try { client.close() } catch (_: Throwable) {}
+            try { upstream?.close() } catch (_: Throwable) {}
         }
     }
 
@@ -295,9 +304,12 @@ class LocalProxyBridge(
         val sslSocket = factory.createSocket(plainSocket, sniHost, node.port, true) as SSLSocket
         val params = sslSocket.sslParameters
         if (sniHost.isNotBlank() && !sniHost.all { it.isDigit() || it == '.' || it == ':' }) {
-            params.serverNames = listOf(SNIHostName(sniHost))
+            runCatching { params.serverNames = listOf(SNIHostName(sniHost)) }
         }
-        if (node.alpn.isNotBlank()) {
+        val net = node.network.lowercase()
+        if (net == "ws" || net == "httpupgrade") {
+            params.applicationProtocols = arrayOf("http/1.1")
+        } else if (node.alpn.isNotBlank()) {
             params.applicationProtocols = node.alpn.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toTypedArray()
         }
         sslSocket.sslParameters = params
@@ -386,6 +398,7 @@ class LocalProxyBridge(
             1 -> readFully(inStream, ByteArray(4))
             3 -> {
                 val l = inStream.read()
+                if (l < 0) throw EOFException("Unexpected EOF")
                 readFully(inStream, ByteArray(l))
             }
             4 -> readFully(inStream, ByteArray(16))
@@ -613,10 +626,10 @@ class LocalProxyBridge(
         }
         private val saltSize = keySize
         private val masterKey: ByteArray = if (cipherMethod.startsWith("2022-")) {
-            Base64.decode(password.trim(), Base64.DEFAULT).let { decoded ->
+            runCatching { Base64.decode(password.trim(), Base64.DEFAULT) }.getOrNull()?.let { decoded ->
                 if (decoded.size >= keySize) decoded.copyOf(keySize)
                 else evpBytesToKey(password, keySize)
-            }
+            } ?: evpBytesToKey(password, keySize)
         } else {
             evpBytesToKey(password, keySize)
         }
@@ -800,7 +813,7 @@ class LocalProxyBridge(
                     len = dataIn.readLong()
                 }
                 val maskKey = if (masked) ByteArray(4).also { dataIn.readFully(it) } else null
-                if (len > 16 * 1024 * 1024) throw IOException("WebSocket frame too large: $len")
+                if (len < 0 || len > 16 * 1024 * 1024) throw IOException("Invalid WebSocket frame size: $len")
                 val payload = ByteArray(len.toInt())
                 dataIn.readFully(payload)
                 if (maskKey != null) {

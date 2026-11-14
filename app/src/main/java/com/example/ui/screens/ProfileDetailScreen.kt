@@ -40,6 +40,8 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Share
@@ -98,6 +100,7 @@ import com.example.data.ChatItemUi
 import com.example.data.ChatKind
 import com.example.data.ChatMemberUi
 import com.example.data.ReceivedGiftUi
+import com.example.data.TdLibMappers
 import com.example.data.UserFullProfileUi
 import com.example.localization.FluxStrings
 import com.example.ui.components.FluxAvatar
@@ -126,6 +129,8 @@ fun ProfileDetailScreen(
     onLeaveOrDelete: (Long) -> Unit,
     onAddOrEditContact: suspend (Long, String, String, String) -> Result<Unit>,
     onSetBlocked: suspend (Long, Boolean) -> Result<Unit>,
+    onStartSecretChat: suspend (Long) -> Long? = { null },
+    onStartOrJoinVoiceChat: (Long, String) -> Unit = { _, _ -> },
     onShowToast: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -364,6 +369,14 @@ fun ProfileDetailScreen(
                         },
                         modifier = Modifier.weight(1f)
                     )
+                    if (cp != null && (cp.kind == ChatKind.GROUP || cp.kind == ChatKind.SUPERGROUP || cp.kind == ChatKind.CHANNEL)) {
+                        ProfileActionPill(
+                            icon = Icons.Rounded.GraphicEq,
+                            label = strings.voiceChatLabel,
+                            onClick = { onStartOrJoinVoiceChat(chatId, cp.title) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
 
@@ -421,6 +434,18 @@ fun ProfileDetailScreen(
                                     }
                                 )
                             }
+                            if (cp != null && cp.isSecretChat) {
+                                ProfileInfoRow(
+                                    label = "${strings.secretChatLabel} (E2E Ключ)",
+                                    value = cp.secretKeyHex.ifBlank { "Активно шифрование" }
+                                )
+                                if (cp.autoDeleteTime > 0) {
+                                    ProfileInfoRow(
+                                        label = strings.autoDeleteTimer,
+                                        value = TdLibMappers.formatDuration(cp.autoDeleteTime)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -476,6 +501,24 @@ fun ProfileDetailScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                    }
+                    if (cp?.isSecretChat != true) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val secretCid = onStartSecretChat(up.userId)
+                                    if (secretCid != null) onOpenChat(secretCid)
+                                    else onShowToast("Не удалось создать секретный чат")
+                                }
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(strings.startSecretChat)
                         }
                     }
                 }

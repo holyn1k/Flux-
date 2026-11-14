@@ -51,18 +51,34 @@ class FluxVpnService : VpnService() {
             val intent = Intent(context, FluxVpnService::class.java).apply {
                 action = if (isRunning) ACTION_SWITCH else ACTION_START
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isRunning) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isRunning) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            }.onFailure {
+                // Fallback if service wasn't started yet
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        context.startForegroundService(intent)
+                    } else {
+                        context.startService(intent)
+                    }
+                }
             }
         }
 
         fun stop(context: Context) {
+            VpnRuntimeBridge.pendingNode = null
+            if (!VpnRuntimeBridge.isServiceRunning.value) return
             val intent = Intent(context, FluxVpnService::class.java).apply {
                 action = ACTION_STOP
             }
-            context.startService(intent)
+            runCatching { context.startService(intent) }
+                .onFailure {
+                    runCatching { context.stopService(Intent(context, FluxVpnService::class.java)) }
+                }
         }
     }
 
@@ -79,17 +95,41 @@ class FluxVpnService : VpnService() {
                 val node = VpnRuntimeBridge.pendingNode
                 if (node != null) {
                     switchActiveNode(node)
+                } else {
+                    startPlaceholderForegroundIfNeeded()
+                    stopVpnSession()
                 }
-                return START_STICKY
+                return START_NOT_STICKY
             }
             else -> {
                 val node = VpnRuntimeBridge.pendingNode
                 if (node != null) {
                     startVpnSession(node)
                 } else {
-                    stopSelf()
+                    startPlaceholderForegroundIfNeeded()
+                    stopVpnSession()
                 }
-                return START_STICKY
+                return START_NOT_STICKY
+            }
+        }
+    }
+
+    private fun startPlaceholderForegroundIfNeeded() {
+        runCatching {
+            ensureNotificationChannel()
+            val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_lock_lock)
+                .setContentTitle("flux VPN")
+                .setOngoing(false)
+                .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
             }
         }
     }
@@ -97,14 +137,16 @@ class FluxVpnService : VpnService() {
     private fun startVpnSession(node: VpnServerNode) {
         ensureNotificationChannel()
         val notification = buildNotification(node)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
         }
 
         if (tunInterface == null) {
@@ -127,7 +169,7 @@ class FluxVpnService : VpnService() {
         val port = if (node.protocol == ProxyProtocol.MTPROTO) {
             0
         } else {
-            bridge.start(node)
+            runCatching { bridge.start(node) }.getOrElse { 0 }
         }
 
         VpnRuntimeBridge.updateRuntime(
@@ -144,11 +186,13 @@ class FluxVpnService : VpnService() {
         val port = if (node.protocol == ProxyProtocol.MTPROTO) {
             0
         } else {
-            bridge.start(node)
+            runCatching { bridge.start(node) }.getOrElse { 0 }
         }
         ensureNotificationChannel()
-        val mgr = getSystemService(NotificationManager::class.java)
-        mgr.notify(NOTIFICATION_ID, buildNotification(node))
+        runCatching {
+            val mgr = getSystemService(NotificationManager::class.java)
+            mgr?.notify(NOTIFICATION_ID, buildNotification(node))
+        }
 
         VpnRuntimeBridge.updateRuntime(
             running = true,
@@ -164,7 +208,7 @@ class FluxVpnService : VpnService() {
         proxyBridge = null
         runCatching { tunInterface?.close() }
         tunInterface = null
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         stopSelf()
     }
 

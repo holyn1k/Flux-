@@ -113,4 +113,19 @@ class SubscriptionParserTest {
         assertTrue(htmlNodes.any { it.protocol == ProxyProtocol.TUIC && it.name == "TuicNode" })
         assertTrue(htmlNodes.any { it.protocol == ProxyProtocol.ANYTLS && it.name == "AnyTlsNode" })
     }
+
+    @Test
+    fun `does not duplicate spaced remarks, gives unique ids for same host different path, and skips js templates`() {
+        val raw = """
+            vless://11111111-1111-1111-1111-111111111111@cdn.example.com:443?type=ws&security=tls&path=%2Fws1#Germany CDN 1
+            vless://11111111-1111-1111-1111-111111111111@cdn.example.com:443?type=ws&security=tls&path=%2Fws2#Germany CDN 2
+            vless://${'$'}{userID}@${'$'}{proxyIP}:${'$'}{port}?type=ws#Template
+        """.trimIndent()
+
+        val nodes = SubscriptionParser.parseSubscriptionContent(raw)
+        assertEquals(2, nodes.size)
+        assertEquals("Germany CDN 1", nodes[0].name)
+        assertEquals("Germany CDN 2", nodes[1].name)
+        assertEquals(2, nodes.map { it.id }.toSet().size)
+    }
 }

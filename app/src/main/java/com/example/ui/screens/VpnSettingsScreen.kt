@@ -19,7 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -338,7 +338,7 @@ fun VpnSettingsScreen(
                     }
                 }
             } else {
-                items(vpnState.servers, key = { it.id }) { server ->
+                itemsIndexed(vpnState.servers, key = { index, server -> "${server.id}_$index" }) { _, server ->
                     val isActive = vpnState.activeServerId == server.id && vpnState.enabled
                     val pingLabel = when {
                         server.pingMs in 1..150 -> "${server.pingMs} мс"

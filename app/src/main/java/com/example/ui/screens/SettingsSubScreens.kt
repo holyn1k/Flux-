@@ -72,6 +72,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.AccountSlotUi
 import com.example.data.BlockedUserUi
 import com.example.data.ChatFolderUi
 import com.example.data.PrivacyOption
@@ -826,9 +827,12 @@ fun BusinessToolsScreen(
     quickReplies: List<String>,
     onBack: () -> Unit,
     onSaveQuickReplies: (List<String>) -> Unit,
+    onCreateFolder: suspend (String, Boolean, Boolean, Boolean, Boolean) -> Result<Unit> = { _, _, _, _, _ -> Result.success(Unit) },
     onOpenSavedMessages: () -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var newTemplate by remember { mutableStateOf("") }
+    var showCreateFolder by remember { mutableStateOf(false) }
 
     SettingsSubScaffold(title = strings.fluxForBusiness, onBack = onBack) {
         Column(
@@ -855,7 +859,18 @@ fun BusinessToolsScreen(
                 }
             }
 
-            Text("Папки Telegram", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(strings.foldersLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                TextButton(onClick = { showCreateFolder = true }) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(strings.createFolder)
+                }
+            }
             if (folders.isEmpty()) {
                 Text("Папки синхронизируются с сервером Telegram.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
@@ -914,6 +929,104 @@ fun BusinessToolsScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    if (showCreateFolder) {
+        CreateFolderDialog(
+            strings = strings,
+            onDismiss = { showCreateFolder = false },
+            onCreate = { title, grp, ch, cnt, bots ->
+                scope.launch {
+                    onCreateFolder(title, grp, ch, cnt, bots)
+                    showCreateFolder = false
+                }
+            }
+        )
+    }
+}
+
+@Composable
+fun AccountsSettingsScreen(
+    strings: FluxStrings,
+    accounts: List<AccountSlotUi>,
+    activeAccountId: String,
+    onBack: () -> Unit,
+    onSwitchAccount: (String) -> Unit,
+    onAddAccount: () -> Unit,
+    onRemoveAccount: (String) -> Unit
+) {
+    SettingsSubScaffold(title = strings.accountsLabel, onBack = onBack) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            accounts.forEach { acc ->
+                val isActive = acc.id == activeAccountId
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    border = if (isActive) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSwitchAccount(acc.id) }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            FluxAvatar(title = acc.displayName.ifBlank { "A" }, localPath = null, size = 44.dp)
+                            Column {
+                                Text(
+                                    text = acc.displayName.ifBlank { strings.accountsLabel },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (acc.phone.isNotBlank()) {
+                                    Text(
+                                        text = acc.phone,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                        if (isActive) {
+                            Icon(Icons.Rounded.Check, contentDescription = "Active", tint = MaterialTheme.colorScheme.primary)
+                        } else if (accounts.size > 1) {
+                            IconButton(onClick = { onRemoveAccount(acc.id) }) {
+                                Icon(Icons.Rounded.Delete, contentDescription = strings.delete, tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Button(
+                onClick = onAddAccount,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("add_account_button")
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(strings.addAccount)
             }
         }
     }

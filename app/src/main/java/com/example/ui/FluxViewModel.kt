@@ -44,7 +44,55 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
+import com.example.data.AccountSlotUi
+import com.example.data.ForumTopicUi
+import com.example.data.GifItemUi
+import com.example.data.GroupCallUi
+import com.example.data.TextEntityUi
+import com.example.data.attachCallVideoSinks
+import com.example.data.createChatFolder
+import com.example.data.createForumTopic
+import com.example.data.createSecretChat
+import com.example.data.endActiveGroupCall
+import com.example.data.getCallEglContext
+import com.example.data.getForumTopicMessages
+import com.example.data.getForumTopics
+import com.example.data.getSavedGifs
+import com.example.data.getThreadComments
+import com.example.data.leaveActiveGroupCall
+import com.example.data.openMiniAppUrl
+import com.example.data.postPhotoStory
+import com.example.data.postVideoStory
+import com.example.data.searchInlineGifs
+import com.example.data.sendAudioMessage
+import com.example.data.sendContactMessage
+import com.example.data.sendFormattedTextMessage
+import com.example.data.sendGifItem
+import com.example.data.sendLocationMessage
+import com.example.data.sendPhotoMessageEx
+import com.example.data.sendVideoMessage
+import com.example.data.sendVideoNoteMessage
+import com.example.data.setCallMicMuted
+import com.example.data.setChatAutoDeleteTime
+import com.example.data.startOrJoinVideoChat
+import com.example.data.switchCallCamera
+import com.example.data.toggleCallVideo
+import com.example.data.toggleGroupCallMyMute
+import com.example.data.translateMessageText
+import com.example.data.triggerInlineCallback
+import org.webrtc.EglBase
+import org.webrtc.VideoSink
+import java.io.File
 import org.drinkless.tdlib.TdApi
+
+data class PlayingAudioUi(
+    val path: String,
+    val title: String,
+    val performer: String,
+    val isPlaying: Boolean
+)
 
 class FluxViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -67,9 +115,19 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     val chatFolders: StateFlow<List<ChatFolderUi>> = td.chatFolders
     val activeChatMessages: StateFlow<Map<Long, List<MessageItemUi>>> = td.activeChatMessages
     val activeCall: StateFlow<ActiveCallUi?> = td.activeCall
+    val activeGroupCall: StateFlow<GroupCallUi?> = td.activeGroupCall
+    val callMediaConnected: StateFlow<Boolean> = td.callEngine.isMediaConnected
+    val callHasRemoteVideo: StateFlow<Boolean> = td.callEngine.hasRemoteVideo
+
+    private val _playingAudio = MutableStateFlow<PlayingAudioUi?>(null)
+    val playingAudio: StateFlow<PlayingAudioUi?> = _playingAudio.asStateFlow()
+    private var globalAudioPlayer: MediaPlayer? = null
 
     private val _selectedTab = MutableStateFlow(ChatFilterTab.ALL)
     val selectedTab: StateFlow<ChatFilterTab> = _selectedTab.asStateFlow()
+
+    private val _selectedFolderId = MutableStateFlow<Int?>(null)
+    val selectedFolderId: StateFlow<Int?> = _selectedFolderId.asStateFlow()
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -108,6 +166,27 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                 _authError.value = null
             }
         }
+        viewModelScope.launch {
+            td.currentUser.collect { u ->
+                if (u != null) {
+                    val curPrefs = prefsRepo.preferencesFlow.first()
+                    val activeSlot = curPrefs.accounts.firstOrNull { it.id == curPrefs.activeAccountId }
+                    if (activeSlot != null) {
+                        val fullName = listOf(u.firstName, u.lastName).filter { it.isNotBlank() }.joinToString(" ")
+                            .ifBlank { activeSlot.displayName }
+                        if (fullName != activeSlot.displayName || u.phoneNumber != activeSlot.phone) {
+                            prefsRepo.upsertAccountSlot(activeSlot.copy(displayName = fullName, phone = u.phoneNumber))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        runCatching { globalAudioPlayer?.release() }
+        globalAudioPlayer = null
     }
 
     fun unlockWithPin(pin: String): Boolean {
@@ -126,6 +205,12 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTab(tab: ChatFilterTab) {
         _selectedTab.value = tab
+        _selectedFolderId.value = null
+    }
+
+    fun selectFolder(folderId: Int?) {
+        _selectedFolderId.value = folderId
+        if (folderId != null) _selectedTab.value = ChatFilterTab.ALL
     }
 
     fun updateSearchQuery(query: String) {
@@ -590,5 +675,284 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissEndedCall() {
         td.dismissEndedCall()
+    }
+
+    fun setCallMicMuted(muted: Boolean) = td.setCallMicMuted(muted)
+    fun switchCallCamera() = td.switchCallCamera()
+    fun toggleCallVideo(enabled: Boolean) = td.toggleCallVideo(enabled)
+    fun attachCallVideoSinks(local: VideoSink?, remote: VideoSink?) = td.attachCallVideoSinks(local, remote)
+    fun getCallEglContext(): EglBase.Context? = td.getCallEglContext()
+
+    // --- Group Voice/Video Chats ---
+    fun startOrJoinVoiceChat(chatId: Long, title: String = "") {
+        viewModelScope.launch {
+            td.startOrJoinVideoChat(chatId, title).onFailure {
+                _toastMessage.tryEmit(it.message ?: "Не удалось подключиться к голосовому чату")
+            }
+        }
+    }
+
+    fun toggleGroupCallMyMute(groupCallId: Int, mute: Boolean) {
+        viewModelScope.launch { td.toggleGroupCallMyMute(groupCallId, mute) }
+    }
+
+    fun leaveGroupCall(groupCallId: Int) {
+        viewModelScope.launch { td.leaveActiveGroupCall(groupCallId) }
+    }
+
+    fun endGroupCall(groupCallId: Int) {
+        viewModelScope.launch { td.endActiveGroupCall(groupCallId) }
+    }
+
+    // --- Rich Messaging, Edited Photos/Videos, Video Notes, Audio, Location, Contact ---
+    fun sendFormattedMessage(
+        chatId: Long,
+        text: String,
+        entities: List<TextEntityUi>,
+        replyToId: Long? = null,
+        disableNotification: Boolean = false,
+        scheduleDate: Int? = null,
+        sendWhenOnline: Boolean = false,
+        forumTopicId: Int? = null,
+        threadId: Long? = null
+    ) {
+        if (text.isBlank()) return
+        viewModelScope.launch {
+            td.sendFormattedTextMessage(
+                chatId, text.trim(), entities, replyToId, disableNotification, scheduleDate, sendWhenOnline, forumTopicId, threadId
+            ).onFailure {
+                _toastMessage.tryEmit(it.message ?: "Ошибка отправки")
+            }
+        }
+    }
+
+    fun sendEditedPhotoFile(
+        chatId: Long,
+        path: String,
+        caption: String = "",
+        hasSpoiler: Boolean = false,
+        disableNotification: Boolean = false,
+        scheduleDate: Int? = null,
+        forumTopicId: Int? = null
+    ) {
+        viewModelScope.launch {
+            td.sendPhotoMessageEx(
+                chatId, path, caption, emptyList(), hasSpoiler, disableNotification, scheduleDate, false, forumTopicId
+            ).onFailure {
+                _toastMessage.tryEmit(it.message ?: "Ошибка отправки фото")
+            }
+        }
+    }
+
+    fun sendEditedVideoFile(
+        chatId: Long,
+        path: String,
+        caption: String = "",
+        hasSpoiler: Boolean = false,
+        durationSec: Int = 0,
+        disableNotification: Boolean = false,
+        scheduleDate: Int? = null,
+        forumTopicId: Int? = null
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            td.sendVideoMessage(
+                chatId, path, caption, hasSpoiler, durationSec, disableNotification, scheduleDate, forumTopicId
+            ).onFailure {
+                _toastMessage.tryEmit(it.message ?: "Ошибка отправки видео")
+            }
+        }
+    }
+
+    fun sendVideoNoteFile(chatId: Long, path: String, durationSec: Int, forumTopicId: Int? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            td.sendVideoNoteMessage(chatId, path, durationSec, forumTopicId).onFailure {
+                _toastMessage.tryEmit(it.message ?: "Ошибка отправки кружочка")
+            }
+        }
+    }
+
+    fun sendAudioUri(chatId: Long, uri: Uri, forumTopicId: Int? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val file = TdLibMappers.copyUriToTempFile(app, uri, "audio") ?: return@launch
+            val r = MediaMetadataRetriever()
+            var title = file.nameWithoutExtension
+            var performer = ""
+            var dur = 0
+            runCatching {
+                r.setDataSource(file.absolutePath)
+                title = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() } ?: title
+                performer = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST).orEmpty()
+                dur = ((r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000L).toInt()
+            }
+            runCatching { r.release() }
+            td.sendAudioMessage(chatId, file.absolutePath, title, performer, dur, forumTopicId).onFailure {
+                _toastMessage.tryEmit(it.message ?: "Ошибка отправки аудио")
+            }
+        }
+    }
+
+    fun sendLocation(chatId: Long, lat: Double, lon: Double, accuracy: Double = 15.0, forumTopicId: Int? = null) {
+        viewModelScope.launch {
+            td.sendLocationMessage(chatId, lat, lon, accuracy, forumTopicId).onFailure {
+                _toastMessage.tryEmit(it.message ?: "Ошибка отправки геопозиции")
+            }
+        }
+    }
+
+    fun sendContact(chatId: Long, user: UserProfileUi, forumTopicId: Int? = null) {
+        viewModelScope.launch {
+            td.sendContactMessage(chatId, user.phoneNumber, user.firstName, user.lastName, user.id, forumTopicId).onFailure {
+                _toastMessage.tryEmit(it.message ?: "Ошибка отправки контакта")
+            }
+        }
+    }
+
+    // --- GIFs & Stories ---
+    suspend fun fetchSavedGifs(): List<GifItemUi> = td.getSavedGifs()
+    suspend fun searchGifs(chatId: Long, query: String): List<GifItemUi> = td.searchInlineGifs(chatId, query)
+    fun sendGif(chatId: Long, gif: GifItemUi) {
+        viewModelScope.launch {
+            td.sendGifItem(chatId, gif).onFailure {
+                _toastMessage.tryEmit(it.message ?: "Ошибка отправки GIF")
+            }
+        }
+    }
+
+    fun postPhotoStoryFile(path: String, caption: String) {
+        viewModelScope.launch {
+            td.postPhotoStory(path, caption).onSuccess {
+                _toastMessage.tryEmit("✓")
+            }.onFailure {
+                _toastMessage.tryEmit(it.message ?: "Ошибка публикации истории")
+            }
+        }
+    }
+
+    fun postVideoStoryFile(path: String, durationSec: Double, caption: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            td.postVideoStory(path, durationSec, caption).onSuccess {
+                _toastMessage.tryEmit("✓")
+            }.onFailure {
+                _toastMessage.tryEmit(it.message ?: "Ошибка публикации видео-истории")
+            }
+        }
+    }
+
+    // --- Topics, Channel Comments, Secret Chats, Folders, Bots, Translation ---
+    suspend fun fetchForumTopics(chatId: Long): List<ForumTopicUi> = td.getForumTopics(chatId)
+    suspend fun createForumTopic(chatId: Long, name: String): Result<ForumTopicUi> = td.createForumTopic(chatId, name)
+    suspend fun fetchForumTopicMessages(chatId: Long, topicId: Int): List<MessageItemUi> = td.getForumTopicMessages(chatId, topicId)
+    suspend fun fetchThreadComments(chatId: Long, messageId: Long): Pair<Long, List<MessageItemUi>>? =
+        td.getThreadComments(chatId, messageId)
+
+    suspend fun startSecretChat(userId: Long): Long? = td.createSecretChat(userId).getOrNull()
+    fun setChatAutoDeleteTime(chatId: Long, seconds: Int) {
+        viewModelScope.launch {
+            td.setChatAutoDeleteTime(chatId, seconds).onFailure {
+                _toastMessage.tryEmit(it.message ?: "Ошибка таймера")
+            }
+        }
+    }
+
+    suspend fun createChatFolder(
+        title: String,
+        includeGroups: Boolean,
+        includeChannels: Boolean,
+        includeContacts: Boolean,
+        includeBots: Boolean
+    ): Result<Unit> = td.createChatFolder(title, includeGroups, includeChannels, includeContacts, includeBots)
+
+    fun triggerInlineCallback(chatId: Long, messageId: Long, data: ByteArray) {
+        viewModelScope.launch {
+            td.triggerInlineCallback(chatId, messageId, data).onSuccess { txt ->
+                if (txt.isNotBlank()) _toastMessage.tryEmit(txt)
+            }
+        }
+    }
+
+    suspend fun openMiniApp(chatId: Long, botUserId: Long, url: String): String? =
+        td.openMiniAppUrl(chatId, botUserId, url).getOrNull()
+
+    fun translateMessage(chatId: Long, messageId: Long) {
+        viewModelScope.launch {
+            td.translateMessageText(chatId, messageId, preferences.value.language.code).onFailure {
+                _toastMessage.tryEmit(it.message ?: "Перевод недоступен")
+            }
+        }
+    }
+
+    // --- Global Audio / Music Mini-Player ---
+    fun playAudioTrack(path: String, title: String, performer: String) {
+        val current = _playingAudio.value
+        if (current != null && current.path == path) {
+            togglePlayPauseAudio()
+            return
+        }
+        runCatching {
+            globalAudioPlayer?.release()
+            val mp = MediaPlayer().apply {
+                setDataSource(path)
+                prepare()
+                setOnCompletionListener {
+                    _playingAudio.value = null
+                }
+                start()
+            }
+            globalAudioPlayer = mp
+            _playingAudio.value = PlayingAudioUi(path, title.ifBlank { File(path).name }, performer, true)
+        }
+    }
+
+    fun togglePlayPauseAudio() {
+        val mp = globalAudioPlayer ?: return
+        val cur = _playingAudio.value ?: return
+        if (mp.isPlaying) {
+            mp.pause()
+            _playingAudio.value = cur.copy(isPlaying = false)
+        } else {
+            mp.start()
+            _playingAudio.value = cur.copy(isPlaying = true)
+        }
+    }
+
+    fun stopAudioPlayer() {
+        runCatching {
+            globalAudioPlayer?.stop()
+            globalAudioPlayer?.release()
+        }
+        globalAudioPlayer = null
+        _playingAudio.value = null
+    }
+
+    // --- Multi-Account Switching ---
+    fun switchAccount(accountId: String) {
+        viewModelScope.launch {
+            val slot = preferences.value.accounts.firstOrNull { it.id == accountId } ?: return@launch
+            prefsRepo.setActiveAccount(accountId)
+            td.switchAccountDirectory(slot.dbDirName)
+        }
+    }
+
+    fun addNewAccount() {
+        viewModelScope.launch {
+            val id = "acc_${System.currentTimeMillis()}"
+            val num = preferences.value.accounts.size + 1
+            val slot = AccountSlotUi(id = id, dbDirName = "tdlib_$id", displayName = "Аккаунт $num", phone = "")
+            prefsRepo.upsertAccountSlot(slot)
+            prefsRepo.setActiveAccount(id)
+            td.switchAccountDirectory(slot.dbDirName)
+        }
+    }
+
+    fun removeAccount(accountId: String) {
+        viewModelScope.launch {
+            val list = preferences.value.accounts
+            if (list.size <= 1) return@launch
+            prefsRepo.removeAccountSlot(accountId)
+            val next = preferences.value.accounts.firstOrNull { it.id != accountId } ?: return@launch
+            if (preferences.value.activeAccountId == accountId) {
+                td.switchAccountDirectory(next.dbDirName)
+            }
+        }
     }
 }

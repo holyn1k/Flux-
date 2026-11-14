@@ -46,7 +46,8 @@ enum class ChatKind {
     GROUP,
     SUPERGROUP,
     CHANNEL,
-    SAVED_MESSAGES
+    SAVED_MESSAGES,
+    SECRET
 }
 
 data class ChatItemUi(
@@ -66,7 +67,10 @@ data class ChatItemUi(
     val peerUserId: Long?,
     val isOnline: Boolean,
     val typingText: String? = null,
-    val memberCount: Int = 0
+    val memberCount: Int = 0,
+    val folderIds: Set<Int> = emptySet(),
+    val isForum: Boolean = false,
+    val secretChatId: Int? = null
 )
 
 data class StoryStatusUi(
@@ -90,13 +94,107 @@ data class MessageReplyPreview(
     val snippet: String
 )
 
+enum class StickerFormatKind {
+    WEBP,
+    TGS,
+    WEBM
+}
+
+enum class TextEntityKind {
+    BOLD,
+    ITALIC,
+    STRIKETHROUGH,
+    UNDERLINE,
+    CODE,
+    SPOILER,
+    URL
+}
+
+data class TextEntityUi(
+    val offset: Int,
+    val length: Int,
+    val kind: TextEntityKind,
+    val url: String = ""
+)
+
+enum class InlineButtonTypeKind {
+    CALLBACK,
+    URL,
+    WEB_APP
+}
+
+data class InlineButtonUi(
+    val text: String,
+    val kind: InlineButtonTypeKind,
+    val url: String = "",
+    val callbackData: ByteArray = ByteArray(0),
+    val botUserId: Long = 0L
+)
+
 sealed interface MessageMediaUi {
     data object None : MessageMediaUi
-    data class Photo(val fileId: Int, val localPath: String?, val width: Int, val height: Int) : MessageMediaUi
-    data class Video(val fileId: Int, val localPath: String?, val durationSec: Int) : MessageMediaUi
+    data class Photo(
+        val fileId: Int,
+        val localPath: String?,
+        val width: Int,
+        val height: Int,
+        val hasSpoiler: Boolean = false
+    ) : MessageMediaUi
+    data class Video(
+        val fileId: Int,
+        val localPath: String?,
+        val thumbnailPath: String? = null,
+        val durationSec: Int,
+        val width: Int = 0,
+        val height: Int = 0,
+        val hasSpoiler: Boolean = false
+    ) : MessageMediaUi
+    data class VideoNote(
+        val fileId: Int,
+        val localPath: String?,
+        val thumbnailPath: String? = null,
+        val durationSec: Int,
+        val length: Int,
+        val isViewed: Boolean = false
+    ) : MessageMediaUi
+    data class Animation(
+        val fileId: Int,
+        val localPath: String?,
+        val thumbnailPath: String? = null,
+        val width: Int,
+        val height: Int,
+        val durationSec: Int,
+        val mimeType: String,
+        val hasSpoiler: Boolean = false
+    ) : MessageMediaUi
+    data class Audio(
+        val fileId: Int,
+        val localPath: String?,
+        val title: String,
+        val performer: String,
+        val durationSec: Int,
+        val fileName: String
+    ) : MessageMediaUi
     data class VoiceNote(val fileId: Int, val localPath: String?, val durationSec: Int) : MessageMediaUi
     data class Document(val fileId: Int, val localPath: String?, val fileName: String, val sizeBytes: Long) : MessageMediaUi
-    data class Sticker(val fileId: Int, val localPath: String?, val emoji: String) : MessageMediaUi
+    data class Location(
+        val latitude: Double,
+        val longitude: Double,
+        val livePeriod: Int = 0,
+        val expiresIn: Int = 0
+    ) : MessageMediaUi
+    data class Contact(
+        val firstName: String,
+        val lastName: String,
+        val phoneNumber: String,
+        val userId: Long
+    ) : MessageMediaUi
+    data class Sticker(
+        val fileId: Int,
+        val localPath: String?,
+        val emoji: String,
+        val format: StickerFormatKind = StickerFormatKind.WEBP
+    ) : MessageMediaUi
     data class Gift(
         val receivedGiftId: String,
         val title: String,
@@ -150,7 +248,14 @@ data class MessageItemUi(
     val forwardedFrom: String?,
     val replyTo: MessageReplyPreview?,
     val media: MessageMediaUi,
-    val reactions: List<MessageReactionUi>
+    val reactions: List<MessageReactionUi>,
+    val entities: List<TextEntityUi> = emptyList(),
+    val inlineButtons: List<List<InlineButtonUi>> = emptyList(),
+    val replyCount: Int = 0,
+    val canGetThread: Boolean = false,
+    val isScheduled: Boolean = false,
+    val scheduledDate: Int = 0,
+    val translatedText: String? = null
 )
 
 data class BirthdateUi(
@@ -206,7 +311,13 @@ data class ChatFullProfileUi(
     val giftCount: Int,
     val isMuted: Boolean,
     val avatarLocalPath: String?,
-    val peerUserId: Long?
+    val peerUserId: Long?,
+    val isForum: Boolean = false,
+    val isSecretChat: Boolean = false,
+    val secretChatId: Int? = null,
+    val secretKeyHex: String = "",
+    val autoDeleteTime: Int = 0,
+    val activeGroupCallId: Int? = null
 )
 
 data class ChatMemberUi(
@@ -228,6 +339,18 @@ enum class CallUiPhase {
     ERROR
 }
 
+data class CallServerUi(
+    val id: Long,
+    val ipAddress: String,
+    val ipv6Address: String,
+    val port: Int,
+    val isWebrtc: Boolean,
+    val supportsStun: Boolean,
+    val supportsTurn: Boolean,
+    val username: String,
+    val password: String
+)
+
 data class ActiveCallUi(
     val callId: Int,
     val userId: Long,
@@ -239,7 +362,51 @@ data class ActiveCallUi(
     val emojis: List<String> = emptyList(),
     val connectedAtMillis: Long = 0L,
     val needRating: Boolean = false,
-    val errorText: String? = null
+    val errorText: String? = null,
+    val servers: List<CallServerUi> = emptyList(),
+    val encryptionKey: ByteArray = ByteArray(0),
+    val allowP2p: Boolean = true,
+    val isMediaConnected: Boolean = false
+)
+
+data class ForumTopicUi(
+    val topicId: Int,
+    val name: String,
+    val unreadCount: Int,
+    val lastMessagePreview: String,
+    val isClosed: Boolean,
+    val isPinned: Boolean
+)
+
+data class GroupCallParticipantUi(
+    val name: String,
+    val avatarPath: String?,
+    val isSpeaking: Boolean,
+    val isMuted: Boolean,
+    val isHandRaised: Boolean,
+    val isCurrentUser: Boolean,
+    val senderUserId: Long?
+)
+
+data class GroupCallUi(
+    val callId: Int,
+    val chatId: Long,
+    val title: String,
+    val isJoined: Boolean,
+    val isVideoChat: Boolean,
+    val participantCount: Int,
+    val isMyMuted: Boolean,
+    val participants: List<GroupCallParticipantUi> = emptyList()
+)
+
+data class GifItemUi(
+    val queryId: Long,
+    val resultId: String,
+    val fileId: Int,
+    val localPath: String?,
+    val thumbPath: String?,
+    val width: Int,
+    val height: Int
 )
 
 data class SessionItemUi(
@@ -337,7 +504,8 @@ data class StickerItemUi(
     val thumbPath: String?,
     val emoji: String,
     val width: Int,
-    val height: Int
+    val height: Int,
+    val format: StickerFormatKind = StickerFormatKind.WEBP
 )
 
 data class StickerSetUi(

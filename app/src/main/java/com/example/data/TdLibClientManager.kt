@@ -3,6 +3,8 @@ package com.example.data
 import android.content.Context
 import android.os.Build
 import com.example.BuildConfig
+import com.example.calls.TelegramCallEngine
+import com.example.notifications.FluxNotificationHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -22,20 +24,30 @@ import kotlin.coroutines.resume
 
 class TdLibClientManager(private val context: Context) {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val chatsMap = ConcurrentHashMap<Long, TdApi.Chat>()
-    private val usersMap = ConcurrentHashMap<Long, TdApi.User>()
-    private val basicGroupsMap = ConcurrentHashMap<Long, TdApi.BasicGroup>()
-    private val supergroupsMap = ConcurrentHashMap<Long, TdApi.Supergroup>()
-    private val filesMap = ConcurrentHashMap<Int, TdApi.File>()
-    private val activeStoriesMap = ConcurrentHashMap<Long, TdApi.ChatActiveStories>()
-    private val typingChatsMap = ConcurrentHashMap<Long, String>()
-    private val chatMessagesMap = ConcurrentHashMap<Long, MutableList<TdApi.Message>>()
+    internal val chatsMap = ConcurrentHashMap<Long, TdApi.Chat>()
+    internal val usersMap = ConcurrentHashMap<Long, TdApi.User>()
+    internal val basicGroupsMap = ConcurrentHashMap<Long, TdApi.BasicGroup>()
+    internal val supergroupsMap = ConcurrentHashMap<Long, TdApi.Supergroup>()
+    internal val secretChatsMap = ConcurrentHashMap<Int, TdApi.SecretChat>()
+    internal val filesMap = ConcurrentHashMap<Int, TdApi.File>()
+    internal val activeStoriesMap = ConcurrentHashMap<Long, TdApi.ChatActiveStories>()
+    internal val typingChatsMap = ConcurrentHashMap<Long, String>()
+    internal val chatMessagesMap = ConcurrentHashMap<Long, MutableList<TdApi.Message>>()
+    internal val translatedMessagesMap = ConcurrentHashMap<Long, String>()
+    internal val groupCallsMap = ConcurrentHashMap<Int, TdApi.GroupCall>()
+    internal val groupCallParticipantsMap = ConcurrentHashMap<Int, MutableList<TdApi.GroupCallParticipant>>()
     private val downloadedRequestedIds = ConcurrentHashMap.newKeySet<Int>()
 
-    private var client: Client? = null
-    private var myUserId: Long = 0L
+    internal val callEngine = TelegramCallEngine(context)
+
+    internal var client: Client? = null
+    internal var myUserId: Long = 0L
+    @Volatile
+    private var activeDbDirName: String = "tdlib"
+    @Volatile
+    private var switchingAccountDir: String? = null
 
     private val _authState = MutableStateFlow<AuthUiState>(AuthUiState.Loading)
     val authState: StateFlow<AuthUiState> = _authState.asStateFlow()
@@ -61,10 +73,14 @@ class TdLibClientManager(private val context: Context) {
     private val _activeCall = MutableStateFlow<ActiveCallUi?>(null)
     val activeCall: StateFlow<ActiveCallUi?> = _activeCall.asStateFlow()
 
-    private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    internal val _activeGroupCall = MutableStateFlow<GroupCallUi?>(null)
+    val activeGroupCall: StateFlow<GroupCallUi?> = _activeGroupCall.asStateFlow()
+
+    internal val _errors = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val errors = _errors.asSharedFlow()
 
     private var currentWatchedChatId: Long? = null
+    private val sessionStartEpochSec: Long = System.currentTimeMillis() / 1000L
     @Volatile
     private var pendingQrAfterReset: Boolean = false
 
@@ -82,7 +98,8 @@ class TdLibClientManager(private val context: Context) {
 
     fun hasValidApiCredentials(): Boolean = parsedApiId() != null && parsedApiHash() != null
 
-    fun initialize() {
+    fun initialize(dbDirName: String = activeDbDirName) {
+        activeDbDirName = dbDirName.ifBlank { "tdlib" }
         if (client != null) return
         if (!hasValidApiCredentials()) {
             _authState.value = AuthUiState.MissingApiCredentials
@@ -97,6 +114,20 @@ class TdLibClientManager(private val context: Context) {
             )
         } catch (t: Throwable) {
             _errors.tryEmit(t.message ?: "TDLib initialization error")
+        }
+    }
+
+    fun switchAccountDirectory(newDirName: String) {
+        val clean = newDirName.ifBlank { "tdlib" }
+        if (clean == activeDbDirName && client != null) return
+        switchingAccountDir = clean
+        _authState.value = AuthUiState.Loading
+        val c = client
+        if (c != null) {
+            c.send(TdApi.Close()) { }
+        } else {
+            resetInMemoryState()
+            initialize(clean)
         }
     }
 
@@ -234,6 +265,25 @@ class TdLibClientManager(private val context: Context) {
                 downloadMessageMediaThumbnail(msg)
                 if (currentWatchedChatId == msg.chatId) {
                     emitMessagesForChat(msg.chatId)
+                } else if (!msg.isOutgoing && msg.date.toLong() >= sessionStartEpochSec) {
+                    val chat = chatsMap[msg.chatId]
+                    val isMuted = (chat?.notificationSettings?.muteFor ?: 0) > 0
+                    if (!isMuted) {
+                        val senderName = when (val sid = msg.senderId) {
+                            is TdApi.MessageSenderUser -> usersMap[sid.userId]?.let { "${it.firstName} ${it.lastName}".trim() }.orEmpty()
+                            is TdApi.MessageSenderChat -> chatsMap[sid.chatId]?.title.orEmpty()
+                            else -> ""
+                        }
+                        val isGroupOrChannel = chat?.type is TdApi.ChatTypeBasicGroup || chat?.type is TdApi.ChatTypeSupergroup
+                        FluxNotificationHelper.showIncomingMessage(
+                            context = context,
+                            chatId = msg.chatId,
+                            chatTitle = chat?.title.orEmpty().ifBlank { senderName },
+                            senderName = senderName,
+                            messageText = TdLibMappers.formatMessagePreview(msg.content),
+                            isGroupOrChannel = isGroupOrChannel
+                        )
+                    }
                 }
             }
             is TdApi.UpdateMessageSendSucceeded -> {
@@ -300,6 +350,31 @@ class TdLibClientManager(private val context: Context) {
             is TdApi.UpdateCall -> {
                 handleCallUpdate(obj.call)
             }
+            is TdApi.UpdateNewCallSignalingData -> {
+                callEngine.onSignalingDataReceived(obj.callId, obj.data)
+            }
+            is TdApi.UpdateSecretChat -> {
+                secretChatsMap[obj.secretChat.id] = obj.secretChat
+                emitChatsAndStatuses()
+            }
+            is TdApi.UpdateChatVideoChat -> {
+                chatsMap[obj.chatId]?.let { it.videoChat = obj.videoChat }
+                emitChatsAndStatuses()
+            }
+            is TdApi.UpdateGroupCall -> {
+                groupCallsMap[obj.groupCall.id] = obj.groupCall
+                refreshActiveGroupCallIfMatched(obj.groupCall.id)
+            }
+            is TdApi.UpdateGroupCallParticipant -> {
+                val plist = groupCallParticipantsMap.getOrPut(obj.groupCallId) { mutableListOf() }
+                synchronized(plist) {
+                    plist.removeAll { it.participantId.constructor == obj.participant.participantId.constructor && it.audioSourceId == obj.participant.audioSourceId }
+                    if (obj.participant.order.isNotEmpty()) {
+                        plist.add(obj.participant)
+                    }
+                }
+                refreshActiveGroupCallIfMatched(obj.groupCallId)
+            }
         }
     }
 
@@ -365,32 +440,42 @@ class TdLibClientManager(private val context: Context) {
             is TdApi.AuthorizationStateClosed -> {
                 resetInMemoryState()
                 client = null
-                initialize()
+                val nextDir = switchingAccountDir ?: activeDbDirName
+                switchingAccountDir = null
+                initialize(nextDir)
             }
         }
     }
 
     private fun resetInMemoryState() {
+        callEngine.stopSession()
         chatsMap.clear()
         usersMap.clear()
         basicGroupsMap.clear()
         supergroupsMap.clear()
+        secretChatsMap.clear()
         filesMap.clear()
         activeStoriesMap.clear()
         typingChatsMap.clear()
         chatMessagesMap.clear()
+        translatedMessagesMap.clear()
+        groupCallsMap.clear()
+        groupCallParticipantsMap.clear()
         downloadedRequestedIds.clear()
         myUserId = 0L
         _chats.value = emptyList()
         _storyStatuses.value = emptyList()
         _currentUser.value = null
+        _chatFolders.value = emptyList()
         _activeChatMessages.value = emptyMap()
+        _activeCall.value = null
+        _activeGroupCall.value = null
     }
 
     private fun sendTdlibParameters() {
         val apiId = parsedApiId() ?: return
         val apiHash = parsedApiHash() ?: return
-        val tdRoot = File(context.filesDir, "tdlib").apply { mkdirs() }
+        val tdRoot = File(context.filesDir, activeDbDirName).apply { mkdirs() }
         val dbDir = File(tdRoot, "db").apply { mkdirs() }
         val filesDir = File(tdRoot, "files").apply { mkdirs() }
 
@@ -402,7 +487,7 @@ class TdLibClientManager(private val context: Context) {
             useFileDatabase = true
             useChatInfoDatabase = true
             useMessageDatabase = true
-            useSecretChats = false
+            useSecretChats = true
             this.apiId = apiId
             this.apiHash = apiHash
             systemLanguageCode = Locale.getDefault().language.ifBlank { "ru" }
@@ -450,7 +535,7 @@ class TdLibClientManager(private val context: Context) {
         }
     }
 
-    private fun updateAndDownloadFile(file: TdApi.File?) {
+    internal fun updateAndDownloadFile(file: TdApi.File?) {
         if (file == null) return
         filesMap[file.id] = file
         if (file.local?.isDownloadingCompleted == false &&
@@ -461,7 +546,7 @@ class TdLibClientManager(private val context: Context) {
         }
     }
 
-    private fun resolveFilePath(file: TdApi.File?): String? {
+    internal fun resolveFilePath(file: TdApi.File?): String? {
         if (file == null) return null
         val latest = filesMap[file.id] ?: file
         val path = TdLibMappers.extractLocalFilePath(latest)
@@ -474,7 +559,19 @@ class TdLibClientManager(private val context: Context) {
     private fun downloadMessageMediaThumbnail(msg: TdApi.Message) {
         when (val c = msg.content) {
             is TdApi.MessagePhoto -> c.photo.sizes.lastOrNull()?.photo?.let { updateAndDownloadFile(it) }
-            is TdApi.MessageSticker -> c.sticker.thumbnail?.file?.let { updateAndDownloadFile(it) }
+            is TdApi.MessageVideo -> c.video.thumbnail?.file?.let { updateAndDownloadFile(it) }
+            is TdApi.MessageVideoNote -> {
+                c.videoNote.thumbnail?.file?.let { updateAndDownloadFile(it) }
+                updateAndDownloadFile(c.videoNote.video)
+            }
+            is TdApi.MessageAnimation -> {
+                c.animation.thumbnail?.file?.let { updateAndDownloadFile(it) }
+                updateAndDownloadFile(c.animation.animation)
+            }
+            is TdApi.MessageSticker -> {
+                c.sticker.thumbnail?.file?.let { updateAndDownloadFile(it) }
+                updateAndDownloadFile(c.sticker.sticker)
+            }
             is TdApi.MessageGift -> c.gift.sticker.thumbnail?.file?.let { updateAndDownloadFile(it) }
             is TdApi.MessageUpgradedGift -> c.gift.model.sticker.thumbnail?.file?.let { updateAndDownloadFile(it) }
             else -> Unit
@@ -484,13 +581,18 @@ class TdLibClientManager(private val context: Context) {
     private fun emitChatsAndStatuses() {
         val chatItems = chatsMap.values.mapNotNull { chat ->
             val mainPos = chat.positions.firstOrNull { it.list is TdApi.ChatListMain }
-            val order = mainPos?.order ?: return@mapNotNull null
-            if (order == 0L) return@mapNotNull null
+            val folderIds = chat.positions.mapNotNull { pos ->
+                (pos.list as? TdApi.ChatListFolder)?.takeIf { pos.order != 0L }?.chatFolderId
+            }.toSet()
+            val order = mainPos?.order ?: if (folderIds.isNotEmpty()) 1L else return@mapNotNull null
+            if (order == 0L && folderIds.isEmpty()) return@mapNotNull null
 
             val chatType = chat.type
             var peerUserId: Long? = null
             var isOnline = false
             var memberCount = 0
+            var isForum = false
+            var secretChatId: Int? = null
             val kind = when (chatType) {
                 is TdApi.ChatTypePrivate -> {
                     peerUserId = chatType.userId
@@ -502,6 +604,12 @@ class TdLibClientManager(private val context: Context) {
                         else -> ChatKind.PRIVATE
                     }
                 }
+                is TdApi.ChatTypeSecret -> {
+                    peerUserId = chatType.userId
+                    secretChatId = chatType.secretChatId
+                    isOnline = usersMap[chatType.userId]?.status is TdApi.UserStatusOnline
+                    ChatKind.SECRET
+                }
                 is TdApi.ChatTypeBasicGroup -> {
                     memberCount = basicGroupsMap[chatType.basicGroupId]?.memberCount ?: 0
                     ChatKind.GROUP
@@ -509,6 +617,7 @@ class TdLibClientManager(private val context: Context) {
                 is TdApi.ChatTypeSupergroup -> {
                     val sg = supergroupsMap[chatType.supergroupId]
                     memberCount = sg?.memberCount ?: 0
+                    isForum = sg?.isForum == true
                     if (sg?.isChannel == true) ChatKind.CHANNEL else ChatKind.SUPERGROUP
                 }
                 else -> ChatKind.PRIVATE
@@ -538,14 +647,17 @@ class TdLibClientManager(private val context: Context) {
                 unreadCount = chat.unreadCount,
                 isMarkedAsUnread = chat.isMarkedAsUnread,
                 isMuted = chat.notificationSettings.muteFor > 0,
-                isPinned = mainPos.isPinned,
+                isPinned = mainPos?.isPinned == true,
                 isOutgoingLast = isOutgoing,
                 isLastReadByPeer = isReadByPeer,
                 order = order,
                 peerUserId = peerUserId,
                 isOnline = isOnline,
                 typingText = typingChatsMap[chat.id],
-                memberCount = memberCount
+                memberCount = memberCount,
+                folderIds = folderIds,
+                isForum = isForum,
+                secretChatId = secretChatId
             )
         }.sortedByDescending { it.order }
 
@@ -594,182 +706,297 @@ class TdLibClientManager(private val context: Context) {
         _storyStatuses.value = storyItems
     }
 
-    private fun emitMessagesForChat(chatId: Long) {
+    internal fun emitMessagesForChat(chatId: Long) {
         val chat = chatsMap[chatId]
         val raw = chatMessagesMap[chatId]?.let { synchronized(it) { it.toList() } }.orEmpty()
         val msgById = raw.associateBy { it.id }
-
-        val uiList = raw.map { msg ->
-            val senderUserId = (msg.senderId as? TdApi.MessageSenderUser)?.userId
-            val senderName = when (val s = msg.senderId) {
-                is TdApi.MessageSenderUser -> TdLibMappers.getUserFullName(usersMap[s.userId])
-                is TdApi.MessageSenderChat -> chatsMap[s.chatId]?.title ?: "Chat"
-                else -> "Telegram"
-            }
-            val senderAvatar = when (val s = msg.senderId) {
-                is TdApi.MessageSenderUser -> resolveFilePath(usersMap[s.userId]?.profilePhoto?.small)
-                is TdApi.MessageSenderChat -> resolveFilePath(chatsMap[s.chatId]?.photo?.small)
-                else -> null
-            }
-
-            val forwardedFrom = when (val origin = msg.forwardInfo?.origin) {
-                is TdApi.MessageOriginUser -> TdLibMappers.getUserFullName(usersMap[origin.senderUserId])
-                is TdApi.MessageOriginChat -> chatsMap[origin.senderChatId]?.title ?: "Chat"
-                is TdApi.MessageOriginChannel -> chatsMap[origin.chatId]?.title ?: "Channel"
-                is TdApi.MessageOriginHiddenUser -> origin.senderName
-                else -> null
-            }
-
-            val replyPreview = (msg.replyTo as? TdApi.MessageReplyToMessage)?.let { reply ->
-                val target = msgById[reply.messageId]
-                val rSender = when (val rs = target?.senderId) {
-                    is TdApi.MessageSenderUser -> TdLibMappers.getUserFullName(usersMap[rs.userId])
-                    is TdApi.MessageSenderChat -> chatsMap[rs.chatId]?.title ?: "Chat"
-                    else -> ""
-                }
-                val rText = target?.let { TdLibMappers.formatMessagePreview(it.content) } ?: "Сообщение"
-                MessageReplyPreview(
-                    messageId = reply.messageId,
-                    senderName = rSender,
-                    snippet = rText
-                )
-            }
-
-            val media: MessageMediaUi = when (val content = msg.content) {
-                is TdApi.MessagePhoto -> {
-                    val best = content.photo.sizes.lastOrNull()
-                    if (best != null) {
-                        MessageMediaUi.Photo(
-                            fileId = best.photo.id,
-                            localPath = resolveFilePath(best.photo),
-                            width = best.width,
-                            height = best.height
-                        )
-                    } else MessageMediaUi.None
-                }
-                is TdApi.MessageVideo -> MessageMediaUi.Video(
-                    fileId = content.video.video.id,
-                    localPath = resolveFilePath(content.video.video),
-                    durationSec = content.video.duration
-                )
-                is TdApi.MessageVoiceNote -> MessageMediaUi.VoiceNote(
-                    fileId = content.voiceNote.voice.id,
-                    localPath = resolveFilePath(content.voiceNote.voice),
-                    durationSec = content.voiceNote.duration
-                )
-                is TdApi.MessageDocument -> MessageMediaUi.Document(
-                    fileId = content.document.document.id,
-                    localPath = resolveFilePath(content.document.document),
-                    fileName = content.document.fileName,
-                    sizeBytes = content.document.document.size
-                )
-                is TdApi.MessageSticker -> MessageMediaUi.Sticker(
-                    fileId = content.sticker.sticker.id,
-                    localPath = resolveFilePath(content.sticker.thumbnail?.file ?: content.sticker.sticker),
-                    emoji = content.sticker.emoji
-                )
-                is TdApi.MessageGift -> {
-                    val thumbFile = content.gift.sticker.thumbnail?.file ?: content.gift.sticker.sticker
-                    val giftSender = when (val gs = content.senderId) {
-                        is TdApi.MessageSenderUser -> TdLibMappers.getUserFullName(usersMap[gs.userId])
-                        is TdApi.MessageSenderChat -> chatsMap[gs.chatId]?.title ?: ""
-                        else -> ""
-                    }
-                    MessageMediaUi.Gift(
-                        receivedGiftId = content.receivedGiftId,
-                        title = "Telegram Gift",
-                        emoji = content.gift.sticker.emoji.ifBlank { "🎁" },
-                        starCount = content.gift.starCount,
-                        sellStarCount = content.sellStarCount,
-                        senderName = giftSender,
-                        caption = content.text?.text.orEmpty(),
-                        isSaved = content.isSaved,
-                        isUpgraded = content.wasUpgraded,
-                        giftNumber = 0,
-                        backdropCenterColor = null,
-                        backdropEdgeColor = null,
-                        stickerFileId = thumbFile.id,
-                        stickerPath = resolveFilePath(thumbFile)
-                    )
-                }
-                is TdApi.MessageUpgradedGift -> {
-                    val thumbFile = content.gift.model.sticker.thumbnail?.file ?: content.gift.model.sticker.sticker
-                    val giftSender = when (val gs = content.senderId) {
-                        is TdApi.MessageSenderUser -> TdLibMappers.getUserFullName(usersMap[gs.userId])
-                        is TdApi.MessageSenderChat -> chatsMap[gs.chatId]?.title ?: ""
-                        else -> ""
-                    }
-                    MessageMediaUi.Gift(
-                        receivedGiftId = content.receivedGiftId,
-                        title = content.gift.title,
-                        emoji = content.gift.model.sticker.emoji.ifBlank { "✨" },
-                        starCount = 0L,
-                        sellStarCount = 0L,
-                        senderName = giftSender,
-                        caption = content.gift.model.name,
-                        isSaved = content.isSaved,
-                        isUpgraded = true,
-                        giftNumber = content.gift.number,
-                        backdropCenterColor = content.gift.backdrop.colors.centerColor,
-                        backdropEdgeColor = content.gift.backdrop.colors.edgeColor,
-                        stickerFileId = thumbFile.id,
-                        stickerPath = resolveFilePath(thumbFile)
-                    )
-                }
-                is TdApi.MessagePoll -> {
-                    val allowMultiple = (content.poll.type as? TdApi.PollTypeRegular)?.allowMultipleAnswers == true
-                    MessageMediaUi.Poll(
-                        pollId = content.poll.id,
-                        question = content.poll.question.text,
-                        options = content.poll.options.mapIndexed { idx, opt ->
-                            PollOptionUi(
-                                id = idx,
-                                text = opt.text.text,
-                                voterCount = opt.voterCount,
-                                votePercentage = opt.votePercentage,
-                                isChosen = opt.isChosen
-                            )
-                        },
-                        totalVoterCount = content.poll.totalVoterCount,
-                        isAnonymous = content.poll.isAnonymous,
-                        allowMultipleAnswers = allowMultiple,
-                        isClosed = content.poll.isClosed
-                    )
-                }
-                else -> MessageMediaUi.None
-            }
-
-            val reactions = msg.interactionInfo?.reactions?.reactions?.mapNotNull { r ->
-                val emoji = (r.type as? TdApi.ReactionTypeEmoji)?.emoji ?: return@mapNotNull null
-                MessageReactionUi(emoji = emoji, count = r.totalCount, isChosen = r.isChosen)
-            }.orEmpty()
-
-            MessageItemUi(
-                id = msg.id,
-                chatId = msg.chatId,
-                senderName = senderName,
-                senderUserId = senderUserId,
-                senderAvatarPath = senderAvatar,
-                isOutgoing = msg.isOutgoing,
-                text = TdLibMappers.extractMessageText(msg.content),
-                timestamp = msg.date,
-                isEdited = msg.editDate > 0,
-                isRead = msg.isOutgoing && msg.id <= (chat?.lastReadOutboxMessageId ?: 0L),
-                isSending = msg.sendingState is TdApi.MessageSendingStatePending,
-                isFailed = msg.sendingState is TdApi.MessageSendingStateFailed,
-                isPinned = msg.isPinned,
-                views = msg.interactionInfo?.viewCount ?: 0,
-                forwardedFrom = forwardedFrom,
-                replyTo = replyPreview,
-                media = media,
-                reactions = reactions
-            )
-        }
-
+        val uiList = raw.map { msg -> mapMessageToUi(msg, chat, msgById) }
         _activeChatMessages.value = _activeChatMessages.value + (chatId to uiList)
     }
 
-    suspend fun <T : TdApi.Object> sendRequest(function: TdApi.Function<T>): Result<T> {
+    internal fun mapMessageToUi(
+        msg: TdApi.Message,
+        chat: TdApi.Chat?,
+        msgById: Map<Long, TdApi.Message>
+    ): MessageItemUi {
+        val senderUserId = (msg.senderId as? TdApi.MessageSenderUser)?.userId
+        val senderName = when (val s = msg.senderId) {
+            is TdApi.MessageSenderUser -> TdLibMappers.getUserFullName(usersMap[s.userId])
+            is TdApi.MessageSenderChat -> chatsMap[s.chatId]?.title ?: "Chat"
+            else -> "Telegram"
+        }
+        val senderAvatar = when (val s = msg.senderId) {
+            is TdApi.MessageSenderUser -> resolveFilePath(usersMap[s.userId]?.profilePhoto?.small)
+            is TdApi.MessageSenderChat -> resolveFilePath(chatsMap[s.chatId]?.photo?.small)
+            else -> null
+        }
+
+        val forwardedFrom = when (val origin = msg.forwardInfo?.origin) {
+            is TdApi.MessageOriginUser -> TdLibMappers.getUserFullName(usersMap[origin.senderUserId])
+            is TdApi.MessageOriginChat -> chatsMap[origin.senderChatId]?.title ?: "Chat"
+            is TdApi.MessageOriginChannel -> chatsMap[origin.chatId]?.title ?: "Channel"
+            is TdApi.MessageOriginHiddenUser -> origin.senderName
+            else -> null
+        }
+
+        val replyPreview = (msg.replyTo as? TdApi.MessageReplyToMessage)?.let { reply ->
+            val target = msgById[reply.messageId]
+            val rSender = when (val rs = target?.senderId) {
+                is TdApi.MessageSenderUser -> TdLibMappers.getUserFullName(usersMap[rs.userId])
+                is TdApi.MessageSenderChat -> chatsMap[rs.chatId]?.title ?: "Chat"
+                else -> ""
+            }
+            val rText = target?.let { TdLibMappers.formatMessagePreview(it.content) } ?: "Сообщение"
+            MessageReplyPreview(
+                messageId = reply.messageId,
+                senderName = rSender,
+                snippet = rText
+            )
+        }
+
+        val media: MessageMediaUi = when (val content = msg.content) {
+            is TdApi.MessagePhoto -> {
+                val best = content.photo.sizes.lastOrNull()
+                if (best != null) {
+                    MessageMediaUi.Photo(
+                        fileId = best.photo.id,
+                        localPath = resolveFilePath(best.photo),
+                        width = best.width,
+                        height = best.height,
+                        hasSpoiler = content.hasSpoiler
+                    )
+                } else MessageMediaUi.None
+            }
+            is TdApi.MessageVideo -> MessageMediaUi.Video(
+                fileId = content.video.video.id,
+                localPath = resolveFilePath(content.video.video),
+                thumbnailPath = resolveFilePath(content.video.thumbnail?.file),
+                durationSec = content.video.duration,
+                width = content.video.width,
+                height = content.video.height,
+                hasSpoiler = content.hasSpoiler
+            )
+            is TdApi.MessageVideoNote -> MessageMediaUi.VideoNote(
+                fileId = content.videoNote.video.id,
+                localPath = resolveFilePath(content.videoNote.video),
+                thumbnailPath = resolveFilePath(content.videoNote.thumbnail?.file),
+                durationSec = content.videoNote.duration,
+                length = content.videoNote.length,
+                isViewed = content.isViewed
+            )
+            is TdApi.MessageAnimation -> MessageMediaUi.Animation(
+                fileId = content.animation.animation.id,
+                localPath = resolveFilePath(content.animation.animation),
+                thumbnailPath = resolveFilePath(content.animation.thumbnail?.file),
+                width = content.animation.width,
+                height = content.animation.height,
+                durationSec = content.animation.duration,
+                mimeType = content.animation.mimeType,
+                hasSpoiler = content.hasSpoiler
+            )
+            is TdApi.MessageAudio -> MessageMediaUi.Audio(
+                fileId = content.audio.audio.id,
+                localPath = resolveFilePath(content.audio.audio),
+                title = content.audio.title.ifBlank { content.audio.fileName },
+                performer = content.audio.performer,
+                durationSec = content.audio.duration,
+                fileName = content.audio.fileName
+            )
+            is TdApi.MessageVoiceNote -> MessageMediaUi.VoiceNote(
+                fileId = content.voiceNote.voice.id,
+                localPath = resolveFilePath(content.voiceNote.voice),
+                durationSec = content.voiceNote.duration
+            )
+            is TdApi.MessageDocument -> MessageMediaUi.Document(
+                fileId = content.document.document.id,
+                localPath = resolveFilePath(content.document.document),
+                fileName = content.document.fileName,
+                sizeBytes = content.document.document.size
+            )
+            is TdApi.MessageLocation -> MessageMediaUi.Location(
+                latitude = content.location.latitude,
+                longitude = content.location.longitude,
+                livePeriod = content.livePeriod,
+                expiresIn = content.expiresIn
+            )
+            is TdApi.MessageContact -> MessageMediaUi.Contact(
+                firstName = content.contact.firstName,
+                lastName = content.contact.lastName,
+                phoneNumber = content.contact.phoneNumber,
+                userId = content.contact.userId
+            )
+            is TdApi.MessageSticker -> {
+                val fmt = when (content.sticker.format) {
+                    is TdApi.StickerFormatTgs -> StickerFormatKind.TGS
+                    is TdApi.StickerFormatWebm -> StickerFormatKind.WEBM
+                    else -> StickerFormatKind.WEBP
+                }
+                MessageMediaUi.Sticker(
+                    fileId = content.sticker.sticker.id,
+                    localPath = resolveFilePath(content.sticker.sticker)
+                        ?: resolveFilePath(content.sticker.thumbnail?.file),
+                    emoji = content.sticker.emoji,
+                    format = fmt
+                )
+            }
+            is TdApi.MessageGift -> {
+                val thumbFile = content.gift.sticker.thumbnail?.file ?: content.gift.sticker.sticker
+                val giftSender = when (val gs = content.senderId) {
+                    is TdApi.MessageSenderUser -> TdLibMappers.getUserFullName(usersMap[gs.userId])
+                    is TdApi.MessageSenderChat -> chatsMap[gs.chatId]?.title ?: ""
+                    else -> ""
+                }
+                MessageMediaUi.Gift(
+                    receivedGiftId = content.receivedGiftId,
+                    title = "Telegram Gift",
+                    emoji = content.gift.sticker.emoji.ifBlank { "🎁" },
+                    starCount = content.gift.starCount,
+                    sellStarCount = content.sellStarCount,
+                    senderName = giftSender,
+                    caption = content.text?.text.orEmpty(),
+                    isSaved = content.isSaved,
+                    isUpgraded = content.wasUpgraded,
+                    giftNumber = 0,
+                    backdropCenterColor = null,
+                    backdropEdgeColor = null,
+                    stickerFileId = thumbFile.id,
+                    stickerPath = resolveFilePath(thumbFile)
+                )
+            }
+            is TdApi.MessageUpgradedGift -> {
+                val thumbFile = content.gift.model.sticker.thumbnail?.file ?: content.gift.model.sticker.sticker
+                val giftSender = when (val gs = content.senderId) {
+                    is TdApi.MessageSenderUser -> TdLibMappers.getUserFullName(usersMap[gs.userId])
+                    is TdApi.MessageSenderChat -> chatsMap[gs.chatId]?.title ?: ""
+                    else -> ""
+                }
+                MessageMediaUi.Gift(
+                    receivedGiftId = content.receivedGiftId,
+                    title = content.gift.title,
+                    emoji = content.gift.model.sticker.emoji.ifBlank { "✨" },
+                    starCount = 0L,
+                    sellStarCount = 0L,
+                    senderName = giftSender,
+                    caption = content.gift.model.name,
+                    isSaved = content.isSaved,
+                    isUpgraded = true,
+                    giftNumber = content.gift.number,
+                    backdropCenterColor = content.gift.backdrop.colors.centerColor,
+                    backdropEdgeColor = content.gift.backdrop.colors.edgeColor,
+                    stickerFileId = thumbFile.id,
+                    stickerPath = resolveFilePath(thumbFile)
+                )
+            }
+            is TdApi.MessagePoll -> {
+                val allowMultiple = (content.poll.type as? TdApi.PollTypeRegular)?.allowMultipleAnswers == true
+                MessageMediaUi.Poll(
+                    pollId = content.poll.id,
+                    question = content.poll.question.text,
+                    options = content.poll.options.mapIndexed { idx, opt ->
+                        PollOptionUi(
+                            id = idx,
+                            text = opt.text.text,
+                            voterCount = opt.voterCount,
+                            votePercentage = opt.votePercentage,
+                            isChosen = opt.isChosen
+                        )
+                    },
+                    totalVoterCount = content.poll.totalVoterCount,
+                    isAnonymous = content.poll.isAnonymous,
+                    allowMultipleAnswers = allowMultiple,
+                    isClosed = content.poll.isClosed
+                )
+            }
+            else -> MessageMediaUi.None
+        }
+
+        val formattedText: TdApi.FormattedText? = when (val c = msg.content) {
+            is TdApi.MessageText -> c.text
+            is TdApi.MessagePhoto -> c.caption
+            is TdApi.MessageVideo -> c.caption
+            is TdApi.MessageDocument -> c.caption
+            is TdApi.MessageAnimation -> c.caption
+            is TdApi.MessageAudio -> c.caption
+            else -> null
+        }
+
+        val entities = formattedText?.entities?.mapNotNull { e ->
+            val kind = when (e.type) {
+                is TdApi.TextEntityTypeBold -> TextEntityKind.BOLD
+                is TdApi.TextEntityTypeItalic -> TextEntityKind.ITALIC
+                is TdApi.TextEntityTypeStrikethrough -> TextEntityKind.STRIKETHROUGH
+                is TdApi.TextEntityTypeUnderline -> TextEntityKind.UNDERLINE
+                is TdApi.TextEntityTypeCode, is TdApi.TextEntityTypePre, is TdApi.TextEntityTypePreCode -> TextEntityKind.CODE
+                is TdApi.TextEntityTypeSpoiler -> TextEntityKind.SPOILER
+                is TdApi.TextEntityTypeTextUrl, is TdApi.TextEntityTypeUrl -> TextEntityKind.URL
+                else -> null
+            } ?: return@mapNotNull null
+            val url = (e.type as? TdApi.TextEntityTypeTextUrl)?.url.orEmpty()
+            TextEntityUi(offset = e.offset, length = e.length, kind = kind, url = url)
+        }.orEmpty()
+
+        val inlineButtons = (msg.replyMarkup as? TdApi.ReplyMarkupInlineKeyboard)?.rows?.map { row ->
+            row.mapNotNull { btn ->
+                when (val t = btn.type) {
+                    is TdApi.InlineKeyboardButtonTypeCallback -> InlineButtonUi(
+                        text = btn.text,
+                        kind = InlineButtonTypeKind.CALLBACK,
+                        callbackData = t.data
+                    )
+                    is TdApi.InlineKeyboardButtonTypeUrl -> InlineButtonUi(
+                        text = btn.text,
+                        kind = InlineButtonTypeKind.URL,
+                        url = t.url
+                    )
+                    is TdApi.InlineKeyboardButtonTypeWebApp -> InlineButtonUi(
+                        text = btn.text,
+                        kind = InlineButtonTypeKind.WEB_APP,
+                        url = t.url,
+                        botUserId = senderUserId ?: msg.viaBotUserId
+                    )
+                    else -> null
+                }
+            }
+        }?.filter { it.isNotEmpty() }.orEmpty()
+
+        val reactions = msg.interactionInfo?.reactions?.reactions?.mapNotNull { r ->
+            val emoji = (r.type as? TdApi.ReactionTypeEmoji)?.emoji ?: return@mapNotNull null
+            MessageReactionUi(emoji = emoji, count = r.totalCount, isChosen = r.isChosen)
+        }.orEmpty()
+
+        val replyCount = msg.interactionInfo?.replyInfo?.replyCount ?: 0
+        val schedDate = (msg.schedulingState as? TdApi.MessageSchedulingStateSendAtDate)?.sendDate ?: 0
+
+        return MessageItemUi(
+            id = msg.id,
+            chatId = msg.chatId,
+            senderName = senderName,
+            senderUserId = senderUserId,
+            senderAvatarPath = senderAvatar,
+            isOutgoing = msg.isOutgoing,
+            text = TdLibMappers.extractMessageText(msg.content),
+            timestamp = msg.date,
+            isEdited = msg.editDate > 0,
+            isRead = msg.isOutgoing && msg.id <= (chat?.lastReadOutboxMessageId ?: 0L),
+            isSending = msg.sendingState is TdApi.MessageSendingStatePending,
+            isFailed = msg.sendingState is TdApi.MessageSendingStateFailed,
+            isPinned = msg.isPinned,
+            views = msg.interactionInfo?.viewCount ?: 0,
+            forwardedFrom = forwardedFrom,
+            replyTo = replyPreview,
+            media = media,
+            reactions = reactions,
+            entities = entities,
+            inlineButtons = inlineButtons,
+            replyCount = replyCount,
+            canGetThread = msg.isChannelPost && replyCount >= 0 && chat?.type is TdApi.ChatTypeSupergroup,
+            isScheduled = msg.schedulingState != null,
+            scheduledDate = schedDate,
+            translatedText = translatedMessagesMap[msg.id]
+        )
+    }
+
+    internal suspend fun <T : TdApi.Object> sendRequest(function: TdApi.Function<T>): Result<T> {
         val activeClient = client ?: return Result.failure(IllegalStateException("TDLib not initialized"))
         return suspendCancellableCoroutine { cont ->
             activeClient.send(function) { result ->
@@ -997,6 +1224,7 @@ class TdLibClientManager(private val context: Context) {
     fun watchChat(chatId: Long?) {
         currentWatchedChatId = chatId
         if (chatId != null) {
+            FluxNotificationHelper.cancelChatNotification(context, chatId)
             emitMessagesForChat(chatId)
             scope.launch {
                 sendRequest(TdApi.OpenChat(chatId))
@@ -1388,6 +1616,11 @@ class TdLibClientManager(private val context: Context) {
                 val thumb = st.thumbnail?.file
                 if (thumb != null) updateAndDownloadFile(thumb)
                 updateAndDownloadFile(st.sticker)
+                val fmt = when (st.format) {
+                    is TdApi.StickerFormatTgs -> StickerFormatKind.TGS
+                    is TdApi.StickerFormatWebm -> StickerFormatKind.WEBM
+                    else -> StickerFormatKind.WEBP
+                }
                 StickerItemUi(
                     fileId = st.sticker.id,
                     localPath = resolveFilePath(st.sticker),
@@ -1395,7 +1628,8 @@ class TdLibClientManager(private val context: Context) {
                     thumbPath = resolveFilePath(thumb ?: st.sticker),
                     emoji = st.emoji,
                     width = st.width,
-                    height = st.height
+                    height = st.height,
+                    format = fmt
                 )
             }
             if (stickers.isNotEmpty()) {
@@ -1585,7 +1819,34 @@ class TdLibClientManager(private val context: Context) {
                     giftCount = full?.giftCount ?: 0,
                     isMuted = chat.notificationSettings.muteFor > 0,
                     avatarLocalPath = resolveFilePath(chat.photo?.small),
-                    peerUserId = null
+                    peerUserId = null,
+                    isForum = sg?.isForum == true,
+                    autoDeleteTime = chat.messageAutoDeleteTime,
+                    activeGroupCallId = chat.videoChat.groupCallId.takeIf { it > 0 }
+                )
+            }
+            is TdApi.ChatTypeSecret -> {
+                val u = getUserFullProfile(t.userId)
+                val sc = secretChatsMap[t.secretChatId]
+                    ?: sendRequest(TdApi.GetSecretChat(t.secretChatId)).getOrNull()?.also { secretChatsMap[it.id] = it }
+                val keyHex = sc?.keyHash?.take(12)?.joinToString("") { "%02X".format(it) }.orEmpty()
+                ChatFullProfileUi(
+                    chatId = chat.id,
+                    title = u?.fullName ?: chat.title,
+                    kind = ChatKind.SECRET,
+                    description = u?.bio.orEmpty(),
+                    username = u?.username.orEmpty(),
+                    inviteLink = "",
+                    memberCount = 0,
+                    adminCount = 0,
+                    giftCount = 0,
+                    isMuted = chat.notificationSettings.muteFor > 0,
+                    avatarLocalPath = u?.avatarLocalPath ?: resolveFilePath(chat.photo?.small),
+                    peerUserId = t.userId,
+                    isSecretChat = true,
+                    secretChatId = t.secretChatId,
+                    secretKeyHex = keyHex,
+                    autoDeleteTime = chat.messageAutoDeleteTime
                 )
             }
             else -> null
@@ -1771,6 +2032,20 @@ class TdLibClientManager(private val context: Context) {
                     )
                 }
                 is TdApi.CallStateReady -> {
+                    val serversUi = st.servers.map { srv ->
+                        val webrtc = srv.type as? TdApi.CallServerTypeWebrtc
+                        CallServerUi(
+                            id = srv.id,
+                            ipAddress = srv.ipAddress,
+                            ipv6Address = srv.ipv6Address,
+                            port = srv.port,
+                            isWebrtc = webrtc != null,
+                            supportsStun = webrtc?.supportsStun == true,
+                            supportsTurn = webrtc?.supportsTurn == true,
+                            username = webrtc?.username.orEmpty(),
+                            password = webrtc?.password.orEmpty()
+                        )
+                    }
                     _activeCall.value = ActiveCallUi(
                         callId = call.id,
                         userId = call.userId,
@@ -1781,10 +2056,27 @@ class TdLibClientManager(private val context: Context) {
                         phase = CallUiPhase.ACTIVE,
                         emojis = st.emojis.toList(),
                         connectedAtMillis = prev?.takeIf { it.callId == call.id && it.connectedAtMillis > 0L }?.connectedAtMillis
-                            ?: System.currentTimeMillis()
+                            ?: System.currentTimeMillis(),
+                        servers = serversUi,
+                        encryptionKey = st.encryptionKey,
+                        allowP2p = st.allowP2p,
+                        isMediaConnected = callEngine.isMediaConnected.value
                     )
+                    callEngine.startSession(
+                        callId = call.id,
+                        isOutgoing = call.isOutgoing,
+                        isVideo = call.isVideo,
+                        allowP2p = st.allowP2p,
+                        servers = serversUi,
+                        encryptionKey = st.encryptionKey
+                    ) { cid, payload ->
+                        scope.launch {
+                            sendRequest(TdApi.SendCallSignalingData(cid, payload))
+                        }
+                    }
                 }
                 is TdApi.CallStateHangingUp -> {
+                    callEngine.stopSession()
                     _activeCall.value = (prev ?: ActiveCallUi(
                         callId = call.id,
                         userId = call.userId,
@@ -1796,6 +2088,7 @@ class TdLibClientManager(private val context: Context) {
                     )).copy(phase = CallUiPhase.HANGING_UP)
                 }
                 is TdApi.CallStateDiscarded -> {
+                    callEngine.stopSession()
                     if (st.needRating) {
                         _activeCall.value = (prev ?: ActiveCallUi(
                             callId = call.id,
@@ -1811,6 +2104,7 @@ class TdLibClientManager(private val context: Context) {
                     }
                 }
                 is TdApi.CallStateError -> {
+                    callEngine.stopSession()
                     _errors.tryEmit(st.error?.message ?: "Ошибка звонка")
                     _activeCall.value = null
                 }
@@ -1825,6 +2119,7 @@ class TdLibClientManager(private val context: Context) {
         sendRequest(TdApi.AcceptCall(callId, defaultCallProtocol()))
 
     suspend fun discardCall(callId: Int, durationSec: Int, isVideo: Boolean): Result<TdApi.Ok> {
+        callEngine.stopSession()
         val res = sendRequest(TdApi.DiscardCall(callId, false, "", durationSec.coerceAtLeast(0), isVideo, 0L))
         if (_activeCall.value?.needRating != true) {
             _activeCall.value = null
@@ -1839,6 +2134,7 @@ class TdLibClientManager(private val context: Context) {
     }
 
     fun dismissEndedCall() {
+        callEngine.stopSession()
         _activeCall.value = null
     }
 }

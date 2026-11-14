@@ -34,8 +34,10 @@ class FluxVpnController(
     val vpnPermissionRequest = _vpnPermissionRequest.asSharedFlow()
 
     private var connectJob: Job? = null
+    private var refreshJob: Job? = null
     private var watchdogJob: Job? = null
     private var userDeniedAutoPromptThisSession = false
+    private var lastAutoAttemptMs = 0L
     private val failedServerIds = mutableSetOf<String>()
     private var pendingTargetServerId: String? = null
 
@@ -67,19 +69,24 @@ class FluxVpnController(
                 if (conn == ConnectionUiState.READY) {
                     blockedSinceMs = 0L
                 } else {
+                    val now = System.currentTimeMillis()
                     if (blockedSinceMs == 0L) {
-                        blockedSinceMs = System.currentTimeMillis()
+                        blockedSinceMs = now
                     }
-                    val elapsed = System.currentTimeMillis() - blockedSinceMs
+                    val elapsed = now - blockedSinceMs
                     // If Telegram stays unreachable for > 6s (e.g. blocked in Russia) and autoBypass is on:
                     if (elapsed >= 6000L &&
                         ui.autoBypassEnabled &&
                         !ui.enabled &&
                         !userDeniedAutoPromptThisSession &&
-                        connectJob?.isActive != true
+                        ui.connectionState !is VpnConnectionState.WaitingPermission &&
+                        connectJob?.isActive != true &&
+                        refreshJob?.isActive != true &&
+                        (now - lastAutoAttemptMs >= 60_000L)
                     ) {
+                        lastAutoAttemptMs = now
                         connectBestServer(manualTrigger = false)
-                        blockedSinceMs = System.currentTimeMillis()
+                        blockedSinceMs = now
                     }
                 }
             }
@@ -98,7 +105,8 @@ class FluxVpnController(
     }
 
     fun refreshSubscriptionAndPing() {
-        scope.launch {
+        refreshJob?.cancel()
+        refreshJob = scope.launch {
             val url = _vpnState.value.subscriptionUrl.ifBlank { DEFAULT_VPN_SUBSCRIPTION_URL }
             _vpnState.update { it.copy(connectionState = VpnConnectionState.FetchingSubscription) }
             val fetched = SubscriptionParser.fetchAndParseSubscription(url)
@@ -130,7 +138,7 @@ class FluxVpnController(
             userDeniedAutoPromptThisSession = false
         }
         pendingTargetServerId = specificServerId
-        val prepareIntent = VpnService.prepare(app)
+        val prepareIntent = runCatching { VpnService.prepare(app) }.getOrNull()
         if (prepareIntent != null) {
             _vpnState.update { it.copy(connectionState = VpnConnectionState.WaitingPermission) }
             _vpnPermissionRequest.tryEmit(prepareIntent)
@@ -263,9 +271,13 @@ class FluxVpnController(
             }
         }
 
-        // All candidates failed in this pass
+        // All candidates failed in this pass -> clean up service & proxy cleanly
+        FluxVpnService.stop(app)
+        runCatching { td.clearProxies() }
         _vpnState.update {
             it.copy(
+                enabled = false,
+                activeServerId = null,
                 connectionState = VpnConnectionState.Error(
                     "Telegram по-прежнему недоступен через найденные серверы. Нажмите «Обновить» для повторного поиска."
                 )
@@ -274,13 +286,14 @@ class FluxVpnController(
     }
 
     private suspend fun connectSingleNodeAndVerifyTelegram(node: VpnServerNode): Boolean {
+        if (!node.isLocallyTunnelable) return false
         FluxVpnService.startOrSwitch(app, node)
 
         if (node.protocol == ProxyProtocol.MTPROTO) {
             td.applyMtprotoProxy(node.host, node.port, node.secret)
         } else {
-            // Wait up to 3s for LocalProxyBridge to bind its loopback SOCKS5 port
-            val localPort = kotlinx.coroutines.withTimeoutOrNull(3000L) {
+            // Wait up to 3.5s for LocalProxyBridge to bind its loopback SOCKS5 port
+            val localPort = kotlinx.coroutines.withTimeoutOrNull(3500L) {
                 VpnRuntimeBridge.localSocksPort.first { it != null && it > 0 }
             } ?: return false
             td.applySocks5Proxy("127.0.0.1", localPort)

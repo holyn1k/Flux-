@@ -5,6 +5,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -18,6 +20,7 @@ import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 
 object SubscriptionParser {
 
@@ -164,39 +167,50 @@ object SubscriptionParser {
 
         for (layer in textLayers) {
             val t = layer.trim()
+            if (t.isEmpty()) continue
+
+            val layerNodes = mutableListOf<VpnServerNode>()
 
             // 1) Try JSON (Sing-box / Xray / array of Xray configs / server JSON)
             if (t.startsWith("{") || t.startsWith("[")) {
-                results += parseJsonConfig(t)
+                layerNodes += parseJsonConfig(t)
             }
 
-            // 2) Try Clash / Mihomo YAML
-            if (t.contains("proxies:") || t.contains("- name:") || t.contains("- {")) {
-                results += parseClashYaml(t)
+            // 2) Try Clash / Mihomo YAML (only if JSON yielded nothing)
+            if (layerNodes.isEmpty() && (t.contains("proxies:") || t.contains("- name:") || t.contains("- {"))) {
+                layerNodes += parseClashYaml(t)
             }
 
             // 3) Try WireGuard [Interface] / [Peer] INI
-            if (t.contains("[Interface]", ignoreCase = true) && t.contains("[Peer]", ignoreCase = true)) {
-                parseWireGuardIni(t)?.let { results += it }
+            if (layerNodes.isEmpty() && t.contains("[Interface]", ignoreCase = true) && t.contains("[Peer]", ignoreCase = true)) {
+                parseWireGuardIni(t)?.let { layerNodes += it }
             }
 
             // 4) Line-by-line URI parsing (including http/https proxies on clean lines)
-            val lines = t.lines()
-                .map { cleanLineToken(it) }
-                .filter { it.isNotBlank() && !it.startsWith("#") && !it.startsWith("//") }
-            for (line in lines) {
-                parseSingleUri(line)?.let { results += it }
+            if (layerNodes.isEmpty()) {
+                val lines = t.lines()
+                    .map { cleanLineToken(it) }
+                    .filter { it.isNotBlank() && !it.startsWith("#") && !it.startsWith("//") }
+                for (line in lines) {
+                    parseSingleUri(line)?.let { layerNodes += it }
+                }
             }
 
-            // 5) Regex extraction across HTML / JSON strings / text blobs
-            val normalizedText = t
-                .replace("\\/", "/")
-                .replace("\\u0026", "&")
-                .replace("&amp;", "&")
-            URI_EXTRACT_REGEX.findAll(normalizedText).forEach { match ->
-                val token = match.value.trimEnd(',', ';', '"', '\'', ')', ']')
-                parseSingleUri(token)?.let { results += it }
+            // 5) Fallback regex extraction ONLY when structured & line-by-line parsers found nothing
+            // (e.g. HTML panel page with embedded links). Never re-run on already-parsed configs,
+            // otherwise URIs containing spaces in #remarks get parsed twice with truncated names.
+            if (layerNodes.isEmpty()) {
+                val normalizedText = t
+                    .replace("\\/", "/")
+                    .replace("\\u0026", "&")
+                    .replace("&amp;", "&")
+                URI_EXTRACT_REGEX.findAll(normalizedText).forEach { match ->
+                    val token = match.value.trimEnd(',', ';', '"', '\'', ')', ']')
+                    parseSingleUri(token)?.let { layerNodes += it }
+                }
             }
+
+            results += layerNodes
         }
 
         return deduplicateNodes(results)
@@ -211,10 +225,59 @@ object SubscriptionParser {
         return s.replace("&amp;", "&").replace("\\u0026", "&")
     }
 
-    private fun deduplicateNodes(nodes: List<VpnServerNode>): List<VpnServerNode> {
-        return nodes.distinctBy {
-            "${it.protocol}:${it.host.lowercase()}:${it.port}:${it.uuidOrPassword}:${it.secret}:${it.wsPath}:${it.name}"
+    private fun isValidServerHost(host: String): Boolean {
+        val h = host.trim()
+        if (h.isBlank() || h.length > 253) return false
+        if (h.any { it.isWhitespace() || it in setOf('{', '}', '$', '<', '>', '"', '\'', '\\', '`', ';') }) {
+            return false
         }
+        return true
+    }
+
+    private fun deduplicateNodes(nodes: List<VpnServerNode>): List<VpnServerNode> {
+        val filtered = nodes.filter { isValidServerHost(it.host) && it.port in 1..65535 }
+        val byEndpoint = LinkedHashMap<String, VpnServerNode>()
+        for (node in filtered) {
+            val sig = buildEndpointSignature(node)
+            val existing = byEndpoint[sig]
+            if (existing == null) {
+                byEndpoint[sig] = node
+            } else if (node.name.length > existing.name.length && existing.name == "${existing.host}:${existing.port}") {
+                byEndpoint[sig] = node
+            }
+        }
+        val usedIds = HashSet<String>(byEndpoint.size)
+        return byEndpoint.values.mapIndexed { idx, node ->
+            val baseHash = sha256Short(buildEndpointSignature(node))
+            var uniqueId = "${node.protocol.name}_${node.host}_${node.port}_$baseHash"
+            if (!usedIds.add(uniqueId)) {
+                uniqueId = "${uniqueId}_$idx"
+                usedIds.add(uniqueId)
+            }
+            node.copy(id = uniqueId)
+        }
+    }
+
+    private fun buildEndpointSignature(node: VpnServerNode): String = listOf(
+        node.protocol.name,
+        node.host.trim().lowercase(),
+        node.port.toString(),
+        node.uuidOrPassword.trim(),
+        node.secret.trim(),
+        node.username.trim(),
+        node.network.trim().lowercase(),
+        node.security.trim().lowercase(),
+        node.sni.trim().lowercase(),
+        node.wsHost.trim().lowercase(),
+        node.wsPath.trim().ifBlank { "/" },
+        node.flow.trim(),
+        node.publicKey.trim(),
+        node.shortId.trim()
+    ).joinToString("|")
+
+    private fun sha256Short(text: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(StandardCharsets.UTF_8))
+        return digest.take(6).joinToString("") { "%02x".format(it) }
     }
 
     private fun parseSingleUri(uri: String): VpnServerNode? {
@@ -891,10 +954,13 @@ object SubscriptionParser {
     }
 
     suspend fun measureServersPing(servers: List<VpnServerNode>): List<VpnServerNode> = coroutineScope {
+        val semaphore = Semaphore(16)
         servers.map { node ->
             async(Dispatchers.IO) {
-                val ms = measureTcpPing(node.host, node.port)
-                node.copy(pingMs = ms)
+                semaphore.withPermit {
+                    val ms = measureTcpPing(node.host, node.port, timeoutMs = 1500)
+                    node.copy(pingMs = ms)
+                }
             }
         }.awaitAll().sortedWith(
             compareBy<VpnServerNode> { if (it.isLocallyTunnelable) 0 else 1 }
@@ -903,16 +969,17 @@ object SubscriptionParser {
         )
     }
 
-    fun measureTcpPing(host: String, port: Int, timeoutMs: Int = 2200): Int {
+    fun measureTcpPing(host: String, port: Int, timeoutMs: Int = 1500): Int {
+        if (!isValidServerHost(host) || port !in 1..65535) return -1
+        val socket = Socket()
         return try {
-            val socket = Socket()
             val start = System.nanoTime()
             socket.connect(InetSocketAddress(host, port), timeoutMs)
-            val elapsedMs = ((System.nanoTime() - start) / 1_000_000L).toInt().coerceAtLeast(1)
-            socket.close()
-            elapsedMs
+            ((System.nanoTime() - start) / 1_000_000L).toInt().coerceAtLeast(1)
         } catch (_: Exception) {
             -1
+        } finally {
+            runCatching { socket.close() }
         }
     }
 
@@ -942,18 +1009,21 @@ object SubscriptionParser {
     }
 
     private fun splitHostPort(hostPort: String, defaultPort: Int): Pair<String, Int> {
-        return if (hostPort.startsWith("[")) {
-            val host = hostPort.substringAfter("[").substringBefore("]")
-            val portStr = hostPort.substringAfter("]:", "")
+        val clean = hostPort.trim()
+        return if (clean.startsWith("[")) {
+            val host = clean.substringAfter("[").substringBefore("]")
+            val portStr = clean.substringAfter("]:", "")
+            if (portStr.isNotEmpty() && portStr.toIntOrNull() == null) return "" to -1
             host to (portStr.toIntOrNull() ?: defaultPort)
         } else {
-            val lastColon = hostPort.lastIndexOf(':')
+            val lastColon = clean.lastIndexOf(':')
             if (lastColon > 0) {
-                val host = hostPort.substring(0, lastColon)
-                val port = hostPort.substring(lastColon + 1).toIntOrNull() ?: defaultPort
+                val host = clean.substring(0, lastColon)
+                val portStr = clean.substring(lastColon + 1)
+                val port = portStr.toIntOrNull() ?: return "" to -1
                 host to port
             } else {
-                hostPort to defaultPort
+                clean to defaultPort
             }
         }
     }
