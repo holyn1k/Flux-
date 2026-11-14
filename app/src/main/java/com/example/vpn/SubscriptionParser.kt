@@ -21,6 +21,14 @@ import java.net.URL
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 
 object SubscriptionParser {
 
@@ -225,14 +233,8 @@ object SubscriptionParser {
         return s.replace("&amp;", "&").replace("\\u0026", "&")
     }
 
-    private fun isValidServerHost(host: String): Boolean {
-        val h = host.trim()
-        if (h.isBlank() || h.length > 253) return false
-        if (h.any { it.isWhitespace() || it in setOf('{', '}', '$', '<', '>', '"', '\'', '\\', '`', ';') }) {
-            return false
-        }
-        return true
-    }
+    private fun isValidServerHost(host: String): Boolean =
+        com.flux.shared.SharedSubscriptionParser.isValidServerHost(host)
 
     private fun deduplicateNodes(nodes: List<VpnServerNode>): List<VpnServerNode> {
         val filtered = nodes.filter { isValidServerHost(it.host) && it.port in 1..65535 }
@@ -622,62 +624,161 @@ object SubscriptionParser {
         )
     }
 
+    private data class RankedNode(
+        val node: VpnServerNode,
+        val priority: Int,
+        val orderIndex: Int
+    )
+
+    private fun isGenericOutboundTag(tag: String): Boolean {
+        val t = tag.trim().lowercase()
+        if (t.isEmpty()) return true
+        return t == "proxy" ||
+            t.startsWith("proxy-") ||
+            t.startsWith("proxy_") ||
+            t == "outbound" ||
+            t.startsWith("outbound-") ||
+            t == "main" ||
+            t == "default" ||
+            t == "server" ||
+            t == "node"
+    }
+
+    private fun isAutoGroupRemarks(remarks: String): Boolean {
+        val r = remarks.lowercase()
+        return r.contains("авто") || r.contains("случайный") || r.contains("auto") || r.contains("random")
+    }
+
     private fun parseJsonConfig(jsonText: String): List<VpnServerNode> {
-        val list = mutableListOf<VpnServerNode>()
+        val ranked = mutableListOf<RankedNode>()
+        var orderSeq = 0
         runCatching {
             if (jsonText.startsWith("[")) {
                 val arr = JSONArray(jsonText)
                 for (i in 0 until arr.length()) {
                     arr.optJSONObject(i)?.let { obj ->
                         if (obj.has("outbounds") || obj.has("endpoints") || obj.has("proxies") || obj.has("servers")) {
-                            list += parseRootJsonObject(obj)
+                            val items = parseRootJsonObjectRanked(obj)
+                            for (item in items) {
+                                ranked += item.copy(orderIndex = orderSeq++)
+                            }
                         } else {
-                            parseOutboundJson(obj, obj.optString("remarks"))?.let { list += it }
+                            val rem = obj.optString("remarks").ifBlank { obj.optString("name") }
+                            parseOutboundJson(obj, rem, isPrimary = true)?.let {
+                                ranked += RankedNode(it, priority = 0, orderIndex = orderSeq++)
+                            }
                         }
                     }
                 }
             } else {
                 val root = JSONObject(jsonText)
-                list += parseRootJsonObject(root)
+                for (item in parseRootJsonObjectRanked(root)) {
+                    ranked += item.copy(orderIndex = orderSeq++)
+                }
             }
         }
-        return list
+        if (ranked.isEmpty()) return emptyList()
+
+        // Sort so dedicated profile primary outbounds win endpoint deduplication over "Авто" pools
+        val byPriority = ranked.sortedWith(compareBy<RankedNode> { it.priority }.thenBy { it.orderIndex })
+        val winningNodes = LinkedHashMap<String, RankedNode>()
+        for (entry in byPriority) {
+            if (!isValidServerHost(entry.node.host) || entry.node.port !in 1..65535) continue
+            val sig = buildEndpointSignature(entry.node)
+            if (!winningNodes.containsKey(sig)) {
+                winningNodes[sig] = entry
+            }
+        }
+        // Restore subscription appearance order
+        return winningNodes.values
+            .sortedBy { it.orderIndex }
+            .map { it.node }
     }
 
-    private fun parseRootJsonObject(root: JSONObject): List<VpnServerNode> {
-        val list = mutableListOf<VpnServerNode>()
-        val remarks = root.optString("remarks").ifBlank { root.optString("name") }
-        val outbounds = root.optJSONArray("outbounds")
-            ?: root.optJSONArray("servers")
-            ?: root.optJSONArray("proxies")
-        if (outbounds != null) {
-            for (i in 0 until outbounds.length()) {
-                outbounds.optJSONObject(i)?.let { obj ->
-                    parseOutboundJson(obj, remarks)?.let { list += it }
+    private fun parseRootJsonObjectRanked(root: JSONObject): List<RankedNode> {
+        val list = mutableListOf<RankedNode>()
+        val remarks = root.optString("remarks").ifBlank { root.optString("name") }.trim()
+        val isAuto = isAutoGroupRemarks(remarks)
+        var proxyIdx = 0
+
+        fun addArray(arr: JSONArray?) {
+            if (arr == null) return
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { obj ->
+                    val tag = obj.optString("tag").trim()
+                    val isPrimary = proxyIdx == 0 || tag.equals("proxy", ignoreCase = true)
+                    val parsed = parseOutboundJson(obj, remarks, isPrimary = isPrimary)
+                    if (parsed != null) {
+                        val prio = when {
+                            isPrimary && !isAuto -> 0
+                            !isPrimary && !isAuto -> 1
+                            isPrimary && isAuto -> 2
+                            else -> 3
+                        }
+                        list += RankedNode(parsed, prio, 0)
+                        proxyIdx++
+                    }
                 }
             }
         }
-        val endpoints = root.optJSONArray("endpoints")
-        if (endpoints != null) {
-            for (i in 0 until endpoints.length()) {
-                endpoints.optJSONObject(i)?.let { obj ->
-                    parseOutboundJson(obj, remarks)?.let { list += it }
-                }
-            }
-        }
+
+        addArray(root.optJSONArray("outbounds") ?: root.optJSONArray("servers") ?: root.optJSONArray("proxies"))
+        addArray(root.optJSONArray("endpoints"))
+
         if (list.isEmpty()) {
-            parseOutboundJson(root, remarks)?.let { list += it }
+            parseOutboundJson(root, remarks, isPrimary = true)?.let {
+                list += RankedNode(it, if (isAuto) 2 else 0, 0)
+            }
         }
         return list
     }
 
-    private fun parseOutboundJson(obj: JSONObject, parentRemarks: String = ""): VpnServerNode? {
+    private fun resolveOutboundDisplayName(
+        rawTag: String,
+        parentRemarks: String,
+        host: String,
+        port: Int,
+        isPrimary: Boolean
+    ): String {
+        val tag = rawTag.trim()
+        val rem = parentRemarks.trim()
+        return when {
+            rem.isNotBlank() && isGenericOutboundTag(tag) -> {
+                if (isPrimary) rem else "$rem • $host"
+            }
+            rem.isNotBlank() && tag.isNotBlank() && !tag.equals(rem, ignoreCase = true) -> {
+                "$rem • $tag"
+            }
+            rem.isNotBlank() -> rem
+            tag.isNotBlank() && !isGenericOutboundTag(tag) -> tag
+            else -> "$host:$port"
+        }
+    }
+
+    private fun extractAlpnString(tlsObj: JSONObject?): String {
+        if (tlsObj == null) return ""
+        val arr = tlsObj.optJSONArray("alpn")
+        if (arr != null && arr.length() > 0) {
+            return buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+                }
+            }.joinToString(",")
+        }
+        return tlsObj.optString("alpn").trim()
+    }
+
+    private fun parseOutboundJson(
+        obj: JSONObject,
+        parentRemarks: String = "",
+        isPrimary: Boolean = true
+    ): VpnServerNode? {
         val type = obj.optString("type").ifBlank { obj.optString("protocol") }.lowercase()
         if (type in listOf("direct", "block", "dns", "selector", "urltest", "freedom", "blackhole", "fragment")) {
             return null
         }
 
-        val tagName = obj.optString("tag").ifBlank { parentRemarks }
+        val rawTag = obj.optString("tag").trim()
 
         // A) Xray / V2Ray outbound schema (settings.vnext or settings.servers)
         val settingsObj = obj.optJSONObject("settings")
@@ -689,6 +790,7 @@ object SubscriptionParser {
             val wsObj = stream?.optJSONObject("wsSettings") ?: stream?.optJSONObject("httpupgradeSettings")
             val wsHeaders = wsObj?.optJSONObject("headers")
             val grpcObj = stream?.optJSONObject("grpcSettings")
+            val alpnStr = extractAlpnString(tlsObj)
 
             val vnext = settingsObj.optJSONArray("vnext")
             if (vnext != null && vnext.length() > 0) {
@@ -705,6 +807,7 @@ object SubscriptionParser {
                     }
                     val sni = tlsObj?.optString("serverName").orEmpty().ifBlank { address }
                     val wsHost = wsHeaders?.optString("Host").orEmpty()
+                        .ifBlank { wsHeaders?.optString("host").orEmpty() }
                         .ifBlank { wsObj?.optString("host").orEmpty() }
                         .ifBlank { sni }
                     val wsPath = wsObj?.optString("path").orEmpty()
@@ -712,7 +815,7 @@ object SubscriptionParser {
                         .ifBlank { "/" }
                     return VpnServerNode(
                         id = "${protocol.name}_${address}_${port}_${uuid.take(8)}_$network",
-                        name = tagName.ifBlank { "$address:$port" },
+                        name = resolveOutboundDisplayName(rawTag, parentRemarks, address, port, isPrimary),
                         protocol = protocol,
                         host = address,
                         port = port,
@@ -723,6 +826,7 @@ object SubscriptionParser {
                         wsPath = wsPath,
                         wsHost = wsHost,
                         allowInsecure = tlsObj?.optBoolean("allowInsecure") == true,
+                        alpn = alpnStr,
                         flow = userObj?.optString("flow").orEmpty(),
                         fingerprint = tlsObj?.optString("fingerprint").orEmpty(),
                         publicKey = tlsObj?.optString("publicKey").orEmpty(),
@@ -746,11 +850,13 @@ object SubscriptionParser {
                         else -> ProxyProtocol.VLESS
                     }
                     val sni = tlsObj?.optString("serverName").orEmpty().ifBlank { address }
-                    val wsHost = wsHeaders?.optString("Host").orEmpty().ifBlank { sni }
+                    val wsHost = wsHeaders?.optString("Host").orEmpty()
+                        .ifBlank { wsObj?.optString("host").orEmpty() }
+                        .ifBlank { sni }
                     val wsPath = wsObj?.optString("path").orEmpty().ifBlank { "/" }
                     return VpnServerNode(
                         id = "${protocol.name}_${address}_${port}_$network",
-                        name = tagName.ifBlank { "$address:$port" },
+                        name = resolveOutboundDisplayName(rawTag, parentRemarks, address, port, isPrimary),
                         protocol = protocol,
                         host = address,
                         port = port,
@@ -762,6 +868,7 @@ object SubscriptionParser {
                         wsPath = wsPath,
                         wsHost = wsHost,
                         allowInsecure = tlsObj?.optBoolean("allowInsecure") == true,
+                        alpn = alpnStr,
                         extraInfo = buildExtraInfo(network, security)
                     )
                 }
@@ -805,7 +912,7 @@ object SubscriptionParser {
                 .ifBlank { obj.optString("private_key") }
             return VpnServerNode(
                 id = "${protocol.name}_${server}_${port}_${uuidOrPass.take(8)}_$net",
-                name = tagName.ifBlank { "$server:$port" },
+                name = resolveOutboundDisplayName(rawTag, parentRemarks, server, port, isPrimary),
                 protocol = protocol,
                 host = server,
                 port = port,
@@ -958,7 +1065,7 @@ object SubscriptionParser {
         servers.map { node ->
             async(Dispatchers.IO) {
                 semaphore.withPermit {
-                    val ms = measureTcpPing(node.host, node.port, timeoutMs = 1500)
+                    val ms = measureNodePing(node, timeoutMs = 2000)
                     node.copy(pingMs = ms)
                 }
             }
@@ -967,6 +1074,81 @@ object SubscriptionParser {
                 .thenBy { if (it.pingMs >= 0) 0 else 1 }
                 .thenBy { if (it.pingMs >= 0) it.pingMs else Int.MAX_VALUE }
         )
+    }
+
+    fun measureNodePing(node: VpnServerNode, timeoutMs: Int = 2000): Int {
+        if (!isValidServerHost(node.host) || node.port !in 1..65535) return -1
+        val tcpMs = measureTcpPing(node.host, node.port, timeoutMs)
+        if (tcpMs < 0) return -1
+        if (!node.isLocallyTunnelable) return tcpMs
+
+        val usesTls = node.security.equals("tls", ignoreCase = true) ||
+            node.protocol == ProxyProtocol.TROJAN ||
+            node.protocol == ProxyProtocol.ANYTLS
+        val net = node.network.lowercase()
+        val isWs = net == "ws" || net == "httpupgrade"
+        if (!usesTls && !isWs) return tcpMs
+
+        return runCatching {
+            val socket = Socket()
+            try {
+                socket.soTimeout = timeoutMs
+                val start = System.nanoTime()
+                socket.connect(InetSocketAddress(node.host, node.port), timeoutMs)
+                val activeSocket: Socket = if (usesTls) {
+                    val sniHost = node.sni.ifBlank { node.host }
+                    val factory: SSLSocketFactory = if (node.allowInsecure) {
+                        val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
+                            override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
+                            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {}
+                            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+                        })
+                        SSLContext.getInstance("TLS").apply { init(null, trustAll, SecureRandom()) }.socketFactory
+                    } else {
+                        SSLSocketFactory.getDefault() as SSLSocketFactory
+                    }
+                    val ssl = factory.createSocket(socket, sniHost, node.port, true) as SSLSocket
+                    val params = ssl.sslParameters
+                    if (sniHost.isNotBlank() && !sniHost.all { it.isDigit() || it == '.' || it == ':' }) {
+                        runCatching { params.serverNames = listOf(SNIHostName(sniHost)) }
+                    }
+                    if (isWs) {
+                        params.applicationProtocols = arrayOf("http/1.1")
+                    }
+                    ssl.sslParameters = params
+                    ssl.startHandshake()
+                    ssl
+                } else {
+                    socket
+                }
+
+                if (isWs) {
+                    val keyBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
+                    val wsKey = Base64.encodeToString(keyBytes, Base64.NO_WRAP)
+                    val path = node.wsPath.ifBlank { "/" }.let { if (it.startsWith("/")) it else "/$it" }
+                    val hostHeader = node.wsHost.ifBlank { node.sni.ifBlank { node.host } }
+                    val req = buildString {
+                        append("GET ").append(path).append(" HTTP/1.1\r\n")
+                        append("Host: ").append(hostHeader).append("\r\n")
+                        append("Upgrade: websocket\r\n")
+                        append("Connection: Upgrade\r\n")
+                        append("Sec-WebSocket-Key: ").append(wsKey).append("\r\n")
+                        append("Sec-WebSocket-Version: 13\r\n\r\n")
+                    }
+                    val out = activeSocket.getOutputStream()
+                    out.write(req.toByteArray(StandardCharsets.US_ASCII))
+                    out.flush()
+                    val firstLine = BufferedReader(InputStreamReader(activeSocket.getInputStream(), StandardCharsets.ISO_8859_1))
+                        .readLine().orEmpty()
+                    if (!firstLine.contains("101")) {
+                        return@runCatching -1
+                    }
+                }
+                ((System.nanoTime() - start) / 1_000_000L).toInt().coerceAtLeast(1)
+            } finally {
+                runCatching { socket.close() }
+            }
+        }.getOrElse { -1 }
     }
 
     fun measureTcpPing(host: String, port: Int, timeoutMs: Int = 1500): Int {

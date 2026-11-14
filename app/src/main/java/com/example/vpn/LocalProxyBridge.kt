@@ -220,8 +220,8 @@ class LocalProxyBridge(
         val rawSocket = Socket()
         protectSocket(rawSocket)
         rawSocket.tcpNoDelay = true
-        rawSocket.soTimeout = 30_000
-        rawSocket.connect(InetSocketAddress(node.host, node.port), 7_000)
+        rawSocket.soTimeout = 5_000
+        rawSocket.connect(InetSocketAddress(node.host, node.port), 5_000)
 
         val useTls = node.security.equals("tls", ignoreCase = true) ||
             node.protocol == ProxyProtocol.TROJAN ||
@@ -283,7 +283,63 @@ class LocalProxyBridge(
             else -> throw IOException("Unsupported bridge protocol: ${node.protocol}")
         }
 
+        runCatching { baseSocket.soTimeout = 60_000 }
         return UpstreamTunnel(baseSocket, activeTransport)
+    }
+
+    companion object {
+        fun probeLocalSocksTarget(
+            localPort: Int,
+            targetHost: String = "149.154.167.50",
+            targetPort: Int = 443,
+            timeoutMs: Int = 5_000
+        ): Boolean {
+            if (localPort <= 0) return false
+            val socket = Socket()
+            return try {
+                socket.soTimeout = timeoutMs
+                socket.connect(InetSocketAddress("127.0.0.1", localPort), timeoutMs)
+                val out = socket.getOutputStream()
+                val inp = socket.getInputStream()
+                out.write(byteArrayOf(0x05, 0x01, 0x00))
+                out.flush()
+                val ver = inp.read()
+                val method = inp.read()
+                if (ver != 5 || method != 0) return false
+
+                val ip = InetAddress.getByName(targetHost).address
+                val req = ByteArrayOutputStream().apply {
+                    write(0x05)
+                    write(0x01)
+                    write(0x00)
+                    if (ip.size == 4) {
+                        write(0x01)
+                        write(ip)
+                    } else {
+                        val hb = targetHost.toByteArray(StandardCharsets.UTF_8)
+                        write(0x03)
+                        write(hb.size)
+                        write(hb)
+                    }
+                    write((targetPort ushr 8) and 0xFF)
+                    write(targetPort and 0xFF)
+                }.toByteArray()
+                out.write(req)
+                out.flush()
+                val rep = ByteArray(4)
+                var read = 0
+                while (read < 4) {
+                    val r = inp.read(rep, read, 4 - read)
+                    if (r < 0) return false
+                    read += r
+                }
+                rep[0].toInt() == 5 && rep[1].toInt() == 0
+            } catch (_: Throwable) {
+                false
+            } finally {
+                runCatching { socket.close() }
+            }
+        }
     }
 
     private fun wrapTls(plainSocket: Socket, node: VpnServerNode): SSLSocket {

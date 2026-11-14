@@ -128,4 +128,100 @@ class SubscriptionParserTest {
         assertEquals("Germany CDN 2", nodes[1].name)
         assertEquals(2, nodes.map { it.id }.toSet().size)
     }
+
+    @Test
+    fun `uses xray profile remarks instead of generic proxy tags and filters non-existent divider hosts`() {
+        val workerJson = """
+            [
+              {
+                "remarks": "🇪🇺💥 Авто | Случайный сервер",
+                "outbounds": [
+                  {
+                    "tag": "proxy",
+                    "protocol": "vless",
+                    "settings": { "vnext": [{ "address": "auto1.example.com", "port": 443, "users": [{ "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" }] }] },
+                    "streamSettings": { "network": "tcp", "security": "reality" }
+                  },
+                  {
+                    "tag": "proxy-2",
+                    "protocol": "vless",
+                    "settings": { "vnext": [{ "address": "de1.example.com", "port": 443, "users": [{ "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" }] }] },
+                    "streamSettings": { "network": "tcp", "security": "reality" }
+                  }
+                ]
+              },
+              {
+                "remarks": "🏴‍☠️ ОБЫЧНЫЕ СЕРВЕРА",
+                "outbounds": [
+                  {
+                    "tag": "proxy",
+                    "protocol": "vless",
+                    "settings": { "vnext": [{ "address": "extradefaultlist", "port": 443, "users": [{ "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" }] }] },
+                    "streamSettings": { "network": "tcp", "security": "reality" }
+                  }
+                ]
+              },
+              {
+                "remarks": "🇩🇪 Германия",
+                "outbounds": [
+                  {
+                    "tag": "proxy",
+                    "protocol": "vless",
+                    "settings": { "vnext": [{ "address": "de1.example.com", "port": 443, "users": [{ "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" }] }] },
+                    "streamSettings": { "network": "tcp", "security": "reality" }
+                  }
+                ]
+              },
+              {
+                "remarks": "⬇️ ТОЛЬКО ПРИ ГЛУШИЛКАХ",
+                "outbounds": [
+                  {
+                    "tag": "proxy",
+                    "protocol": "vless",
+                    "settings": { "vnext": [{ "address": "extrapls", "port": 443, "users": [{ "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" }] }] },
+                    "streamSettings": { "network": "tcp", "security": "reality" }
+                  }
+                ]
+              },
+              {
+                "remarks": "🇸🇪 БЕЛЫЕ СПИСКИ | Швеция [*]",
+                "outbounds": [
+                  {
+                    "tag": "proxy",
+                    "protocol": "vless",
+                    "settings": { "vnext": [{ "address": "ws1.example.cfd", "port": 443, "users": [{ "id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb" }] }] },
+                    "streamSettings": {
+                      "network": "ws",
+                      "security": "tls",
+                      "wsSettings": { "path": "/catalog/updates/feed", "headers": { "Host": "ws1.example.cfd" } },
+                      "tlsSettings": { "serverName": "ws1.example.cfd", "alpn": ["http/1.1"] }
+                    }
+                  },
+                  {
+                    "tag": "proxy-2",
+                    "protocol": "vless",
+                    "settings": { "vnext": [{ "address": "ws2.example.live", "port": 443, "users": [{ "id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb" }] }] },
+                    "streamSettings": {
+                      "network": "ws",
+                      "security": "tls",
+                      "wsSettings": { "path": "/catalog/updates/feed", "headers": { "Host": "ws2.example.live" } },
+                      "tlsSettings": { "serverName": "ws2.example.live", "alpn": ["http/1.1"] }
+                    }
+                  }
+                ]
+              }
+            ]
+        """.trimIndent()
+
+        val nodes = SubscriptionParser.parseSubscriptionContent(workerJson)
+        assertEquals(4, nodes.size)
+        assertTrue(nodes.none { it.host == "extradefaultlist" || it.host == "extrapls" })
+        assertTrue(nodes.none { it.name.equals("proxy", ignoreCase = true) || it.name.startsWith("proxy-") })
+        assertTrue(nodes.any { it.host == "de1.example.com" && it.name == "🇩🇪 Германия" })
+        val wsPrimary = nodes.first { it.host == "ws1.example.cfd" }
+        assertEquals("🇸🇪 БЕЛЫЕ СПИСКИ | Швеция [*]", wsPrimary.name)
+        assertEquals("http/1.1", wsPrimary.alpn)
+        assertTrue(wsPrimary.isLocallyTunnelable)
+        assertTrue(nodes.any { it.host == "ws2.example.live" && it.name.contains("Швеция") })
+    }
 }

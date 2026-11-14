@@ -202,6 +202,20 @@ fun VpnSettingsScreen(
                                     else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                            Switch(
+                                checked = vpnState.enabled,
+                                onCheckedChange = { wantOn ->
+                                    if (wantOn) {
+                                        if (urlInput.trim() != vpnState.subscriptionUrl.trim()) {
+                                            onSaveSubscriptionUrl(urlInput)
+                                        }
+                                        onConnectBest()
+                                    } else {
+                                        onDisconnect()
+                                    }
+                                },
+                                modifier = Modifier.testTag("vpn_power_switch")
+                            )
                         }
 
                         Row(
@@ -226,7 +240,12 @@ fun VpnSettingsScreen(
                                 }
                             } else {
                                 Button(
-                                    onClick = onConnectBest,
+                                    onClick = {
+                                        if (urlInput.trim() != vpnState.subscriptionUrl.trim()) {
+                                            onSaveSubscriptionUrl(urlInput)
+                                        }
+                                        onConnectBest()
+                                    },
                                     enabled = !isBusy,
                                     shape = RoundedCornerShape(22.dp),
                                     modifier = Modifier
@@ -398,11 +417,15 @@ fun VpnSettingsScreen(
                                     if (server.extraInfo.isNotBlank()) {
                                         append(" • ").append(server.extraInfo)
                                     }
+                                    if (!server.isLocallyTunnelable) {
+                                        append(" • внешний Xray")
+                                    }
                                 }
                                 Text(
                                     text = subtitle,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = if (server.isLocallyTunnelable) MaterialTheme.colorScheme.onSurfaceVariant
+                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )

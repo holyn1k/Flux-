@@ -94,11 +94,20 @@ class FluxVpnController(
     }
 
     fun setAutoBypassEnabled(enabled: Boolean) {
+        _vpnState.update { it.copy(autoBypassEnabled = enabled) }
         scope.launch { prefsRepo.setAutoVpnBypass(enabled) }
+        if (enabled && td.connectionState.value != ConnectionUiState.READY && !_vpnState.value.enabled) {
+            connectBestServer(manualTrigger = true)
+        }
     }
 
     fun updateSubscriptionUrl(url: String) {
         val cleaned = url.trim().ifBlank { DEFAULT_VPN_SUBSCRIPTION_URL }
+        val changed = cleaned != _vpnState.value.subscriptionUrl
+        _vpnState.update {
+            if (changed) it.copy(subscriptionUrl = cleaned, servers = emptyList())
+            else it.copy(subscriptionUrl = cleaned)
+        }
         scope.launch {
             prefsRepo.setVpnSubscriptionUrl(cleaned)
         }
@@ -215,10 +224,10 @@ class FluxVpnController(
                 }
             }
 
-            // Pick candidate queue: specific server first (if chosen manually), then directly tunnelable servers sorted by lowest ping
+            // Pick candidate queue: specific server first (if chosen manually and tunnelable), then directly tunnelable servers sorted by lowest ping
             val orderedCandidates = buildList {
                 if (specificServerId != null) {
-                    servers.firstOrNull { it.id == specificServerId }?.let { add(it) }
+                    servers.firstOrNull { it.id == specificServerId && it.isLocallyTunnelable }?.let { add(it) }
                 }
                 servers.filter { it.id != specificServerId && it.isLocallyTunnelable && it.pingMs >= 0 }.forEach { add(it) }
                 servers.filter { it.id != specificServerId && it.isLocallyTunnelable && it.pingMs < 0 }.forEach { add(it) }
@@ -230,7 +239,7 @@ class FluxVpnController(
                         enabled = false,
                         connectionState = VpnConnectionState.Error(
                             if (servers.isEmpty()) "Нет доступных серверов в подписке"
-                            else "Найдены серверы (${servers.size}), но для них нет совместимого TCP/WS/SS/MTProto-транспорта"
+                            else "Найдено серверов: ${servers.size}, но они используют REALITY/gRPC без совместимого WS/TCP/Trojan/SS/SOCKS5/MTProto-транспорта"
                         )
                     )
                 }
@@ -289,18 +298,26 @@ class FluxVpnController(
         if (!node.isLocallyTunnelable) return false
         FluxVpnService.startOrSwitch(app, node)
 
-        if (node.protocol == ProxyProtocol.MTPROTO) {
-            td.applyMtprotoProxy(node.host, node.port, node.secret)
+        val switched = kotlinx.coroutines.withTimeoutOrNull(3500L) {
+            VpnRuntimeBridge.activeNode.first { it?.id == node.id }
+        } ?: return false
+
+        if (switched.protocol == ProxyProtocol.MTPROTO) {
+            td.applyMtprotoProxy(switched.host, switched.port, switched.secret)
         } else {
-            // Wait up to 3.5s for LocalProxyBridge to bind its loopback SOCKS5 port
             val localPort = kotlinx.coroutines.withTimeoutOrNull(3500L) {
                 VpnRuntimeBridge.localSocksPort.first { it != null && it > 0 }
             } ?: return false
+
+            // End-to-end tunnel probe to Telegram DC before handing off to TDLib
+            val tunnelReachable = LocalProxyBridge.probeLocalSocksTarget(localPort)
+            if (!tunnelReachable) return false
+
             td.applySocks5Proxy("127.0.0.1", localPort)
         }
 
         // Verify whether Telegram reaches READY within 7.5 seconds
-        var deadline = System.currentTimeMillis() + 7500L
+        val deadline = System.currentTimeMillis() + 7500L
         while (System.currentTimeMillis() < deadline) {
             if (td.connectionState.value == ConnectionUiState.READY) {
                 val port = VpnRuntimeBridge.localSocksPort.value ?: 0

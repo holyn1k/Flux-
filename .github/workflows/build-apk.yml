@@ -89,8 +89,8 @@ jobs:
             echo "TELEGRAM_API_HASH=$TELEGRAM_API_HASH" >> .env
           fi
 
-      - name: Run unit tests
-        run: gradle :app:testDebugUnitTest --no-daemon
+      - name: Run unit tests (shared KMP + Android)
+        run: gradle :shared:testAndroidHostTest :app:testDebugUnitTest --no-daemon
 
       - name: Build Debug APK (ready to install)
         run: gradle :app:assembleDebug --no-daemon
