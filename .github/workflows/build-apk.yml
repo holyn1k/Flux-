@@ -40,6 +40,9 @@ jobs:
           gradle-version: "9.3.1"
 
       - name: Prepare debug keystore and .env
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
         shell: bash
         run: |
           if [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
@@ -48,11 +51,11 @@ jobs:
           if [ ! -f .env ]; then
             cp .env.example .env
           fi
-          if [ -n "${{ secrets.TELEGRAM_API_ID }}" ]; then
-            echo "TELEGRAM_API_ID=${{ secrets.TELEGRAM_API_ID }}" >> .env
+          if [ -n "$TELEGRAM_API_ID" ]; then
+            echo "TELEGRAM_API_ID=$TELEGRAM_API_ID" >> .env
           fi
-          if [ -n "${{ secrets.TELEGRAM_API_HASH }}" ]; then
-            echo "TELEGRAM_API_HASH=${{ secrets.TELEGRAM_API_HASH }}" >> .env
+          if [ -n "$TELEGRAM_API_HASH" ]; then
+            echo "TELEGRAM_API_HASH=$TELEGRAM_API_HASH" >> .env
           fi
 
       - name: Run unit tests
@@ -74,20 +77,26 @@ jobs:
           path: dist/flux-debug.apk
           retention-days: 30
 
-      - name: Build & Upload Release APK (optional, if signing secrets configured)
-        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+      - name: Build Release APK (optional, if signing secrets configured)
+        id: release_build
         env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PATH: ${{ github.workspace }}/release-upload.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         shell: bash
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "${KEYSTORE_PATH}"
-          gradle :app:assembleRelease --no-daemon
-          cp app/build/outputs/apk/release/app-release.apk dist/flux-release.apk
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "${KEYSTORE_PATH}"
+            gradle :app:assembleRelease --no-daemon
+            cp app/build/outputs/apk/release/app-release.apk dist/flux-release.apk
+            echo "built=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "built=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Upload Release APK Artifact
-        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        if: steps.release_build.outputs.built == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: flux-android-release-apk
