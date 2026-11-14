@@ -58,6 +58,9 @@ class TdLibClientManager(private val context: Context) {
     private val _activeChatMessages = MutableStateFlow<Map<Long, List<MessageItemUi>>>(emptyMap())
     val activeChatMessages: StateFlow<Map<Long, List<MessageItemUi>>> = _activeChatMessages.asStateFlow()
 
+    private val _activeCall = MutableStateFlow<ActiveCallUi?>(null)
+    val activeCall: StateFlow<ActiveCallUi?> = _activeCall.asStateFlow()
+
     private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val errors = _errors.asSharedFlow()
 
@@ -294,6 +297,9 @@ class TdLibClientManager(private val context: Context) {
                     }
                 }
             }
+            is TdApi.UpdateCall -> {
+                handleCallUpdate(obj.call)
+            }
         }
     }
 
@@ -427,8 +433,9 @@ class TdLibClientManager(private val context: Context) {
     private fun refreshCurrentUser() {
         val me = usersMap[myUserId] ?: return
         scope.launch {
-            val fullInfoRes = sendRequest(TdApi.GetUserFullInfo(myUserId))
-            val bioText = fullInfoRes.getOrNull()?.bio?.text.orEmpty()
+            val fullInfo = sendRequest(TdApi.GetUserFullInfo(myUserId)).getOrNull()
+            val bioText = fullInfo?.bio?.text.orEmpty()
+            val bd = fullInfo?.birthdate?.let { BirthdateUi(it.day, it.month, it.year) }
             val avatarPath = resolveFilePath(me.profilePhoto?.small)
             _currentUser.value = UserProfileUi(
                 id = me.id,
@@ -437,7 +444,8 @@ class TdLibClientManager(private val context: Context) {
                 phoneNumber = if (me.phoneNumber.startsWith("+")) me.phoneNumber else "+${me.phoneNumber}",
                 username = TdLibMappers.getUserHandle(me),
                 bio = bioText,
-                avatarLocalPath = avatarPath
+                avatarLocalPath = avatarPath,
+                birthdate = bd
             )
         }
     }
@@ -1474,4 +1482,363 @@ class TdLibClientManager(private val context: Context) {
     }
 
     fun getChatById(chatId: Long): ChatItemUi? = _chats.value.firstOrNull { it.id == chatId }
+
+    // --- Full Profiles, Contacts, Birthdate & In-Chat Search ---
+    private fun formatUserStatusText(status: TdApi.UserStatus?): String {
+        return when (status) {
+            is TdApi.UserStatusOnline -> "в сети"
+            is TdApi.UserStatusOffline -> {
+                if (status.wasOnline > 0) "был(а) ${TdLibMappers.formatTimestamp(status.wasOnline)}"
+                else "не в сети"
+            }
+            is TdApi.UserStatusRecently -> "был(а) недавно"
+            is TdApi.UserStatusLastWeek -> "был(а) на этой неделе"
+            is TdApi.UserStatusLastMonth -> "был(а) в этом месяце"
+            else -> "был(а) давно"
+        }
+    }
+
+    suspend fun getUserFullProfile(userId: Long): UserFullProfileUi? {
+        val u = usersMap[userId] ?: sendRequest(TdApi.GetUser(userId)).getOrNull()?.also { usersMap[it.id] = it } ?: return null
+        val full = sendRequest(TdApi.GetUserFullInfo(userId)).getOrNull()
+        u.profilePhoto?.small?.let { updateAndDownloadFile(it) }
+        val phone = u.phoneNumber.trim().let {
+            if (it.isBlank()) "" else if (it.startsWith("+")) it else "+$it"
+        }
+        return UserFullProfileUi(
+            userId = u.id,
+            firstName = u.firstName,
+            lastName = u.lastName,
+            fullName = TdLibMappers.getUserFullName(u),
+            username = TdLibMappers.getUserHandle(u),
+            phoneNumber = phone,
+            bio = full?.bio?.text.orEmpty(),
+            statusText = if (u.type is TdApi.UserTypeBot) "бот" else formatUserStatusText(u.status),
+            isOnline = u.status is TdApi.UserStatusOnline,
+            isContact = u.isContact,
+            isMutualContact = u.isMutualContact,
+            isBlocked = full?.blockList != null,
+            isBot = u.type is TdApi.UserTypeBot,
+            isPremium = u.isPremium,
+            isVerified = u.verificationStatus?.isVerified == true,
+            birthdate = full?.birthdate?.let { BirthdateUi(it.day, it.month, it.year) },
+            commonGroupCount = full?.groupInCommonCount ?: 0,
+            giftCount = full?.giftCount ?: 0,
+            canBeCalled = full?.canBeCalled ?: (u.type !is TdApi.UserTypeBot && u.id != myUserId),
+            supportsVideoCalls = full?.supportsVideoCalls ?: false,
+            avatarLocalPath = resolveFilePath(u.profilePhoto?.small)
+        )
+    }
+
+    suspend fun getChatFullProfile(chatId: Long): ChatFullProfileUi? {
+        val chat = chatsMap[chatId] ?: sendRequest(TdApi.GetChat(chatId)).getOrNull()?.also { chatsMap[it.id] = it } ?: return null
+        return when (val t = chat.type) {
+            is TdApi.ChatTypePrivate -> {
+                val u = getUserFullProfile(t.userId)
+                ChatFullProfileUi(
+                    chatId = chat.id,
+                    title = u?.fullName ?: chat.title,
+                    kind = if (t.userId == myUserId) ChatKind.SAVED_MESSAGES else if (u?.isBot == true) ChatKind.BOT else ChatKind.PRIVATE,
+                    description = u?.bio.orEmpty(),
+                    username = u?.username.orEmpty(),
+                    inviteLink = "",
+                    memberCount = 0,
+                    adminCount = 0,
+                    giftCount = u?.giftCount ?: 0,
+                    isMuted = chat.notificationSettings.muteFor > 0,
+                    avatarLocalPath = u?.avatarLocalPath ?: resolveFilePath(chat.photo?.small),
+                    peerUserId = t.userId
+                )
+            }
+            is TdApi.ChatTypeBasicGroup -> {
+                val bg = basicGroupsMap[t.basicGroupId]
+                val full = sendRequest(TdApi.GetBasicGroupFullInfo(t.basicGroupId)).getOrNull()
+                ChatFullProfileUi(
+                    chatId = chat.id,
+                    title = chat.title,
+                    kind = ChatKind.GROUP,
+                    description = full?.description.orEmpty(),
+                    username = "",
+                    inviteLink = full?.inviteLink?.inviteLink.orEmpty(),
+                    memberCount = bg?.memberCount ?: full?.members?.size ?: 0,
+                    adminCount = 0,
+                    giftCount = 0,
+                    isMuted = chat.notificationSettings.muteFor > 0,
+                    avatarLocalPath = resolveFilePath(chat.photo?.small),
+                    peerUserId = null
+                )
+            }
+            is TdApi.ChatTypeSupergroup -> {
+                val sg = supergroupsMap[t.supergroupId] ?: sendRequest(TdApi.GetSupergroup(t.supergroupId)).getOrNull()?.also { supergroupsMap[it.id] = it }
+                val full = sendRequest(TdApi.GetSupergroupFullInfo(t.supergroupId)).getOrNull()
+                val handle = sg?.usernames?.activeUsernames?.firstOrNull()
+                    ?: sg?.usernames?.editableUsername
+                ChatFullProfileUi(
+                    chatId = chat.id,
+                    title = chat.title,
+                    kind = if (sg?.isChannel == true) ChatKind.CHANNEL else ChatKind.SUPERGROUP,
+                    description = full?.description.orEmpty(),
+                    username = if (!handle.isNullOrBlank()) "@$handle" else "",
+                    inviteLink = full?.inviteLink?.inviteLink.orEmpty(),
+                    memberCount = full?.memberCount ?: sg?.memberCount ?: 0,
+                    adminCount = full?.administratorCount ?: 0,
+                    giftCount = full?.giftCount ?: 0,
+                    isMuted = chat.notificationSettings.muteFor > 0,
+                    avatarLocalPath = resolveFilePath(chat.photo?.small),
+                    peerUserId = null
+                )
+            }
+            else -> null
+        }
+    }
+
+    suspend fun getCommonGroups(userId: Long): List<ChatItemUi> {
+        val res = sendRequest(TdApi.GetGroupsInCommon(userId, 0L, 40)).getOrNull() ?: return emptyList()
+        val existingById = _chats.value.associateBy { it.id }
+        val result = mutableListOf<ChatItemUi>()
+        for (cid in res.chatIds) {
+            val existing = existingById[cid]
+            if (existing != null) {
+                result.add(existing)
+            } else {
+                val c = chatsMap[cid] ?: sendRequest(TdApi.GetChat(cid)).getOrNull()?.also { chatsMap[it.id] = it }
+                if (c != null) {
+                    result.add(
+                        ChatItemUi(
+                            id = c.id,
+                            title = c.title,
+                            kind = ChatKind.GROUP,
+                            avatarLocalPath = resolveFilePath(c.photo?.small),
+                            lastMessagePreview = "",
+                            lastMessageTimestamp = 0,
+                            unreadCount = c.unreadCount,
+                            isMarkedAsUnread = false,
+                            isMuted = c.notificationSettings.muteFor > 0,
+                            isPinned = false,
+                            isOutgoingLast = false,
+                            isLastReadByPeer = false,
+                            order = 0L,
+                            peerUserId = null,
+                            isOnline = false
+                        )
+                    )
+                }
+            }
+        }
+        return result
+    }
+
+    suspend fun getChatMembers(chatId: Long): List<ChatMemberUi> {
+        val chat = chatsMap[chatId] ?: sendRequest(TdApi.GetChat(chatId)).getOrNull() ?: return emptyList()
+        val rawMembers: Array<TdApi.ChatMember> = when (val t = chat.type) {
+            is TdApi.ChatTypeBasicGroup -> {
+                sendRequest(TdApi.GetBasicGroupFullInfo(t.basicGroupId)).getOrNull()?.members ?: emptyArray()
+            }
+            is TdApi.ChatTypeSupergroup -> {
+                sendRequest(
+                    TdApi.GetSupergroupMembers(t.supergroupId, TdApi.SupergroupMembersFilterRecent(), 0, 50)
+                ).getOrNull()?.members ?: emptyArray()
+            }
+            else -> emptyArray()
+        }
+        val list = mutableListOf<ChatMemberUi>()
+        for (m in rawMembers) {
+            val uid = (m.memberId as? TdApi.MessageSenderUser)?.userId ?: continue
+            val u = usersMap[uid] ?: sendRequest(TdApi.GetUser(uid)).getOrNull()?.also { usersMap[it.id] = it }
+            val role = when (m.status) {
+                is TdApi.ChatMemberStatusCreator -> "владелец"
+                is TdApi.ChatMemberStatusAdministrator -> "админ"
+                else -> ""
+            }
+            list.add(
+                ChatMemberUi(
+                    userId = uid,
+                    name = TdLibMappers.getUserFullName(u).ifBlank { "User #$uid" },
+                    username = TdLibMappers.getUserHandle(u),
+                    roleLabel = role,
+                    isOnline = u?.status is TdApi.UserStatusOnline,
+                    avatarPath = resolveFilePath(u?.profilePhoto?.small)
+                )
+            )
+        }
+        return list
+    }
+
+    suspend fun addOrEditContact(userId: Long, firstName: String, lastName: String, phone: String): Result<Unit> {
+        val contact = TdApi.ImportedContact(phone.trim(), firstName.trim(), lastName.trim(), null)
+        return sendRequest(TdApi.AddContact(userId, contact, true)).map {
+            sendRequest(TdApi.GetUser(userId)).onSuccess { u ->
+                usersMap[u.id] = u
+                emitChatsAndStatuses()
+            }
+        }
+    }
+
+    suspend fun setUserBlocked(userId: Long, blocked: Boolean): Result<Unit> {
+        val blockList = if (blocked) TdApi.BlockListMain() else null
+        return sendRequest(TdApi.SetMessageSenderBlockList(TdApi.MessageSenderUser(userId), blockList)).map { }
+    }
+
+    suspend fun setMyBirthdate(day: Int, month: Int, year: Int): Result<Unit> {
+        val bd = if (day in 1..31 && month in 1..12) TdApi.Birthdate(day, month, year) else null
+        return sendRequest(TdApi.SetBirthdate(bd)).map {
+            refreshCurrentUser()
+        }
+    }
+
+    suspend fun searchChatMessages(chatId: Long, query: String): List<MessageItemUi> {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val found = sendRequest(
+            TdApi.SearchChatMessages(chatId, null, trimmed, null, 0L, 0, 30, null)
+        ).getOrNull() ?: return emptyList()
+        val chat = chatsMap[chatId]
+        val list = chatMessagesMap.getOrPut(chatId) { mutableListOf() }
+        synchronized(list) {
+            val existingIds = list.map { it.id }.toMutableSet()
+            found.messages.forEach { m ->
+                if (existingIds.add(m.id)) list.add(m)
+            }
+            list.sortBy { it.id }
+        }
+        val msgById = synchronized(list) { list.associateBy { it.id } }
+        return found.messages.map { msg ->
+            val senderUserId = (msg.senderId as? TdApi.MessageSenderUser)?.userId
+            val senderName = when (val s = msg.senderId) {
+                is TdApi.MessageSenderUser -> TdLibMappers.getUserFullName(usersMap[s.userId])
+                is TdApi.MessageSenderChat -> chatsMap[s.chatId]?.title ?: "Chat"
+                else -> "Telegram"
+            }
+            val replyPreview = (msg.replyTo as? TdApi.MessageReplyToMessage)?.let { r ->
+                val target = msgById[r.messageId]
+                MessageReplyPreview(r.messageId, "", target?.let { TdLibMappers.formatMessagePreview(it.content) } ?: "")
+            }
+            MessageItemUi(
+                id = msg.id,
+                chatId = msg.chatId,
+                senderName = senderName,
+                senderUserId = senderUserId,
+                senderAvatarPath = null,
+                isOutgoing = msg.isOutgoing,
+                text = TdLibMappers.extractMessageText(msg.content).ifBlank { TdLibMappers.formatMessagePreview(msg.content) },
+                timestamp = msg.date,
+                isEdited = msg.editDate > 0,
+                isRead = msg.isOutgoing && msg.id <= (chat?.lastReadOutboxMessageId ?: 0L),
+                isSending = false,
+                isFailed = false,
+                isPinned = msg.isPinned,
+                views = msg.interactionInfo?.viewCount ?: 0,
+                forwardedFrom = null,
+                replyTo = replyPreview,
+                media = MessageMediaUi.None,
+                reactions = emptyList()
+            )
+        }
+    }
+
+    // --- Telegram VoIP Calls (Real TDLib Signaling) ---
+    private fun defaultCallProtocol(): TdApi.CallProtocol =
+        TdApi.CallProtocol(true, true, 65, 92, arrayOf("4.0.0", "5.0.0"))
+
+    private fun handleCallUpdate(call: TdApi.Call) {
+        scope.launch {
+            val u = usersMap[call.userId] ?: sendRequest(TdApi.GetUser(call.userId)).getOrNull()?.also { usersMap[it.id] = it }
+            val peerName = TdLibMappers.getUserFullName(u).ifBlank { "Telegram User" }
+            val peerAvatar = resolveFilePath(u?.profilePhoto?.small)
+            val prev = _activeCall.value
+
+            when (val st = call.state) {
+                is TdApi.CallStatePending -> {
+                    _activeCall.value = ActiveCallUi(
+                        callId = call.id,
+                        userId = call.userId,
+                        peerName = peerName,
+                        peerAvatarPath = peerAvatar,
+                        isOutgoing = call.isOutgoing,
+                        isVideo = call.isVideo,
+                        phase = if (call.isOutgoing) CallUiPhase.OUTGOING_RINGING else CallUiPhase.INCOMING_RINGING
+                    )
+                }
+                is TdApi.CallStateExchangingKeys -> {
+                    _activeCall.value = ActiveCallUi(
+                        callId = call.id,
+                        userId = call.userId,
+                        peerName = peerName,
+                        peerAvatarPath = peerAvatar,
+                        isOutgoing = call.isOutgoing,
+                        isVideo = call.isVideo,
+                        phase = CallUiPhase.EXCHANGING_KEYS
+                    )
+                }
+                is TdApi.CallStateReady -> {
+                    _activeCall.value = ActiveCallUi(
+                        callId = call.id,
+                        userId = call.userId,
+                        peerName = peerName,
+                        peerAvatarPath = peerAvatar,
+                        isOutgoing = call.isOutgoing,
+                        isVideo = call.isVideo,
+                        phase = CallUiPhase.ACTIVE,
+                        emojis = st.emojis.toList(),
+                        connectedAtMillis = prev?.takeIf { it.callId == call.id && it.connectedAtMillis > 0L }?.connectedAtMillis
+                            ?: System.currentTimeMillis()
+                    )
+                }
+                is TdApi.CallStateHangingUp -> {
+                    _activeCall.value = (prev ?: ActiveCallUi(
+                        callId = call.id,
+                        userId = call.userId,
+                        peerName = peerName,
+                        peerAvatarPath = peerAvatar,
+                        isOutgoing = call.isOutgoing,
+                        isVideo = call.isVideo,
+                        phase = CallUiPhase.HANGING_UP
+                    )).copy(phase = CallUiPhase.HANGING_UP)
+                }
+                is TdApi.CallStateDiscarded -> {
+                    if (st.needRating) {
+                        _activeCall.value = (prev ?: ActiveCallUi(
+                            callId = call.id,
+                            userId = call.userId,
+                            peerName = peerName,
+                            peerAvatarPath = peerAvatar,
+                            isOutgoing = call.isOutgoing,
+                            isVideo = call.isVideo,
+                            phase = CallUiPhase.ENDED
+                        )).copy(phase = CallUiPhase.ENDED, needRating = true)
+                    } else {
+                        _activeCall.value = null
+                    }
+                }
+                is TdApi.CallStateError -> {
+                    _errors.tryEmit(st.error?.message ?: "Ошибка звонка")
+                    _activeCall.value = null
+                }
+            }
+        }
+    }
+
+    suspend fun createCall(userId: Long, isVideo: Boolean): Result<TdApi.CallId> =
+        sendRequest(TdApi.CreateCall(userId, defaultCallProtocol(), isVideo))
+
+    suspend fun acceptCall(callId: Int): Result<TdApi.Ok> =
+        sendRequest(TdApi.AcceptCall(callId, defaultCallProtocol()))
+
+    suspend fun discardCall(callId: Int, durationSec: Int, isVideo: Boolean): Result<TdApi.Ok> {
+        val res = sendRequest(TdApi.DiscardCall(callId, false, "", durationSec.coerceAtLeast(0), isVideo, 0L))
+        if (_activeCall.value?.needRating != true) {
+            _activeCall.value = null
+        }
+        return res
+    }
+
+    suspend fun sendCallRating(callId: Int, rating: Int, comment: String): Result<TdApi.Ok> {
+        val res = sendRequest(TdApi.SendCallRating(callId, rating.coerceIn(1, 5), comment.trim(), emptyArray()))
+        _activeCall.value = null
+        return res
+    }
+
+    fun dismissEndedCall() {
+        _activeCall.value = null
+    }
 }

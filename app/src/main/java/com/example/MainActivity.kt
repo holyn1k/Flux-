@@ -7,16 +7,21 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -38,6 +43,7 @@ import com.example.localization.stringsFor
 import com.example.ui.FluxViewModel
 import com.example.ui.screens.AppearanceSettingsScreen
 import com.example.ui.screens.BusinessToolsScreen
+import com.example.ui.screens.CallOverlay
 import com.example.ui.screens.ChatDetailScreen
 import com.example.ui.screens.ChatsScreen
 import com.example.ui.screens.CodeAuthScreen
@@ -50,6 +56,7 @@ import com.example.ui.screens.PasscodeLockOverlay
 import com.example.ui.screens.PasswordAuthScreen
 import com.example.ui.screens.PhoneAuthScreen
 import com.example.ui.screens.PrivacySettingsScreen
+import com.example.ui.screens.ProfileDetailScreen
 import com.example.ui.screens.ProfileEditScreen
 import com.example.ui.screens.QrAuthScreen
 import com.example.ui.screens.RegistrationAuthScreen
@@ -72,6 +79,7 @@ const val ROUTE_REGISTER = "register"
 const val ROUTE_CHATS = "chats"
 const val ROUTE_SETTINGS = "settings"
 const val ROUTE_CHAT_DETAIL = "chat/{chatId}"
+const val ROUTE_PROFILE = "profile/{chatId}"
 const val ROUTE_SETTINGS_SUB = "settings_sub/{section}"
 
 class MainActivity : ComponentActivity() {
@@ -104,6 +112,7 @@ fun FluxRootApp(viewModel: FluxViewModel = viewModel()) {
     val authError by viewModel.authError.collectAsStateWithLifecycle()
     val isLocked by viewModel.isPasscodeLocked.collectAsStateWithLifecycle()
     val vpnState by viewModel.vpnState.collectAsStateWithLifecycle()
+    val activeCall by viewModel.activeCall.collectAsStateWithLifecycle()
 
     val strings = stringsFor(prefs.language)
     val navController = rememberNavController()
@@ -164,6 +173,7 @@ fun FluxRootApp(viewModel: FluxViewModel = viewModel()) {
         val isInAuthorizedSection = currentRoute == ROUTE_CHATS ||
             currentRoute == ROUTE_SETTINGS ||
             currentRoute == ROUTE_CHAT_DETAIL ||
+            currentRoute == ROUTE_PROFILE ||
             currentRoute == ROUTE_SETTINGS_SUB
 
         if (target == ROUTE_CHATS && isInAuthorizedSection) {
@@ -273,71 +283,84 @@ fun FluxRootApp(viewModel: FluxViewModel = viewModel()) {
                     )
                 }
 
-                composable(
-                    route = ROUTE_CHATS,
-                    enterTransition = {
-                        slideIntoContainer(
-                            AnimatedContentTransitionScope.SlideDirection.Right,
-                            animationSpec = tween(260)
-                        )
-                    },
-                    exitTransition = {
-                        slideOutOfContainer(
-                            AnimatedContentTransitionScope.SlideDirection.Left,
-                            animationSpec = tween(260)
-                        )
+                composable(route = ROUTE_CHATS) {
+                    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
+                    BackHandler(enabled = pagerState.currentPage == 1) {
+                        scope.launch {
+                            pagerState.animateScrollToPage(
+                                0,
+                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                            )
+                        }
                     }
-                ) {
-                    ChatsScreen(
-                        strings = strings,
-                        chats = chats,
-                        storyStatuses = storyStatuses,
-                        connectionState = connectionState,
-                        vpnState = vpnState,
-                        selectedTab = selectedTab,
-                        searchQuery = searchQuery,
-                        globalSearchResults = globalSearchResults,
-                        onSelectTab = { viewModel.selectTab(it) },
-                        onSearchQueryChange = { viewModel.updateSearchQuery(it) },
-                        onOpenChat = { chatId -> navController.navigate("chat/$chatId") },
-                        onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
-                        onToggleVpn = {
-                            if (vpnState.enabled) {
-                                navController.navigate("settings_sub/${SettingsSection.VPN.name}")
-                            } else {
-                                viewModel.connectBestVpn()
-                            }
-                        },
-                        onTogglePin = { id, pin -> viewModel.toggleChatPin(id, pin) },
-                        onToggleMute = { id, mute -> viewModel.toggleChatMute(id, mute) },
-                        onToggleArchive = { id, archive -> viewModel.toggleArchiveChat(id, archive) },
-                        onMarkRead = { id -> viewModel.markChatRead(id) },
-                        onLeaveOrDelete = { id -> viewModel.leaveOrDeleteChat(id) },
-                        onLoadMoreChats = { viewModel.loadMoreChats() },
-                        onFetchContacts = { viewModel.fetchContacts() },
-                        onCreatePrivateChat = { uid -> viewModel.openPrivateChat(uid) },
-                        onOpenSavedMessages = { viewModel.openSavedMessages() },
-                        onCreateGroup = { title, ids -> viewModel.createGroup(title, ids) },
-                        onCreateChannel = { title, desc -> viewModel.createChannel(title, desc) },
-                        onLoadStory = { cid, sid -> viewModel.loadStory(cid, sid) }
-                    )
+
+                    HorizontalPager(
+                        state = pagerState,
+                        beyondViewportPageCount = 1,
+                        modifier = Modifier.fillMaxSize()
+                    ) { page ->
+                        if (page == 0) {
+                            ChatsScreen(
+                                strings = strings,
+                                chats = chats,
+                                storyStatuses = storyStatuses,
+                                connectionState = connectionState,
+                                vpnState = vpnState,
+                                selectedTab = selectedTab,
+                                searchQuery = searchQuery,
+                                globalSearchResults = globalSearchResults,
+                                onSelectTab = { viewModel.selectTab(it) },
+                                onSearchQueryChange = { viewModel.updateSearchQuery(it) },
+                                onOpenChat = { chatId -> navController.navigate("chat/$chatId") },
+                                onOpenSettings = {
+                                    scope.launch {
+                                        pagerState.animateScrollToPage(
+                                            1,
+                                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                        )
+                                    }
+                                },
+                                onToggleVpn = {
+                                    if (vpnState.enabled) {
+                                        navController.navigate("settings_sub/${SettingsSection.VPN.name}")
+                                    } else {
+                                        viewModel.connectBestVpn()
+                                    }
+                                },
+                                onTogglePin = { id, pin -> viewModel.toggleChatPin(id, pin) },
+                                onToggleMute = { id, mute -> viewModel.toggleChatMute(id, mute) },
+                                onToggleArchive = { id, archive -> viewModel.toggleArchiveChat(id, archive) },
+                                onMarkRead = { id -> viewModel.markChatRead(id) },
+                                onLeaveOrDelete = { id -> viewModel.leaveOrDeleteChat(id) },
+                                onLoadMoreChats = { viewModel.loadMoreChats() },
+                                onFetchContacts = { viewModel.fetchContacts() },
+                                onCreatePrivateChat = { uid -> viewModel.openPrivateChat(uid) },
+                                onOpenSavedMessages = { viewModel.openSavedMessages() },
+                                onCreateGroup = { title, ids -> viewModel.createGroup(title, ids) },
+                                onCreateChannel = { title, desc -> viewModel.createChannel(title, desc) },
+                                onLoadStory = { cid, sid -> viewModel.loadStory(cid, sid) }
+                            )
+                        } else {
+                            SettingsScreen(
+                                strings = strings,
+                                currentUser = currentUser,
+                                onBackToChats = {
+                                    scope.launch {
+                                        pagerState.animateScrollToPage(
+                                            0,
+                                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                        )
+                                    }
+                                },
+                                onOpenSection = { section ->
+                                    navController.navigate("settings_sub/${section.name}")
+                                }
+                            )
+                        }
+                    }
                 }
 
-                composable(
-                    route = ROUTE_SETTINGS,
-                    enterTransition = {
-                        slideIntoContainer(
-                            AnimatedContentTransitionScope.SlideDirection.Left,
-                            animationSpec = tween(260)
-                        )
-                    },
-                    exitTransition = {
-                        slideOutOfContainer(
-                            AnimatedContentTransitionScope.SlideDirection.Right,
-                            animationSpec = tween(260)
-                        )
-                    }
-                ) {
+                composable(route = ROUTE_SETTINGS) {
                     SettingsScreen(
                         strings = strings,
                         currentUser = currentUser,
@@ -411,7 +434,53 @@ fun FluxRootApp(viewModel: FluxViewModel = viewModel()) {
                         onPinMessage = { cid, mid -> viewModel.pinMessage(cid, mid) },
                         onToggleReaction = { cid, mid, emoji, chosen -> viewModel.toggleReaction(cid, mid, emoji, chosen) },
                         onRequestFileDownload = { fid -> viewModel.requestFileDownload(fid) },
-                        onToggleMute = { cid, mute -> viewModel.toggleChatMute(cid, mute) }
+                        onToggleMute = { cid, mute -> viewModel.toggleChatMute(cid, mute) },
+                        onOpenProfile = { cid -> navController.navigate("profile/$cid") },
+                        onStartCall = { uid, isVideo -> viewModel.startCall(uid, isVideo) },
+                        onSearchMessages = { cid, q -> viewModel.searchChatMessages(cid, q) }
+                    )
+                }
+
+                composable(
+                    route = ROUTE_PROFILE,
+                    arguments = listOf(navArgument("chatId") { type = NavType.LongType }),
+                    enterTransition = {
+                        slideIntoContainer(
+                            AnimatedContentTransitionScope.SlideDirection.Left,
+                            animationSpec = tween(250)
+                        ) + fadeIn(animationSpec = tween(200))
+                    },
+                    exitTransition = {
+                        slideOutOfContainer(
+                            AnimatedContentTransitionScope.SlideDirection.Right,
+                            animationSpec = tween(230)
+                        ) + fadeOut(animationSpec = tween(180))
+                    }
+                ) { backStackEntry ->
+                    val chatId = backStackEntry.arguments?.getLong("chatId") ?: 0L
+                    ProfileDetailScreen(
+                        chatId = chatId,
+                        strings = strings,
+                        onBack = { navController.popBackStack() },
+                        onOpenChat = { targetChatId ->
+                            navController.navigate("chat/$targetChatId") {
+                                launchSingleTop = true
+                            }
+                        },
+                        onCreatePrivateChat = { uid -> viewModel.openPrivateChat(uid) },
+                        onFetchChatProfile = { cid -> viewModel.fetchChatFullProfile(cid) },
+                        onFetchUserProfile = { uid -> viewModel.fetchUserFullProfile(uid) },
+                        onFetchCommonGroups = { uid -> viewModel.fetchCommonGroups(uid) },
+                        onFetchChatMembers = { cid -> viewModel.fetchChatMembers(cid) },
+                        onFetchUserGifts = { uid -> viewModel.fetchReceivedGifts(uid) },
+                        onFetchAvailableGifts = { viewModel.fetchAvailableGifts() },
+                        onSendGift = { gid, uid, msg, priv -> viewModel.sendGift(gid, uid, msg, priv) },
+                        onStartCall = { uid, isVideo -> viewModel.startCall(uid, isVideo) },
+                        onToggleMute = { cid, mute -> viewModel.toggleChatMute(cid, mute) },
+                        onLeaveOrDelete = { cid -> viewModel.leaveOrDeleteChat(cid) },
+                        onAddOrEditContact = { uid, f, l, ph -> viewModel.addOrEditContact(uid, f, l, ph) },
+                        onSetBlocked = { uid, blocked -> viewModel.setUserBlocked(uid, blocked) },
+                        onShowToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
                     )
                 }
 
@@ -453,6 +522,7 @@ fun FluxRootApp(viewModel: FluxViewModel = viewModel()) {
                             user = currentUser,
                             onBack = onBack,
                             onSaveProfile = { f, l, b, u -> viewModel.updateProfile(f, l, b, u) },
+                            onSaveBirthdate = { d, m, y -> viewModel.setMyBirthdate(d, m, y) },
                             onUpdatePhotoUri = { uri -> viewModel.updateProfilePhotoUri(uri) },
                             onLogOut = { viewModel.logOut() }
                         )
@@ -551,6 +621,17 @@ fun FluxRootApp(viewModel: FluxViewModel = viewModel()) {
                         )
                     }
                 }
+            }
+
+            activeCall?.let { call ->
+                CallOverlay(
+                    call = call,
+                    strings = strings,
+                    onAccept = { callId -> viewModel.acceptCall(callId) },
+                    onHangup = { callId, dur, isVid -> viewModel.discardCall(callId, dur, isVid) },
+                    onRateCall = { callId, stars, comment -> viewModel.sendCallRating(callId, stars, comment) },
+                    onDismissEnded = { viewModel.dismissEndedCall() }
+                )
             }
 
             if (isLocked) {

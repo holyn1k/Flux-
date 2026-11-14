@@ -20,6 +20,11 @@ import java.security.cert.X509Certificate
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.crypto.Cipher
+import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
@@ -29,7 +34,8 @@ import javax.net.ssl.X509TrustManager
 
 /**
  * Pure-Kotlin local SOCKS5 bridge (127.0.0.1:<ephemeralPort>) that forwards TDLib traffic
- * through SOCKS5, HTTP CONNECT, VLESS (TCP/TLS/WS), or Trojan (TLS/WS) servers.
+ * through SOCKS5, HTTP/HTTPS CONNECT, VLESS (TCP/TLS/WS/HTTPUpgrade), Trojan (TLS/WS/HTTPUpgrade),
+ * AnyTLS, and Shadowsocks AEAD (AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305).
  */
 class LocalProxyBridge(
     private val protectSocket: (Socket) -> Boolean
@@ -110,7 +116,6 @@ class LocalProxyBridge(
             }
             val methods = ByteArray(nMethods)
             readFully(inStream, methods)
-            // Reply: no authentication required
             outStream.write(byteArrayOf(0x05, 0x00))
             outStream.flush()
 
@@ -163,7 +168,6 @@ class LocalProxyBridge(
             outStream.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
             outStream.flush()
 
-            // Pump client <-> upstream
             val t1 = Thread {
                 try {
                     val buf = ByteArray(16 * 1024)
@@ -200,51 +204,77 @@ class LocalProxyBridge(
         targetHost: String,
         targetPort: Int
     ): UpstreamTunnel {
+        if (!node.isLocallyTunnelable && node.protocol != ProxyProtocol.MTPROTO) {
+            throw IOException("${node.protocol.label} (${node.network}/${node.security}) requires external core")
+        }
+
         val rawSocket = Socket()
         protectSocket(rawSocket)
         rawSocket.tcpNoDelay = true
         rawSocket.soTimeout = 30_000
-        rawSocket.connect(InetSocketAddress(node.host, node.port), 8_000)
+        rawSocket.connect(InetSocketAddress(node.host, node.port), 7_000)
 
         val useTls = node.security.equals("tls", ignoreCase = true) ||
-            node.protocol == ProxyProtocol.TROJAN
+            node.protocol == ProxyProtocol.TROJAN ||
+            node.protocol == ProxyProtocol.ANYTLS
         val baseSocket: Socket = if (useTls) {
             wrapTls(rawSocket, node)
         } else {
             rawSocket
         }
 
-        val isWebSocket = node.network.equals("ws", ignoreCase = true)
-        val rawTransport: ByteTransport = if (isWebSocket) {
-            performWebSocketUpgrade(baseSocket, node)
-            WebSocketByteTransport(baseSocket)
-        } else {
-            RawSocketTransport(baseSocket)
+        val net = node.network.lowercase()
+        val transport: ByteTransport = when (net) {
+            "ws" -> {
+                performHttpUpgrade(baseSocket, node, isWebSocket = true)
+                WebSocketByteTransport(baseSocket)
+            }
+            "httpupgrade" -> {
+                performHttpUpgrade(baseSocket, node, isWebSocket = false)
+                RawSocketTransport(baseSocket)
+            }
+            else -> RawSocketTransport(baseSocket)
         }
 
-        when (node.protocol) {
+        val activeTransport: ByteTransport = when (node.protocol) {
             ProxyProtocol.SOCKS5 -> {
                 performUpstreamSocks5(baseSocket, node, targetHost, targetPort)
+                transport
             }
             ProxyProtocol.HTTP -> {
                 performUpstreamHttpConnect(baseSocket, node, targetHost, targetPort)
+                transport
             }
-            ProxyProtocol.VLESS, ProxyProtocol.VMESS -> {
-                performVlessHandshake(rawTransport, node, targetHost, targetPort)
+            ProxyProtocol.VLESS -> {
+                performVlessHandshake(transport, node, targetHost, targetPort)
+                transport
             }
-            ProxyProtocol.TROJAN -> {
-                performTrojanHandshake(rawTransport, node, targetHost, targetPort)
+            ProxyProtocol.TROJAN, ProxyProtocol.ANYTLS -> {
+                performTrojanHandshake(transport, node, targetHost, targetPort)
+                transport
             }
             ProxyProtocol.SHADOWSOCKS -> {
-                // Fallback direct relay for socks-compatible SS; full SIP002 AEAD can be extended here
-                performUpstreamSocks5(baseSocket, node, targetHost, targetPort)
+                val cipherName = node.secret.lowercase().ifBlank { "aes-256-gcm" }
+                if (cipherName == "none" || cipherName == "plain") {
+                    val addrHeader = ByteArrayOutputStream().apply {
+                        writeSocksAddress(this, targetHost, targetPort)
+                    }.toByteArray()
+                    transport.write(addrHeader, 0, addrHeader.size)
+                    transport
+                } else {
+                    val ssTransport = ShadowsocksAeadTransport(baseSocket, node.uuidOrPassword, cipherName)
+                    val addrHeader = ByteArrayOutputStream().apply {
+                        writeSocksAddress(this, targetHost, targetPort)
+                    }.toByteArray()
+                    ssTransport.write(addrHeader, 0, addrHeader.size)
+                    ssTransport
+                }
             }
-            ProxyProtocol.MTPROTO -> {
-                throw IOException("MTProto is handled directly by TDLib")
-            }
+            ProxyProtocol.MTPROTO -> throw IOException("MTProto is handled directly by TDLib")
+            else -> throw IOException("Unsupported bridge protocol: ${node.protocol}")
         }
 
-        return UpstreamTunnel(baseSocket, rawTransport)
+        return UpstreamTunnel(baseSocket, activeTransport)
     }
 
     private fun wrapTls(plainSocket: Socket, node: VpnServerNode): SSLSocket {
@@ -267,12 +297,15 @@ class LocalProxyBridge(
         if (sniHost.isNotBlank() && !sniHost.all { it.isDigit() || it == '.' || it == ':' }) {
             params.serverNames = listOf(SNIHostName(sniHost))
         }
+        if (node.alpn.isNotBlank()) {
+            params.applicationProtocols = node.alpn.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toTypedArray()
+        }
         sslSocket.sslParameters = params
         sslSocket.startHandshake()
         return sslSocket
     }
 
-    private fun performWebSocketUpgrade(socket: Socket, node: VpnServerNode) {
+    private fun performHttpUpgrade(socket: Socket, node: VpnServerNode, isWebSocket: Boolean) {
         val keyBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val wsKey = Base64.encodeToString(keyBytes, Base64.NO_WRAP)
         val path = node.wsPath.ifBlank { "/" }.let { if (it.startsWith("/")) it else "/$it" }
@@ -283,8 +316,10 @@ class LocalProxyBridge(
             append("Host: ").append(hostHeader).append("\r\n")
             append("Upgrade: websocket\r\n")
             append("Connection: Upgrade\r\n")
-            append("Sec-WebSocket-Key: ").append(wsKey).append("\r\n")
-            append("Sec-WebSocket-Version: 13\r\n")
+            if (isWebSocket) {
+                append("Sec-WebSocket-Key: ").append(wsKey).append("\r\n")
+                append("Sec-WebSocket-Version: 13\r\n")
+            }
             append("User-Agent: Mozilla/5.0\r\n")
             append("\r\n")
         }
@@ -294,7 +329,7 @@ class LocalProxyBridge(
 
         val headerText = readHttpHeader(socket.getInputStream())
         if (!headerText.contains("101")) {
-            throw IOException("WebSocket upgrade failed: ${headerText.lineSequence().firstOrNull()}")
+            throw IOException("HTTP/WS upgrade failed: ${headerText.lineSequence().firstOrNull()}")
         }
     }
 
@@ -391,10 +426,10 @@ class LocalProxyBridge(
     ) {
         val uuidBytes = parseUuidBytes(node.uuidOrPassword)
         val header = ByteArrayOutputStream().apply {
-            write(0x00) // VLESS version 0
-            write(uuidBytes) // 16-byte UUID
-            write(0x00) // addons length = 0
-            write(0x01) // command = TCP
+            write(0x00)
+            write(uuidBytes)
+            write(0x00)
+            write(0x01)
             write((targetPort ushr 8) and 0xFF)
             write(targetPort and 0xFF)
             writeVlessAddress(this, targetHost)
@@ -416,7 +451,7 @@ class LocalProxyBridge(
             write(hexHash.toByteArray(StandardCharsets.US_ASCII))
             write('\r'.code)
             write('\n'.code)
-            write(0x01) // CONNECT
+            write(0x01)
             writeSocksAddress(this, targetHost, targetPort)
             write('\r'.code)
             write('\n'.code)
@@ -559,6 +594,161 @@ class LocalProxyBridge(
         }
     }
 
+    /**
+     * SIP002 Shadowsocks AEAD stream transport (aes-128-gcm, aes-256-gcm, chacha20-poly1305).
+     */
+    private inner class ShadowsocksAeadTransport(
+        private val socket: Socket,
+        password: String,
+        private val cipherMethod: String
+    ) : ByteTransport {
+        override var expectsVlessResponseHeader: Boolean = false
+        private val inStream = DataInputStream(socket.getInputStream())
+        private val outStream = socket.getOutputStream()
+
+        private val isChaCha = cipherMethod.contains("chacha20")
+        private val keySize = when {
+            cipherMethod.contains("128") -> 16
+            else -> 32
+        }
+        private val saltSize = keySize
+        private val masterKey: ByteArray = if (cipherMethod.startsWith("2022-")) {
+            Base64.decode(password.trim(), Base64.DEFAULT).let { decoded ->
+                if (decoded.size >= keySize) decoded.copyOf(keySize)
+                else evpBytesToKey(password, keySize)
+            }
+        } else {
+            evpBytesToKey(password, keySize)
+        }
+
+        private val txSalt = ByteArray(saltSize).also { SecureRandom().nextBytes(it) }
+        private val txSubkey = hkdfSha1(masterKey, txSalt, "ss-subkey".toByteArray(StandardCharsets.US_ASCII), keySize)
+        private val txNonce = ByteArray(12)
+        private var txSaltSent = false
+
+        private var rxSubkey: ByteArray? = null
+        private val rxNonce = ByteArray(12)
+
+        override fun write(data: ByteArray, offset: Int, length: Int) {
+            synchronized(outStream) {
+                if (!txSaltSent) {
+                    outStream.write(txSalt)
+                    txSaltSent = true
+                }
+                var pos = offset
+                var rem = length
+                while (rem > 0) {
+                    val chunkLen = rem.coerceAtMost(0x3FFF)
+                    val lenBytes = byteArrayOf(((chunkLen ushr 8) and 0xFF).toByte(), (chunkLen and 0xFF).toByte())
+                    val encLen = aeadSeal(txSubkey, txNonce, lenBytes)
+                    incrementNonce(txNonce)
+                    val encPayload = aeadSeal(txSubkey, txNonce, data.copyOfRange(pos, pos + chunkLen))
+                    incrementNonce(txNonce)
+                    outStream.write(encLen)
+                    outStream.write(encPayload)
+                    pos += chunkLen
+                    rem -= chunkLen
+                }
+                outStream.flush()
+            }
+        }
+
+        override fun readChunk(): ByteArray? {
+            return try {
+                if (rxSubkey == null) {
+                    val rxSalt = ByteArray(saltSize)
+                    inStream.readFully(rxSalt)
+                    rxSubkey = hkdfSha1(masterKey, rxSalt, "ss-subkey".toByteArray(StandardCharsets.US_ASCII), keySize)
+                }
+                val key = rxSubkey ?: return null
+                val encLen = ByteArray(2 + 16)
+                inStream.readFully(encLen)
+                val lenBytes = aeadOpen(key, rxNonce, encLen)
+                incrementNonce(rxNonce)
+                val payloadLen = ((lenBytes[0].toInt() and 0xFF) shl 8) or (lenBytes[1].toInt() and 0xFF)
+                val encPayload = ByteArray(payloadLen + 16)
+                inStream.readFully(encPayload)
+                val payload = aeadOpen(key, rxNonce, encPayload)
+                incrementNonce(rxNonce)
+                payload
+            } catch (_: EOFException) {
+                null
+            }
+        }
+
+        override fun close() {
+            socket.close()
+        }
+
+        private fun aeadSeal(key: ByteArray, nonce: ByteArray, plaintext: ByteArray): ByteArray {
+            val cipher = if (isChaCha) {
+                Cipher.getInstance("ChaCha20-Poly1305").apply {
+                    init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "ChaCha20"), IvParameterSpec(nonce))
+                }
+            } else {
+                Cipher.getInstance("AES/GCM/NoPadding").apply {
+                    init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+                }
+            }
+            return cipher.doFinal(plaintext)
+        }
+
+        private fun aeadOpen(key: ByteArray, nonce: ByteArray, ciphertext: ByteArray): ByteArray {
+            val cipher = if (isChaCha) {
+                Cipher.getInstance("ChaCha20-Poly1305").apply {
+                    init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "ChaCha20"), IvParameterSpec(nonce))
+                }
+            } else {
+                Cipher.getInstance("AES/GCM/NoPadding").apply {
+                    init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+                }
+            }
+            return cipher.doFinal(ciphertext)
+        }
+
+        private fun incrementNonce(nonce: ByteArray) {
+            for (i in nonce.indices) {
+                val next = (nonce[i].toInt() and 0xFF) + 1
+                nonce[i] = next.toByte()
+                if (next <= 0xFF) break
+            }
+        }
+
+        private fun evpBytesToKey(password: String, targetLen: Int): ByteArray {
+            val passBytes = password.toByteArray(StandardCharsets.UTF_8)
+            val md = MessageDigest.getInstance("MD5")
+            val out = ByteArrayOutputStream()
+            var prev: ByteArray? = null
+            while (out.size() < targetLen) {
+                md.reset()
+                if (prev != null) md.update(prev)
+                md.update(passBytes)
+                prev = md.digest()
+                out.write(prev)
+            }
+            return out.toByteArray().copyOf(targetLen)
+        }
+
+        private fun hkdfSha1(ikm: ByteArray, salt: ByteArray, info: ByteArray, length: Int): ByteArray {
+            val mac = Mac.getInstance("HmacSHA1")
+            mac.init(SecretKeySpec(salt, "HmacSHA1"))
+            val prk = mac.doFinal(ikm)
+            val result = ByteArrayOutputStream()
+            var t = ByteArray(0)
+            var counter = 1
+            while (result.size() < length) {
+                mac.init(SecretKeySpec(prk, "HmacSHA1"))
+                mac.update(t)
+                mac.update(info)
+                mac.update(counter.toByte())
+                t = mac.doFinal()
+                result.write(t)
+                counter++
+            }
+            return result.toByteArray().copyOf(length)
+        }
+    }
+
     private class WebSocketByteTransport(private val socket: Socket) : ByteTransport {
         override var expectsVlessResponseHeader: Boolean = false
         private val dataIn = DataInputStream(socket.getInputStream())
@@ -569,7 +759,7 @@ class LocalProxyBridge(
         override fun write(data: ByteArray, offset: Int, length: Int) {
             val mask = ByteArray(4).also { random.nextBytes(it) }
             val frame = ByteArrayOutputStream()
-            frame.write(0x82) // FIN + Binary frame
+            frame.write(0x82)
             when {
                 length < 126 -> frame.write(0x80 or length)
                 length <= 65535 -> {
@@ -620,12 +810,9 @@ class LocalProxyBridge(
                 }
 
                 when (opcode) {
-                    0x08 -> return null // Close
-                    0x09 -> {
-                        // Ping -> send Pong
-                        sendControlFrame(0x8A, payload)
-                    }
-                    0x0A -> continue // Pong
+                    0x08 -> return null
+                    0x09 -> sendControlFrame(0x8A, payload)
+                    0x0A -> continue
                     else -> {
                         if (expectsVlessResponseHeader && !strippedVlessHeader) {
                             strippedVlessHeader = true

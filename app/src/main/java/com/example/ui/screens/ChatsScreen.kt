@@ -174,13 +174,11 @@ fun ChatsScreen(
                 .fillMaxHeight()
         ) {
             // Top pastel header matching Sketch 1: "Чаты и сообщества"
-            FluxPastelBanner(
-                modifier = Modifier
-                    .statusBarsPadding()
-            ) {
+            FluxPastelBanner {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .statusBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween

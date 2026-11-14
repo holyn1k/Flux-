@@ -5,14 +5,18 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.FluxApp
+import com.example.data.ActiveCallUi
 import com.example.data.AuthUiState
 import com.example.data.AvailableGiftUi
 import com.example.data.BlockedUserUi
 import com.example.data.ChatFilterTab
 import com.example.data.ChatFolderUi
+import com.example.data.ChatFullProfileUi
 import com.example.data.ChatItemUi
+import com.example.data.ChatMemberUi
 import com.example.data.ConnectionUiState
 import com.example.data.MessageItemUi
+import com.example.data.UserFullProfileUi
 import com.example.data.PrivacyOption
 import com.example.data.ReceivedGiftUi
 import com.example.data.ScopeNotificationUi
@@ -62,6 +66,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     val currentUser: StateFlow<UserProfileUi?> = td.currentUser
     val chatFolders: StateFlow<List<ChatFolderUi>> = td.chatFolders
     val activeChatMessages: StateFlow<Map<Long, List<MessageItemUi>>> = td.activeChatMessages
+    val activeCall: StateFlow<ActiveCallUi?> = td.activeCall
 
     private val _selectedTab = MutableStateFlow(ChatFilterTab.ALL)
     val selectedTab: StateFlow<ChatFilterTab> = _selectedTab.asStateFlow()
@@ -531,5 +536,59 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onVpnPermissionDenied() {
         vpn.onVpnPermissionDenied()
+    }
+
+    // --- Full Profiles, Contact Management & In-Chat Search ---
+    suspend fun fetchUserFullProfile(userId: Long): UserFullProfileUi? = td.getUserFullProfile(userId)
+
+    suspend fun fetchChatFullProfile(chatId: Long): ChatFullProfileUi? = td.getChatFullProfile(chatId)
+
+    suspend fun fetchCommonGroups(userId: Long): List<ChatItemUi> = td.getCommonGroups(userId)
+
+    suspend fun fetchChatMembers(chatId: Long): List<ChatMemberUi> = td.getChatMembers(chatId)
+
+    suspend fun addOrEditContact(userId: Long, firstName: String, lastName: String, phone: String): Result<Unit> =
+        td.addOrEditContact(userId, firstName, lastName, phone)
+
+    suspend fun setUserBlocked(userId: Long, blocked: Boolean): Result<Unit> =
+        td.setUserBlocked(userId, blocked)
+
+    suspend fun setMyBirthdate(day: Int, month: Int, year: Int): Result<Unit> =
+        td.setMyBirthdate(day, month, year)
+
+    suspend fun searchChatMessages(chatId: Long, query: String): List<MessageItemUi> =
+        td.searchChatMessages(chatId, query)
+
+    // --- Telegram Calls ---
+    fun startCall(userId: Long, isVideo: Boolean = false) {
+        viewModelScope.launch {
+            td.createCall(userId, isVideo).onFailure {
+                _toastMessage.tryEmit(it.message ?: "Не удалось начать звонок")
+            }
+        }
+    }
+
+    fun acceptCall(callId: Int) {
+        viewModelScope.launch {
+            td.acceptCall(callId).onFailure {
+                _toastMessage.tryEmit(it.message ?: "Не удалось принять звонок")
+            }
+        }
+    }
+
+    fun discardCall(callId: Int, durationSec: Int, isVideo: Boolean) {
+        viewModelScope.launch {
+            td.discardCall(callId, durationSec, isVideo)
+        }
+    }
+
+    fun sendCallRating(callId: Int, rating: Int, comment: String) {
+        viewModelScope.launch {
+            td.sendCallRating(callId, rating, comment)
+        }
+    }
+
+    fun dismissEndedCall() {
+        td.dismissEndedCall()
     }
 }

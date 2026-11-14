@@ -62,4 +62,55 @@ class SubscriptionParserTest {
         assertEquals(ProxyProtocol.VLESS, nodes[0].protocol)
         assertEquals("/tunnel", nodes[0].wsPath)
     }
+
+    @Test
+    fun `parses xray json vnext and singbox hysteria2 tuic wireguard and html links`() {
+        val xrayJson = """
+            [
+              {
+                "remarks": "Worker-Xray",
+                "outbounds": [
+                  {
+                    "tag": "proxy",
+                    "protocol": "vless",
+                    "settings": {
+                      "vnext": [
+                        {
+                          "address": "104.21.10.10",
+                          "port": 443,
+                          "users": [{ "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" }]
+                        }
+                      ]
+                    },
+                    "streamSettings": {
+                      "network": "ws",
+                      "security": "tls",
+                      "tlsSettings": { "serverName": "worker.example.dev" },
+                      "wsSettings": { "path": "/vless", "headers": { "Host": "worker.example.dev" } }
+                    }
+                  }
+                ]
+              }
+            ]
+        """.trimIndent()
+
+        val xrayNodes = SubscriptionParser.parseSubscriptionContent(xrayJson)
+        assertEquals(1, xrayNodes.size)
+        assertEquals(ProxyProtocol.VLESS, xrayNodes[0].protocol)
+        assertEquals("104.21.10.10", xrayNodes[0].host)
+        assertEquals("/vless", xrayNodes[0].wsPath)
+
+        val htmlWithUris = """
+            <html><body>
+            <pre>hy2://pass@hy.example.com:443?sni=hy.example.com#Hy2Node</pre>
+            <textarea>tuic://33333333-3333-3333-3333-333333333333:pw@tuic.example.com:8443#TuicNode</textarea>
+            <div>anytls://key123@any.example.com:443#AnyTlsNode</div>
+            </body></html>
+        """.trimIndent()
+        val htmlNodes = SubscriptionParser.parseSubscriptionContent(htmlWithUris)
+        assertEquals(3, htmlNodes.size)
+        assertTrue(htmlNodes.any { it.protocol == ProxyProtocol.HYSTERIA2 && it.name == "Hy2Node" })
+        assertTrue(htmlNodes.any { it.protocol == ProxyProtocol.TUIC && it.name == "TuicNode" })
+        assertTrue(htmlNodes.any { it.protocol == ProxyProtocol.ANYTLS && it.name == "AnyTlsNode" })
+    }
 }

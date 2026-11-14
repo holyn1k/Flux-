@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -34,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -43,6 +45,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -94,17 +97,19 @@ fun FluxLogo(
                 cornerRadius = CornerRadius(corner, corner)
             )
 
-            // Subtle diagonal marker-stroke bands
+            // Subtle diagonal marker-stroke bands clipped cleanly inside icon bounds
             val bandWidth = w * 0.14f
-            for (i in -2..6) {
-                val startX = i * bandWidth * 1.4f
-                drawLine(
-                    color = if (i % 2 == 0) fluxColors.stripeMint.copy(alpha = 0.45f)
-                    else fluxColors.stripeLavender.copy(alpha = 0.45f),
-                    start = Offset(startX, h),
-                    end = Offset(startX + w * 0.65f, 0f),
-                    strokeWidth = bandWidth * 0.55f
-                )
+            clipRect {
+                for (i in -3..8) {
+                    val startX = i * bandWidth * 1.4f
+                    drawLine(
+                        color = if (i % 2 == 0) fluxColors.stripeMint.copy(alpha = 0.45f)
+                        else fluxColors.stripeLavender.copy(alpha = 0.45f),
+                        start = Offset(startX - bandWidth, h + bandWidth),
+                        end = Offset(startX + w * 0.65f + bandWidth, -bandWidth),
+                        strokeWidth = bandWidth * 0.55f
+                    )
+                }
             }
 
             // Outer squircle border
@@ -169,32 +174,48 @@ fun FluxPastelBanner(
     content: @Composable () -> Unit
 ) {
     val fluxColors = LocalFluxColors.current
-    Box(modifier = modifier.fillMaxWidth()) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clipToBounds()
+    ) {
         Canvas(modifier = Modifier.matchParentSize()) {
             val w = size.width
             val h = size.height
-            drawRect(
-                brush = Brush.horizontalGradient(
-                    colors = listOf(
-                        fluxColors.stripeMint.copy(alpha = 0.55f),
-                        fluxColors.stripeLavender.copy(alpha = 0.50f),
-                        fluxColors.stripeMint.copy(alpha = 0.55f)
+            if (w <= 0f || h <= 0f) return@Canvas
+            clipRect {
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            fluxColors.stripeMint.copy(alpha = 0.52f),
+                            fluxColors.stripeLavender.copy(alpha = 0.48f),
+                            fluxColors.stripeMint.copy(alpha = 0.52f)
+                        )
                     )
                 )
-            )
-            val step = 36.dp.toPx()
-            var x = -h
-            var idx = 0
-            while (x < w + h) {
+                val step = 30.dp.toPx()
+                val strokeW = step * 0.48f
+                val pad = strokeW * 1.6f
+                var x = -h - pad
+                var idx = 0
+                while (x < w + h + pad) {
+                    drawLine(
+                        color = if (idx % 2 == 0) fluxColors.stripeMint.copy(alpha = 0.52f)
+                        else fluxColors.stripeLavender.copy(alpha = 0.52f),
+                        start = Offset(x, h + pad),
+                        end = Offset(x + h * 0.95f + pad, -pad),
+                        strokeWidth = strokeW,
+                        cap = StrokeCap.Butt
+                    )
+                    x += step
+                    idx++
+                }
                 drawLine(
-                    color = if (idx % 2 == 0) fluxColors.stripeMint.copy(alpha = 0.45f)
-                    else fluxColors.stripeLavender.copy(alpha = 0.45f),
-                    start = Offset(x, h),
-                    end = Offset(x + h * 1.15f, 0f),
-                    strokeWidth = step * 0.55f
+                    color = fluxColors.stripeLavender.copy(alpha = 0.35f),
+                    start = Offset(0f, h - 0.5.dp.toPx()),
+                    end = Offset(w, h - 0.5.dp.toPx()),
+                    strokeWidth = 1.dp.toPx()
                 )
-                x += step
-                idx++
             }
         }
         content()
@@ -215,12 +236,13 @@ fun FluxEdgeRail(
     modifier: Modifier = Modifier
 ) {
     val fluxColors = LocalFluxColors.current
-    val borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
+    val borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
 
     Box(
         modifier = modifier
             .width(48.dp)
             .fillMaxHeight()
+            .clipToBounds()
             .clickable(onClick = onClick)
             .testTag(testTag),
         contentAlignment = Alignment.Center
@@ -228,36 +250,42 @@ fun FluxEdgeRail(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        fluxColors.stripeMint.copy(alpha = 0.45f),
-                        fluxColors.stripeLavender.copy(alpha = 0.45f),
-                        fluxColors.stripeMint.copy(alpha = 0.45f)
+            if (w <= 0f || h <= 0f) return@Canvas
+            clipRect {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            fluxColors.stripeMint.copy(alpha = 0.48f),
+                            fluxColors.stripeLavender.copy(alpha = 0.48f),
+                            fluxColors.stripeMint.copy(alpha = 0.48f)
+                        )
                     )
                 )
-            )
-            val step = 32.dp.toPx()
-            var y = -w
-            var idx = 0
-            while (y < h + w) {
+                val step = 28.dp.toPx()
+                val strokeW = step * 0.48f
+                val pad = strokeW * 1.6f
+                var y = -w - pad
+                var idx = 0
+                while (y < h + w + pad) {
+                    drawLine(
+                        color = if (idx % 2 == 0) fluxColors.stripeMint.copy(alpha = 0.56f)
+                        else fluxColors.stripeLavender.copy(alpha = 0.56f),
+                        start = Offset(-pad, y - pad * 0.5f),
+                        end = Offset(w + pad, y + w * 0.85f + pad * 0.5f),
+                        strokeWidth = strokeW,
+                        cap = StrokeCap.Butt
+                    )
+                    y += step
+                    idx++
+                }
+                val lineX = if (isLeftEdge) w - 0.8.dp.toPx() else 0.8.dp.toPx()
                 drawLine(
-                    color = if (idx % 2 == 0) fluxColors.stripeMint.copy(alpha = 0.55f)
-                    else fluxColors.stripeLavender.copy(alpha = 0.55f),
-                    start = Offset(0f, y),
-                    end = Offset(w, y + w * 0.9f),
-                    strokeWidth = step * 0.52f
+                    color = borderColor,
+                    start = Offset(lineX, 0f),
+                    end = Offset(lineX, h),
+                    strokeWidth = 1.2.dp.toPx()
                 )
-                y += step
-                idx++
             }
-            val lineX = if (isLeftEdge) w - 1.dp.toPx() else 1.dp.toPx()
-            drawLine(
-                color = borderColor,
-                start = Offset(lineX, 0f),
-                end = Offset(lineX, h),
-                strokeWidth = 1.dp.toPx()
-            )
         }
 
         // Rotated vertical label
@@ -266,7 +294,7 @@ fun FluxEdgeRail(
                 .graphicsLayer {
                     rotationZ = if (isLeftEdge) -90f else 90f
                 }
-                .width(260.dp),
+                .requiredWidth(260.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(

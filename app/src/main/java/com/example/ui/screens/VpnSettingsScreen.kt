@@ -44,6 +44,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -96,13 +97,20 @@ fun VpnSettingsScreen(
         vpnState.connectionState is VpnConnectionState.Connecting ||
         vpnState.connectionState is VpnConnectionState.SwitchingServer
 
+    LaunchedEffect(Unit) {
+        if (vpnState.servers.isEmpty() && !isBusy) {
+            onRefreshServers()
+        }
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            FluxPastelBanner(modifier = Modifier.statusBarsPadding()) {
+            FluxPastelBanner {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .statusBarsPadding()
                         .padding(horizontal = 8.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -385,8 +393,14 @@ fun VpnSettingsScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                val subtitle = buildString {
+                                    append("${server.host}:${server.port}")
+                                    if (server.extraInfo.isNotBlank()) {
+                                        append(" • ").append(server.extraInfo)
+                                    }
+                                }
                                 Text(
-                                    text = "${server.host}:${server.port}",
+                                    text = subtitle,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,

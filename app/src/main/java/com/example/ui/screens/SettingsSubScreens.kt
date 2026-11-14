@@ -98,10 +98,11 @@ private fun SettingsSubScaffold(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            FluxPastelBanner(modifier = Modifier.statusBarsPadding()) {
+            FluxPastelBanner {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .statusBarsPadding()
                         .padding(horizontal = 8.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -143,6 +144,7 @@ fun ProfileEditScreen(
     user: UserProfileUi?,
     onBack: () -> Unit,
     onSaveProfile: suspend (String, String, String, String) -> Result<Unit>,
+    onSaveBirthdate: suspend (Int, Int, Int) -> Result<Unit>,
     onUpdatePhotoUri: (Uri) -> Unit,
     onLogOut: () -> Unit
 ) {
@@ -151,6 +153,9 @@ fun ProfileEditScreen(
     var lastName by remember(user) { mutableStateOf(user?.lastName.orEmpty()) }
     var username by remember(user) { mutableStateOf(user?.username.orEmpty()) }
     var bio by remember(user) { mutableStateOf(user?.bio.orEmpty()) }
+    var bDay by remember(user) { mutableStateOf(user?.birthdate?.day?.takeIf { it > 0 }?.toString().orEmpty()) }
+    var bMonth by remember(user) { mutableStateOf(user?.birthdate?.month?.takeIf { it > 0 }?.toString().orEmpty()) }
+    var bYear by remember(user) { mutableStateOf(user?.birthdate?.year?.takeIf { it > 0 }?.toString().orEmpty()) }
     var saving by remember { mutableStateOf(false) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
 
@@ -241,6 +246,39 @@ fun ProfileEditScreen(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth()
             )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = bDay,
+                    onValueChange = { if (it.length <= 2) bDay = it.filter(Char::isDigit) },
+                    label = { Text("День") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = bMonth,
+                    onValueChange = { if (it.length <= 2) bMonth = it.filter(Char::isDigit) },
+                    label = { Text("Месяц") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = bYear,
+                    onValueChange = { if (it.length <= 4) bYear = it.filter(Char::isDigit) },
+                    label = { Text("Год") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1.3f)
+                )
+            }
 
             if (statusMsg != null) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -254,6 +292,14 @@ fun ProfileEditScreen(
                     scope.launch {
                         saving = true
                         val res = onSaveProfile(firstName, lastName, bio, username)
+                        val d = bDay.toIntOrNull() ?: 0
+                        val m = bMonth.toIntOrNull() ?: 0
+                        val y = bYear.toIntOrNull() ?: 0
+                        if (d in 1..31 && m in 1..12) {
+                            onSaveBirthdate(d, m, y)
+                        } else if (bDay.isBlank() && bMonth.isBlank() && user?.birthdate != null) {
+                            onSaveBirthdate(0, 0, 0)
+                        }
                         saving = false
                         statusMsg = res.fold(
                             onSuccess = { "✓" },

@@ -153,6 +153,12 @@ data class MessageItemUi(
     val reactions: List<MessageReactionUi>
 )
 
+data class BirthdateUi(
+    val day: Int,
+    val month: Int,
+    val year: Int
+)
+
 data class UserProfileUi(
     val id: Long,
     val firstName: String,
@@ -160,7 +166,80 @@ data class UserProfileUi(
     val phoneNumber: String,
     val username: String,
     val bio: String,
+    val avatarLocalPath: String?,
+    val birthdate: BirthdateUi? = null
+)
+
+data class UserFullProfileUi(
+    val userId: Long,
+    val firstName: String,
+    val lastName: String,
+    val fullName: String,
+    val username: String,
+    val phoneNumber: String,
+    val bio: String,
+    val statusText: String,
+    val isOnline: Boolean,
+    val isContact: Boolean,
+    val isMutualContact: Boolean,
+    val isBlocked: Boolean,
+    val isBot: Boolean,
+    val isPremium: Boolean,
+    val isVerified: Boolean,
+    val birthdate: BirthdateUi?,
+    val commonGroupCount: Int,
+    val giftCount: Int,
+    val canBeCalled: Boolean,
+    val supportsVideoCalls: Boolean,
     val avatarLocalPath: String?
+)
+
+data class ChatFullProfileUi(
+    val chatId: Long,
+    val title: String,
+    val kind: ChatKind,
+    val description: String,
+    val username: String,
+    val inviteLink: String,
+    val memberCount: Int,
+    val adminCount: Int,
+    val giftCount: Int,
+    val isMuted: Boolean,
+    val avatarLocalPath: String?,
+    val peerUserId: Long?
+)
+
+data class ChatMemberUi(
+    val userId: Long,
+    val name: String,
+    val username: String,
+    val roleLabel: String,
+    val isOnline: Boolean,
+    val avatarPath: String?
+)
+
+enum class CallUiPhase {
+    OUTGOING_RINGING,
+    INCOMING_RINGING,
+    EXCHANGING_KEYS,
+    ACTIVE,
+    HANGING_UP,
+    ENDED,
+    ERROR
+}
+
+data class ActiveCallUi(
+    val callId: Int,
+    val userId: Long,
+    val peerName: String,
+    val peerAvatarPath: String?,
+    val isOutgoing: Boolean,
+    val isVideo: Boolean,
+    val phase: CallUiPhase,
+    val emojis: List<String> = emptyList(),
+    val connectedAtMillis: Long = 0L,
+    val needRating: Boolean = false,
+    val errorText: String? = null
 )
 
 data class SessionItemUi(

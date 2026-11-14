@@ -61,6 +61,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -80,7 +81,9 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -183,7 +186,10 @@ fun ChatDetailScreen(
     onPinMessage: (Long, Long) -> Unit,
     onToggleReaction: (Long, Long, String, Boolean) -> Unit,
     onRequestFileDownload: (Int) -> Unit,
-    onToggleMute: (Long, Boolean) -> Unit
+    onToggleMute: (Long, Boolean) -> Unit,
+    onOpenProfile: (Long) -> Unit,
+    onStartCall: (Long, Boolean) -> Unit,
+    onSearchMessages: suspend (Long, String) -> List<MessageItemUi>
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -206,6 +212,10 @@ fun ChatDetailScreen(
     var showStickersSheet by remember { mutableStateOf(false) }
     var showPollDialog by remember { mutableStateOf(false) }
     var showGiftSheet by remember { mutableStateOf(false) }
+    var showInChatSearch by remember { mutableStateOf(false) }
+    var inChatQuery by remember { mutableStateOf("") }
+    var inChatSearchResults by remember { mutableStateOf<List<MessageItemUi>>(emptyList()) }
+    var pendingCallRequest by remember { mutableStateOf<Pair<Long, Boolean>?>(null) }
 
     // Voice recording state
     var isRecording by remember { mutableStateOf(false) }
@@ -279,8 +289,24 @@ fun ChatDetailScreen(
     val micPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) {
+        val pendingCall = pendingCallRequest
+        if (pendingCall != null) {
+            pendingCallRequest = null
+            if (granted) onStartCall(pendingCall.first, pendingCall.second)
+        } else if (granted) {
             startVoiceRecording()
+        }
+    }
+
+    val startCallWithMicCheck: (Long, Boolean) -> Unit = { uid, isVideo ->
+        val granted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            onStartCall(uid, isVideo)
+        } else {
+            pendingCallRequest = uid to isVideo
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
@@ -312,10 +338,11 @@ fun ChatDetailScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            FluxPastelBanner(modifier = Modifier.statusBarsPadding()) {
+            FluxPastelBanner {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .statusBarsPadding()
                         .padding(horizontal = 6.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -332,60 +359,70 @@ fun ChatDetailScreen(
                         )
                     }
 
-                    FluxAvatar(
-                        title = chat?.title ?: "Chat",
-                        localPath = chat?.avatarLocalPath,
-                        size = 40.dp,
-                        isOnline = chat?.isOnline == true,
-                        isSavedMessages = chat?.kind == ChatKind.SAVED_MESSAGES
-                    )
-
-                    Spacer(modifier = Modifier.width(10.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (chat?.kind == ChatKind.SAVED_MESSAGES) strings.savedMessages
-                            else chat?.title ?: "Telegram",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onOpenProfile(chatId) }
+                            .padding(vertical = 2.dp, horizontal = 4.dp)
+                            .testTag("chat_header_profile_button"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FluxAvatar(
+                            title = chat?.title ?: "Chat",
+                            localPath = chat?.avatarLocalPath,
+                            size = 40.dp,
+                            isOnline = chat?.isOnline == true,
+                            isSavedMessages = chat?.kind == ChatKind.SAVED_MESSAGES
                         )
-                        val subtitle = when {
-                            chat?.typingText != null -> chat.typingText
-                            chat?.kind == ChatKind.CHANNEL -> "${chat.memberCount} ${strings.subscribers}"
-                            chat?.kind == ChatKind.GROUP || chat?.kind == ChatKind.SUPERGROUP -> "${chat.memberCount} ${strings.members}"
-                            chat?.isOnline == true -> strings.online
-                            else -> strings.recently
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            if (chat?.typingText != null) {
-                                TypingDotsIndicator(color = MaterialTheme.colorScheme.primary)
-                            }
+
+                        Spacer(modifier = Modifier.width(10.dp))
+
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (chat?.typingText != null || chat?.isOnline == true)
-                                    MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+                                text = if (chat?.kind == ChatKind.SAVED_MESSAGES) strings.savedMessages
+                                else chat?.title ?: "Telegram",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            val subtitle = when {
+                                chat?.typingText != null -> chat.typingText
+                                chat?.kind == ChatKind.CHANNEL -> "${chat.memberCount} ${strings.subscribers}"
+                                chat?.kind == ChatKind.GROUP || chat?.kind == ChatKind.SUPERGROUP -> "${chat.memberCount} ${strings.members}"
+                                chat?.isOnline == true -> strings.online
+                                else -> strings.recently
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                if (chat?.typingText != null) {
+                                    TypingDotsIndicator(color = MaterialTheme.colorScheme.primary)
+                                }
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (chat?.typingText != null || chat?.isOnline == true)
+                                        MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+                                )
+                            }
                         }
                     }
 
                     if (chat?.kind == ChatKind.PRIVATE && chat.peerUserId != null) {
                         IconButton(
-                            onClick = { showGiftSheet = true },
+                            onClick = { startCallWithMicCheck(chat.peerUserId, false) },
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .testTag("chat_gift_button")
+                                .testTag("chat_call_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.CardGiftcard,
-                                contentDescription = strings.sendGift,
-                                tint = MaterialTheme.colorScheme.primary
+                                imageVector = Icons.Rounded.Call,
+                                contentDescription = strings.callAction,
+                                tint = MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
@@ -395,6 +432,32 @@ fun ChatDetailScreen(
                             Icon(Icons.Rounded.MoreVert, contentDescription = "Menu")
                         }
                         DropdownMenu(expanded = showTopMenu, onDismissRequest = { showTopMenu = false }) {
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                                text = { Text(strings.searchInChat) },
+                                onClick = {
+                                    showTopMenu = false
+                                    showInChatSearch = !showInChatSearch
+                                }
+                            )
+                            if (chat?.kind == ChatKind.PRIVATE && chat.peerUserId != null) {
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Rounded.Videocam, contentDescription = null) },
+                                    text = { Text(strings.videoCallAction) },
+                                    onClick = {
+                                        showTopMenu = false
+                                        startCallWithMicCheck(chat.peerUserId, true)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Rounded.CardGiftcard, contentDescription = null) },
+                                    text = { Text(strings.sendGift) },
+                                    onClick = {
+                                        showTopMenu = false
+                                        showGiftSheet = true
+                                    }
+                                )
+                            }
                             if (chat != null) {
                                 DropdownMenuItem(
                                     text = { Text(if (chat.isMuted) strings.unmute else strings.mute) },
@@ -671,6 +734,70 @@ fun ChatDetailScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            AnimatedVisibility(visible = showInChatSearch) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = inChatQuery,
+                            onValueChange = { q ->
+                                inChatQuery = q
+                                scope.launch {
+                                    inChatSearchResults = if (q.isBlank()) emptyList()
+                                    else onSearchMessages(chatId, q)
+                                }
+                            },
+                            placeholder = { Text(strings.searchInChat) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = {
+                            showInChatSearch = false
+                            inChatQuery = ""
+                            inChatSearchResults = emptyList()
+                        }) {
+                            Icon(Icons.Rounded.Close, contentDescription = strings.close)
+                        }
+                    }
+                    if (inChatSearchResults.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            inChatSearchResults.take(4).forEach { found ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            val targetIdx = reversedMessages.indexOfFirst { it.id == found.id }
+                                            if (targetIdx >= 0) {
+                                                scope.launch { listState.animateScrollToItem(targetIdx) }
+                                            }
+                                            showInChatSearch = false
+                                        }
+                                ) {
+                                    Text(
+                                        text = "${found.senderName}: ${found.text}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if (pinnedMessage != null) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),

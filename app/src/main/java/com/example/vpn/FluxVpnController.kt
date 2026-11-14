@@ -207,21 +207,23 @@ class FluxVpnController(
                 }
             }
 
-            // Pick candidate queue: specific server first (if chosen manually), then reachable sorted by lowest ping
+            // Pick candidate queue: specific server first (if chosen manually), then directly tunnelable servers sorted by lowest ping
             val orderedCandidates = buildList {
                 if (specificServerId != null) {
                     servers.firstOrNull { it.id == specificServerId }?.let { add(it) }
                 }
-                servers.filter { it.id != specificServerId && it.pingMs >= 0 }.forEach { add(it) }
-                // Fallback if TCP ping was blocked locally: include remaining servers too
-                servers.filter { it.id != specificServerId && it.pingMs < 0 }.forEach { add(it) }
+                servers.filter { it.id != specificServerId && it.isLocallyTunnelable && it.pingMs >= 0 }.forEach { add(it) }
+                servers.filter { it.id != specificServerId && it.isLocallyTunnelable && it.pingMs < 0 }.forEach { add(it) }
             }
 
             if (orderedCandidates.isEmpty()) {
                 _vpnState.update {
                     it.copy(
                         enabled = false,
-                        connectionState = VpnConnectionState.Error("Нет доступных серверов в подписке")
+                        connectionState = VpnConnectionState.Error(
+                            if (servers.isEmpty()) "Нет доступных серверов в подписке"
+                            else "Найдены серверы (${servers.size}), но для них нет совместимого TCP/WS/SS/MTProto-транспорта"
+                        )
                     )
                 }
                 return@launch
