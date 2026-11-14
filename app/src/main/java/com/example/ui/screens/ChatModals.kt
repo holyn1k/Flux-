@@ -1,0 +1,239 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.rememberAsyncImagePainter
+import com.example.data.StickerItemUi
+import com.example.data.StickerSetUi
+import com.example.localization.FluxStrings
+import java.io.File
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun StickersPickerSheet(
+    strings: FluxStrings,
+    onDismiss: () -> Unit,
+    onFetchStickerSets: suspend () -> List<StickerSetUi>,
+    onSelectSticker: (StickerItemUi) -> Unit
+) {
+    var sets by remember { mutableStateOf<List<StickerSetUi>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var selectedSetIndex by remember { mutableStateOf(0) }
+
+    LaunchedEffect(Unit) {
+        sets = onFetchStickerSets()
+        loading = false
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        contentWindowInsets = { WindowInsets(0) }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = strings.stickerLabel,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (loading) {
+                Box(modifier = Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            } else if (sets.isEmpty()) {
+                Box(modifier = Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
+                    Text("У вас пока нет установленных наборов стикеров", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(vertical = 4.dp)
+                ) {
+                    items(sets.indices.toList()) { idx ->
+                        val active = idx == selectedSetIndex
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.clickable { selectedSetIndex = idx }
+                        ) {
+                            Text(
+                                text = sets[idx].title,
+                                style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                val currentSet = sets.getOrNull(selectedSetIndex)
+                if (currentSet != null) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(4),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.height(280.dp)
+                    ) {
+                        items(currentSet.stickers, key = { it.fileId }) { st ->
+                            val path = st.localPath ?: st.thumbPath
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier
+                                    .size(76.dp)
+                                    .clickable {
+                                        if (!st.localPath.isNullOrBlank() && File(st.localPath).exists()) {
+                                            onSelectSticker(st)
+                                        }
+                                    }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    if (!path.isNullOrBlank() && File(path).exists()) {
+                                        Image(
+                                            painter = rememberAsyncImagePainter(File(path)),
+                                            contentDescription = st.emoji,
+                                            modifier = Modifier.size(62.dp)
+                                        )
+                                    } else {
+                                        Text(st.emoji.ifBlank { "🙂" }, fontSize = 30.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+fun CreatePollDialog(
+    strings: FluxStrings,
+    onDismiss: () -> Unit,
+    onCreatePoll: (question: String, options: List<String>, isAnonymous: Boolean, allowMultiple: Boolean) -> Unit
+) {
+    var question by remember { mutableStateOf("") }
+    val options = remember { mutableStateListOf("", "") }
+    var isAnonymous by remember { mutableStateOf(true) }
+    var allowMultiple by remember { mutableStateOf(false) }
+
+    val validOptions = options.filter { it.isNotBlank() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(strings.createPoll) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = question,
+                    onValueChange = { question = it },
+                    label = { Text(strings.pollQuestionHint) },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                options.forEachIndexed { idx, value ->
+                    OutlinedTextField(
+                        value = value,
+                        onValueChange = { options[idx] = it },
+                        label = { Text("${strings.pollOptionHint} ${idx + 1}") },
+                        shape = RoundedCornerShape(12.dp),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (options.size < 6) {
+                    TextButton(onClick = { options.add("") }) {
+                        Text("+ ${strings.pollOptionHint}")
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(strings.anonymousPoll, style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = isAnonymous, onCheckedChange = { isAnonymous = it })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(strings.multipleAnswers, style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = allowMultiple, onCheckedChange = { allowMultiple = it })
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onCreatePoll(question.trim(), validOptions, isAnonymous, allowMultiple) },
+                enabled = question.isNotBlank() && validOptions.size >= 2
+            ) {
+                Text(strings.continueAction)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(strings.cancel)
+            }
+        }
+    )
+}

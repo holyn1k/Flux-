@@ -1,0 +1,71 @@
+package com.example.data
+
+data class CountryItem(
+    val iso: String,
+    val nameRu: String,
+    val nameEn: String,
+    val dialCode: String,
+    val flag: String
+)
+
+object CountryCatalog {
+    val countries: List<CountryItem> = listOf(
+        CountryItem("RU", "Россия", "Russia", "+7", "🇷🇺"),
+        CountryItem("AM", "Армения", "Armenia", "+374", "🇦🇲"),
+        CountryItem("AR", "Аргентина", "Argentina", "+54", "🇦🇷"),
+        CountryItem("AT", "Австрия", "Austria", "+43", "🇦🇹"),
+        CountryItem("AU", "Австралия", "Australia", "+61", "🇦🇺"),
+        CountryItem("AZ", "Азербайджан", "Azerbaijan", "+994", "🇦🇿"),
+        CountryItem("BY", "Беларусь", "Belarus", "+375", "🇧🇾"),
+        CountryItem("BE", "Бельгия", "Belgium", "+32", "🇧🇪"),
+        CountryItem("BR", "Бразилия", "Brazil", "+55", "🇧🇷"),
+        CountryItem("BG", "Болгария", "Bulgaria", "+359", "🇧🇬"),
+        CountryItem("GB", "Великобритания", "United Kingdom", "+44", "🇬🇧"),
+        CountryItem("HU", "Венгрия", "Hungary", "+36", "🇭🇺"),
+        CountryItem("VE", "Венесуэла", "Venezuela", "+58", "🇻🇪"),
+        CountryItem("VN", "Вьетнам", "Vietnam", "+84", "🇻🇳"),
+        CountryItem("DE", "Германия", "Germany", "+49", "🇩🇪"),
+        CountryItem("HK", "Гонконг", "Hong Kong", "+852", "🇭🇰"),
+        CountryItem("GE", "Грузия", "Georgia", "+995", "🇬🇪"),
+        CountryItem("DJ", "Джибути", "Djibouti", "+253", "🇩🇯"),
+        CountryItem("DK", "Дания", "Denmark", "+45", "🇩🇰"),
+        CountryItem("EG", "Египет", "Egypt", "+20", "🇪🇬"),
+        CountryItem("EH", "Западная Сахара", "Western Sahara", "+212", "🇪🇭"),
+        CountryItem("IL", "Израиль", "Israel", "+972", "🇮🇱"),
+        CountryItem("IN", "Индия", "India", "+91", "🇮🇳"),
+        CountryItem("ID", "Индонезия", "Indonesia", "+62", "🇮🇩"),
+        CountryItem("ES", "Испания", "Spain", "+34", "🇪🇸"),
+        CountryItem("IT", "Италия", "Italy", "+39", "🇮🇹"),
+        CountryItem("KZ", "Казахстан", "Kazakhstan", "+7", "🇰🇿"),
+        CountryItem("CA", "Канада", "Canada", "+1", "🇨🇦"),
+        CountryItem("CN", "Китай", "China", "+86", "🇨🇳"),
+        CountryItem("CY", "Кипр", "Cyprus", "+357", "🇨🇾"),
+        CountryItem("KG", "Кыргызстан", "Kyrgyzstan", "+996", "🇰🇬"),
+        CountryItem("LV", "Латвия", "Latvia", "+371", "🇱🇻"),
+        CountryItem("LT", "Литва", "Lithuania", "+370", "🇱🇹"),
+        CountryItem("MD", "Молдова", "Moldova", "+373", "🇲🇩"),
+        CountryItem("NL", "Нидерланды", "Netherlands", "+31", "🇳🇱"),
+        CountryItem("NO", "Норвегия", "Norway", "+47", "🇳🇴"),
+        CountryItem("AE", "ОАЭ", "UAE", "+971", "🇦🇪"),
+        CountryItem("PL", "Польша", "Poland", "+48", "🇵🇱"),
+        CountryItem("PT", "Португалия", "Portugal", "+351", "🇵🇹"),
+        CountryItem("RS", "Сербия", "Serbia", "+381", "🇷🇸"),
+        CountryItem("SG", "Сингапур", "Singapore", "+65", "🇸🇬"),
+        CountryItem("US", "США", "United States", "+1", "🇺🇸"),
+        CountryItem("TJ", "Таджикистан", "Tajikistan", "+992", "🇹🇯"),
+        CountryItem("TH", "Таиланд", "Thailand", "+66", "🇹🇭"),
+        CountryItem("TR", "Турция", "Turkey", "+90", "🇹🇷"),
+        CountryItem("UZ", "Узбекистан", "Uzbekistan", "+998", "🇺🇿"),
+        CountryItem("UA", "Украина", "Ukraine", "+380", "🇺🇦"),
+        CountryItem("FI", "Финляндия", "Finland", "+358", "🇫🇮"),
+        CountryItem("FR", "Франция", "France", "+33", "🇫🇷"),
+        CountryItem("CZ", "Чехия", "Czechia", "+420", "🇨🇿"),
+        CountryItem("CH", "Швейцария", "Switzerland", "+41", "🇨🇭"),
+        CountryItem("SE", "Швеция", "Sweden", "+46", "🇸🇪"),
+        CountryItem("EE", "Эстония", "Estonia", "+372", "🇪🇪"),
+        CountryItem("KR", "Южная Корея", "South Korea", "+82", "🇰🇷"),
+        CountryItem("JP", "Япония", "Japan", "+81", "🇯🇵")
+    )
+
+    val defaultRussia: CountryItem = countries.first()
+}
