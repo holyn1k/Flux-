@@ -71,9 +71,11 @@ struct FluxStripeBackground: View {
 
 struct FluxTranslucentHeader<Content: View>: View {
     let palette: FluxPalette
+    @Environment(\.colorScheme) private var colorScheme
     @ViewBuilder let content: () -> Content
 
     var body: some View {
+        let isDark = colorScheme == .dark
         VStack(spacing: 0) {
             content()
                 .padding(.horizontal, 16)
@@ -83,15 +85,34 @@ struct FluxTranslucentHeader<Content: View>: View {
         .background(
             ZStack {
                 Rectangle().fill(.ultraThinMaterial)
-                FluxStripeBackground(palette: palette).opacity(0.65)
+                FluxStripeBackground(palette: palette)
+                    .opacity(isDark ? 0.35 : 0.45)
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(isDark ? 0.08 : 0.38),
+                        Color.clear
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
             }
         )
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(isDark ? 0.16 : 0.65),
+                            Color.primary.opacity(0.06)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.9
+                )
         )
-        .shadow(color: Color.black.opacity(0.08), radius: 12, x: 0, y: 4)
+        .shadow(color: Color.black.opacity(isDark ? 0.28 : 0.07), radius: 14, x: 0, y: 6)
         .padding(.horizontal, 12)
         .padding(.top, 4)
     }

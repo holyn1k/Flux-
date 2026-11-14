@@ -31,12 +31,15 @@ import org.webrtc.audio.JavaAudioDeviceModule
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
-import java.security.SecureRandom
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
  * Real WebRTC media transport + Telegram MTProto v2 E2E signaling crypto for TDLib VoIP calls.
+ * Handles thread-safe ICE buffering, monotonic MTProto sequence numbers, mid-call video renegotiation,
+ * and automatic ICE restart on transient drops.
  */
 class TelegramCallEngine(private val context: Context) {
 
@@ -56,17 +59,26 @@ class TelegramCallEngine(private val context: Context) {
 
     private var currentCallId: Int = 0
     private var currentIsOutgoing: Boolean = false
+    private var currentVideoEnabled: Boolean = false
     private var currentEncryptionKey: ByteArray = ByteArray(0)
     private var sendSignalingCallback: ((Int, ByteArray) -> Unit)? = null
     private var useFrontCamera: Boolean = true
-    private var pendingIceCandidates = mutableListOf<IceCandidate>()
+
+    private val signalingLock = Any()
+    private val pendingIceCandidates = mutableListOf<IceCandidate>()
+    private val earlySignalingPackets = mutableListOf<ByteArray>()
     private var hasRemoteDescription = false
+    private var initialNegotiationStarted = false
+    private val outgoingSeq = AtomicInteger(1)
 
     private val _isMediaConnected = MutableStateFlow(false)
     val isMediaConnected: StateFlow<Boolean> = _isMediaConnected.asStateFlow()
 
     private val _hasRemoteVideo = MutableStateFlow(false)
     val hasRemoteVideo: StateFlow<Boolean> = _hasRemoteVideo.asStateFlow()
+
+    private val _transportStatus = MutableStateFlow("")
+    val transportStatus: StateFlow<String> = _transportStatus.asStateFlow()
 
     val eglContext: EglBase.Context?
         get() = eglBase?.eglBaseContext
@@ -112,12 +124,18 @@ class TelegramCallEngine(private val context: Context) {
 
         runCatching {
             ensureFactory()
-            currentCallId = callId
-            currentIsOutgoing = isOutgoing
-            currentEncryptionKey = encryptionKey
-            sendSignalingCallback = onSendSignaling
-            hasRemoteDescription = false
-            pendingIceCandidates.clear()
+            synchronized(signalingLock) {
+                currentCallId = callId
+                currentIsOutgoing = isOutgoing
+                currentVideoEnabled = isVideo
+                currentEncryptionKey = encryptionKey
+                sendSignalingCallback = onSendSignaling
+                hasRemoteDescription = false
+                initialNegotiationStarted = false
+                outgoingSeq.set(1)
+                pendingIceCandidates.clear()
+            }
+            _transportStatus.value = "ICE…"
 
             val iceServers = buildList {
                 servers.filter { it.isWebrtc }.forEach { srv ->
@@ -146,6 +164,7 @@ class TelegramCallEngine(private val context: Context) {
 
             val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
                 sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+                continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
                 iceTransportsType = if (allowP2p) {
                     PeerConnection.IceTransportsType.ALL
                 } else {
@@ -158,9 +177,27 @@ class TelegramCallEngine(private val context: Context) {
                 override fun onSignalingChange(state: PeerConnection.SignalingState?) {}
 
                 override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
-                    _isMediaConnected.value =
-                        state == PeerConnection.IceConnectionState.CONNECTED ||
-                        state == PeerConnection.IceConnectionState.COMPLETED
+                    when (state) {
+                        PeerConnection.IceConnectionState.CONNECTED,
+                        PeerConnection.IceConnectionState.COMPLETED -> {
+                            _isMediaConnected.value = true
+                            _transportStatus.value = if (allowP2p) "HD • P2P" else "HD • Relay"
+                        }
+                        PeerConnection.IceConnectionState.CHECKING -> {
+                            _transportStatus.value = "ICE…"
+                        }
+                        PeerConnection.IceConnectionState.DISCONNECTED,
+                        PeerConnection.IceConnectionState.FAILED -> {
+                            _isMediaConnected.value = false
+                            _transportStatus.value = "Переподключение…"
+                            runCatching { peerConnection?.restartIce() }
+                        }
+                        PeerConnection.IceConnectionState.CLOSED -> {
+                            _isMediaConnected.value = false
+                            _transportStatus.value = ""
+                        }
+                        else -> Unit
+                    }
                 }
 
                 override fun onIceConnectionReceivingChange(receiving: Boolean) {}
@@ -181,7 +218,14 @@ class TelegramCallEngine(private val context: Context) {
                 override fun onAddStream(stream: MediaStream?) {}
                 override fun onRemoveStream(stream: MediaStream?) {}
                 override fun onDataChannel(dc: DataChannel?) {}
-                override fun onRenegotiationNeeded() {}
+
+                override fun onRenegotiationNeeded() {
+                    val activePc = peerConnection ?: return
+                    if (!initialNegotiationStarted) return
+                    if (activePc.signalingState() == PeerConnection.SignalingState.STABLE) {
+                        createAndSendOffer(activePc, currentVideoEnabled || remoteVideoTrack != null)
+                    }
+                }
 
                 override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {
                     val track = receiver?.track()
@@ -195,7 +239,7 @@ class TelegramCallEngine(private val context: Context) {
 
             peerConnection = pc
 
-            // Local Audio Track
+            // Local Audio Track with hardware AEC / NS / AGC
             val audioConstraints = MediaConstraints().apply {
                 mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
                 mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
@@ -213,24 +257,37 @@ class TelegramCallEngine(private val context: Context) {
             }
 
             if (isOutgoing) {
-                val offerConstraints = MediaConstraints().apply {
-                    mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
-                    mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", if (isVideo) "true" else "false"))
-                }
-                pc.createOffer(object : SdpObserverAdapter() {
-                    override fun onCreateSuccess(sdp: SessionDescription?) {
-                        if (sdp == null) return
-                        pc.setLocalDescription(SdpObserverAdapter(), sdp)
-                        val json = JSONObject().apply {
-                            put("@type", "RtcDescription")
-                            put("type", "offer")
-                            put("sdp", sdp.description)
-                        }
-                        emitEncryptedSignaling(json)
-                    }
-                }, offerConstraints)
+                initialNegotiationStarted = true
+                createAndSendOffer(pc, isVideo)
+            } else {
+                initialNegotiationStarted = true
             }
+
+            // Flush any signaling packets that arrived right before PeerConnection finished setup
+            val buffered = synchronized(signalingLock) {
+                earlySignalingPackets.toList().also { earlySignalingPackets.clear() }
+            }
+            buffered.forEach { processSignalingPacket(pc, it) }
         }
+    }
+
+    private fun createAndSendOffer(pc: PeerConnection, includeVideo: Boolean) {
+        val offerConstraints = MediaConstraints().apply {
+            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
+            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", if (includeVideo) "true" else "false"))
+        }
+        pc.createOffer(object : SdpObserverAdapter() {
+            override fun onCreateSuccess(sdp: SessionDescription?) {
+                if (sdp == null) return
+                pc.setLocalDescription(SdpObserverAdapter(), sdp)
+                val json = JSONObject().apply {
+                    put("@type", "RtcDescription")
+                    put("type", "offer")
+                    put("sdp", sdp.description)
+                }
+                emitEncryptedSignaling(json)
+            }
+        }, offerConstraints)
     }
 
     private fun startLocalVideoTrack(pcFactory: PeerConnectionFactory, pc: PeerConnection) {
@@ -267,8 +324,16 @@ class TelegramCallEngine(private val context: Context) {
     }
 
     fun setLocalVideoEnabled(enabled: Boolean) {
-        if (enabled && localVideoTrack == null && peerConnection != null && factory != null) {
-            runCatching { startLocalVideoTrack(factory!!, peerConnection!!) }
+        currentVideoEnabled = enabled
+        val pc = peerConnection
+        val pcFactory = factory
+        if (enabled && localVideoTrack == null && pc != null && pcFactory != null) {
+            runCatching {
+                startLocalVideoTrack(pcFactory, pc)
+                if (initialNegotiationStarted && pc.signalingState() == PeerConnection.SignalingState.STABLE) {
+                    createAndSendOffer(pc, true)
+                }
+            }
         } else {
             localVideoTrack?.setEnabled(enabled)
         }
@@ -284,15 +349,25 @@ class TelegramCallEngine(private val context: Context) {
     }
 
     fun onSignalingDataReceived(callId: Int, rawData: ByteArray) {
-        if (callId != currentCallId) return
-        val pc = peerConnection ?: return
+        val pc = synchronized(signalingLock) {
+            if (currentCallId != callId || peerConnection == null) {
+                if (currentCallId == 0 || currentCallId == callId) {
+                    earlySignalingPackets.add(rawData)
+                }
+                return
+            }
+            peerConnection
+        } ?: return
+        processSignalingPacket(pc, rawData)
+    }
 
+    private fun processSignalingPacket(pc: PeerConnection, rawData: ByteArray) {
         val jsonText = decryptSignalingPayload(rawData) ?: return
         val obj = runCatching { JSONObject(jsonText) }.getOrNull() ?: return
         val type = obj.optString("@type")
 
         when {
-            type == "RtcDescription" || obj.has("sdp") && obj.has("type") -> {
+            type == "RtcDescription" || (obj.has("sdp") && obj.has("type")) -> {
                 val sdpTypeStr = obj.optString("type").lowercase()
                 val sdpText = obj.optString("sdp")
                 val sdpType = when (sdpTypeStr) {
@@ -304,10 +379,21 @@ class TelegramCallEngine(private val context: Context) {
                 val sdp = SessionDescription(sdpType, sdpText)
                 pc.setRemoteDescription(object : SdpObserverAdapter() {
                     override fun onSetSuccess() {
-                        hasRemoteDescription = true
-                        pendingIceCandidates.forEach { pc.addIceCandidate(it) }
-                        pendingIceCandidates.clear()
+                        val queued = synchronized(signalingLock) {
+                            hasRemoteDescription = true
+                            pendingIceCandidates.toList().also { pendingIceCandidates.clear() }
+                        }
+                        queued.forEach { pc.addIceCandidate(it) }
                         if (sdpType == SessionDescription.Type.OFFER) {
+                            val answerConstraints = MediaConstraints().apply {
+                                mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
+                                mandatory.add(
+                                    MediaConstraints.KeyValuePair(
+                                        "OfferToReceiveVideo",
+                                        if (currentVideoEnabled || sdpText.contains("m=video")) "true" else "false"
+                                    )
+                                )
+                            }
                             pc.createAnswer(object : SdpObserverAdapter() {
                                 override fun onCreateSuccess(ans: SessionDescription?) {
                                     if (ans == null) return
@@ -319,22 +405,23 @@ class TelegramCallEngine(private val context: Context) {
                                     }
                                     emitEncryptedSignaling(ansJson)
                                 }
-                            }, MediaConstraints())
+                            }, answerConstraints)
                         }
                     }
                 }, sdp)
             }
             type == "Candidate" || obj.has("candidate") || obj.has("sdpMid") -> {
-                val mid = obj.optString("sdpMid", "0")
-                val mLine = obj.optInt("sdpMLineIndex", 0)
-                val sdp = obj.optString("sdp").ifBlank { obj.optString("candidate") }
+                val candidateObj = obj.optJSONObject("candidate") ?: obj
+                val mid = candidateObj.optString("sdpMid", "0")
+                val mLine = candidateObj.optInt("sdpMLineIndex", 0)
+                val sdp = candidateObj.optString("sdp")
+                    .ifBlank { candidateObj.optString("sdpString") }
+                    .ifBlank { obj.optString("candidate") }
                 if (sdp.isNotBlank()) {
-                    val ice = IceCandidate(mid, mLine, sdp)
-                    if (hasRemoteDescription) pc.addIceCandidate(ice)
-                    else pendingIceCandidates.add(ice)
+                    addOrQueueIceCandidate(pc, IceCandidate(mid, mLine, sdp))
                 }
             }
-            obj.has("candidates") -> {
+            type == "Candidates" || obj.has("candidates") -> {
                 val arr: JSONArray = obj.optJSONArray("candidates") ?: return
                 for (i in 0 until arr.length()) {
                     val item = arr.optJSONObject(i) ?: continue
@@ -342,28 +429,42 @@ class TelegramCallEngine(private val context: Context) {
                     val mLine = item.optInt("sdpMLineIndex", 0)
                     val sdp = item.optString("sdpString").ifBlank { item.optString("sdp") }
                     if (sdp.isNotBlank()) {
-                        val ice = IceCandidate(mid, mLine, sdp)
-                        if (hasRemoteDescription) pc.addIceCandidate(ice)
-                        else pendingIceCandidates.add(ice)
+                        addOrQueueIceCandidate(pc, IceCandidate(mid, mLine, sdp))
                     }
                 }
             }
         }
     }
 
+    private fun addOrQueueIceCandidate(pc: PeerConnection, ice: IceCandidate) {
+        val canAddNow = synchronized(signalingLock) {
+            if (hasRemoteDescription) true
+            else {
+                pendingIceCandidates.add(ice)
+                false
+            }
+        }
+        if (canAddNow) {
+            pc.addIceCandidate(ice)
+        }
+    }
+
     private fun emitEncryptedSignaling(json: JSONObject) {
         val cb = sendSignalingCallback ?: return
+        val cid = currentCallId
+        if (cid == 0) return
         val plain = json.toString().toByteArray(StandardCharsets.UTF_8)
         val payload = encryptSignalingPayload(plain)
-        cb(currentCallId, payload)
+        cb(cid, payload)
     }
 
     private fun encryptSignalingPayload(plain: ByteArray): ByteArray {
         if (currentEncryptionKey.size < 256) return plain
         return runCatching {
             val x = if (currentIsOutgoing) 0 else 8
+            val seq = outgoingSeq.getAndIncrement()
             val seqAndPayload = ByteBuffer.allocate(4 + plain.size)
-                .putInt((System.nanoTime() and 0x7FFFFFFFL).toInt())
+                .putInt(seq)
                 .put(plain)
                 .array()
             val padLen = (16 - (seqAndPayload.size % 16)) % 16
@@ -376,7 +477,7 @@ class TelegramCallEngine(private val context: Context) {
             val msgKey = shaLarge.copyOfRange(8, 24)
             val (aesKey, aesIv) = deriveAesCtrKeyIv(currentEncryptionKey, msgKey, x)
             val cipher = Cipher.getInstance("AES/CTR/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(aesKey, "AES"), javax.crypto.spec.IvParameterSpec(aesIv))
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(aesKey, "AES"), IvParameterSpec(aesIv))
             val encrypted = cipher.doFinal(padded)
             msgKey + encrypted
         }.getOrElse { plain }
@@ -393,7 +494,7 @@ class TelegramCallEngine(private val context: Context) {
             val encrypted = data.copyOfRange(16, data.size)
             val (aesKey, aesIv) = deriveAesCtrKeyIv(currentEncryptionKey, msgKey, x)
             val cipher = Cipher.getInstance("AES/CTR/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(aesKey, "AES"), javax.crypto.spec.IvParameterSpec(aesIv))
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(aesKey, "AES"), IvParameterSpec(aesIv))
             val decrypted = cipher.doFinal(encrypted)
             val text = if (decrypted.size > 4) {
                 String(decrypted, 4, decrypted.size - 4, StandardCharsets.UTF_8)
@@ -422,11 +523,17 @@ class TelegramCallEngine(private val context: Context) {
 
     @Synchronized
     fun stopSession() {
-        currentCallId = 0
-        hasRemoteDescription = false
-        pendingIceCandidates.clear()
+        synchronized(signalingLock) {
+            currentCallId = 0
+            currentVideoEnabled = false
+            hasRemoteDescription = false
+            initialNegotiationStarted = false
+            pendingIceCandidates.clear()
+            earlySignalingPackets.clear()
+        }
         _isMediaConnected.value = false
         _hasRemoteVideo.value = false
+        _transportStatus.value = ""
 
         runCatching { videoCapturer?.stopCapture() }
         runCatching { videoCapturer?.dispose() }

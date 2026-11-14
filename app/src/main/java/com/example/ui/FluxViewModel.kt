@@ -118,6 +118,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     val activeGroupCall: StateFlow<GroupCallUi?> = td.activeGroupCall
     val callMediaConnected: StateFlow<Boolean> = td.callEngine.isMediaConnected
     val callHasRemoteVideo: StateFlow<Boolean> = td.callEngine.hasRemoteVideo
+    val callTransportStatus: StateFlow<String> = td.callEngine.transportStatus
 
     private val _playingAudio = MutableStateFlow<PlayingAudioUi?>(null)
     val playingAudio: StateFlow<PlayingAudioUi?> = _playingAudio.asStateFlow()

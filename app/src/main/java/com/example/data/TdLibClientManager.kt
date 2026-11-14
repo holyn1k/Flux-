@@ -1999,7 +1999,7 @@ class TdLibClientManager(private val context: Context) {
 
     // --- Telegram VoIP Calls (Real TDLib Signaling) ---
     private fun defaultCallProtocol(): TdApi.CallProtocol =
-        TdApi.CallProtocol(true, true, 65, 92, arrayOf("4.0.0", "5.0.0"))
+        TdApi.CallProtocol(true, true, 65, 92, arrayOf("2.4.4", "2.7.7", "4.0.0", "5.0.0"))
 
     private fun handleCallUpdate(call: TdApi.Call) {
         scope.launch {
@@ -2019,6 +2019,16 @@ class TdLibClientManager(private val context: Context) {
                         isVideo = call.isVideo,
                         phase = if (call.isOutgoing) CallUiPhase.OUTGOING_RINGING else CallUiPhase.INCOMING_RINGING
                     )
+                    if (!call.isOutgoing && prev?.callId != call.id) {
+                        FluxNotificationHelper.showIncomingMessage(
+                            context = context,
+                            chatId = call.userId,
+                            chatTitle = peerName,
+                            senderName = peerName,
+                            messageText = if (call.isVideo) "Входящий видеозвонок" else "Входящий звонок",
+                            isGroupOrChannel = false
+                        )
+                    }
                 }
                 is TdApi.CallStateExchangingKeys -> {
                     _activeCall.value = ActiveCallUi(

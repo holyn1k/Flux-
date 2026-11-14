@@ -34,6 +34,7 @@ struct FluxChatItem: Identifiable, Hashable {
     var isGroup: Bool
     var isBot: Bool
     var isMuted: Bool
+    var peerUserId: Int64?
     var order: Int64
 
     var initials: String {
@@ -41,6 +42,27 @@ struct FluxChatItem: Identifiable, Hashable {
         let chars = words.compactMap { $0.first }
         return chars.isEmpty ? "F" : String(chars).uppercased()
     }
+}
+
+enum FluxCallPhase: Equatable {
+    case outgoingRinging
+    case incomingRinging
+    case exchangingKeys
+    case active
+    case hangingUp
+    case ended
+}
+
+struct FluxActiveCall: Identifiable, Equatable {
+    let id: Int
+    let userId: Int64
+    var peerName: String
+    var isOutgoing: Bool
+    var isVideo: Bool
+    var phase: FluxCallPhase
+    var emojis: [String] = []
+    var connectedAt: Date? = nil
+    var needRating: Bool = false
 }
 
 struct FluxMessageItem: Identifiable, Hashable {
@@ -154,6 +176,7 @@ final class FluxTelegramClient: ObservableObject {
     @Published var chats: [FluxChatItem] = []
     @Published var messagesByChat: [Int64: [FluxMessageItem]] = [:]
     @Published var searchResults: [FluxChatItem] = []
+    @Published var activeCall: FluxActiveCall? = nil
 
     @Published var customApiId: String {
         didSet { UserDefaults.standard.set(customApiId, forKey: "flux_tg_api_id") }
@@ -315,6 +338,10 @@ final class FluxTelegramClient: ObservableObject {
                 let idSet = Set(ids)
                 messagesByChat[chatId]?.removeAll { idSet.contains($0.id) }
             }
+        case "updateCall":
+            if let callObj = obj["call"] as? [String: Any] {
+                handleCallUpdate(callObj)
+            }
         default:
             break
         }
@@ -385,10 +412,12 @@ final class FluxTelegramClient: ObservableObject {
         authError = nil
         Task {
             do {
-                _ = try await TdJsonBridge.shared.send([
+                let emptyUsers: [Int64] = []
+                let payload: [String: Any] = [
                     "@type": "requestQrCodeAuthentication",
-                    "other_user_ids": []
-                ])
+                    "other_user_ids": emptyUsers
+                ]
+                _ = try await TdJsonBridge.shared.send(payload)
             } catch {
                 authError = error.localizedDescription
                 isAuthBusy = false
@@ -575,23 +604,26 @@ final class FluxTelegramClient: ObservableObject {
     func sendText(chatId: Int64, text: String, replyToId: Int64 = 0) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        let emptyEntities: [[String: Any]] = []
+        let formatted: [String: Any] = [
+            "@type": "formattedText",
+            "text": trimmed,
+            "entities": emptyEntities
+        ]
         var payload: [String: Any] = [
             "@type": "sendMessage",
             "chat_id": chatId,
             "input_message_content": [
                 "@type": "inputMessageText",
-                "text": [
-                    "@type": "formattedText",
-                    "text": trimmed,
-                    "entities": []
-                ]
-            ]
+                "text": formatted
+            ] as [String: Any]
         ]
         if replyToId != 0 {
-            payload["reply_to"] = [
+            let replyDict: [String: Any] = [
                 "@type": "inputMessageReplyToMessage",
                 "message_id": replyToId
             ]
+            payload["reply_to"] = replyDict
         }
         if let sent = try? await TdJsonBridge.shared.send(payload) {
             appendOrUpdateMessage(mapMessage(sent))
@@ -603,14 +635,25 @@ final class FluxTelegramClient: ObservableObject {
             .appendingPathComponent("flux_photo_\(UUID().uuidString).jpg")
         do {
             try imageData.write(to: tempUrl)
+            let emptyEntities: [[String: Any]] = []
+            let captionText: [String: Any] = [
+                "@type": "formattedText",
+                "text": caption,
+                "entities": emptyEntities
+            ]
+            let photoFile: [String: Any] = [
+                "@type": "inputFileLocal",
+                "path": tempUrl.path
+            ]
+            let content: [String: Any] = [
+                "@type": "inputMessagePhoto",
+                "photo": photoFile,
+                "caption": captionText
+            ]
             let sent = try await TdJsonBridge.shared.send([
                 "@type": "sendMessage",
                 "chat_id": chatId,
-                "input_message_content": [
-                    "@type": "inputMessagePhoto",
-                    "photo": ["@type": "inputFileLocal", "path": tempUrl.path],
-                    "caption": ["@type": "formattedText", "text": caption, "entities": []]
-                ]
+                "input_message_content": content
             ])
             appendOrUpdateMessage(mapMessage(sent))
         } catch {
@@ -621,18 +664,21 @@ final class FluxTelegramClient: ObservableObject {
     func editMessage(chatId: Int64, messageId: Int64, newText: String) async {
         let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        let emptyEntities: [[String: Any]] = []
+        let formatted: [String: Any] = [
+            "@type": "formattedText",
+            "text": trimmed,
+            "entities": emptyEntities
+        ]
+        let content: [String: Any] = [
+            "@type": "inputMessageText",
+            "text": formatted
+        ]
         _ = try? await TdJsonBridge.shared.send([
             "@type": "editMessageText",
             "chat_id": chatId,
             "message_id": messageId,
-            "input_message_content": [
-                "@type": "inputMessageText",
-                "text": [
-                    "@type": "formattedText",
-                    "text": trimmed,
-                    "entities": []
-                ]
-            ]
+            "input_message_content": content
         ])
     }
 
@@ -646,11 +692,174 @@ final class FluxTelegramClient: ObservableObject {
         messagesByChat[chatId]?.removeAll { $0.id == messageId }
     }
 
+    // MARK: - TDLib VoIP Call Signaling
+
+    private func callProtocolPayload() -> [String: Any] {
+        [
+            "@type": "callProtocol",
+            "udp_p2p": true,
+            "udp_reflector": true,
+            "min_layer": 65,
+            "max_layer": 92,
+            "library_versions": ["2.4.4", "4.0.0", "5.0.0"]
+        ]
+    }
+
+    func startCall(userId: Int64, isVideo: Bool) async {
+        do {
+            _ = try await TdJsonBridge.shared.send([
+                "@type": "createCall",
+                "user_id": userId,
+                "protocol": callProtocolPayload(),
+                "is_video": isVideo
+            ])
+        } catch {
+            authError = error.localizedDescription
+        }
+    }
+
+    func acceptCall(callId: Int) async {
+        do {
+            _ = try await TdJsonBridge.shared.send([
+                "@type": "acceptCall",
+                "call_id": callId,
+                "protocol": callProtocolPayload()
+            ])
+        } catch {
+            authError = error.localizedDescription
+        }
+    }
+
+    func discardCall(callId: Int, duration: Int, isVideo: Bool) async {
+        _ = try? await TdJsonBridge.shared.send([
+            "@type": "discardCall",
+            "call_id": callId,
+            "is_disconnected": false,
+            "duration": max(0, duration),
+            "is_video": isVideo,
+            "connection_id": Int64(0)
+        ])
+        if activeCall?.needRating != true {
+            activeCall = nil
+        }
+    }
+
+    func sendCallRating(callId: Int, rating: Int, comment: String) async {
+        let emptyProblems: [[String: Any]] = []
+        _ = try? await TdJsonBridge.shared.send([
+            "@type": "sendCallRating",
+            "call_id": callId,
+            "rating": min(5, max(1, rating)),
+            "comment": comment,
+            "problems": emptyProblems
+        ])
+        activeCall = nil
+    }
+
+    func dismissEndedCall() {
+        activeCall = nil
+    }
+
+    private func handleCallUpdate(_ call: [String: Any]) {
+        let callId = call["id"] as? Int ?? 0
+        let userId = call["user_id"] as? Int64 ?? 0
+        let isOutgoing = call["is_outgoing"] as? Bool ?? false
+        let isVideo = call["is_video"] as? Bool ?? false
+        let state = call["state"] as? [String: Any] ?? [:]
+        let stateType = state["@type"] as? String ?? ""
+
+        let peerName: String = {
+            if let user = usersCache[userId] {
+                let first = user["first_name"] as? String ?? ""
+                let last = user["last_name"] as? String ?? ""
+                let combined = "\(first) \(last)".trimmingCharacters(in: .whitespaces)
+                if !combined.isEmpty { return combined }
+            }
+            if let matchingChat = chats.first(where: { $0.peerUserId == userId }) {
+                return matchingChat.title
+            }
+            return "Telegram User"
+        }()
+
+        let prev = activeCall
+
+        switch stateType {
+        case "callStatePending":
+            activeCall = FluxActiveCall(
+                id: callId,
+                userId: userId,
+                peerName: peerName,
+                isOutgoing: isOutgoing,
+                isVideo: isVideo,
+                phase: isOutgoing ? .outgoingRinging : .incomingRinging
+            )
+            if !isOutgoing {
+                triggerLocalNotification(title: peerName, body: isVideo ? "Входящий видеозвонок" : "Входящий звонок")
+            }
+        case "callStateExchangingKeys":
+            activeCall = FluxActiveCall(
+                id: callId,
+                userId: userId,
+                peerName: peerName,
+                isOutgoing: isOutgoing,
+                isVideo: isVideo,
+                phase: .exchangingKeys
+            )
+        case "callStateReady":
+            let emojis = state["emojis"] as? [String] ?? []
+            let connectedAt = (prev?.id == callId ? prev?.connectedAt : nil) ?? Date()
+            activeCall = FluxActiveCall(
+                id: callId,
+                userId: userId,
+                peerName: peerName,
+                isOutgoing: isOutgoing,
+                isVideo: isVideo,
+                phase: .active,
+                emojis: emojis,
+                connectedAt: connectedAt
+            )
+        case "callStateHangingUp":
+            activeCall = FluxActiveCall(
+                id: callId,
+                userId: userId,
+                peerName: peerName,
+                isOutgoing: isOutgoing,
+                isVideo: isVideo,
+                phase: .hangingUp,
+                emojis: prev?.emojis ?? [],
+                connectedAt: prev?.connectedAt
+            )
+        case "callStateDiscarded":
+            let needRating = state["need_rating"] as? Bool ?? false
+            if needRating {
+                activeCall = FluxActiveCall(
+                    id: callId,
+                    userId: userId,
+                    peerName: peerName,
+                    isOutgoing: isOutgoing,
+                    isVideo: isVideo,
+                    phase: .ended,
+                    emojis: prev?.emojis ?? [],
+                    connectedAt: prev?.connectedAt,
+                    needRating: true
+                )
+            } else {
+                activeCall = nil
+            }
+        case "callStateError":
+            let errObj = state["error"] as? [String: Any]
+            authError = errObj?["message"] as? String ?? "Ошибка звонка"
+            activeCall = nil
+        default:
+            break
+        }
+    }
+
     // MARK: - TDLib Native Proxy Integration (called from VPN ViewModel)
 
     func enableTdProxy(node: SharedVpnNode) async -> Bool {
         let proxyType: [String: Any]
-        switch node.`protocol` {
+        switch node.proxyProtocol {
         case .mtproto:
             proxyType = ["@type": "proxyTypeMtproto", "secret": node.secret]
         case .socks5:
@@ -707,6 +916,9 @@ final class FluxTelegramClient: ObservableObject {
         let typeName = chatType?["@type"] as? String ?? ""
         let isChannel = (typeName == "chatTypeSupergroup") && ((chatType?["is_channel"] as? Bool) ?? false)
         let isGroup = (typeName == "chatTypeBasicGroup") || (typeName == "chatTypeSupergroup" && !isChannel)
+        let peerUserId: Int64? = (typeName == "chatTypePrivate" || typeName == "chatTypeSecret")
+            ? (chatType?["user_id"] as? Int64)
+            : nil
 
         var lastPreview = ""
         var lastDate: Int32 = 0
@@ -726,6 +938,7 @@ final class FluxTelegramClient: ObservableObject {
             isGroup: isGroup,
             isBot: false,
             isMuted: isMuted,
+            peerUserId: peerUserId,
             order: order
         )
     }

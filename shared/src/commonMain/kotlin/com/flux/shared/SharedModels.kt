@@ -21,6 +21,8 @@ enum class SharedProxyProtocol(val label: String, val directBridgeSupported: Boo
 data class SharedVpnNode(
     val id: String,
     val name: String,
+    @OptIn(kotlin.experimental.ExperimentalObjCName::class)
+    @property:kotlin.native.ObjCName("proxyProtocol")
     val protocol: SharedProxyProtocol,
     val host: String,
     val port: Int,

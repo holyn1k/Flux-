@@ -148,6 +148,7 @@ fun FluxRootApp(
     val activeGroupCall by viewModel.activeGroupCall.collectAsStateWithLifecycle()
     val callMediaConnected by viewModel.callMediaConnected.collectAsStateWithLifecycle()
     val callHasRemoteVideo by viewModel.callHasRemoteVideo.collectAsStateWithLifecycle()
+    val callTransportStatus by viewModel.callTransportStatus.collectAsStateWithLifecycle()
     val selectedFolderId by viewModel.selectedFolderId.collectAsStateWithLifecycle()
     val playingAudio by viewModel.playingAudio.collectAsStateWithLifecycle()
 
@@ -782,6 +783,7 @@ fun FluxRootApp(
                     strings = strings,
                     isMediaConnected = callMediaConnected,
                     hasRemoteVideo = callHasRemoteVideo,
+                    transportStatus = callTransportStatus,
                     eglContext = viewModel.getCallEglContext(),
                     onAttachVideoSinks = { local, remote -> viewModel.attachCallVideoSinks(local, remote) },
                     onToggleMicMuted = { muted -> viewModel.setCallMicMuted(muted) },

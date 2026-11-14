@@ -487,6 +487,7 @@ fun ChatsScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.94f))
                         .navigationBarsPadding()
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
@@ -507,7 +508,7 @@ fun ChatsScreen(
                     .zIndex(2f)
                     .onSizeChanged { topHeaderHeightPx = it.height }
             ) {
-                FluxPastelBanner(alphaScale = 0.56f) {
+                FluxPastelBanner(alphaScale = 0.48f) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -516,7 +517,10 @@ fun ChatsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
                             Text(
                                 text = strings.chatsAndCommunities,
                                 style = MaterialTheme.typography.headlineSmall,
@@ -541,31 +545,43 @@ fun ChatsScreen(
                                     connectionState == ConnectionUiState.WAITING_FOR_NETWORK -> strings.waitingNetwork
                                     else -> strings.connected
                                 }
-                                Text(
-                                    text = statusText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                                     modifier = Modifier
                                         .clickable(onClick = onToggleVpn)
-                                        .padding(vertical = 2.dp)
                                         .testTag("chats_vpn_status")
-                                )
+                                ) {
+                                    Text(
+                                        text = statusText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
                             }
                         }
 
-                        IconButton(
-                            onClick = { showNewChatSheet = true },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("new_chat_button")
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.62f),
+                            modifier = Modifier.size(44.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = strings.newChat,
-                                tint = MaterialTheme.colorScheme.onSurface
-                            )
+                            IconButton(
+                                onClick = { showNewChatSheet = true },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("new_chat_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = strings.newChat,
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                         }
                     }
                 }
@@ -789,14 +805,14 @@ private fun ChatRowItem(
                         onClick = onClick,
                         onLongClick = { menuExpanded = true }
                     )
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .padding(horizontal = 14.dp, vertical = 11.dp)
                     .testTag("chat_item_${chat.id}"),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 FluxAvatar(
                     title = chat.title,
                     localPath = chat.avatarLocalPath,
-                    size = 50.dp,
+                    size = 52.dp,
                     isOnline = chat.isOnline,
                     isSavedMessages = chat.kind == ChatKind.SAVED_MESSAGES
                 )
@@ -941,8 +957,9 @@ private fun ChatRowItem(
                 }
             }
             HorizontalDivider(
-                modifier = Modifier.padding(start = 74.dp),
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                modifier = Modifier.padding(start = 78.dp, end = 12.dp),
+                thickness = 0.75.dp,
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f)
             )
         }
 

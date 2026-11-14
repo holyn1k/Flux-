@@ -106,65 +106,82 @@ fun SettingsScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
                 text = strings.settings,
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.padding(bottom = 12.dp)
+                modifier = Modifier.padding(horizontal = 4.dp)
             )
 
-            // Profile row matching Sketch 4 ("Профиль +7... >")
-            Row(
+            // Elevated Profile Card
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 1.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { onOpenSection(SettingsSection.PROFILE) }
-                    .padding(vertical = 10.dp)
-                    .testTag("settings_profile_row"),
-                verticalAlignment = Alignment.CenterVertically
+                    .testTag("settings_profile_row")
             ) {
-                val displayName = listOfNotNull(
-                    currentUser?.firstName?.takeIf { it.isNotBlank() },
-                    currentUser?.lastName?.takeIf { it.isNotBlank() }
-                ).joinToString(" ").ifBlank { strings.profile }
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val displayName = listOfNotNull(
+                        currentUser?.firstName?.takeIf { it.isNotBlank() },
+                        currentUser?.lastName?.takeIf { it.isNotBlank() }
+                    ).joinToString(" ").ifBlank { strings.profile }
 
-                FluxAvatar(
-                    title = displayName,
-                    localPath = currentUser?.avatarLocalPath,
-                    size = 52.dp
-                )
-
-                Spacer(modifier = Modifier.width(12.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = displayName,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    FluxAvatar(
+                        title = displayName,
+                        localPath = currentUser?.avatarLocalPath,
+                        size = 54.dp
                     )
-                    Text(
-                        text = currentUser?.phoneNumber?.takeIf { it.isNotBlank() } ?: "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+
+                    Spacer(modifier = Modifier.width(12.dp))
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = displayName,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val subtitle = buildString {
+                            currentUser?.phoneNumber?.takeIf { it.isNotBlank() }?.let { append(it) }
+                            currentUser?.username?.takeIf { it.isNotBlank() }?.let {
+                                if (isNotEmpty()) append(" • ")
+                                append("@$it")
+                            }
+                        }
+                        if (subtitle.isNotEmpty()) {
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = strings.profile,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = strings.profile,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
 
             if (accounts.size > 1) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     accounts.take(3).forEach { acc ->
@@ -183,171 +200,201 @@ fun SettingsScreen(
                 }
             }
 
-            HorizontalDivider(
-                thickness = 1.2.dp,
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
-                modifier = Modifier.padding(vertical = 6.dp)
-            )
-
-            SettingsMenuRow(
-                icon = Icons.Rounded.SupervisorAccount,
-                title = strings.accountsLabel,
-                moreLabel = "${accounts.size.coerceAtLeast(1)}",
-                onClick = { onOpenSection(SettingsSection.ACCOUNTS) },
-                testTag = "settings_accounts"
-            )
-
-            SettingsMenuRow(
-                icon = Icons.Rounded.Lock,
-                title = strings.security,
-                moreLabel = strings.moreLabel,
-                onClick = { onOpenSection(SettingsSection.SECURITY) },
-                testTag = "settings_security"
-            )
-
-            // Appearance row with the 3 mini theme swatch squares from Sketch 4!
-            SettingsMenuRow(
-                icon = Icons.Rounded.Brush,
-                title = strings.appearance,
-                moreLabel = strings.moreLabel,
-                onClick = { onOpenSection(SettingsSection.APPEARANCE) },
-                testTag = "settings_appearance",
-                extraSubtitleContent = {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(top = 3.dp)
-                    ) {
-                        SwatchSquare(fluxColors.stripeMint)
-                        SwatchSquare(fluxColors.stripeLavender)
-                        SwatchSquare(fluxColors.stripeSky)
-                    }
+            // Primary Settings Group Card
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 1.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.20f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                    SettingsMenuRow(
+                        icon = Icons.Rounded.SupervisorAccount,
+                        iconBg = Color(0xFF4C8BF5),
+                        title = strings.accountsLabel,
+                        moreLabel = "${accounts.size.coerceAtLeast(1)}",
+                        onClick = { onOpenSection(SettingsSection.ACCOUNTS) },
+                        testTag = "settings_accounts"
+                    )
+                    SettingsGroupDivider()
+                    SettingsMenuRow(
+                        icon = Icons.Rounded.Lock,
+                        iconBg = Color(0xFF43A047),
+                        title = strings.security,
+                        moreLabel = strings.moreLabel,
+                        onClick = { onOpenSection(SettingsSection.SECURITY) },
+                        testTag = "settings_security"
+                    )
+                    SettingsGroupDivider()
+                    SettingsMenuRow(
+                        icon = Icons.Rounded.Brush,
+                        iconBg = Color(0xFF8E5AE0),
+                        title = strings.appearance,
+                        moreLabel = strings.moreLabel,
+                        onClick = { onOpenSection(SettingsSection.APPEARANCE) },
+                        testTag = "settings_appearance",
+                        extraSubtitleContent = {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(top = 4.dp)
+                            ) {
+                                SwatchSquare(fluxColors.stripeMint)
+                                SwatchSquare(fluxColors.stripeLavender)
+                                SwatchSquare(fluxColors.stripeSky)
+                            }
+                        }
+                    )
+                    SettingsGroupDivider()
+                    SettingsMenuRow(
+                        icon = Icons.Rounded.Notifications,
+                        iconBg = Color(0xFFEF5350),
+                        title = strings.notifications,
+                        moreLabel = strings.moreLabel,
+                        onClick = { onOpenSection(SettingsSection.NOTIFICATIONS) },
+                        testTag = "settings_notifications"
+                    )
+                    SettingsGroupDivider()
+                    SettingsMenuRow(
+                        icon = Icons.Rounded.Shield,
+                        iconBg = Color(0xFF546E7A),
+                        title = strings.privacy,
+                        moreLabel = strings.moreLabel,
+                        onClick = { onOpenSection(SettingsSection.PRIVACY) },
+                        testTag = "settings_privacy"
+                    )
+                    SettingsGroupDivider()
+                    SettingsMenuRow(
+                        icon = Icons.Rounded.Language,
+                        iconBg = Color(0xFF00ACC1),
+                        title = strings.appLanguageLabel,
+                        moreLabel = strings.moreLabel,
+                        onClick = { onOpenSection(SettingsSection.LANGUAGE) },
+                        testTag = "settings_language"
+                    )
+                    SettingsGroupDivider()
+                    SettingsMenuRow(
+                        icon = Icons.Rounded.VpnKey,
+                        iconBg = Color(0xFF26A69A),
+                        title = strings.vpnBypass,
+                        moreLabel = strings.moreLabel,
+                        onClick = { onOpenSection(SettingsSection.VPN) },
+                        testTag = "settings_vpn"
+                    )
+                    SettingsGroupDivider()
+                    SettingsMenuRow(
+                        icon = Icons.Rounded.CardGiftcard,
+                        iconBg = Color(0xFFEC407A),
+                        title = strings.giftsAndStars,
+                        moreLabel = strings.moreLabel,
+                        onClick = { onOpenSection(SettingsSection.GIFTS) },
+                        testTag = "settings_gifts"
+                    )
                 }
-            )
+            }
 
-            SettingsMenuRow(
-                icon = Icons.Rounded.Notifications,
-                title = strings.notifications,
-                moreLabel = strings.moreLabel,
-                onClick = { onOpenSection(SettingsSection.NOTIFICATIONS) },
-                testTag = "settings_notifications"
-            )
-
-            SettingsMenuRow(
-                icon = Icons.Rounded.Shield,
-                title = strings.privacy,
-                moreLabel = strings.moreLabel,
-                onClick = { onOpenSection(SettingsSection.PRIVACY) },
-                testTag = "settings_privacy"
-            )
-
-            SettingsMenuRow(
-                icon = Icons.Rounded.Language,
-                title = strings.appLanguageLabel,
-                moreLabel = strings.moreLabel,
-                onClick = { onOpenSection(SettingsSection.LANGUAGE) },
-                testTag = "settings_language"
-            )
-
-            SettingsMenuRow(
-                icon = Icons.Rounded.VpnKey,
-                title = strings.vpnBypass,
-                moreLabel = strings.moreLabel,
-                onClick = { onOpenSection(SettingsSection.VPN) },
-                testTag = "settings_vpn"
-            )
-
-            SettingsMenuRow(
-                icon = Icons.Rounded.CardGiftcard,
-                title = strings.giftsAndStars,
-                moreLabel = strings.moreLabel,
-                onClick = { onOpenSection(SettingsSection.GIFTS) },
-                testTag = "settings_gifts"
-            )
-
-            HorizontalDivider(
-                thickness = 1.2.dp,
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
-                modifier = Modifier.padding(vertical = 8.dp)
-            )
-
-            // "flux для бизнеса" row matching Sketch 4
-            Row(
+            // "flux для бизнеса" Highlight Card
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { onOpenSection(SettingsSection.BUSINESS) }
-                    .padding(vertical = 12.dp)
-                    .testTag("settings_business"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .testTag("settings_business")
             ) {
-                Text(
-                    text = strings.fluxForBusiness,
-                    fontFamily = RubikFontFamily,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = strings.fluxForBusiness,
+                        fontFamily = RubikFontFamily,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
 
-            HorizontalDivider(
-                thickness = 1.2.dp,
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
-                modifier = Modifier.padding(vertical = 8.dp)
-            )
+            // Info & Invite Group Card
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 1.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.20f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                    SettingsMenuRow(
+                        icon = Icons.AutoMirrored.Rounded.HelpOutline,
+                        iconBg = Color(0xFFFF9800),
+                        title = strings.help,
+                        moreLabel = strings.moreLabel,
+                        onClick = { onOpenSection(SettingsSection.HELP) },
+                        testTag = "settings_help"
+                    )
+                    SettingsGroupDivider()
+                    SettingsMenuRow(
+                        icon = Icons.Rounded.Info,
+                        iconBg = Color(0xFF5C6BC0),
+                        title = strings.aboutApp,
+                        moreLabel = strings.moreLabel,
+                        onClick = { onOpenSection(SettingsSection.ABOUT) },
+                        testTag = "settings_about"
+                    )
+                    SettingsGroupDivider()
+                    SettingsMenuRow(
+                        icon = Icons.Rounded.PersonAdd,
+                        iconBg = Color(0xFF66BB6A),
+                        title = strings.inviteFriend,
+                        moreLabel = strings.moreLabel,
+                        onClick = {
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, strings.shareInviteText)
+                            }
+                            context.startActivity(Intent.createChooser(shareIntent, strings.inviteFriend))
+                        },
+                        testTag = "settings_invite"
+                    )
+                }
+            }
 
-            SettingsMenuRow(
-                icon = Icons.AutoMirrored.Rounded.HelpOutline,
-                title = strings.help,
-                moreLabel = strings.moreLabel,
-                onClick = { onOpenSection(SettingsSection.HELP) },
-                testTag = "settings_help"
-            )
-
-            SettingsMenuRow(
-                icon = Icons.Rounded.Info,
-                title = strings.aboutApp,
-                moreLabel = strings.moreLabel,
-                onClick = { onOpenSection(SettingsSection.ABOUT) },
-                testTag = "settings_about"
-            )
-
-            SettingsMenuRow(
-                icon = Icons.Rounded.PersonAdd,
-                title = strings.inviteFriend,
-                moreLabel = strings.moreLabel,
-                onClick = {
-                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, strings.shareInviteText)
-                    }
-                    context.startActivity(Intent.createChooser(shareIntent, strings.inviteFriend))
-                },
-                testTag = "settings_invite"
-            )
-
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(16.dp))
         }
     }
+}
+
+@Composable
+private fun SettingsGroupDivider() {
+    HorizontalDivider(
+        thickness = 0.75.dp,
+        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f),
+        modifier = Modifier.padding(start = 56.dp, end = 14.dp)
+    )
 }
 
 @Composable
 private fun SwatchSquare(color: Color) {
     Surface(
         modifier = Modifier.size(14.dp),
-        shape = RoundedCornerShape(3.dp),
+        shape = RoundedCornerShape(4.dp),
         color = color,
-        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline)
+        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
     ) {}
 }
 
 @Composable
 private fun SettingsMenuRow(
     icon: ImageVector,
+    iconBg: Color,
     title: String,
     moreLabel: String,
     onClick: () -> Unit,
@@ -358,40 +405,50 @@ private fun SettingsMenuRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(vertical = 11.dp)
+            .padding(horizontal = 14.dp, vertical = 11.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = title,
-            tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(22.dp)
-        )
+        Surface(
+            shape = RoundedCornerShape(9.dp),
+            color = iconBg,
+            modifier = Modifier.size(30.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onBackground
             )
             extraSubtitleContent?.invoke()
         }
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            if (moreLabel.isNotBlank() && moreLabel != "•••") {
+                Text(
+                    text = moreLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                 modifier = Modifier.size(18.dp)
-            )
-            Text(
-                text = moreLabel,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }

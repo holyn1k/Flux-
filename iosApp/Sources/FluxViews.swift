@@ -32,17 +32,26 @@ struct FluxRootView: View {
     }
 
     var body: some View {
-        Group {
-            if !acceptedTerms {
-                WelcomeScreen(strings: strings, palette: palette) {
-                    acceptedTerms = true
+        ZStack {
+            Group {
+                if !acceptedTerms {
+                    WelcomeScreen(strings: strings, palette: palette) {
+                        acceptedTerms = true
+                    }
+                } else if telegram.authStage != .ready {
+                    AuthFlowScreen(strings: strings, palette: palette)
+                } else {
+                    MainShellScreen(strings: strings, palette: palette)
                 }
-            } else if telegram.authStage != .ready {
-                AuthFlowScreen(strings: strings, palette: palette)
-            } else {
-                MainShellScreen(strings: strings, palette: palette)
+            }
+
+            if let call = telegram.activeCall {
+                FluxCallOverlayView(call: call, strings: strings, palette: palette)
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                    .zIndex(50)
             }
         }
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: telegram.activeCall?.id)
         .preferredColorScheme(themeMode == "dark" ? .dark : (themeMode == "light" ? .light : nil))
         .onAppear {
             vpn.attachTelegram(telegram)
@@ -603,6 +612,26 @@ private struct ChatDetailScreen: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
+                    if let uid = chat.peerUserId {
+                        Button {
+                            Task { await telegram.startCall(userId: uid, isVideo: false) }
+                        } label: {
+                            Image(systemName: "phone.fill")
+                                .font(.subheadline)
+                                .foregroundStyle(palette.primary)
+                                .frame(width: 36, height: 36)
+                                .background(Color.primary.opacity(0.06), in: Circle())
+                        }
+                        Button {
+                            Task { await telegram.startCall(userId: uid, isVideo: true) }
+                        } label: {
+                            Image(systemName: "video.fill")
+                                .font(.subheadline)
+                                .foregroundStyle(palette.primary)
+                                .frame(width: 36, height: 36)
+                                .background(Color.primary.opacity(0.06), in: Circle())
+                        }
+                    }
                 }
             }
 
@@ -778,12 +807,15 @@ private struct MessageBubble: View {
                 .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.78) : Color.secondary)
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 9)
             .background(
-                msg.isOutgoing ? palette.primary : Color(.secondarySystemBackground),
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                msg.isOutgoing
+                    ? AnyShapeStyle(LinearGradient(colors: [palette.primary, palette.secondary], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    : AnyShapeStyle(Color(.secondarySystemBackground)),
+                in: RoundedRectangle(cornerRadius: 19, style: .continuous)
             )
+            .shadow(color: Color.black.opacity(msg.isOutgoing ? 0.10 : 0.04), radius: 5, x: 0, y: 2)
             .foregroundStyle(msg.isOutgoing ? Color.white : Color.primary)
             if !msg.isOutgoing { Spacer(minLength: 48) }
         }
@@ -966,7 +998,7 @@ struct VpnSettingsScreen: View {
                                 }
                             }
                             HStack(spacing: 8) {
-                                Text(node.`protocol`.label)
+                                Text(node.proxyProtocol.label)
                                     .font(.caption2.bold())
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
@@ -975,7 +1007,7 @@ struct VpnSettingsScreen: View {
                                     .font(.caption.monospaced())
                                     .foregroundStyle(.secondary)
                                 Spacer()
-                                if node.`protocol` == .mtproto || node.`protocol` == .socks5 || node.`protocol` == .http {
+                                if node.proxyProtocol == .mtproto || node.proxyProtocol == .socks5 || node.proxyProtocol == .http {
                                     Button(isSelected ? "Активен" : "Подключить") {
                                         Task { await vpn.connect(node: node) }
                                     }

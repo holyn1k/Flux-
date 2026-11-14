@@ -488,11 +488,14 @@ fun ChatDetailScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
                     .navigationBarsPadding()
                     .imePadding()
             ) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+                HorizontalDivider(
+                    thickness = 0.75.dp,
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)
+                )
 
                 // Reply or Edit preview strip
                 val activeBanner = editingMessage ?: replyingTo
@@ -827,6 +830,16 @@ fun ChatDetailScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.background,
+                            fluxColors.stripeMint.copy(alpha = 0.08f),
+                            fluxColors.stripeLavender.copy(alpha = 0.09f),
+                            MaterialTheme.colorScheme.background
+                        )
+                    )
+                )
                 .padding(bottom = innerPadding.calculateBottomPadding())
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
@@ -980,7 +993,7 @@ fun ChatDetailScreen(
                 .zIndex(2f)
                 .onSizeChanged { topOverlayHeightPx = it.height }
         ) {
-            FluxPastelBanner(alphaScale = 0.56f) {
+            FluxPastelBanner(alphaScale = 0.46f) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1004,16 +1017,16 @@ fun ChatDetailScreen(
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .clickable { onOpenProfile(chatId) }
-                            .padding(vertical = 2.dp, horizontal = 4.dp)
+                            .padding(vertical = 3.dp, horizontal = 4.dp)
                             .testTag("chat_header_profile_button"),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         FluxAvatar(
                             title = chat?.title ?: "Chat",
                             localPath = chat?.avatarLocalPath,
-                            size = 40.dp,
+                            size = 42.dp,
                             isOnline = chat?.isOnline == true,
                             isSavedMessages = chat?.kind == ChatKind.SAVED_MESSAGES
                         )
@@ -1025,7 +1038,7 @@ fun ChatDetailScreen(
                                 text = if (chat?.kind == ChatKind.SAVED_MESSAGES) strings.savedMessages
                                 else chat?.title ?: "Telegram",
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1054,7 +1067,7 @@ fun ChatDetailScreen(
                         }
                     }
 
-                    if (chat?.kind == ChatKind.PRIVATE && chat.peerUserId != null) {
+                    if ((chat?.kind == ChatKind.PRIVATE || chat?.kind == ChatKind.SECRET) && chat.peerUserId != null) {
                         IconButton(
                             onClick = { startCallWithMicCheck(chat.peerUserId, false) },
                             modifier = Modifier
@@ -1064,6 +1077,18 @@ fun ChatDetailScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Call,
                                 contentDescription = strings.callAction,
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        IconButton(
+                            onClick = { startCallWithMicCheck(chat.peerUserId, true) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("chat_video_call_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Videocam,
+                                contentDescription = strings.videoCallAction,
                                 tint = MaterialTheme.colorScheme.onSurface
                             )
                         }
@@ -1578,23 +1603,24 @@ private fun MessageBubbleRow(
             Box {
                 Surface(
                     shape = RoundedCornerShape(
-                        topStart = 18.dp,
-                        topEnd = 18.dp,
-                        bottomStart = if (message.isOutgoing) 18.dp else 4.dp,
-                        bottomEnd = if (message.isOutgoing) 4.dp else 18.dp
+                        topStart = 19.dp,
+                        topEnd = 19.dp,
+                        bottomStart = if (message.isOutgoing) 19.dp else 5.dp,
+                        bottomEnd = if (message.isOutgoing) 5.dp else 19.dp
                     ),
                     color = bubbleBg,
-                    border = if (!message.isOutgoing) BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)) else null,
+                    border = if (!message.isOutgoing) BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)) else null,
+                    shadowElevation = 1.dp,
                     tonalElevation = 1.dp,
                     modifier = Modifier
-                        .widthIn(max = 310.dp)
+                        .widthIn(max = 314.dp)
                         .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
                         .combinedClickable(
                             onClick = { showMenu = true },
                             onLongClick = { showMenu = true }
                         )
                 ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
                     if (showSenderName) {
                         Text(
                             text = message.senderName,
@@ -1616,27 +1642,40 @@ private fun MessageBubbleRow(
 
                     message.replyTo?.let { reply ->
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(bottom = 4.dp)
+                                .padding(bottom = 5.dp)
                         ) {
-                            Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
-                                if (reply.senderName.isNotBlank()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .height(28.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    if (reply.senderName.isNotBlank()) {
+                                        Text(
+                                            text = reply.senderName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                     Text(
-                                        text = reply.senderName,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary
+                                        text = reply.snippet,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                Text(
-                                    text = reply.snippet,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
                             }
                         }
                     }

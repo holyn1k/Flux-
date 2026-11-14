@@ -73,9 +73,12 @@ final class FluxVpnViewModel: ObservableObject {
         var measured: [String: Int] = [:]
         await withTaskGroup(of: (String, Int).self) { group in
             for node in parsedNodes {
+                let nodeId = node.id
+                let host = node.host
+                let port = Int(node.port)
                 group.addTask {
-                    let ping = await Self.measureTcpLatency(host: node.host, port: Int(node.port))
-                    return (node.id, ping)
+                    let ping = await Self.measureTcpLatency(host: host, port: port)
+                    return (nodeId, ping)
                 }
             }
             for await (id, ping) in group {
@@ -103,7 +106,7 @@ final class FluxVpnViewModel: ObservableObject {
             if let best = bestConnectableNode() {
                 await connect(node: best)
             } else if let first = nodes.first {
-                statusMessage = "\(first.`protocol`.label) — скопируйте ссылку для Streisand/V2Box (на iOS системный TUN требует Apple NetworkExtension)"
+                statusMessage = "\(first.proxyProtocol.label) — скопируйте ссылку для Streisand/V2Box (на iOS системный TUN требует Apple NetworkExtension)"
                 isVpnEnabled = false
             } else {
                 isVpnEnabled = false
@@ -115,7 +118,7 @@ final class FluxVpnViewModel: ObservableObject {
 
     func connect(node: SharedVpnNode) async {
         activeNodeId = node.id
-        switch node.`protocol` {
+        switch node.proxyProtocol {
         case .mtproto, .socks5, .http:
             guard let telegram else {
                 statusMessage = "TDLib ещё инициализируется"
@@ -124,14 +127,14 @@ final class FluxVpnViewModel: ObservableObject {
             let ok = await telegram.enableTdProxy(node: node)
             if ok {
                 isVpnEnabled = true
-                statusMessage = "Telegram подключён через \(node.name) (\(node.`protocol`.label))"
+                statusMessage = "Telegram подключён через \(node.name) (\(node.proxyProtocol.label))"
             } else {
                 isVpnEnabled = false
                 statusMessage = "Ошибка применения прокси \(node.name)"
             }
         default:
             isVpnEnabled = false
-            statusMessage = "\(node.`protocol`.label) (\(node.name)): на iOS откройте в Streisand/V2Box — встроенный TDLib-мост работает напрямую для MTProto/SOCKS5/HTTP"
+            statusMessage = "\(node.proxyProtocol.label) (\(node.name)): на iOS откройте в Streisand/V2Box — встроенный TDLib-мост работает напрямую для MTProto/SOCKS5/HTTP"
         }
     }
 
@@ -145,7 +148,7 @@ final class FluxVpnViewModel: ObservableObject {
     func buildShareUri(for node: SharedVpnNode) -> String {
         if !node.rawUri.isEmpty { return node.rawUri }
         let encodedName = node.name.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? node.name
-        switch node.`protocol` {
+        switch node.proxyProtocol {
         case .vless:
             return "vless://\(node.uuidOrPassword)@\(node.host):\(node.port)?type=\(node.network)&security=\(node.security)&sni=\(node.sni)#\(encodedName)"
         case .trojan:
@@ -161,7 +164,7 @@ final class FluxVpnViewModel: ObservableObject {
 
     private func bestConnectableNode() -> SharedVpnNode? {
         let native = nodes.filter {
-            $0.`protocol` == .mtproto || $0.`protocol` == .socks5 || $0.`protocol` == .http
+            $0.proxyProtocol == .mtproto || $0.proxyProtocol == .socks5 || $0.proxyProtocol == .http
         }
         if let reachable = native.first(where: { (pingsMs[$0.id] ?? Int.max) < Int.max }) {
             return reachable
@@ -187,20 +190,29 @@ final class FluxVpnViewModel: ObservableObject {
         }
     }
 
-    private static func measureTcpLatency(host: String, port: Int) async -> Int {
+    private final class PingGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var finished = false
+
+        func tryClaim() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if finished { return false }
+            finished = true
+            return true
+        }
+    }
+
+    private nonisolated static func measureTcpLatency(host: String, port: Int) async -> Int {
         guard let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else { return Int.max }
         return await withCheckedContinuation { continuation in
             let queue = DispatchQueue(label: "com.flux.ping.\(host).\(port)")
             let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
             let start = DispatchTime.now()
-            var finished = false
-            let lock = NSLock()
+            let gate = PingGate()
 
-            func finish(_ ms: Int) {
-                lock.lock()
-                defer { lock.unlock() }
-                guard !finished else { return }
-                finished = true
+            let finish: @Sendable (Int) -> Void = { ms in
+                guard gate.tryClaim() else { return }
                 connection.cancel()
                 continuation.resume(returning: ms)
             }
