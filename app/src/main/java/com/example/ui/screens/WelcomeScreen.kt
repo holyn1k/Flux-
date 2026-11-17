@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,18 +57,19 @@ fun WelcomeScreen(
                     .widthIn(max = 460.dp)
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 28.dp, vertical = 32.dp),
+                    .padding(horizontal = 24.dp, vertical = 32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
                 Spacer(modifier = Modifier.height(24.dp))
 
                 Column(
-                    horizontalAlignment = Alignment.CenterHorizontally
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    FluxLogo(size = 132.dp)
+                    FluxLogo(size = 148.dp)
 
-                    Spacer(modifier = Modifier.height(32.dp))
+                    Spacer(modifier = Modifier.height(30.dp))
 
                     Text(
                         text = strings.welcomeTitle,
@@ -79,7 +79,7 @@ fun WelcomeScreen(
                         textAlign = TextAlign.Center
                     )
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
 
                     Text(
                         text = strings.welcomeSubtitlePrefix,
@@ -88,7 +88,7 @@ fun WelcomeScreen(
                         textAlign = TextAlign.Center
                     )
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
 
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -114,15 +114,13 @@ fun WelcomeScreen(
                         onClick = onAcceptAndContinue,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(54.dp)
+                            .height(52.dp)
                             .testTag("accept_continue_button"),
-                        shape = RoundedCornerShape(28.dp),
+                        shape = RoundedCornerShape(26.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)),
-                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp)
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        )
                     ) {
                         Text(
                             text = strings.acceptAndContinue,
@@ -130,7 +128,7 @@ fun WelcomeScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                     }
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
                 }
             }
         }
@@ -142,7 +140,7 @@ fun WelcomeScreen(
             title = { Text(strings.privacyPolicy) },
             text = {
                 Text(
-                    text = "flux работает напрямую через официальную библиотеку Telegram (TDLib) по защищённому протоколу MTProto. Ваши чаты, контакты и медиафайлы передаются напрямую между устройством и серверами Telegram. Приложение не собирает стороннюю телеметрию и не хранит ваши данные на сторонних серверах.",
+                    text = "flux работает напрямую с серверами мессенджера Макс по защищённому TLS-соединению. Токен сессии, кеш чатов и настройки оформления хранятся исключительно локально на вашем устройстве — сторонние серверы и телеметрия не используются.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },

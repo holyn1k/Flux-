@@ -24,7 +24,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Brush
-import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
@@ -33,7 +32,6 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SupervisorAccount
-import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -66,8 +64,6 @@ enum class SettingsSection {
     NOTIFICATIONS,
     PRIVACY,
     LANGUAGE,
-    VPN,
-    GIFTS,
     BUSINESS,
     HELP,
     ABOUT
@@ -91,7 +87,6 @@ fun SettingsScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // Left-edge vertical navigation rail matching Sketch 4 ("Чаты и сообщества")
         FluxEdgeRail(
             label = strings.chatsAndCommunities,
             isLeftEdge = true,
@@ -117,12 +112,10 @@ fun SettingsScreen(
                 modifier = Modifier.padding(horizontal = 4.dp)
             )
 
-            // Elevated Profile Card
             Surface(
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 1.dp,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { onOpenSection(SettingsSection.PROFILE) }
@@ -200,12 +193,10 @@ fun SettingsScreen(
                 }
             }
 
-            // Primary Settings Group Card
             Surface(
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 1.dp,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.20f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.32f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
@@ -241,7 +232,7 @@ fun SettingsScreen(
                             ) {
                                 SwatchSquare(fluxColors.stripeMint)
                                 SwatchSquare(fluxColors.stripeLavender)
-                                SwatchSquare(fluxColors.stripeSky)
+                                SwatchSquare(MaterialTheme.colorScheme.primary)
                             }
                         }
                     )
@@ -272,31 +263,13 @@ fun SettingsScreen(
                         onClick = { onOpenSection(SettingsSection.LANGUAGE) },
                         testTag = "settings_language"
                     )
-                    SettingsGroupDivider()
-                    SettingsMenuRow(
-                        icon = Icons.Rounded.VpnKey,
-                        iconBg = Color(0xFF26A69A),
-                        title = strings.vpnBypass,
-                        moreLabel = strings.moreLabel,
-                        onClick = { onOpenSection(SettingsSection.VPN) },
-                        testTag = "settings_vpn"
-                    )
-                    SettingsGroupDivider()
-                    SettingsMenuRow(
-                        icon = Icons.Rounded.CardGiftcard,
-                        iconBg = Color(0xFFEC407A),
-                        title = strings.giftsAndStars,
-                        moreLabel = strings.moreLabel,
-                        onClick = { onOpenSection(SettingsSection.GIFTS) },
-                        testTag = "settings_gifts"
-                    )
                 }
             }
 
-            // "flux для бизнеса" Highlight Card
+            // "flux: Папки и ответы" Highlight Card
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -323,12 +296,10 @@ fun SettingsScreen(
                 }
             }
 
-            // Info & Invite Group Card
             Surface(
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 1.dp,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.20f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.32f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {

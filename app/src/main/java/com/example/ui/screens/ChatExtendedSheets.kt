@@ -75,8 +75,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.ForumTopicUi
 import com.example.data.GroupCallUi
+import com.example.data.MaxUiHelpers
 import com.example.data.MessageItemUi
-import com.example.data.TdLibMappers
 import com.example.data.TextEntityKind
 import com.example.data.TextEntityUi
 import com.example.data.UserProfileUi
@@ -391,7 +391,7 @@ fun ThreadCommentsSheet(
                                             color = MaterialTheme.colorScheme.primary
                                         )
                                         Text(
-                                            text = TdLibMappers.formatTimestamp(item.timestamp),
+                                            text = MaxUiHelpers.formatTimestamp(item.timestamp),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -567,13 +567,13 @@ fun GroupCallBottomSheet(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             FluxAvatar(
-                                title = p.name,
-                                localPath = p.avatarPath,
+                                title = p.displayName,
+                                localPath = null,
                                 size = 40.dp,
                                 isOnline = p.isSpeaking
                             )
                             Column {
-                                Text(p.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                Text(p.displayName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                                 if (p.isSpeaking) {
                                     Text("говорит…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                 }
@@ -622,38 +622,6 @@ fun GroupCallBottomSheet(
     }
 }
 
-@Composable
-fun SecretChatTimerDialog(
-    strings: FluxStrings,
-    onDismiss: () -> Unit,
-    onSelectSeconds: (Int) -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(strings.autoDeleteTimer) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(
-                    0 to "Выкл.",
-                    5 to "5 секунд",
-                    60 to "1 минута",
-                    3600 to "1 час",
-                    86400 to "1 день",
-                    604800 to "1 неделя"
-                ).forEach { (sec, label) ->
-                    OutlinedButton(
-                        onClick = { onSelectSeconds(sec) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text(label) }
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(strings.cancel) }
-        }
-    )
-}
 
 @Composable
 fun ContactPickerDialog(

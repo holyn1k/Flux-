@@ -2,14 +2,12 @@ import SwiftUI
 
 @main
 struct FluxApp: App {
-    @StateObject private var telegram = FluxTelegramClient()
-    @StateObject private var vpn = FluxVpnViewModel()
+    @StateObject private var maxClient = FluxMaxClient()
 
     var body: some Scene {
         WindowGroup {
             FluxRootView()
-                .environmentObject(telegram)
-                .environmentObject(vpn)
+                .environmentObject(maxClient)
         }
     }
 }

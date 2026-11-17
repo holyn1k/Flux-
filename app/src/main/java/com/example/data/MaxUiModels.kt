@@ -1,0 +1,786 @@
+package com.example.data
+
+import android.content.Context
+import android.net.Uri
+import android.webkit.MimeTypeMap
+import com.example.localization.FluxStrings
+import com.flux.shared.SharedFormatting
+import com.flux.shared.max.MaxActiveCall
+import com.flux.shared.max.MaxAttachment
+import com.flux.shared.max.MaxAuthStage
+import com.flux.shared.max.MaxCallPhase
+import com.flux.shared.max.MaxChat
+import com.flux.shared.max.MaxChatKind
+import com.flux.shared.max.MaxConnectionStatus
+import com.flux.shared.max.MaxFolder
+import com.flux.shared.max.MaxMessage
+import com.flux.shared.max.MaxSession
+import com.flux.shared.max.MaxStory
+import com.flux.shared.max.MaxUser
+import java.io.File
+import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+sealed class AuthUiState {
+    data object Loading : AuthUiState()
+    data object WaitPhoneNumber : AuthUiState()
+    data class WaitCode(
+        val phoneNumber: String,
+        val codeLength: Int = 6,
+        val codeTypeHint: String = "SMS",
+        val isSmsFallback: Boolean = false
+    ) : AuthUiState()
+
+    data class WaitQrConfirmation(
+        val link: String
+    ) : AuthUiState()
+
+    data class WaitPassword(val hint: String = "") : AuthUiState()
+    data object WaitRegistration : AuthUiState()
+    data object Ready : AuthUiState()
+    data object LoggingOut : AuthUiState()
+}
+
+enum class ConnectionUiState {
+    CONNECTING,
+    WAITING_FOR_NETWORK,
+    UPDATING,
+    READY
+}
+
+enum class ChatFilterTab {
+    ALL, CHANNELS, UNREAD
+}
+
+enum class ChatKind {
+    PRIVATE, GROUP, SUPERGROUP, CHANNEL, SAVED_MESSAGES
+}
+
+enum class UserStatusUi {
+    ONLINE, OFFLINE, RECENTLY, LAST_WEEK, LAST_MONTH, UNKNOWN
+}
+
+enum class TextEntityKind {
+    BOLD, ITALIC, STRIKETHROUGH, UNDERLINE, CODE, SPOILER, URL
+}
+
+data class TextEntityUi(
+    val offset: Int,
+    val length: Int,
+    val kind: TextEntityKind,
+    val url: String = ""
+)
+
+enum class InlineButtonTypeKind {
+    CALLBACK, URL, WEB_APP
+}
+
+data class InlineButtonUi(
+    val text: String,
+    val kind: InlineButtonTypeKind = InlineButtonTypeKind.CALLBACK,
+    val callbackData: ByteArray = ByteArray(0),
+    val url: String = ""
+) {
+    override fun equals(other: Any?): Boolean =
+        this === other || (other is InlineButtonUi && text == other.text && kind == other.kind && url == other.url)
+
+    override fun hashCode(): Int = text.hashCode() * 31 + url.hashCode()
+}
+
+enum class StickerFormatKind {
+    WEBP, TGS, WEBM
+}
+
+data class ChatItemUi(
+    val id: Long,
+    val title: String,
+    val lastMessagePreview: String,
+    val lastMessageTimestamp: Int,
+    val unreadCount: Int,
+    val isPinned: Boolean,
+    val isMuted: Boolean,
+    val kind: ChatKind,
+    val peerUserId: Long?,
+    val avatarLocalPath: String?,
+    val isOnline: Boolean,
+    val unreadMentionCount: Int = 0,
+    val lastMessageIsOutgoing: Boolean = false,
+    val lastMessageIsRead: Boolean = false,
+    val typingIndicatorText: String? = null,
+    val isBot: Boolean = false,
+    val isForum: Boolean = false,
+    val memberCount: Int = 0,
+    val isVerified: Boolean = false
+)
+
+data class MessageSenderUi(
+    val isUser: Boolean,
+    val id: Long
+)
+
+data class ReactionBadgeUi(
+    val emoji: String,
+    val count: Int,
+    val isChosen: Boolean
+)
+
+data class PollOptionUi(
+    val id: Int,
+    val text: String,
+    val voterCount: Int,
+    val votePercentage: Int,
+    val isChosen: Boolean
+)
+
+sealed class MessageMediaUi {
+    data object None : MessageMediaUi()
+
+    data class Photo(
+        val fileId: Int,
+        val localPath: String?,
+        val remoteUrl: String? = null,
+        val width: Int,
+        val height: Int,
+        val hasSpoiler: Boolean = false
+    ) : MessageMediaUi()
+
+    data class Video(
+        val fileId: Int,
+        val localPath: String?,
+        val remoteUrl: String? = null,
+        val thumbnailPath: String? = null,
+        val durationSec: Int,
+        val width: Int,
+        val height: Int,
+        val hasSpoiler: Boolean = false
+    ) : MessageMediaUi()
+
+    data class Animation(
+        val fileId: Int,
+        val localPath: String?,
+        val remoteUrl: String? = null,
+        val width: Int = 0,
+        val height: Int = 0
+    ) : MessageMediaUi()
+
+    data class Audio(
+        val fileId: Int,
+        val localPath: String?,
+        val remoteUrl: String? = null,
+        val title: String,
+        val performer: String,
+        val durationSec: Int
+    ) : MessageMediaUi()
+
+    data class VoiceNote(
+        val fileId: Int,
+        val localPath: String?,
+        val remoteUrl: String? = null,
+        val durationSec: Int,
+        val waveform: ByteArray? = null
+    ) : MessageMediaUi() {
+        override fun equals(other: Any?): Boolean =
+            this === other || (other is VoiceNote && fileId == other.fileId && localPath == other.localPath && durationSec == other.durationSec)
+
+        override fun hashCode(): Int = (fileId * 31 + (localPath?.hashCode() ?: 0)) * 31 + durationSec
+    }
+
+    data class VideoNote(
+        val fileId: Int,
+        val localPath: String?,
+        val remoteUrl: String? = null,
+        val thumbnailPath: String? = null,
+        val durationSec: Int
+    ) : MessageMediaUi()
+
+    data class Document(
+        val fileId: Int,
+        val fileName: String,
+        val sizeBytes: Long,
+        val localPath: String?,
+        val remoteUrl: String? = null
+    ) : MessageMediaUi()
+
+    data class Sticker(
+        val fileId: Int,
+        val localPath: String?,
+        val remoteUrl: String? = null,
+        val emoji: String,
+        val format: StickerFormatKind = StickerFormatKind.WEBP
+    ) : MessageMediaUi()
+
+    data class Location(
+        val latitude: Double,
+        val longitude: Double
+    ) : MessageMediaUi()
+
+    data class Contact(
+        val userId: Long,
+        val firstName: String,
+        val lastName: String,
+        val phoneNumber: String
+    ) : MessageMediaUi()
+
+    data class Poll(
+        val question: String,
+        val options: List<PollOptionUi>,
+        val totalVoterCount: Int,
+        val isClosed: Boolean = false,
+        val isAnonymous: Boolean = true
+    ) : MessageMediaUi()
+
+    data class Call(
+        val isVideo: Boolean,
+        val durationSec: Int,
+        val isMissed: Boolean
+    ) : MessageMediaUi()
+
+    data class Unsupported(val label: String) : MessageMediaUi()
+}
+
+data class ReplyPreviewUi(
+    val messageId: Long,
+    val senderName: String,
+    val snippet: String
+)
+
+data class MessageItemUi(
+    val id: Long,
+    val chatId: Long,
+    val sender: MessageSenderUi,
+    val senderName: String,
+    val senderAvatarPath: String?,
+    val isOutgoing: Boolean,
+    val text: String,
+    val timestamp: Int,
+    val isEdited: Boolean,
+    val isRead: Boolean,
+    val media: MessageMediaUi = MessageMediaUi.None,
+    val replyTo: ReplyPreviewUi? = null,
+    val forwardedFrom: String? = null,
+    val reactions: List<ReactionBadgeUi> = emptyList(),
+    val isPinned: Boolean = false,
+    val entities: List<TextEntityUi> = emptyList(),
+    val inlineButtons: List<List<InlineButtonUi>> = emptyList(),
+    val translatedText: String? = null,
+    val commentCount: Int = 0,
+    val sendingStateFailed: Boolean = false,
+    val isSending: Boolean = false
+)
+
+data class BirthdateUi(
+    val day: Int,
+    val month: Int,
+    val year: Int
+)
+
+data class UserProfileUi(
+    val id: Long,
+    val firstName: String,
+    val lastName: String,
+    val username: String,
+    val phoneNumber: String,
+    val bio: String = "",
+    val avatarLocalPath: String? = null,
+    val status: UserStatusUi = UserStatusUi.OFFLINE,
+    val lastSeenSeconds: Int = 0,
+    val isContact: Boolean = false,
+    val isBlocked: Boolean = false,
+    val isBot: Boolean = false,
+    val birthdate: BirthdateUi? = null
+) {
+    val userId: Long get() = id
+    val fullName: String
+        get() = listOf(firstName, lastName).filter { it.isNotBlank() }.joinToString(" ")
+            .ifBlank { username.ifBlank { phoneNumber.ifBlank { "Пользователь" } } }
+}
+
+data class UserFullProfileUi(
+    val userId: Long,
+    val firstName: String,
+    val lastName: String,
+    val username: String,
+    val phoneNumber: String,
+    val bio: String,
+    val avatarLocalPath: String?,
+    val status: UserStatusUi,
+    val lastSeenSeconds: Int = 0,
+    val isContact: Boolean = false,
+    val isBlocked: Boolean = false,
+    val isBot: Boolean = false,
+    val birthdate: BirthdateUi? = null
+) {
+    val fullName: String
+        get() = listOf(firstName, lastName).filter { it.isNotBlank() }.joinToString(" ")
+            .ifBlank { username.ifBlank { phoneNumber.ifBlank { "Пользователь" } } }
+}
+
+data class ChatMemberUi(
+    val userId: Long,
+    val displayName: String,
+    val avatarPath: String?,
+    val roleLabel: String,
+    val isOnline: Boolean
+)
+
+data class ChatFullProfileUi(
+    val chatId: Long,
+    val title: String,
+    val kind: ChatKind,
+    val peerUserId: Long?,
+    val username: String = "",
+    val description: String = "",
+    val inviteLink: String = "",
+    val memberCount: Int = 0,
+    val isMuted: Boolean = false,
+    val members: List<ChatMemberUi> = emptyList(),
+    val avatarLocalPath: String? = null,
+    val canEditInfo: Boolean = false
+)
+
+data class SharedMediaItemUi(
+    val messageId: Long,
+    val type: String,
+    val title: String,
+    val subtitle: String,
+    val timestamp: Int,
+    val fileId: Int,
+    val localPath: String?,
+    val remoteUrl: String? = null
+)
+
+data class ChatFolderUi(
+    val id: Int,
+    val title: String,
+    val chatIds: List<Long> = emptyList(),
+    val includeContacts: Boolean = true,
+    val includeNonContacts: Boolean = true,
+    val includeGroups: Boolean = true,
+    val includeChannels: Boolean = true,
+    val includeBots: Boolean = true
+)
+
+sealed class StoryContentUi {
+    data class Photo(val fileId: Int, val localPath: String?, val remoteUrl: String? = null) : StoryContentUi()
+    data class Video(val fileId: Int, val localPath: String?, val remoteUrl: String? = null, val durationSec: Int) : StoryContentUi()
+}
+
+data class StoryStatusUi(
+    val storyId: Int,
+    val senderChatId: Long,
+    val senderName: String,
+    val senderAvatarPath: String?,
+    val caption: String,
+    val date: Int,
+    val isViewed: Boolean,
+    val content: StoryContentUi
+)
+
+data class SessionItemUi(
+    val id: Long,
+    val deviceModel: String,
+    val platform: String,
+    val applicationName: String,
+    val country: String,
+    val ipAddress: String,
+    val isCurrent: Boolean,
+    val lastActiveDate: Int
+)
+
+data class ScopeNotificationUi(
+    val muted: Boolean,
+    val showPreview: Boolean
+)
+
+enum class PrivacyOption {
+    EVERYBODY, CONTACTS, NOBODY
+}
+
+data class BlockedUserUi(
+    val userId: Long,
+    val fullName: String,
+    val username: String,
+    val avatarPath: String?
+)
+
+data class StickerItemUi(
+    val fileId: Int,
+    val localPath: String?,
+    val thumbPath: String?,
+    val emoji: String,
+    val width: Int = 512,
+    val height: Int = 512,
+    val format: StickerFormatKind = StickerFormatKind.WEBP
+)
+
+data class StickerSetUi(
+    val id: Long,
+    val title: String,
+    val stickers: List<StickerItemUi>
+)
+
+data class GifItemUi(
+    val queryId: Long,
+    val resultId: String,
+    val fileId: Int,
+    val localPath: String?,
+    val thumbPath: String?
+)
+
+data class ForumTopicUi(
+    val topicId: Int,
+    val name: String,
+    val iconColor: Int = 0,
+    val unreadCount: Int = 0
+)
+
+data class GroupCallParticipantUi(
+    val userId: Long,
+    val displayName: String,
+    val isMuted: Boolean,
+    val isSpeaking: Boolean
+)
+
+data class GroupCallUi(
+    val callId: Int,
+    val chatId: Long,
+    val title: String,
+    val participantCount: Int,
+    val isMyMuted: Boolean,
+    val canEndCall: Boolean,
+    val participants: List<GroupCallParticipantUi> = emptyList()
+)
+
+enum class CallUiPhase {
+    INCOMING_RINGING,
+    OUTGOING_RINGING,
+    EXCHANGING_KEYS,
+    ACTIVE,
+    HANGING_UP,
+    ENDED,
+    ERROR
+}
+
+data class ActiveCallUi(
+    val callId: Int,
+    val serverCallId: String,
+    val peerUserId: Long,
+    val peerName: String,
+    val peerAvatarPath: String?,
+    val isVideo: Boolean,
+    val isOutgoing: Boolean,
+    val phase: CallUiPhase,
+    val connectedAtMillis: Long = 0L,
+    val emojis: List<String> = emptyList(),
+    val needRating: Boolean = false,
+    val errorText: String? = null,
+    val callToken: String? = null,
+    val endpointUrl: String? = null
+)
+
+object MaxUiHelpers {
+    fun formatTimestamp(epochSeconds: Int): String {
+        if (epochSeconds <= 0) return ""
+        val date = Date(epochSeconds * 1000L)
+        val now = Date()
+        val sameDay = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
+        return if (sameDay.format(date) == sameDay.format(now)) {
+            SimpleDateFormat("HH:mm", Locale.getDefault()).format(date)
+        } else {
+            SimpleDateFormat("dd.MM", Locale.getDefault()).format(date)
+        }
+    }
+
+    fun formatDuration(seconds: Int): String = SharedFormatting.formatDuration(seconds)
+
+    fun formatFileSize(bytes: Long): String = SharedFormatting.formatFileSize(bytes)
+
+    fun formatLastSeen(lastSeenSeconds: Int, status: UserStatusUi, strings: FluxStrings): String {
+        return when (status) {
+            UserStatusUi.ONLINE -> strings.online
+            UserStatusUi.RECENTLY, UserStatusUi.LAST_WEEK, UserStatusUi.LAST_MONTH -> strings.recently
+            UserStatusUi.OFFLINE, UserStatusUi.UNKNOWN -> {
+                if (lastSeenSeconds <= 0) strings.recently
+                else {
+                    val date = Date(lastSeenSeconds * 1000L)
+                    SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(date)
+                }
+            }
+        }
+    }
+
+    fun copyUriToTempFile(context: Context, uri: Uri, prefix: String): File? = runCatching {
+        val resolver = context.contentResolver
+        val mime = resolver.getType(uri)
+        val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)?.let { ".$it" } ?: ".bin"
+        val outDir = File(context.cacheDir, "flux_uploads").apply { mkdirs() }
+        val target = File(outDir, "${prefix}_${System.currentTimeMillis()}$ext")
+        resolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(target).use { output ->
+                input.copyTo(output)
+            }
+        }
+        if (target.exists() && target.length() > 0L) target else null
+    }.getOrNull()
+}
+
+fun MaxAuthStage.toUi(): AuthUiState = when (this) {
+    MaxAuthStage.Loading -> AuthUiState.Loading
+    MaxAuthStage.WaitPhoneNumber -> AuthUiState.WaitPhoneNumber
+    is MaxAuthStage.WaitSmsCode -> AuthUiState.WaitCode(
+        phoneNumber = phone,
+        codeLength = codeLength,
+        codeTypeHint = "SMS",
+        isSmsFallback = false
+    )
+    is MaxAuthStage.WaitQrCode -> AuthUiState.WaitQrConfirmation(link = qrLink)
+    is MaxAuthStage.WaitTwoFactor -> AuthUiState.WaitPassword(hint = hint)
+    is MaxAuthStage.WaitRegistration -> AuthUiState.WaitRegistration
+    MaxAuthStage.Ready -> AuthUiState.Ready
+}
+
+fun MaxConnectionStatus.toUi(): ConnectionUiState = when (this) {
+    MaxConnectionStatus.CONNECTING -> ConnectionUiState.CONNECTING
+    MaxConnectionStatus.RECONNECTING -> ConnectionUiState.WAITING_FOR_NETWORK
+    MaxConnectionStatus.SYNCING -> ConnectionUiState.UPDATING
+    MaxConnectionStatus.READY -> ConnectionUiState.READY
+}
+
+fun MaxChat.toUi(): ChatItemUi = ChatItemUi(
+    id = id,
+    title = title,
+    lastMessagePreview = lastMessagePreview,
+    lastMessageTimestamp = lastMessageTimestampSec.toInt(),
+    unreadCount = unreadCount,
+    isPinned = isPinned,
+    isMuted = isMuted,
+    kind = when (kind) {
+        MaxChatKind.DIALOG, MaxChatKind.BOT -> ChatKind.PRIVATE
+        MaxChatKind.GROUP -> ChatKind.GROUP
+        MaxChatKind.CHANNEL -> ChatKind.CHANNEL
+        MaxChatKind.SAVED -> ChatKind.SAVED_MESSAGES
+    },
+    peerUserId = peerUserId,
+    avatarLocalPath = avatarUrl,
+    isOnline = isOnline,
+    lastMessageIsOutgoing = isLastOutgoing,
+    lastMessageIsRead = isLastRead,
+    typingIndicatorText = typingText,
+    isBot = (kind == MaxChatKind.BOT),
+    memberCount = memberCount
+)
+
+fun MaxAttachment.toUi(): MessageMediaUi = when (this) {
+    is MaxAttachment.Photo -> MessageMediaUi.Photo(
+        fileId = photoToken.hashCode(),
+        localPath = localPath,
+        remoteUrl = url,
+        width = width,
+        height = height,
+        hasSpoiler = hasSpoiler
+    )
+    is MaxAttachment.Video -> if (isVideoNote) {
+        MessageMediaUi.VideoNote(
+            fileId = videoId.toInt(),
+            localPath = localPath,
+            remoteUrl = url,
+            thumbnailPath = thumbUrl,
+            durationSec = durationSec
+        )
+    } else {
+        MessageMediaUi.Video(
+            fileId = videoId.toInt(),
+            localPath = localPath,
+            remoteUrl = url,
+            thumbnailPath = thumbUrl,
+            durationSec = durationSec,
+            width = width,
+            height = height,
+            hasSpoiler = hasSpoiler
+        )
+    }
+    is MaxAttachment.Audio -> if (isVoice) {
+        MessageMediaUi.VoiceNote(
+            fileId = audioId.toInt(),
+            localPath = localPath,
+            remoteUrl = url,
+            durationSec = durationSec,
+            waveform = null
+        )
+    } else {
+        MessageMediaUi.Audio(
+            fileId = audioId.toInt(),
+            localPath = localPath,
+            remoteUrl = url,
+            title = title,
+            performer = performer,
+            durationSec = durationSec
+        )
+    }
+    is MaxAttachment.File -> MessageMediaUi.Document(
+        fileId = fileId.toInt(),
+        fileName = fileName,
+        sizeBytes = sizeBytes,
+        localPath = localPath,
+        remoteUrl = url
+    )
+    is MaxAttachment.Sticker -> MessageMediaUi.Sticker(
+        fileId = stickerId.toInt(),
+        localPath = null,
+        remoteUrl = url,
+        emoji = emoji,
+        format = StickerFormatKind.WEBP
+    )
+    is MaxAttachment.Location -> MessageMediaUi.Location(
+        latitude = latitude,
+        longitude = longitude
+    )
+    is MaxAttachment.Contact -> MessageMediaUi.Contact(
+        userId = userId,
+        firstName = name,
+        lastName = "",
+        phoneNumber = phone
+    )
+    is MaxAttachment.Call -> MessageMediaUi.Call(
+        isVideo = isVideo,
+        durationSec = durationSec,
+        isMissed = durationSec <= 0
+    )
+}
+
+fun MaxMessage.toUi(): MessageItemUi = MessageItemUi(
+    id = id,
+    chatId = chatId,
+    sender = MessageSenderUi(isUser = true, id = senderId),
+    senderName = senderName,
+    senderAvatarPath = senderAvatarUrl,
+    isOutgoing = isOutgoing,
+    text = text,
+    timestamp = timestampSec.toInt(),
+    isEdited = isEdited,
+    isRead = isRead,
+    media = attachments.firstOrNull()?.toUi() ?: MessageMediaUi.None,
+    replyTo = replyTo?.let {
+        ReplyPreviewUi(
+            messageId = it.messageId,
+            senderName = it.senderName,
+            snippet = it.snippet
+        )
+    },
+    forwardedFrom = forwardedFrom,
+    reactions = reactions.map {
+        ReactionBadgeUi(emoji = it.emoji, count = it.count, isChosen = it.isChosen)
+    },
+    isPinned = isPinned,
+    inlineButtons = inlineButtons.map { row ->
+        row.map { btn ->
+            InlineButtonUi(
+                text = btn.text,
+                kind = if (btn.url.isNotBlank()) InlineButtonTypeKind.URL else InlineButtonTypeKind.CALLBACK,
+                callbackData = btn.payload.toByteArray(),
+                url = btn.url
+            )
+        }
+    },
+    sendingStateFailed = isFailed,
+    isSending = isSending
+)
+
+fun MaxUser.toUi(): UserProfileUi = UserProfileUi(
+    id = id,
+    firstName = firstName,
+    lastName = lastName,
+    username = username,
+    phoneNumber = phone,
+    bio = bio,
+    avatarLocalPath = avatarUrl,
+    status = when {
+        isOnline -> UserStatusUi.ONLINE
+        lastSeenSeconds > 0L -> UserStatusUi.OFFLINE
+        else -> UserStatusUi.RECENTLY
+    },
+    lastSeenSeconds = lastSeenSeconds.toInt(),
+    isContact = isContact,
+    isBlocked = isBlocked,
+    isBot = isBot,
+    birthdate = if (birthDay > 0 && birthMonth > 0) BirthdateUi(birthDay, birthMonth, birthYear) else null
+)
+
+fun MaxUser.toFullProfileUi(): UserFullProfileUi = UserFullProfileUi(
+    userId = id,
+    firstName = firstName,
+    lastName = lastName,
+    username = username,
+    phoneNumber = phone,
+    bio = bio,
+    avatarLocalPath = avatarUrl,
+    status = when {
+        isOnline -> UserStatusUi.ONLINE
+        lastSeenSeconds > 0L -> UserStatusUi.OFFLINE
+        else -> UserStatusUi.RECENTLY
+    },
+    lastSeenSeconds = lastSeenSeconds.toInt(),
+    isContact = isContact,
+    isBlocked = isBlocked,
+    isBot = isBot,
+    birthdate = if (birthDay > 0 && birthMonth > 0) BirthdateUi(birthDay, birthMonth, birthYear) else null
+)
+
+fun MaxFolder.toUi(): ChatFolderUi = ChatFolderUi(
+    id = id.toIntOrNull() ?: id.hashCode(),
+    title = title,
+    includeGroups = includeGroups,
+    includeChannels = includeChannels,
+    includeContacts = includeContacts,
+    includeBots = includeBots
+)
+
+fun MaxStory.toUi(): StoryStatusUi = StoryStatusUi(
+    storyId = id.toInt(),
+    senderChatId = chatId,
+    senderName = authorName,
+    senderAvatarPath = authorAvatarUrl,
+    caption = caption,
+    date = createdAtSec.toInt(),
+    isViewed = isViewed,
+    content = if (isVideo) {
+        StoryContentUi.Video(0, localPath, mediaUrl, 10)
+    } else {
+        StoryContentUi.Photo(0, localPath, mediaUrl)
+    }
+)
+
+fun MaxSession.toUi(): SessionItemUi = SessionItemUi(
+    id = id,
+    deviceModel = clientName,
+    platform = info,
+    applicationName = clientName,
+    country = location,
+    ipAddress = "",
+    isCurrent = isCurrent,
+    lastActiveDate = lastActiveSec.toInt()
+)
+
+fun MaxActiveCall.toUi(): ActiveCallUi = ActiveCallUi(
+    callId = callId.hashCode(),
+    serverCallId = callId,
+    peerUserId = peerUserId,
+    peerName = peerName,
+    peerAvatarPath = peerAvatarUrl,
+    isVideo = isVideo,
+    isOutgoing = isOutgoing,
+    phase = when (phase) {
+        MaxCallPhase.INCOMING_RINGING -> CallUiPhase.INCOMING_RINGING
+        MaxCallPhase.OUTGOING_RINGING -> CallUiPhase.OUTGOING_RINGING
+        MaxCallPhase.CONNECTING -> CallUiPhase.EXCHANGING_KEYS
+        MaxCallPhase.ACTIVE -> CallUiPhase.ACTIVE
+        MaxCallPhase.ENDED -> CallUiPhase.ENDED
+    },
+    connectedAtMillis = connectedAtMillis,
+    emojis = emptyList(),
+    needRating = false,
+    callToken = callToken,
+    endpointUrl = endpointUrl
+)

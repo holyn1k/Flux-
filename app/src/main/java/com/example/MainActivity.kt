@@ -1,7 +1,6 @@
 package com.example
 
 import android.Manifest
-import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -53,11 +52,9 @@ import com.example.ui.screens.CallOverlay
 import com.example.ui.screens.ChatDetailScreen
 import com.example.ui.screens.ChatsScreen
 import com.example.ui.screens.CodeAuthScreen
-import com.example.ui.screens.GiftsSettingsScreen
 import com.example.ui.screens.GroupCallBottomSheet
 import com.example.ui.screens.HelpAboutScreen
 import com.example.ui.screens.LanguageSettingsScreen
-import com.example.ui.screens.MissingCredentialsScreen
 import com.example.ui.screens.NotificationsSettingsScreen
 import com.example.ui.screens.PasscodeLockOverlay
 import com.example.ui.screens.PasswordAuthScreen
@@ -70,14 +67,12 @@ import com.example.ui.screens.RegistrationAuthScreen
 import com.example.ui.screens.SecuritySettingsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SettingsSection
-import com.example.ui.screens.VpnSettingsScreen
 import com.example.ui.screens.WelcomeScreen
 import com.example.ui.theme.FluxTheme
 import kotlinx.coroutines.launch
 
 const val ROUTE_LOADING = "loading"
 const val ROUTE_WELCOME = "welcome"
-const val ROUTE_MISSING_SECRETS = "missing_secrets"
 const val ROUTE_PHONE = "phone"
 const val ROUTE_CODE = "code"
 const val ROUTE_QR_AUTH = "qr_auth"
@@ -143,7 +138,6 @@ fun FluxRootApp(
     val authBusy by viewModel.authBusy.collectAsStateWithLifecycle()
     val authError by viewModel.authError.collectAsStateWithLifecycle()
     val isLocked by viewModel.isPasscodeLocked.collectAsStateWithLifecycle()
-    val vpnState by viewModel.vpnState.collectAsStateWithLifecycle()
     val activeCall by viewModel.activeCall.collectAsStateWithLifecycle()
     val activeGroupCall by viewModel.activeGroupCall.collectAsStateWithLifecycle()
     val callMediaConnected by viewModel.callMediaConnected.collectAsStateWithLifecycle()
@@ -161,29 +155,12 @@ fun FluxRootApp(
         ActivityResultContracts.RequestPermission()
     ) { _ -> }
 
-    val vpnPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            viewModel.onVpnPermissionGranted()
-        } else {
-            viewModel.onVpnPermissionDenied()
-        }
-    }
-
     LaunchedEffect(Unit) {
         viewModel.toastMessage.collect { msg ->
             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         }
     }
 
-    LaunchedEffect(Unit) {
-        viewModel.vpnPermissionRequest.collect { intent ->
-            vpnPermissionLauncher.launch(intent)
-        }
-    }
-
-    // Request POST_NOTIFICATIONS on Android 13+ when signed in
     LaunchedEffect(authState) {
         if (authState is AuthUiState.Ready && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -195,10 +172,8 @@ fun FluxRootApp(
         }
     }
 
-    // Drive top-level routing reactively from TDLib auth state + onboarding preference
     LaunchedEffect(authState, prefs.acceptedTerms) {
         val target = when {
-            authState is AuthUiState.MissingApiCredentials -> ROUTE_MISSING_SECRETS
             !prefs.acceptedTerms && authState !is AuthUiState.Ready -> ROUTE_WELCOME
             authState is AuthUiState.Loading -> ROUTE_LOADING
             authState is AuthUiState.WaitPhoneNumber -> ROUTE_PHONE
@@ -245,17 +220,13 @@ fun FluxRootApp(
             NavHost(
                 navController = navController,
                 startDestination = ROUTE_LOADING,
-                enterTransition = { fadeIn(animationSpec = tween(220)) },
-                exitTransition = { fadeOut(animationSpec = tween(180)) }
+                enterTransition = { fadeIn(animationSpec = tween(260)) },
+                exitTransition = { fadeOut(animationSpec = tween(200)) }
             ) {
                 composable(ROUTE_LOADING) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator()
                     }
-                }
-
-                composable(ROUTE_MISSING_SECRETS) {
-                    MissingCredentialsScreen(strings = strings)
                 }
 
                 composable(ROUTE_WELCOME) {
@@ -270,15 +241,10 @@ fun FluxRootApp(
                         strings = strings,
                         language = prefs.language,
                         connectionState = connectionState,
-                        vpnState = vpnState,
                         busy = authBusy,
                         error = authError,
                         onSubmitPhone = { viewModel.submitPhoneNumber(it) },
                         onRequestQrLogin = { viewModel.requestQrLogin() },
-                        onToggleVpn = {
-                            if (vpnState.enabled) viewModel.disconnectVpn()
-                            else viewModel.connectBestVpn()
-                        },
                         onClearError = { viewModel.clearAuthError() }
                     )
                 }
@@ -306,6 +272,7 @@ fun FluxRootApp(
                         QrAuthScreen(
                             state = qrState,
                             strings = strings,
+                            onRefreshQr = { viewModel.requestQrLogin() },
                             onBackToPhone = { viewModel.resetToPhoneAuth() }
                         )
                     }
@@ -361,7 +328,6 @@ fun FluxRootApp(
                                 accounts = prefs.accounts,
                                 activeAccountId = prefs.activeAccountId,
                                 connectionState = connectionState,
-                                vpnState = vpnState,
                                 selectedTab = selectedTab,
                                 searchQuery = searchQuery,
                                 globalSearchResults = globalSearchResults,
@@ -384,13 +350,6 @@ fun FluxRootApp(
                                             1,
                                             animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
                                         )
-                                    }
-                                },
-                                onToggleVpn = {
-                                    if (vpnState.enabled) {
-                                        navController.navigate("settings_sub/${SettingsSection.VPN.name}")
-                                    } else {
-                                        viewModel.connectBestVpn()
                                     }
                                 },
                                 onTogglePin = { id, pin -> viewModel.toggleChatPin(id, pin) },
@@ -449,25 +408,25 @@ fun FluxRootApp(
                     enterTransition = {
                         slideIntoContainer(
                             AnimatedContentTransitionScope.SlideDirection.Left,
-                            animationSpec = tween(260)
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
                         ) + fadeIn(animationSpec = tween(220))
                     },
                     exitTransition = {
                         slideOutOfContainer(
                             AnimatedContentTransitionScope.SlideDirection.Right,
-                            animationSpec = tween(240)
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
                         ) + fadeOut(animationSpec = tween(180))
                     },
                     popEnterTransition = {
                         slideIntoContainer(
                             AnimatedContentTransitionScope.SlideDirection.Right,
-                            animationSpec = tween(240)
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
                         ) + fadeIn(animationSpec = tween(220))
                     },
                     popExitTransition = {
                         slideOutOfContainer(
                             AnimatedContentTransitionScope.SlideDirection.Right,
-                            animationSpec = tween(260)
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
                         ) + fadeOut(animationSpec = tween(180))
                     }
                 ) { backStackEntry ->
@@ -544,9 +503,7 @@ fun FluxRootApp(
                         onSendPoll = { cid, q, opts, anon, multi -> viewModel.sendPoll(cid, q, opts, anon, multi) },
                         onVotePoll = { cid, mid, ids -> viewModel.votePoll(cid, mid, ids) },
                         onFetchStickerSets = { viewModel.fetchInstalledStickerSets() },
-                        onFetchAvailableGifts = { viewModel.fetchAvailableGifts() },
                         onFetchContacts = { viewModel.fetchContacts() },
-                        onSendGift = { gid, uid, msg, priv -> viewModel.sendGift(gid, uid, msg, priv) },
                         onEditMessage = { cid, mid, txt -> viewModel.editMessage(cid, mid, txt) },
                         onDeleteMessage = { cid, mid, forAll -> viewModel.deleteMessage(cid, mid, forAll) },
                         onForwardMessage = { to, from, mid -> viewModel.forwardMessage(to, from, mid) },
@@ -566,13 +523,13 @@ fun FluxRootApp(
                     enterTransition = {
                         slideIntoContainer(
                             AnimatedContentTransitionScope.SlideDirection.Left,
-                            animationSpec = tween(250)
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
                         ) + fadeIn(animationSpec = tween(200))
                     },
                     exitTransition = {
                         slideOutOfContainer(
                             AnimatedContentTransitionScope.SlideDirection.Right,
-                            animationSpec = tween(230)
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
                         ) + fadeOut(animationSpec = tween(180))
                     }
                 ) { backStackEntry ->
@@ -591,15 +548,11 @@ fun FluxRootApp(
                         onFetchUserProfile = { uid -> viewModel.fetchUserFullProfile(uid) },
                         onFetchCommonGroups = { uid -> viewModel.fetchCommonGroups(uid) },
                         onFetchChatMembers = { cid -> viewModel.fetchChatMembers(cid) },
-                        onFetchUserGifts = { uid -> viewModel.fetchReceivedGifts(uid) },
-                        onFetchAvailableGifts = { viewModel.fetchAvailableGifts() },
-                        onSendGift = { gid, uid, msg, priv -> viewModel.sendGift(gid, uid, msg, priv) },
                         onStartCall = { uid, isVideo -> viewModel.startCall(uid, isVideo) },
                         onToggleMute = { cid, mute -> viewModel.toggleChatMute(cid, mute) },
                         onLeaveOrDelete = { cid -> viewModel.leaveOrDeleteChat(cid) },
                         onAddOrEditContact = { uid, f, l, ph -> viewModel.addOrEditContact(uid, f, l, ph) },
                         onSetBlocked = { uid, blocked -> viewModel.setUserBlocked(uid, blocked) },
-                        onStartSecretChat = { uid -> viewModel.startSecretChat(uid) },
                         onStartOrJoinVoiceChat = { cid, t -> viewModel.startOrJoinVoiceChat(cid, t) },
                         onShowToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
                     )
@@ -611,25 +564,25 @@ fun FluxRootApp(
                     enterTransition = {
                         slideIntoContainer(
                             AnimatedContentTransitionScope.SlideDirection.Left,
-                            animationSpec = tween(250)
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
                         ) + fadeIn(animationSpec = tween(200))
                     },
                     exitTransition = {
                         slideOutOfContainer(
                             AnimatedContentTransitionScope.SlideDirection.Right,
-                            animationSpec = tween(230)
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
                         ) + fadeOut(animationSpec = tween(180))
                     },
                     popEnterTransition = {
                         slideIntoContainer(
                             AnimatedContentTransitionScope.SlideDirection.Right,
-                            animationSpec = tween(230)
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
                         ) + fadeIn(animationSpec = tween(200))
                     },
                     popExitTransition = {
                         slideOutOfContainer(
                             AnimatedContentTransitionScope.SlideDirection.Right,
-                            animationSpec = tween(250)
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
                         ) + fadeOut(animationSpec = tween(180))
                     }
                 ) { backStackEntry ->
@@ -714,30 +667,6 @@ fun FluxRootApp(
                                     }
                                 }
                             }
-                        )
-
-                        SettingsSection.VPN -> VpnSettingsScreen(
-                            strings = strings,
-                            vpnState = vpnState,
-                            onBack = onBack,
-                            onConnectBest = { viewModel.connectBestVpn() },
-                            onDisconnect = { viewModel.disconnectVpn() },
-                            onRefreshServers = { viewModel.refreshVpnServers() },
-                            onSelectServer = { id -> viewModel.connectBestVpn(serverId = id) },
-                            onSetAutoBypass = { viewModel.setAutoVpnBypass(it) },
-                            onSaveSubscriptionUrl = { url -> viewModel.updateVpnSubscriptionUrl(url) }
-                        )
-
-                        SettingsSection.GIFTS -> GiftsSettingsScreen(
-                            strings = strings,
-                            onBack = onBack,
-                            onFetchStarBalance = { viewModel.fetchStarBalance() },
-                            onFetchReceivedGifts = { viewModel.fetchReceivedGifts() },
-                            onFetchAvailableGifts = { viewModel.fetchAvailableGifts() },
-                            onFetchContacts = { viewModel.fetchContacts() },
-                            onSendGift = { gid, uid, msg, priv -> viewModel.sendGift(gid, uid, msg, priv) },
-                            onToggleGiftSaved = { id, saved -> viewModel.toggleGiftSaved(id, saved) },
-                            onSellGift = { id -> viewModel.sellGift(id) }
                         )
 
                         SettingsSection.HELP -> HelpAboutScreen(

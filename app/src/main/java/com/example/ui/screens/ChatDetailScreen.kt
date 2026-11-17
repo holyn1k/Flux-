@@ -65,9 +65,7 @@ import androidx.compose.material.icons.automirrored.rounded.Comment
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AttachFile
-import androidx.compose.material.icons.rounded.AutoDelete
 import androidx.compose.material.icons.rounded.Call
-import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contacts
@@ -84,7 +82,6 @@ import androidx.compose.material.icons.rounded.HideImage
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LocationOn
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
@@ -151,16 +148,15 @@ import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import coil.compose.rememberAsyncImagePainter
-import com.example.data.AvailableGiftUi
 import com.example.data.ChatItemUi
 import com.example.data.ChatKind
 import com.example.data.ForumTopicUi
 import com.example.data.GifItemUi
 import com.example.data.GroupCallUi
+import com.example.data.MaxUiHelpers
 import com.example.data.MessageItemUi
 import com.example.data.MessageMediaUi
 import com.example.data.StickerSetUi
-import com.example.data.TdLibMappers
 import com.example.data.TextEntityKind
 import com.example.data.TextEntityUi
 import com.example.data.UserProfileUi
@@ -171,7 +167,6 @@ import com.example.ui.components.ContactBubble
 import com.example.ui.components.FluxAvatar
 import com.example.ui.components.FluxPastelBanner
 import com.example.ui.components.GifPickerBottomSheet
-import com.example.ui.components.GiftSparkleOverlay
 import com.example.ui.components.GlobalAudioMiniPlayerBar
 import com.example.ui.components.InlineKeyboardMarkupView
 import com.example.ui.components.InlineLoopingVideoBox
@@ -243,9 +238,7 @@ fun ChatDetailScreen(
     onSendPoll: (Long, String, List<String>, Boolean, Boolean) -> Unit,
     onVotePoll: (Long, Long, IntArray) -> Unit,
     onFetchStickerSets: suspend () -> List<StickerSetUi>,
-    onFetchAvailableGifts: suspend () -> List<AvailableGiftUi>,
     onFetchContacts: suspend () -> List<UserProfileUi>,
-    onSendGift: suspend (Long, Long, String, Boolean) -> Result<Unit>,
     onEditMessage: (Long, Long, String) -> Unit,
     onDeleteMessage: (Long, Long, Boolean) -> Unit,
     onForwardMessage: (Long, Long, Long) -> Unit,
@@ -279,10 +272,8 @@ fun ChatDetailScreen(
     var showStickersSheet by remember { mutableStateOf(false) }
     var showGifSheet by remember { mutableStateOf(false) }
     var showPollDialog by remember { mutableStateOf(false) }
-    var showGiftSheet by remember { mutableStateOf(false) }
     var showVideoNoteRecorder by remember { mutableStateOf(false) }
     var showScheduleDialog by remember { mutableStateOf(false) }
-    var showAutoDeleteDialog by remember { mutableStateOf(false) }
     var showContactPicker by remember { mutableStateOf(false) }
     var activeCommentsPost by remember { mutableStateOf<MessageItemUi?>(null) }
     var miniAppState by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -434,7 +425,7 @@ fun ChatDetailScreen(
                 val mime = context.contentResolver.getType(uri).orEmpty()
                 val isVideo = mime.startsWith("video/")
                 val file = withContext(Dispatchers.IO) {
-                    TdLibMappers.copyUriToTempFile(context, uri, if (isVideo) "vid" else "img")
+                    MaxUiHelpers.copyUriToTempFile(context, uri, if (isVideo) "vid" else "img")
                 }
                 if (file != null) {
                     activeMediaEditor = if (isVideo) {
@@ -578,7 +569,7 @@ fun ChatDetailScreen(
                                     .background(MaterialTheme.colorScheme.error)
                             )
                             Text(
-                                text = TdLibMappers.formatDuration(recordSeconds),
+                                text = MaxUiHelpers.formatDuration(recordSeconds),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.error
                             )
@@ -706,16 +697,6 @@ fun ChatDetailScreen(
                                         showPollDialog = true
                                     }
                                 )
-                                if (chat?.kind == ChatKind.PRIVATE && chat.peerUserId != null) {
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Rounded.CardGiftcard, contentDescription = null) },
-                                        text = { Text(strings.sendGift) },
-                                        onClick = {
-                                            showAttachMenu = false
-                                            showGiftSheet = true
-                                        }
-                                    )
-                                }
                                 if (quickReplies.isNotEmpty()) {
                                     DropdownMenuItem(
                                         leadingIcon = { Icon(Icons.Rounded.FlashOn, contentDescription = null) },
@@ -927,7 +908,7 @@ fun ChatDetailScreen(
                         },
                         onWebAppClick = { btn ->
                             scope.launch {
-                                val resolvedUrl = onOpenMiniApp(chatId, btn.botUserId, btn.url) ?: btn.url
+                                val resolvedUrl = onOpenMiniApp(chatId, 0L, btn.url) ?: btn.url
                                 if (resolvedUrl.isNotBlank()) {
                                     miniAppState = btn.text to resolvedUrl
                                 }
@@ -993,7 +974,7 @@ fun ChatDetailScreen(
                 .zIndex(2f)
                 .onSizeChanged { topOverlayHeightPx = it.height }
         ) {
-            FluxPastelBanner(alphaScale = 0.46f) {
+            FluxPastelBanner(alphaScale = 0.40f) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1036,14 +1017,15 @@ fun ChatDetailScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = if (chat?.kind == ChatKind.SAVED_MESSAGES) strings.savedMessages
-                                else chat?.title ?: "Telegram",
+                                else chat?.title ?: "flux",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val typingTxt = chat?.typingIndicatorText
                             val subtitle = when {
-                                chat?.typingText != null -> chat.typingText
+                                typingTxt != null -> typingTxt
                                 chat?.kind == ChatKind.CHANNEL -> "${chat.memberCount} ${strings.subscribers}"
                                 chat?.kind == ChatKind.GROUP || chat?.kind == ChatKind.SUPERGROUP -> "${chat.memberCount} ${strings.members}"
                                 chat?.isOnline == true -> strings.online
@@ -1053,13 +1035,13 @@ fun ChatDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
-                                if (chat?.typingText != null) {
+                                if (typingTxt != null) {
                                     TypingDotsIndicator(color = MaterialTheme.colorScheme.primary)
                                 }
                                 Text(
                                     text = subtitle,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (chat?.typingText != null || chat?.isOnline == true)
+                                    color = if (typingTxt != null || chat?.isOnline == true)
                                         MaterialTheme.colorScheme.primary
                                     else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
                                 )
@@ -1067,7 +1049,7 @@ fun ChatDetailScreen(
                         }
                     }
 
-                    if ((chat?.kind == ChatKind.PRIVATE || chat?.kind == ChatKind.SECRET) && chat.peerUserId != null) {
+                    if (chat?.kind == ChatKind.PRIVATE && chat.peerUserId != null) {
                         IconButton(
                             onClick = { startCallWithMicCheck(chat.peerUserId, false) },
                             modifier = Modifier
@@ -1105,13 +1087,6 @@ fun ChatDetailScreen(
                                 tint = MaterialTheme.colorScheme.onSurface
                             )
                         }
-                    } else if (chat?.kind == ChatKind.SECRET) {
-                        Icon(
-                            imageVector = Icons.Rounded.Lock,
-                            contentDescription = strings.secretChatLabel,
-                            tint = Color(0xFF2E7D32),
-                            modifier = Modifier.padding(horizontal = 6.dp)
-                        )
                     }
 
                     Box {
@@ -1127,29 +1102,13 @@ fun ChatDetailScreen(
                                     showInChatSearch = !showInChatSearch
                                 }
                             )
-                            DropdownMenuItem(
-                                leadingIcon = { Icon(Icons.Rounded.AutoDelete, contentDescription = null) },
-                                text = { Text(strings.autoDeleteTimer) },
-                                onClick = {
-                                    showTopMenu = false
-                                    showAutoDeleteDialog = true
-                                }
-                            )
-                            if ((chat?.kind == ChatKind.PRIVATE || chat?.kind == ChatKind.SECRET) && chat.peerUserId != null) {
+                            if (chat?.kind == ChatKind.PRIVATE && chat.peerUserId != null) {
                                 DropdownMenuItem(
                                     leadingIcon = { Icon(Icons.Rounded.Videocam, contentDescription = null) },
                                     text = { Text(strings.videoCallAction) },
                                     onClick = {
                                         showTopMenu = false
                                         startCallWithMicCheck(chat.peerUserId, true)
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    leadingIcon = { Icon(Icons.Rounded.CardGiftcard, contentDescription = null) },
-                                    text = { Text(strings.sendGift) },
-                                    onClick = {
-                                        showTopMenu = false
-                                        showGiftSheet = true
                                     }
                                 )
                             }
@@ -1365,16 +1324,6 @@ fun ChatDetailScreen(
         )
     }
 
-    if (showAutoDeleteDialog) {
-        SecretChatTimerDialog(
-            strings = strings,
-            onDismiss = { showAutoDeleteDialog = false },
-            onSelectSeconds = { sec ->
-                showAutoDeleteDialog = false
-                onSetAutoDeleteTime(chatId, sec)
-            }
-        )
-    }
 
     if (showContactPicker) {
         ContactPickerDialog(
@@ -1483,21 +1432,6 @@ fun ChatDetailScreen(
         )
     }
 
-    if (showGiftSheet && chat?.peerUserId != null) {
-        SendGiftBottomSheet(
-            strings = strings,
-            fixedRecipientUserId = chat.peerUserId,
-            fixedRecipientName = chat.title,
-            onDismiss = { showGiftSheet = false },
-            onFetchAvailableGifts = onFetchAvailableGifts,
-            onFetchContacts = onFetchContacts,
-            onSendGift = { giftId, uid, msg, priv ->
-                val res = onSendGift(giftId, uid, msg, priv)
-                if (res.isSuccess) showGiftSheet = false
-                res
-            }
-        )
-    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1601,17 +1535,16 @@ private fun MessageBubbleRow(
             horizontalArrangement = if (message.isOutgoing) Arrangement.End else Arrangement.Start
         ) {
             Box {
+                val bubbleShape = RoundedCornerShape(
+                    topStart = 20.dp,
+                    topEnd = 20.dp,
+                    bottomStart = if (message.isOutgoing) 20.dp else 6.dp,
+                    bottomEnd = if (message.isOutgoing) 6.dp else 20.dp
+                )
                 Surface(
-                    shape = RoundedCornerShape(
-                        topStart = 19.dp,
-                        topEnd = 19.dp,
-                        bottomStart = if (message.isOutgoing) 19.dp else 5.dp,
-                        bottomEnd = if (message.isOutgoing) 5.dp else 19.dp
-                    ),
+                    shape = bubbleShape,
                     color = bubbleBg,
-                    border = if (!message.isOutgoing) BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)) else null,
-                    shadowElevation = 1.dp,
-                    tonalElevation = 1.dp,
+                    border = if (!message.isOutgoing) BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)) else null,
                     modifier = Modifier
                         .widthIn(max = 314.dp)
                         .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
@@ -1682,7 +1615,13 @@ private fun MessageBubbleRow(
 
                     when (val media = message.media) {
                         is MessageMediaUi.Photo -> {
-                            if (!media.localPath.isNullOrBlank() && File(media.localPath).exists()) {
+                            val localOk = !media.localPath.isNullOrBlank() && File(media.localPath).exists()
+                            val photoModel: Any? = when {
+                                localOk -> File(media.localPath!!)
+                                !media.remoteUrl.isNullOrBlank() -> media.remoteUrl
+                                else -> null
+                            }
+                            if (photoModel != null) {
                                 val hideSpoiler = media.hasSpoiler && !mediaSpoilerRevealed
                                 Box(
                                     modifier = Modifier
@@ -1691,11 +1630,11 @@ private fun MessageBubbleRow(
                                         .clip(RoundedCornerShape(12.dp))
                                         .clickable {
                                             if (hideSpoiler) mediaSpoilerRevealed = true
-                                            else onPhotoClick(media.localPath)
+                                            else if (media.localPath != null) onPhotoClick(media.localPath)
                                         }
                                 ) {
                                     Image(
-                                        painter = rememberAsyncImagePainter(File(media.localPath)),
+                                        painter = rememberAsyncImagePainter(model = photoModel),
                                         contentDescription = strings.photoLabel,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
@@ -1837,7 +1776,7 @@ private fun MessageBubbleRow(
                                     }
                                 }
                                 Text(
-                                    text = "${strings.voiceLabel} • ${TdLibMappers.formatDuration(media.durationSec)}",
+                                    text = "${strings.voiceLabel} • ${MaxUiHelpers.formatDuration(media.durationSec)}",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = bubbleText
                                 )
@@ -1876,7 +1815,7 @@ private fun MessageBubbleRow(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = TdLibMappers.formatFileSize(media.sizeBytes),
+                                            text = MaxUiHelpers.formatFileSize(media.sizeBytes),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -1949,7 +1888,7 @@ private fun MessageBubbleRow(
                                             .padding(8.dp)
                                     ) {
                                         Text(
-                                            text = "${strings.videoLabel} • ${TdLibMappers.formatDuration(media.durationSec)}",
+                                            text = "${strings.videoLabel} • ${MaxUiHelpers.formatDuration(media.durationSec)}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = Color.White,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
@@ -1960,74 +1899,33 @@ private fun MessageBubbleRow(
                             if (message.text.isNotBlank()) Spacer(modifier = Modifier.height(6.dp))
                         }
 
-                        is MessageMediaUi.Gift -> {
-                            val grad = if (media.backdropCenterColor != null && media.backdropEdgeColor != null) {
-                                Brush.linearGradient(
-                                    listOf(
-                                        Color(media.backdropCenterColor or 0xFF000000.toInt()).copy(alpha = 0.35f),
-                                        Color(media.backdropEdgeColor or 0xFF000000.toInt()).copy(alpha = 0.35f)
-                                    )
-                                )
-                            } else {
-                                Brush.linearGradient(
-                                    listOf(
-                                        fluxColors.stripeMint.copy(alpha = 0.45f),
-                                        fluxColors.stripeLavender.copy(alpha = 0.45f)
-                                    )
-                                )
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                                modifier = Modifier.fillMaxWidth()
+                        is MessageMediaUi.Call -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(vertical = 2.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(grad)
-                                        .padding(12.dp)
-                                ) {
-                                    GiftSparkleOverlay(
-                                        modifier = Modifier.matchParentSize(),
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        if (!media.stickerPath.isNullOrBlank() && File(media.stickerPath).exists()) {
-                                            Image(
-                                                painter = rememberAsyncImagePainter(File(media.stickerPath)),
-                                                contentDescription = media.title,
-                                                modifier = Modifier.size(72.dp)
-                                            )
-                                        } else {
-                                            Text(media.emoji, fontSize = 42.sp)
-                                        }
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = if (media.isUpgraded && media.giftNumber > 0) "${media.title} #${media.giftNumber}" else strings.giftLabel,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        if (media.starCount > 0L) {
-                                            Text(
-                                                text = "${media.starCount} ⭐",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                        if (media.caption.isNotBlank()) {
-                                            Spacer(modifier = Modifier.height(2.dp))
-                                            Text(
-                                                text = media.caption,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                }
+                                Icon(
+                                    imageVector = if (media.isVideo) Icons.Rounded.Videocam else Icons.Rounded.Call,
+                                    contentDescription = null,
+                                    tint = if (media.isMissed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = if (media.isMissed) "Пропущенный звонок"
+                                    else "${if (media.isVideo) "Видеозвонок" else "Звонок"} • ${MaxUiHelpers.formatDuration(media.durationSec)}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = bubbleText
+                                )
                             }
+                        }
+
+                        is MessageMediaUi.Unsupported -> {
+                            Text(
+                                text = media.label.ifBlank { "Медиавложение" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = bubbleText.copy(alpha = 0.72f)
+                            )
                         }
 
                         is MessageMediaUi.Poll -> {
@@ -2145,7 +2043,7 @@ private fun MessageBubbleRow(
                         )
                     }
 
-                    if (message.canGetThread) {
+                    if (message.commentCount > 0) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -2166,8 +2064,7 @@ private fun MessageBubbleRow(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = if (message.replyCount > 0) "${strings.commentsLabel} (${message.replyCount})"
-                                    else strings.commentsLabel,
+                                    text = "${strings.commentsLabel} (${message.commentCount})",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.SemiBold
@@ -2203,21 +2100,6 @@ private fun MessageBubbleRow(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        if (message.isScheduled) {
-                            Icon(
-                                imageVector = Icons.Rounded.Schedule,
-                                contentDescription = strings.scheduleMessage,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(13.dp)
-                            )
-                        }
-                        if (message.views > 0) {
-                            Text(
-                                text = "👁 ${message.views}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = bubbleText.copy(alpha = 0.65f)
-                            )
-                        }
                         if (message.isEdited) {
                             Text(
                                 text = strings.editedLabel,
@@ -2226,20 +2108,20 @@ private fun MessageBubbleRow(
                             )
                         }
                         Text(
-                            text = TdLibMappers.formatTimestamp(message.timestamp),
+                            text = MaxUiHelpers.formatTimestamp(message.timestamp),
                             style = MaterialTheme.typography.labelSmall,
                             color = bubbleText.copy(alpha = 0.7f)
                         )
                         if (message.isOutgoing) {
                             Icon(
                                 imageVector = when {
-                                    message.isFailed -> Icons.Rounded.ErrorOutline
+                                    message.sendingStateFailed -> Icons.Rounded.ErrorOutline
                                     message.isSending -> Icons.Rounded.Schedule
                                     message.isRead -> Icons.Rounded.DoneAll
                                     else -> Icons.Rounded.Done
                                 },
                                 contentDescription = null,
-                                tint = if (message.isFailed) MaterialTheme.colorScheme.error
+                                tint = if (message.sendingStateFailed) MaterialTheme.colorScheme.error
                                 else MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(14.dp)
                             )

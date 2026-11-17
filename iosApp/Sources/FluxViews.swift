@@ -5,8 +5,7 @@ import CoreImage.CIFilterBuiltins
 import FluxShared
 
 struct FluxRootView: View {
-    @EnvironmentObject private var telegram: FluxTelegramClient
-    @EnvironmentObject private var vpn: FluxVpnViewModel
+    @EnvironmentObject private var maxClient: FluxMaxClient
     @AppStorage("flux_language") private var langCode: String = "ru"
     @AppStorage("flux_theme_mode") private var themeMode: String = "system"
     @AppStorage("flux_palette_id") private var paletteId: String = "flux_pastel"
@@ -38,24 +37,23 @@ struct FluxRootView: View {
                     WelcomeScreen(strings: strings, palette: palette) {
                         acceptedTerms = true
                     }
-                } else if telegram.authStage != .ready {
+                } else if maxClient.authStage != .ready {
                     AuthFlowScreen(strings: strings, palette: palette)
                 } else {
                     MainShellScreen(strings: strings, palette: palette)
                 }
             }
 
-            if let call = telegram.activeCall {
+            if let call = maxClient.activeCall {
                 FluxCallOverlayView(call: call, strings: strings, palette: palette)
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
                     .zIndex(50)
             }
         }
-        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: telegram.activeCall?.id)
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: maxClient.activeCall?.id)
         .preferredColorScheme(themeMode == "dark" ? .dark : (themeMode == "light" ? .light : nil))
         .onAppear {
-            vpn.attachTelegram(telegram)
-            telegram.start()
+            maxClient.start()
         }
     }
 }
@@ -73,16 +71,16 @@ private struct WelcomeScreen: View {
 
             VStack(spacing: 0) {
                 FluxStripeBackground(palette: palette)
-                    .frame(height: 280)
+                    .frame(height: 290)
                     .overlay(
                         VStack(spacing: 12) {
                             Spacer()
-                            Image(systemName: "paperplane.circle.fill")
-                                .font(.system(size: 64))
+                            Image(systemName: "bubble.left.and.text.bubble.right.fill")
+                                .font(.system(size: 62))
                                 .foregroundStyle(palette.primary)
                             Text(strings.appName)
-                                .font(.system(size: 38, weight: .bold, design: .rounded))
-                            Spacer().frame(height: 16)
+                                .font(.system(size: 40, weight: .bold, design: .rounded))
+                            Spacer().frame(height: 18)
                         }
                     )
                     .ignoresSafeArea(edges: .top)
@@ -97,14 +95,14 @@ private struct WelcomeScreen: View {
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 28)
 
-                    Text("Kotlin Multiplatform • \(SharedPlatform.shared.label())")
+                    Text("MAX • Kotlin Multiplatform • \(SharedPlatform.shared.label())")
                         .font(.caption.monospaced())
-                        .foregroundStyle(palette.secondary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(palette.stripeA.opacity(0.35), in: Capsule())
+                        .foregroundStyle(palette.primary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(palette.stripeA.opacity(0.65), in: Capsule())
                 }
-                .padding(.top, 24)
+                .padding(.top, 26)
 
                 Spacer()
             }
@@ -114,8 +112,9 @@ private struct WelcomeScreen: View {
                     .font(.headline)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 16)
-                    .background(palette.primary, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .background(palette.primary, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                     .foregroundStyle(.white)
+                    .shadow(color: palette.primary.opacity(0.28), radius: 12, x: 0, y: 6)
             }
             .padding(.horizontal, 24)
             .padding(.bottom, 32)
@@ -123,11 +122,10 @@ private struct WelcomeScreen: View {
     }
 }
 
-// MARK: - Auth Flow Screen
+// MARK: - Auth Flow Screen (Phone + SMS, QR MAX, 2FA, Registration)
 
 private struct AuthFlowScreen: View {
-    @EnvironmentObject private var telegram: FluxTelegramClient
-    @EnvironmentObject private var vpn: FluxVpnViewModel
+    @EnvironmentObject private var maxClient: FluxMaxClient
     let strings: FluxStrings
     let palette: FluxPalette
 
@@ -136,72 +134,48 @@ private struct AuthFlowScreen: View {
     @State private var passwordInput = ""
     @State private var firstNameInput = ""
     @State private var lastNameInput = ""
-    @State private var apiIdInput = ""
-    @State private var apiHashInput = ""
-    @State private var showVpnSheet = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 20) {
                     FluxStripeBackground(palette: palette)
-                        .frame(height: 140)
-                        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                        .frame(height: 136)
+                        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
                         .overlay(
                             HStack {
-                                VStack(alignment: .leading, spacing: 4) {
+                                VStack(alignment: .leading, spacing: 5) {
                                     Text(strings.appName)
                                         .font(.title.bold())
-                                    Text(connectionLabel)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                    HStack(spacing: 6) {
+                                        Circle()
+                                            .fill(maxClient.connectionStatus == .ready ? Color.green : palette.primary)
+                                            .frame(width: 8, height: 8)
+                                        Text(connectionLabel)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                                 Spacer()
-                                Button {
-                                    showVpnSheet = true
-                                } label: {
-                                    Label("VPN", systemImage: vpn.isVpnEnabled ? "lock.shield.fill" : "shield")
-                                        .font(.caption.bold())
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 8)
-                                        .background(.ultraThinMaterial, in: Capsule())
-                                }
+                                Image(systemName: "wave.3.right.circle.fill")
+                                    .font(.system(size: 38))
+                                    .foregroundStyle(palette.primary)
                             }
                             .padding(20)
                         )
+                        .shadow(color: Color.black.opacity(0.05), radius: 14, x: 0, y: 6)
 
-                    switch telegram.authStage {
-                    case .loading:
-                        ProgressView(strings.connecting)
-                            .padding(.top, 40)
-
-                    case .missingApiCredentials:
-                        VStack(alignment: .leading, spacing: 14) {
-                            Text(strings.missingSecretsTitle)
-                                .font(.headline)
-                            Text("Введите API ID и API Hash с my.telegram.org (или настройте Secrets при сборке на GitHub).")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                            TextField("API ID (цифры)", text: $apiIdInput)
-                                .keyboardType(.numberPad)
-                                .textFieldStyle(.roundedBorder)
-                            TextField("API Hash", text: $apiHashInput)
-                                .autocorrectionDisabled()
-                                .textInputAutocapitalization(.never)
-                                .textFieldStyle(.roundedBorder)
-                            Button {
-                                telegram.submitApiCredentials(apiId: apiIdInput, apiHash: apiHashInput)
-                            } label: {
-                                Text(strings.continueAction)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 14)
-                                    .background(palette.primary, in: RoundedRectangle(cornerRadius: 14))
-                                    .foregroundStyle(.white)
+                    VStack(alignment: .leading, spacing: 14) {
+                        switch maxClient.authStage {
+                        case .loading:
+                            HStack {
+                                Spacer()
+                                ProgressView(strings.connecting)
+                                    .padding(.vertical, 28)
+                                Spacer()
                             }
-                        }
 
-                    case .phoneNumber:
-                        VStack(alignment: .leading, spacing: 14) {
+                        case .phoneNumber:
                             Text(strings.enterPhoneNumber)
                                 .font(.title3.bold())
                             TextField("+7 999 000 00 00", text: $phoneInput)
@@ -210,7 +184,7 @@ private struct AuthFlowScreen: View {
                                 .padding()
                                 .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
                             Button {
-                                telegram.submitPhone(phoneInput)
+                                maxClient.submitPhone(phoneInput)
                             } label: {
                                 Text(strings.continueAction)
                                     .font(.headline)
@@ -219,49 +193,65 @@ private struct AuthFlowScreen: View {
                                     .background(palette.primary, in: RoundedRectangle(cornerRadius: 16))
                                     .foregroundStyle(.white)
                             }
-                            .disabled(telegram.isAuthBusy)
+                            .disabled(maxClient.isAuthBusy)
 
                             Button {
-                                telegram.requestQrAuth()
+                                maxClient.requestQrAuth()
                             } label: {
-                                Label("Войти по QR-коду", systemImage: "qrcode")
+                                Label(strings.qrLoginTitle, systemImage: "qrcode")
+                                    .font(.subheadline.weight(.semibold))
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 12)
+                                    .background(palette.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
                             }
-                        }
+                            .disabled(maxClient.isAuthBusy)
 
-                    case .qrCode(let link):
-                        VStack(spacing: 16) {
-                            Text("Сканируйте QR в Telegram")
-                                .font(.title3.bold())
-                            if let qr = generateQrImage(link) {
-                                Image(uiImage: qr)
-                                    .interpolation(.none)
-                                    .resizable()
-                                    .scaledToFit()
-                                    .frame(width: 220, height: 220)
-                                    .padding(16)
-                                    .background(Color.white, in: RoundedRectangle(cornerRadius: 20))
+                        case .qrCode(let link):
+                            VStack(spacing: 16) {
+                                Text(strings.qrLoginTitle)
+                                    .font(.title3.bold())
+                                    .multilineTextAlignment(.center)
+                                if let qr = generateQrImage(link) {
+                                    Image(uiImage: qr)
+                                        .interpolation(.none)
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(width: 220, height: 220)
+                                        .padding(14)
+                                        .background(Color.white, in: RoundedRectangle(cornerRadius: 20))
+                                        .shadow(color: Color.black.opacity(0.06), radius: 10, x: 0, y: 4)
+                                }
+                                Text(strings.qrLoginHint)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
+                                HStack(spacing: 12) {
+                                    Button(strings.qrRefresh) {
+                                        maxClient.requestQrAuth()
+                                    }
+                                    .buttonStyle(.bordered)
+                                    Button(strings.changeNumber) {
+                                        maxClient.switchToPhoneAuth()
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(palette.primary)
+                                }
                             }
-                            Text("Настройки -> Устройства -> Подключить устройство")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                            .frame(maxWidth: .infinity)
 
-                    case .verificationCode(let phone):
-                        VStack(alignment: .leading, spacing: 14) {
+                        case .verificationCode(let phone, let codeLength, _):
                             Text(strings.verificationCodeTitle)
                                 .font(.title3.bold())
                             Text("\(strings.codeSentTo) \(phone)")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
-                            TextField(strings.enterCodeHint, text: $codeInput)
+                            TextField("\(strings.enterCodeHint) (\(codeLength))", text: $codeInput)
                                 .keyboardType(.numberPad)
                                 .font(.title2.monospaced())
                                 .padding()
                                 .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
                             Button {
-                                telegram.submitCode(codeInput)
+                                maxClient.submitCode(codeInput)
                             } label: {
                                 Text(strings.signIn)
                                     .font(.headline)
@@ -270,13 +260,20 @@ private struct AuthFlowScreen: View {
                                     .background(palette.primary, in: RoundedRectangle(cornerRadius: 16))
                                     .foregroundStyle(.white)
                             }
-                            Button(strings.resendCode) {
-                                telegram.resendCode()
-                            }
-                        }
+                            .disabled(maxClient.isAuthBusy)
 
-                    case .twoFactorPassword(let hint):
-                        VStack(alignment: .leading, spacing: 14) {
+                            HStack {
+                                Button(strings.resendCode) {
+                                    maxClient.resendCode()
+                                }
+                                Spacer()
+                                Button(strings.changeNumber) {
+                                    maxClient.switchToPhoneAuth()
+                                }
+                            }
+                            .font(.subheadline)
+
+                        case .twoFactorPassword(let hint):
                             Text(strings.twoFaTitle)
                                 .font(.title3.bold())
                             if !hint.isEmpty {
@@ -288,7 +285,7 @@ private struct AuthFlowScreen: View {
                                 .padding()
                                 .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
                             Button {
-                                telegram.submitPassword(passwordInput)
+                                maxClient.submitPassword(passwordInput)
                             } label: {
                                 Text(strings.signIn)
                                     .font(.headline)
@@ -297,10 +294,9 @@ private struct AuthFlowScreen: View {
                                     .background(palette.primary, in: RoundedRectangle(cornerRadius: 16))
                                     .foregroundStyle(.white)
                             }
-                        }
+                            .disabled(maxClient.isAuthBusy)
 
-                    case .registration:
-                        VStack(alignment: .leading, spacing: 14) {
+                        case .registration:
                             Text(strings.registrationTitle)
                                 .font(.title3.bold())
                             TextField(strings.firstName, text: $firstNameInput)
@@ -310,7 +306,7 @@ private struct AuthFlowScreen: View {
                                 .padding()
                                 .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
                             Button {
-                                telegram.registerUser(firstName: firstNameInput, lastName: lastNameInput)
+                                maxClient.registerUser(firstName: firstNameInput, lastName: lastNameInput)
                             } label: {
                                 Text(strings.continueAction)
                                     .font(.headline)
@@ -319,40 +315,33 @@ private struct AuthFlowScreen: View {
                                     .background(palette.primary, in: RoundedRectangle(cornerRadius: 16))
                                     .foregroundStyle(.white)
                             }
+                            .disabled(maxClient.isAuthBusy || firstNameInput.trimmingCharacters(in: .whitespaces).isEmpty)
+
+                        case .ready:
+                            EmptyView()
                         }
 
-                    case .ready:
-                        EmptyView()
-                    }
-
-                    if let err = telegram.authError {
-                        Text(err)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .padding(20)
-            }
-            .sheet(isPresented: $showVpnSheet) {
-                NavigationStack {
-                    VpnSettingsScreen(strings: strings, palette: palette)
-                        .toolbar {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Button(strings.close) { showVpnSheet = false }
-                            }
+                        if let err = maxClient.authError {
+                            Text(err)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                    }
+                    .padding(20)
+                    .fluxCard(cornerRadius: 20)
                 }
+                .padding(18)
             }
+            .background(Color(.systemGroupedBackground).ignoresSafeArea())
         }
     }
 
     private var connectionLabel: String {
-        switch telegram.connectionStatus {
+        switch maxClient.connectionStatus {
         case .ready: return strings.connected
         case .updating: return strings.updating
         case .waitingForNetwork: return strings.waitingNetwork
-        case .connectingToProxy: return "Подключение через прокси…"
         case .connecting: return strings.connecting
         }
     }
@@ -371,8 +360,8 @@ private struct AuthFlowScreen: View {
 // MARK: - Main Chats + Settings Shell
 
 private struct MainShellScreen: View {
-    @EnvironmentObject private var telegram: FluxTelegramClient
-    @EnvironmentObject private var vpn: FluxVpnViewModel
+    @EnvironmentObject private var maxClient: FluxMaxClient
+    @Environment(\.colorScheme) private var colorScheme
     let strings: FluxStrings
     let palette: FluxPalette
 
@@ -380,9 +369,12 @@ private struct MainShellScreen: View {
     @State private var searchQuery = ""
     @State private var isSearching = false
     @State private var showSettings = false
+    @State private var showNewChatAlert = false
+    @State private var newGroupTitle = ""
+    @State private var newIsChannel = false
 
     private var visibleChats: [FluxChatItem] {
-        let base = (!searchQuery.isEmpty ? telegram.searchResults : telegram.chats)
+        let base = (!searchQuery.isEmpty ? maxClient.searchResults : maxClient.chats)
         switch selectedTab {
         case 1: return base.filter { $0.isChannel }
         case 2: return base.filter { $0.unreadCount > 0 }
@@ -393,8 +385,11 @@ private struct MainShellScreen: View {
     var body: some View {
         NavigationStack {
             ZStack(alignment: .bottomTrailing) {
+                Color(.systemGroupedBackground)
+                    .ignoresSafeArea()
+
                 VStack(spacing: 0) {
-                    // Floating translucent pastel header
+                    // Floating translucent soft cloud header
                     FluxTranslucentHeader(palette: palette) {
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
@@ -402,7 +397,7 @@ private struct MainShellScreen: View {
                                     .font(.headline.bold())
                                 HStack(spacing: 6) {
                                     Circle()
-                                        .fill(telegram.connectionStatus == .ready ? palette.primary : Color.orange)
+                                        .fill(maxClient.connectionStatus == .ready ? palette.primary : Color.orange)
                                         .frame(width: 7, height: 7)
                                     Text(connectionText)
                                         .font(.caption)
@@ -418,11 +413,11 @@ private struct MainShellScreen: View {
                                     .frame(width: 38, height: 38)
                                     .background(Color.primary.opacity(0.06), in: Circle())
                             }
-                            NavigationLink {
-                                VpnSettingsScreen(strings: strings, palette: palette)
+                            Button {
+                                showNewChatAlert = true
                             } label: {
-                                Image(systemName: vpn.isVpnEnabled ? "lock.shield.fill" : "shield")
-                                    .foregroundStyle(vpn.isVpnEnabled ? palette.primary : .primary)
+                                Image(systemName: "square.and.pencil")
+                                    .foregroundStyle(palette.primary)
                                     .frame(width: 38, height: 38)
                                     .background(Color.primary.opacity(0.06), in: Circle())
                             }
@@ -432,10 +427,10 @@ private struct MainShellScreen: View {
                             TextField(strings.searchContacts, text: $searchQuery)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
-                                .background(Color(.systemBackground).opacity(0.75), in: RoundedRectangle(cornerRadius: 12))
+                                .background(Color(.systemBackground).opacity(0.85), in: RoundedRectangle(cornerRadius: 12))
                                 .padding(.top, 8)
                                 .onChange(of: searchQuery) { newValue in
-                                    Task { await telegram.searchChats(newValue) }
+                                    Task { await maxClient.searchChats(newValue) }
                                 }
                         }
 
@@ -452,8 +447,8 @@ private struct MainShellScreen: View {
                         VStack(spacing: 10) {
                             Spacer()
                             Image(systemName: "bubble.left.and.bubble.right")
-                                .font(.system(size: 44))
-                                .foregroundStyle(palette.primary.opacity(0.7))
+                                .font(.system(size: 46))
+                                .foregroundStyle(palette.primary.opacity(0.75))
                             Text(strings.noChatsTitle)
                                 .font(.headline)
                             Text(selectedTab == 2 ? strings.noUnreadSubtitle : (selectedTab == 1 ? strings.noChannelsSubtitle : strings.noChatsSubtitle))
@@ -464,20 +459,41 @@ private struct MainShellScreen: View {
                             Spacer()
                         }
                     } else {
-                        List(visibleChats) { chat in
-                            NavigationLink(value: chat) {
-                                ChatRowView(chat: chat, palette: palette)
+                        ScrollView {
+                            LazyVStack(spacing: 10) {
+                                ForEach(visibleChats) { chat in
+                                    NavigationLink(value: chat) {
+                                        ChatRowView(chat: chat, palette: palette)
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 12)
+                                            .fluxCard(cornerRadius: 18)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .contextMenu {
+                                        Button {
+                                            maxClient.togglePin(chatId: chat.id, pinned: !chat.isPinned)
+                                        } label: {
+                                            Label(chat.isPinned ? strings.unpin : strings.pin, systemImage: "pin")
+                                        }
+                                        Button {
+                                            maxClient.toggleMute(chatId: chat.id, muted: !chat.isMuted)
+                                        } label: {
+                                            Label(chat.isMuted ? strings.unmute : strings.mute, systemImage: chat.isMuted ? "bell" : "bell.slash")
+                                        }
+                                    }
+                                }
                             }
-                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .padding(.bottom, 72)
                         }
-                        .listStyle(.plain)
                         .refreshable {
-                            await telegram.loadMainChats()
+                            await maxClient.loadMainChats()
                         }
                     }
                 }
 
-                // Floating Settings Button
+                // Floating Settings Pill
                 Button {
                     showSettings = true
                 } label: {
@@ -486,11 +502,11 @@ private struct MainShellScreen: View {
                         Text(strings.settings)
                             .fontWeight(.semibold)
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 18)
                     .padding(.vertical, 13)
                     .background(palette.primary, in: Capsule())
                     .foregroundStyle(.white)
-                    .shadow(color: Color.black.opacity(0.18), radius: 10, x: 0, y: 4)
+                    .shadow(color: palette.primary.opacity(0.32), radius: 12, x: 0, y: 5)
                 }
                 .padding(.trailing, 20)
                 .padding(.bottom, 24)
@@ -501,15 +517,32 @@ private struct MainShellScreen: View {
             .navigationDestination(isPresented: $showSettings) {
                 SettingsScreen(strings: strings, palette: palette)
             }
+            .alert(newIsChannel ? strings.newChannel : strings.newGroup, isPresented: $showNewChatAlert) {
+                TextField("Название", text: $newGroupTitle)
+                Button("Создать группу") {
+                    if !newGroupTitle.trimmingCharacters(in: .whitespaces).isEmpty {
+                        maxClient.createGroupOrChannel(title: newGroupTitle, isChannel: false)
+                        newGroupTitle = ""
+                    }
+                }
+                Button("Создать канал") {
+                    if !newGroupTitle.trimmingCharacters(in: .whitespaces).isEmpty {
+                        maxClient.createGroupOrChannel(title: newGroupTitle, isChannel: true)
+                        newGroupTitle = ""
+                    }
+                }
+                Button(strings.cancel, role: .cancel) {
+                    newGroupTitle = ""
+                }
+            }
         }
     }
 
     private var connectionText: String {
-        switch telegram.connectionStatus {
+        switch maxClient.connectionStatus {
         case .ready: return strings.connected
         case .updating: return strings.updating
         case .waitingForNetwork: return strings.waitingNetwork
-        case .connectingToProxy: return "Proxy…"
         case .connecting: return strings.connecting
         }
     }
@@ -521,27 +554,45 @@ private struct ChatRowView: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Circle()
-                .fill(
-                    LinearGradient(
-                        colors: [palette.primary.opacity(0.85), palette.secondary.opacity(0.85)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
+            ZStack(alignment: .bottomTrailing) {
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [palette.primary.opacity(0.9), palette.secondary.opacity(0.9)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
                     )
-                )
-                .frame(width: 50, height: 50)
-                .overlay(
-                    Text(chat.initials)
-                        .font(.headline.bold())
-                        .foregroundStyle(.white)
-                )
+                    .frame(width: 52, height: 52)
+                    .overlay(
+                        Text(chat.initials)
+                            .font(.headline.bold())
+                            .foregroundStyle(.white)
+                    )
+                if chat.isOnline {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 13, height: 13)
+                        .overlay(Circle().stroke(Color.white, lineWidth: 2))
+                }
+            }
 
             VStack(alignment: .leading, spacing: 4) {
-                HStack {
+                HStack(spacing: 6) {
+                    if chat.isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.caption2)
+                            .foregroundStyle(palette.primary)
+                    }
                     Text(chat.title)
                         .font(.subheadline.bold())
                         .lineLimit(1)
                     Spacer()
+                    if chat.isLastOutgoing {
+                        Image(systemName: chat.isLastRead ? "checkmark.circle.fill" : "checkmark")
+                            .font(.caption2)
+                            .foregroundStyle(palette.primary)
+                    }
                     if chat.lastTimestamp > 0 {
                         Text(formatUnixTime(chat.lastTimestamp))
                             .font(.caption2)
@@ -549,15 +600,15 @@ private struct ChatRowView: View {
                     }
                 }
                 HStack {
-                    Text(chat.lastMessage.isEmpty ? " " : chat.lastMessage)
+                    Text(chat.typingText ?? (chat.lastMessage.isEmpty ? " " : chat.lastMessage))
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(chat.typingText != nil ? palette.primary : .secondary)
                         .lineLimit(1)
                     Spacer()
                     if chat.unreadCount > 0 {
                         Text("\(chat.unreadCount)")
                             .font(.caption2.bold())
-                            .padding(.horizontal, 7)
+                            .padding(.horizontal, 8)
                             .padding(.vertical, 3)
                             .background(chat.isMuted ? Color.secondary.opacity(0.35) : palette.primary, in: Capsule())
                             .foregroundStyle(.white)
@@ -565,14 +616,14 @@ private struct ChatRowView: View {
                 }
             }
         }
-        .padding(.vertical, 2)
     }
 }
 
 // MARK: - Chat Detail Screen
 
 private struct ChatDetailScreen: View {
-    @EnvironmentObject private var telegram: FluxTelegramClient
+    @EnvironmentObject private var maxClient: FluxMaxClient
+    @Environment(\.colorScheme) private var colorScheme
     let chat: FluxChatItem
     let strings: FluxStrings
     let palette: FluxPalette
@@ -584,64 +635,85 @@ private struct ChatDetailScreen: View {
     @Environment(\.dismiss) private var dismiss
 
     private var messages: [FluxMessageItem] {
-        telegram.messagesByChat[chat.id] ?? []
+        maxClient.messagesByChat[chat.id] ?? []
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            FluxTranslucentHeader(palette: palette) {
-                HStack(spacing: 12) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.headline)
-                            .frame(width: 36, height: 36)
-                            .background(Color.primary.opacity(0.06), in: Circle())
-                    }
-                    Circle()
-                        .fill(palette.primary)
-                        .frame(width: 38, height: 38)
-                        .overlay(Text(chat.initials).font(.caption.bold()).foregroundStyle(.white))
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(chat.title)
-                            .font(.headline)
-                            .lineLimit(1)
-                        Text(chat.isChannel ? strings.channels : (chat.isGroup ? strings.groups : strings.connected))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if let uid = chat.peerUserId {
+        ZStack {
+            Color(.systemGroupedBackground)
+                .ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                FluxTranslucentHeader(palette: palette) {
+                    HStack(spacing: 12) {
                         Button {
-                            Task { await telegram.startCall(userId: uid, isVideo: false) }
+                            dismiss()
                         } label: {
-                            Image(systemName: "phone.fill")
-                                .font(.subheadline)
-                                .foregroundStyle(palette.primary)
+                            Image(systemName: "chevron.left")
+                                .font(.headline)
                                 .frame(width: 36, height: 36)
                                 .background(Color.primary.opacity(0.06), in: Circle())
                         }
-                        Button {
-                            Task { await telegram.startCall(userId: uid, isVideo: true) }
-                        } label: {
-                            Image(systemName: "video.fill")
-                                .font(.subheadline)
-                                .foregroundStyle(palette.primary)
-                                .frame(width: 36, height: 36)
-                                .background(Color.primary.opacity(0.06), in: Circle())
+                        Circle()
+                            .fill(palette.primary)
+                            .frame(width: 38, height: 38)
+                            .overlay(Text(chat.initials).font(.caption.bold()).foregroundStyle(.white))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(chat.title)
+                                .font(.headline)
+                                .lineLimit(1)
+                            Text(chat.typingText ?? (chat.isChannel ? strings.channels : (chat.isGroup ? strings.groups : (chat.isOnline ? strings.online : strings.connected))))
+                                .font(.caption2)
+                                .foregroundStyle(chat.typingText != nil || chat.isOnline ? palette.primary : .secondary)
+                        }
+                        Spacer()
+                        if let uid = chat.peerUserId {
+                            Button {
+                                Task { await maxClient.startCall(userId: uid, peerName: chat.title, isVideo: false) }
+                            } label: {
+                                Image(systemName: "phone.fill")
+                                    .font(.subheadline)
+                                    .foregroundStyle(palette.primary)
+                                    .frame(width: 36, height: 36)
+                                    .background(Color.primary.opacity(0.06), in: Circle())
+                            }
+                            Button {
+                                Task { await maxClient.startCall(userId: uid, peerName: chat.title, isVideo: true) }
+                            } label: {
+                                Image(systemName: "video.fill")
+                                    .font(.subheadline)
+                                    .foregroundStyle(palette.primary)
+                                    .frame(width: 36, height: 36)
+                                    .background(Color.primary.opacity(0.06), in: Circle())
+                            }
                         }
                     }
                 }
-            }
 
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(messages) { msg in
-                            MessageBubble(msg: msg, strings: strings, palette: palette)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 9) {
+                            ForEach(messages) { msg in
+                                MessageBubble(
+                                    msg: msg,
+                                    strings: strings,
+                                    palette: palette,
+                                    onReaction: { emoji in
+                                        maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: emoji)
+                                    }
+                                )
                                 .id(msg.id)
                                 .contextMenu {
+                                    Button {
+                                        maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: "👍")
+                                    } label: {
+                                        Label("👍 Реакция", systemImage: "hand.thumbsup")
+                                    }
+                                    Button {
+                                        maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: "❤️")
+                                    } label: {
+                                        Label("❤️ Реакция", systemImage: "heart")
+                                    }
                                     Button {
                                         replyingTo = msg
                                         editingMessage = nil
@@ -665,105 +737,105 @@ private struct ChatDetailScreen: View {
                                         }
                                     }
                                     Button(role: .destructive) {
-                                        Task { await telegram.deleteMessage(chatId: chat.id, messageId: msg.id, revoke: true) }
+                                        Task { await maxClient.deleteMessage(chatId: chat.id, messageId: msg.id, revoke: true) }
                                     } label: {
                                         Label(strings.delete, systemImage: "trash")
                                     }
                                 }
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                    }
+                    .onChange(of: messages.count) { _ in
+                        if let last = messages.last {
+                            withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
                         }
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
                 }
-                .onChange(of: messages.count) { _ in
-                    if let last = messages.last {
-                        withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
-                    }
-                }
-            }
 
-            // Reply / Edit Banner
-            if let rep = replyingTo {
-                HStack {
-                    Label("\(strings.reply): \(rep.text.prefix(40))", systemImage: "arrowshape.turn.up.left")
-                        .font(.caption)
-                        .lineLimit(1)
-                    Spacer()
-                    Button { replyingTo = nil } label: { Image(systemName: "xmark.circle.fill") }
+                if let rep = replyingTo {
+                    HStack {
+                        Label("\(strings.reply): \(rep.text.prefix(40))", systemImage: "arrowshape.turn.up.left")
+                            .font(.caption)
+                            .lineLimit(1)
+                        Spacer()
+                        Button { replyingTo = nil } label: { Image(systemName: "xmark.circle.fill") }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+                    .background(.ultraThinMaterial)
+                } else if let edit = editingMessage {
+                    HStack {
+                        Label("\(strings.edit): \(edit.text.prefix(40))", systemImage: "pencil")
+                            .font(.caption)
+                            .lineLimit(1)
+                        Spacer()
+                        Button {
+                            editingMessage = nil
+                            draftText = ""
+                        } label: { Image(systemName: "xmark.circle.fill") }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+                    .background(.ultraThinMaterial)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
-                .background(.ultraThinMaterial)
-            } else if let edit = editingMessage {
-                HStack {
-                    Label("\(strings.edit): \(edit.text.prefix(40))", systemImage: "pencil")
-                        .font(.caption)
-                        .lineLimit(1)
-                    Spacer()
+
+                // Composer
+                HStack(spacing: 10) {
+                    PhotosPicker(selection: $pickedPhotoItem, matching: .images) {
+                        Image(systemName: "photo.on.rectangle.angled")
+                            .font(.title3)
+                            .foregroundStyle(palette.primary)
+                    }
+                    .onChange(of: pickedPhotoItem) { newItem in
+                        guard let newItem else { return }
+                        Task {
+                            if let data = try? await newItem.loadTransferable(type: Data.self) {
+                                await maxClient.sendPhoto(chatId: chat.id, imageData: data)
+                            }
+                            pickedPhotoItem = nil
+                        }
+                    }
+
+                    TextField(strings.messagePlaceholder, text: $draftText, axis: .vertical)
+                        .lineLimit(1...5)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 20))
+
                     Button {
-                        editingMessage = nil
+                        let text = draftText
+                        let replyId = replyingTo?.id ?? 0
+                        let editTarget = editingMessage
                         draftText = ""
-                    } label: { Image(systemName: "xmark.circle.fill") }
+                        replyingTo = nil
+                        editingMessage = nil
+                        Task {
+                            if let editTarget {
+                                await maxClient.editMessage(chatId: chat.id, messageId: editTarget.id, newText: text)
+                            } else {
+                                await maxClient.sendText(chatId: chat.id, text: text, replyToId: replyId)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: editingMessage != nil ? "checkmark.circle.fill" : "arrow.up.circle.fill")
+                            .font(.system(size: 32))
+                            .foregroundStyle(palette.primary)
+                    }
+                    .disabled(draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
                 .background(.ultraThinMaterial)
             }
-
-            // Composer
-            HStack(spacing: 10) {
-                PhotosPicker(selection: $pickedPhotoItem, matching: .images) {
-                    Image(systemName: "photo.on.rectangle.angled")
-                        .font(.title3)
-                        .foregroundStyle(palette.primary)
-                }
-                .onChange(of: pickedPhotoItem) { newItem in
-                    guard let newItem else { return }
-                    Task {
-                        if let data = try? await newItem.loadTransferable(type: Data.self) {
-                            await telegram.sendPhoto(chatId: chat.id, imageData: data)
-                        }
-                        pickedPhotoItem = nil
-                    }
-                }
-
-                TextField(strings.messagePlaceholder, text: $draftText, axis: .vertical)
-                    .lineLimit(1...5)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
-
-                Button {
-                    let text = draftText
-                    let replyId = replyingTo?.id ?? 0
-                    let editTarget = editingMessage
-                    draftText = ""
-                    replyingTo = nil
-                    editingMessage = nil
-                    Task {
-                        if let editTarget {
-                            await telegram.editMessage(chatId: chat.id, messageId: editTarget.id, newText: text)
-                        } else {
-                            await telegram.sendText(chatId: chat.id, text: text, replyToId: replyId)
-                        }
-                    }
-                } label: {
-                    Image(systemName: editingMessage != nil ? "checkmark.circle.fill" : "arrow.up.circle.fill")
-                        .font(.system(size: 32))
-                        .foregroundStyle(palette.primary)
-                }
-                .disabled(draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(.ultraThinMaterial)
         }
         .navigationBarBackButtonHidden(true)
         .onAppear {
-            Task { await telegram.openChat(chat.id) }
+            Task { await maxClient.openChat(chat.id) }
         }
         .onDisappear {
-            telegram.closeChat(chat.id)
+            maxClient.closeChat(chat.id)
         }
     }
 }
@@ -772,22 +844,34 @@ private struct MessageBubble: View {
     let msg: FluxMessageItem
     let strings: FluxStrings
     let palette: FluxPalette
+    let onReaction: (String) -> Void
 
     var body: some View {
         HStack {
             if msg.isOutgoing { Spacer(minLength: 48) }
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 5) {
                 if !msg.isOutgoing && !msg.senderName.isEmpty {
                     Text(msg.senderName)
                         .font(.caption.bold())
                         .foregroundStyle(palette.primary)
                 }
-                if let path = msg.localPhotoPath, let img = UIImage(contentsOfFile: path) {
-                    Image(uiImage: img)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: 230, maxHeight: 260)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                if let reply = msg.replySnippet {
+                    Text(reply)
+                        .font(.caption)
+                        .lineLimit(2)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                }
+                if let urlStr = msg.photoUrl, let url = URL(string: urlStr), urlStr.hasPrefix("http") {
+                    AsyncImage(url: url) { phase in
+                        if let img = phase.image {
+                            img.resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: 230, maxHeight: 260)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                        }
+                    }
                 } else if let mediaLabel = msg.mediaLabel, msg.text.isEmpty {
                     Text(mediaLabel)
                         .font(.subheadline)
@@ -797,42 +881,65 @@ private struct MessageBubble: View {
                     Text(msg.text)
                         .font(.body)
                 }
+                if !msg.reactions.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(msg.reactions, id: \.self) { r in
+                            Button {
+                                onReaction(r.emoji)
+                            } label: {
+                                Text("\(r.emoji) \(r.count)")
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(r.isChosen ? Color.white.opacity(0.28) : Color.primary.opacity(0.08), in: Capsule())
+                            }
+                        }
+                    }
+                }
                 HStack(spacing: 4) {
                     if msg.isEdited {
                         Text(strings.editedLabel).font(.caption2)
                     }
                     Text(formatUnixTime(msg.date))
                         .font(.caption2)
+                    if msg.isOutgoing {
+                        Image(systemName: msg.isFailed ? "exclamationmark.circle" : (msg.isSending ? "clock" : (msg.isRead ? "checkmark.circle.fill" : "checkmark")))
+                            .font(.caption2)
+                    }
                 }
-                .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.78) : Color.secondary)
+                .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.80) : Color.secondary)
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 9)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
             .background(
                 msg.isOutgoing
                     ? AnyShapeStyle(LinearGradient(colors: [palette.primary, palette.secondary], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    : AnyShapeStyle(Color(.secondarySystemBackground)),
-                in: RoundedRectangle(cornerRadius: 19, style: .continuous)
+                    : AnyShapeStyle(Color(.systemBackground)),
+                in: RoundedRectangle(cornerRadius: 20, style: .continuous)
             )
-            .shadow(color: Color.black.opacity(msg.isOutgoing ? 0.10 : 0.04), radius: 5, x: 0, y: 2)
+            .shadow(color: Color.black.opacity(msg.isOutgoing ? 0.12 : 0.05), radius: 7, x: 0, y: 3)
             .foregroundStyle(msg.isOutgoing ? Color.white : Color.primary)
             if !msg.isOutgoing { Spacer(minLength: 48) }
         }
     }
 }
 
-// MARK: - Settings & VPN Screens
+// MARK: - Settings Screen
 
 private struct SettingsScreen: View {
-    @EnvironmentObject private var telegram: FluxTelegramClient
-    @EnvironmentObject private var vpn: FluxVpnViewModel
+    @EnvironmentObject private var maxClient: FluxMaxClient
     @AppStorage("flux_language") private var langCode: String = "ru"
     @AppStorage("flux_theme_mode") private var themeMode: String = "system"
     @AppStorage("flux_palette_id") private var paletteId: String = "flux_pastel"
 
     let strings: FluxStrings
     let palette: FluxPalette
+
+    @State private var showProfileEdit = false
+    @State private var firstName = ""
+    @State private var lastName = ""
+    @State private var bio = ""
 
     var body: some View {
         List {
@@ -842,50 +949,40 @@ private struct SettingsScreen: View {
                         .fill(palette.primary)
                         .frame(width: 58, height: 58)
                         .overlay(
-                            Text(String(telegram.me.firstName.prefix(1)).uppercased().ifEmpty("F"))
+                            Text(String(maxClient.me.firstName.prefix(1)).uppercased().ifEmpty("F"))
                                 .font(.title2.bold())
                                 .foregroundStyle(.white)
                         )
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("\(telegram.me.firstName) \(telegram.me.lastName)".trimmingCharacters(in: .whitespaces).ifEmpty("flux"))
+                        Text(maxClient.me.fullName)
                             .font(.headline)
-                        if !telegram.me.username.isEmpty {
-                            Text("@\(telegram.me.username)")
+                        if !maxClient.me.username.isEmpty {
+                            Text("@\(maxClient.me.username)")
                                 .font(.subheadline)
                                 .foregroundStyle(palette.primary)
                         }
-                        if !telegram.me.phone.isEmpty {
-                            Text("+\(telegram.me.phone)")
+                        if !maxClient.me.phone.isEmpty {
+                            Text(maxClient.me.phone)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    Spacer()
+                    Button(strings.edit) {
+                        firstName = maxClient.me.firstName
+                        lastName = maxClient.me.lastName
+                        bio = maxClient.me.bio
+                        showProfileEdit = true
+                    }
+                    .font(.caption.bold())
                 }
                 .padding(.vertical, 4)
             }
 
-            Section(strings.vpnBypass) {
-                NavigationLink {
-                    VpnSettingsScreen(strings: strings, palette: palette)
-                } label: {
-                    Label {
-                        VStack(alignment: .leading) {
-                            Text(strings.vpnBypass)
-                            Text(vpn.nodes.isEmpty ? "Подписка KMP" : "Серверов: \(vpn.nodes.count)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    } icon: {
-                        Image(systemName: "lock.shield.fill")
-                            .foregroundStyle(palette.primary)
-                    }
-                }
-            }
-
             Section(strings.appearance) {
                 Picker(strings.themeMode, selection: $themeMode) {
-                    Text(strings.themeSystem).tag("system")
                     Text(strings.themeLight).tag("light")
+                    Text(strings.themeSystem).tag("system")
                     Text(strings.themeDark).tag("dark")
                 }
 
@@ -911,129 +1008,45 @@ private struct SettingsScreen: View {
                 HStack {
                     Text("Ядро")
                     Spacer()
-                    Text("Kotlin Multiplatform + TDLib")
+                    Text("Kotlin Multiplatform + MAX TLS")
                         .foregroundStyle(.secondary)
                 }
             }
 
             Section {
                 Button(role: .destructive) {
-                    telegram.logOut()
+                    maxClient.logOut()
                 } label: {
                     Text(strings.logOut)
                 }
             }
         }
         .navigationTitle(strings.settings)
-    }
-}
-
-struct VpnSettingsScreen: View {
-    @EnvironmentObject private var vpn: FluxVpnViewModel
-    let strings: FluxStrings
-    let palette: FluxPalette
-
-    @State private var copiedNodeId: String? = nil
-
-    var body: some View {
-        List {
-            Section {
-                Toggle(isOn: Binding(
-                    get: { vpn.isVpnEnabled },
-                    set: { enabled in Task { await vpn.togglePower(enabled) } }
-                )) {
-                    Label {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(vpn.isVpnEnabled ? strings.vpnDisconnect : strings.vpnEnableAction)
-                                .font(.headline)
-                            Text(vpn.statusMessage.isEmpty ? "KMP парсер подписки + прокси TDLib" : vpn.statusMessage)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    } icon: {
-                        Image(systemName: vpn.isVpnEnabled ? "power.circle.fill" : "power.circle")
-                            .font(.title2)
-                            .foregroundStyle(vpn.isVpnEnabled ? palette.primary : .secondary)
-                    }
+        .sheet(isPresented: $showProfileEdit) {
+            NavigationStack {
+                Form {
+                    TextField(strings.firstName, text: $firstName)
+                    TextField(strings.lastName, text: $lastName)
+                    TextField("О себе", text: $bio)
                 }
-            }
-
-            Section(strings.vpnSubscriptionUrl) {
-                TextField("https://...", text: $vpn.subscriptionUrl)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                    .keyboardType(.URL)
-                Button {
-                    Task { await vpn.refreshServers() }
-                } label: {
-                    HStack {
-                        if vpn.isLoading { ProgressView().padding(.trailing, 6) }
-                        Text(strings.vpnRefreshPing)
+                .navigationTitle(strings.profile)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(strings.cancel) { showProfileEdit = false }
                     }
-                }
-            }
-
-            Section(strings.vpnServersTitle) {
-                if vpn.nodes.isEmpty {
-                    Text(strings.vpnNoServers)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(vpn.nodes, id: \.id) { node in
-                        let ping = vpn.pingsMs[node.id] ?? Int.max
-                        let isSelected = vpn.activeNodeId == node.id && vpn.isVpnEnabled
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text(node.name)
-                                    .font(.subheadline.bold())
-                                Spacer()
-                                if ping < Int.max {
-                                    Text("\(ping) ms")
-                                        .font(.caption.bold())
-                                        .foregroundStyle(ping < 250 ? .green : .orange)
-                                } else {
-                                    Text(strings.vpnUnreachable)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            HStack(spacing: 8) {
-                                Text(node.proxyProtocol.label)
-                                    .font(.caption2.bold())
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(palette.primary.opacity(0.15), in: Capsule())
-                                Text("\(node.host):\(node.port)")
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                if node.proxyProtocol == .mtproto || node.proxyProtocol == .socks5 || node.proxyProtocol == .http {
-                                    Button(isSelected ? "Активен" : "Подключить") {
-                                        Task { await vpn.connect(node: node) }
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(palette.primary)
-                                    .controlSize(.small)
-                                } else {
-                                    Button(copiedNodeId == node.id ? "Скопировано" : "Копировать URI") {
-                                        UIPasteboard.general.string = vpn.buildShareUri(for: node)
-                                        copiedNodeId = node.id
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                }
-                            }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(strings.save) {
+                            maxClient.updateProfile(firstName: firstName, lastName: lastName, bio: bio)
+                            showProfileEdit = false
                         }
-                        .padding(.vertical, 4)
                     }
                 }
             }
         }
-        .navigationTitle(strings.vpnBypass)
     }
 }
 
-private func formatUnixTime(_ epoch: Int32) -> String {
+private func formatUnixTime(_ epoch: Int64) -> String {
     guard epoch > 0 else { return "" }
     let date = Date(timeIntervalSince1970: TimeInterval(epoch))
     let formatter = DateFormatter()

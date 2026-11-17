@@ -1,6 +1,6 @@
 {
   "name": "flux",
-  "description": "Легкий клиент Telegram на базе TDLib с кастомным дизайном",
+  "description": "Модифицированный клиент MAX Messenger с плавным светлым интерфейсом на Android и iOS",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

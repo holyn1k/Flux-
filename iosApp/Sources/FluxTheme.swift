@@ -38,34 +38,38 @@ struct FluxStripeBackground: View {
 
     var body: some View {
         let isDark = colorScheme == .dark
-        LinearGradient(
-            colors: [
-                palette.stripeA.opacity(isDark ? 0.24 : 0.72),
-                palette.stripeB.opacity(isDark ? 0.22 : 0.68),
-                palette.stripeA.opacity(isDark ? 0.16 : 0.50)
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-        .overlay(
-            Canvas { ctx, size in
-                let step: CGFloat = 26
-                var x: CGFloat = -size.height
-                var idx = 0
-                while x < size.width + size.height {
-                    var path = Path()
-                    path.move(to: CGPoint(x: x, y: size.height))
-                    path.addLine(to: CGPoint(x: x + size.height * 0.85, y: 0))
-                    path.addLine(to: CGPoint(x: x + size.height * 0.85 + 10, y: 0))
-                    path.addLine(to: CGPoint(x: x + 10, y: size.height))
-                    path.closeSubpath()
-                    let c = (idx % 2 == 0 ? palette.stripeA : palette.stripeB)
-                    ctx.fill(path, with: .color(c.opacity(isDark ? 0.14 : 0.28)))
-                    x += step
-                    idx += 1
+        GeometryReader { geo in
+            ZStack {
+                LinearGradient(
+                    colors: [
+                        palette.stripeA.opacity(isDark ? 0.22 : 0.72),
+                        palette.stripeB.opacity(isDark ? 0.22 : 0.72)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+
+                Canvas { context, size in
+                    let step: CGFloat = 28
+                    let bandWidth: CGFloat = 12
+                    var x = -size.height
+                    var idx = 0
+                    while x < size.width + size.height {
+                        var path = Path()
+                        path.move(to: CGPoint(x: x, y: size.height + 8))
+                        path.addLine(to: CGPoint(x: x + size.height * 0.9, y: -8))
+                        let color = (idx % 2 == 0)
+                            ? palette.stripeA.opacity(isDark ? 0.24 : 0.65)
+                            : palette.stripeB.opacity(isDark ? 0.24 : 0.65)
+                        context.stroke(path, with: .color(color), lineWidth: bandWidth)
+                        x += step
+                        idx += 1
+                    }
                 }
             }
-        )
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
+        }
     }
 }
 
@@ -79,41 +83,45 @@ struct FluxTranslucentHeader<Content: View>: View {
         VStack(spacing: 0) {
             content()
                 .padding(.horizontal, 16)
-                .padding(.top, 10)
-                .padding(.bottom, 12)
+                .padding(.top, 8)
+                .padding(.bottom, 10)
         }
         .background(
             ZStack {
                 Rectangle().fill(.ultraThinMaterial)
                 FluxStripeBackground(palette: palette)
-                    .opacity(isDark ? 0.35 : 0.45)
-                LinearGradient(
-                    colors: [
-                        Color.white.opacity(isDark ? 0.08 : 0.38),
-                        Color.clear
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
+                    .opacity(isDark ? 0.22 : 0.32)
             }
         )
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(isDark ? 0.16 : 0.65),
-                            Color.primary.opacity(0.06)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.9
-                )
+            Rectangle()
+                .frame(height: 0.6)
+                .foregroundStyle(Color.primary.opacity(0.08)),
+            alignment: .bottom
         )
-        .shadow(color: Color.black.opacity(isDark ? 0.28 : 0.07), radius: 14, x: 0, y: 6)
-        .padding(.horizontal, 12)
-        .padding(.top, 4)
+    }
+}
+
+struct FluxCardModifier: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    var cornerRadius: CGFloat = 18
+
+    func body(content: Content) -> some View {
+        let isDark = colorScheme == .dark
+        content
+            .background(
+                isDark ? Color(.secondarySystemBackground) : Color(.systemBackground),
+                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(isDark ? 0.12 : 0.08), lineWidth: 0.8)
+            )
+    }
+}
+
+extension View {
+    func fluxCard(cornerRadius: CGFloat = 18) -> some View {
+        modifier(FluxCardModifier(cornerRadius: cornerRadius))
     }
 }

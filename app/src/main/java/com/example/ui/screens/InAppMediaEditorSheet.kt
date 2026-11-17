@@ -130,7 +130,7 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
 import androidx.media3.ui.PlayerView
-import com.example.data.TdLibMappers
+import com.example.data.MaxUiHelpers
 import com.example.localization.FluxStrings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -953,7 +953,7 @@ private fun InAppVideoPlayerEditor(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "${strings.trimVideo}: ${TdLibMappers.formatDuration(trimStartSec.toInt())} – ${TdLibMappers.formatDuration(trimEndSec.toInt())}",
+                        text = "${strings.trimVideo}: ${MaxUiHelpers.formatDuration(trimStartSec.toInt())} – ${MaxUiHelpers.formatDuration(trimEndSec.toInt())}",
                         style = MaterialTheme.typography.labelMedium,
                         color = Color.White
                     )

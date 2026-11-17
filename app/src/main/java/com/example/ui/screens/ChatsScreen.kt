@@ -89,10 +89,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.rounded.CreateNewFolder
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.FilterChip
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -106,9 +106,9 @@ import com.example.data.ChatItemUi
 import com.example.data.ChatKind
 import com.example.data.ConnectionUiState
 import com.example.data.GroupCallUi
+import com.example.data.MaxUiHelpers
 import com.example.data.StoryContentUi
 import com.example.data.StoryStatusUi
-import com.example.data.TdLibMappers
 import com.example.data.UserProfileUi
 import com.example.localization.FluxStrings
 import com.example.ui.PlayingAudioUi
@@ -119,8 +119,6 @@ import com.example.ui.components.FluxSearchBar
 import com.example.ui.components.GlobalAudioMiniPlayerBar
 import com.example.ui.components.TypingDotsIndicator
 import com.example.ui.theme.LocalFluxColors
-import com.example.vpn.VpnConnectionState
-import com.example.vpn.VpnUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -139,7 +137,6 @@ fun ChatsScreen(
     accounts: List<AccountSlotUi> = emptyList(),
     activeAccountId: String = "default",
     connectionState: ConnectionUiState,
-    vpnState: VpnUiState,
     selectedTab: ChatFilterTab,
     searchQuery: String,
     globalSearchResults: List<ChatItemUi>?,
@@ -157,7 +154,6 @@ fun ChatsScreen(
     onSearchQueryChange: (String) -> Unit,
     onOpenChat: (Long) -> Unit,
     onOpenSettings: () -> Unit,
-    onToggleVpn: () -> Unit,
     onTogglePin: (Long, Boolean) -> Unit,
     onToggleMute: (Long, Boolean) -> Unit,
     onToggleArchive: (Long, Boolean) -> Unit,
@@ -175,7 +171,7 @@ fun ChatsScreen(
     val scope = rememberCoroutineScope()
     var showNewChatSheet by remember { mutableStateOf(false) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
-    var activeStory by remember { mutableStateOf<StoryContentUi?>(null) }
+    var activeStory by remember { mutableStateOf<StoryStatusUi?>(null) }
     var loadingStory by remember { mutableStateOf(false) }
     var storyEditorInput by remember { mutableStateOf<InAppMediaInput?>(null) }
 
@@ -187,7 +183,7 @@ fun ChatsScreen(
                 val mime = context.contentResolver.getType(uri).orEmpty()
                 val isVideo = mime.startsWith("video/")
                 val file = withContext(Dispatchers.IO) {
-                    TdLibMappers.copyUriToTempFile(context, uri, if (isVideo) "story_vid" else "story_img")
+                    MaxUiHelpers.copyUriToTempFile(context, uri, if (isVideo) "story_vid" else "story_img")
                 }
                 if (file != null) {
                     storyEditorInput = if (isVideo) {
@@ -200,26 +196,27 @@ fun ChatsScreen(
         }
     }
 
-    val displayedChats = remember(chats, selectedTab, selectedFolderId, searchQuery, globalSearchResults) {
+    val displayedChats = remember(chats, chatFolders, selectedTab, selectedFolderId, searchQuery, globalSearchResults) {
         val base = if (searchQuery.isNotBlank() && globalSearchResults != null) {
             globalSearchResults
         } else {
             chats
         }
-        val folderFiltered = if (selectedFolderId != null) {
-            base.filter { selectedFolderId in it.folderIds }
+        val activeFolder = selectedFolderId?.let { fid -> chatFolders.firstOrNull { it.id == fid } }
+        val folderFiltered = if (activeFolder != null && activeFolder.chatIds.isNotEmpty()) {
+            base.filter { it.id in activeFolder.chatIds }
         } else {
             base
         }
         when (selectedTab) {
             ChatFilterTab.ALL -> folderFiltered
             ChatFilterTab.CHANNELS -> folderFiltered.filter { it.kind == ChatKind.CHANNEL }
-            ChatFilterTab.UNREAD -> folderFiltered.filter { it.unreadCount > 0 || it.isMarkedAsUnread }
+            ChatFilterTab.UNREAD -> folderFiltered.filter { it.unreadCount > 0 }
         }
     }
 
     val unreadChatsCount = remember(chats) {
-        chats.count { it.unreadCount > 0 || it.isMarkedAsUnread }
+        chats.count { it.unreadCount > 0 }
     }
     val channelsCount = remember(chats) {
         chats.count { it.kind == ChatKind.CHANNEL }
@@ -304,33 +301,28 @@ fun ChatsScreen(
                         }
                     }
 
-                    items(storyStatuses, key = { it.chatId }) { st ->
+                    items(storyStatuses, key = { it.storyId }) { st ->
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
-                                .width(52.dp)
+                                .width(54.dp)
                                 .clickable {
-                                    val sid = st.latestStoryId
-                                    if (sid != null) {
+                                    scope.launch {
                                         loadingStory = true
-                                        scope.launch {
-                                            activeStory = onLoadStory(st.chatId, sid)
-                                            loadingStory = false
-                                        }
-                                    } else {
-                                        onOpenChat(st.chatId)
+                                        val loaded = onLoadStory(st.senderChatId, st.storyId)
+                                        loadingStory = false
+                                        activeStory = if (loaded != null) st.copy(content = loaded) else st
                                     }
                                 }
                         ) {
                             FluxAvatar(
-                                title = st.title,
-                                localPath = st.avatarLocalPath,
+                                title = st.senderName,
+                                localPath = st.senderAvatarPath,
                                 size = 44.dp,
-                                isOnline = st.isOnlineStatus,
-                                hasUnreadStory = st.hasUnreadStory
+                                hasUnreadStory = !st.isViewed
                             )
                             Text(
-                                text = st.title,
+                                text = st.senderName,
                                 style = MaterialTheme.typography.labelSmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -500,7 +492,7 @@ fun ChatsScreen(
                 }
             }
 
-            // Floating translucent top pastel header ("Чаты и сообщества")
+            // Floating translucent frosted Soft Cloud top header ("Чаты и сообщества")
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -508,7 +500,7 @@ fun ChatsScreen(
                     .zIndex(2f)
                     .onSizeChanged { topHeaderHeightPx = it.height }
             ) {
-                FluxPastelBanner(alphaScale = 0.48f) {
+                FluxPastelBanner(alphaScale = 0.40f) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -529,28 +521,17 @@ fun ChatsScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (connectionState != ConnectionUiState.READY || vpnState.enabled) {
-                                val statusText = when {
-                                    vpnState.connectionState is VpnConnectionState.Connected -> {
-                                        val s = (vpnState.connectionState as VpnConnectionState.Connected).server
-                                        "VPN: ${s.name}" + if (s.pingMs > 0) " (${s.pingMs} мс)" else ""
-                                    }
-                                    vpnState.connectionState is VpnConnectionState.SwitchingServer -> {
-                                        val sw = vpnState.connectionState as VpnConnectionState.SwitchingServer
-                                        "VPN → ${sw.nextServer.name}…"
-                                    }
-                                    vpnState.connectionState is VpnConnectionState.Connecting -> "VPN: подключение…"
-                                    connectionState == ConnectionUiState.CONNECTING -> "${strings.connecting} (${strings.vpnEnableAction})"
-                                    connectionState == ConnectionUiState.UPDATING -> strings.updating
-                                    connectionState == ConnectionUiState.WAITING_FOR_NETWORK -> strings.waitingNetwork
-                                    else -> strings.connected
+                            if (connectionState != ConnectionUiState.READY) {
+                                val statusText = when (connectionState) {
+                                    ConnectionUiState.CONNECTING -> strings.connecting
+                                    ConnectionUiState.UPDATING -> strings.updating
+                                    ConnectionUiState.WAITING_FOR_NETWORK -> strings.waitingNetwork
+                                    ConnectionUiState.READY -> strings.connected
                                 }
                                 Surface(
                                     shape = CircleShape,
                                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                    modifier = Modifier
-                                        .clickable(onClick = onToggleVpn)
-                                        .testTag("chats_vpn_status")
+                                    modifier = Modifier.testTag("chats_connection_status")
                                 ) {
                                     Text(
                                         text = statusText,
@@ -567,7 +548,7 @@ fun ChatsScreen(
 
                         Surface(
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.62f),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
                             modifier = Modifier.size(44.dp)
                         ) {
                             IconButton(
@@ -667,7 +648,7 @@ fun ChatsScreen(
             onDismiss = { activeStory = null },
             onOpenChat = {
                 activeStory = null
-                onOpenChat(story.chatId)
+                onOpenChat(story.senderChatId)
             }
         )
     }
@@ -796,8 +777,15 @@ private fun ChatRowItem(
     val fluxColors = LocalFluxColors.current
     var menuExpanded by remember { mutableStateOf(false) }
 
-    Box(modifier = modifier) {
-        Column {
+    Box(
+        modifier = modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -805,7 +793,7 @@ private fun ChatRowItem(
                         onClick = onClick,
                         onLongClick = { menuExpanded = true }
                     )
-                    .padding(horizontal = 14.dp, vertical = 11.dp)
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
                     .testTag("chat_item_${chat.id}"),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -838,15 +826,6 @@ private fun ChatRowItem(
                                         .size(16.dp)
                                         .padding(end = 3.dp)
                                 )
-                            } else if (chat.kind == ChatKind.SECRET) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Lock,
-                                    contentDescription = strings.secretChatLabel,
-                                    tint = Color(0xFF2E7D32),
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .padding(end = 3.dp)
-                                )
                             }
                             Text(
                                 text = if (chat.kind == ChatKind.SAVED_MESSAGES) strings.savedMessages else chat.title,
@@ -872,16 +851,16 @@ private fun ChatRowItem(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            if (chat.isOutgoingLast) {
+                            if (chat.lastMessageIsOutgoing) {
                                 Icon(
-                                    imageVector = if (chat.isLastReadByPeer) Icons.Rounded.DoneAll else Icons.Rounded.Done,
+                                    imageVector = if (chat.lastMessageIsRead) Icons.Rounded.DoneAll else Icons.Rounded.Done,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(15.dp)
                                 )
                             }
                             Text(
-                                text = TdLibMappers.formatTimestamp(chat.lastMessageTimestamp),
+                                text = MaxUiHelpers.formatTimestamp(chat.lastMessageTimestamp),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -895,7 +874,8 @@ private fun ChatRowItem(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        if (chat.typingText != null) {
+                        val typingTxt = chat.typingIndicatorText
+                        if (typingTxt != null) {
                             Row(
                                 modifier = Modifier.weight(1f),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -903,7 +883,7 @@ private fun ChatRowItem(
                             ) {
                                 TypingDotsIndicator(color = MaterialTheme.colorScheme.primary)
                                 Text(
-                                    text = chat.typingText,
+                                    text = typingTxt,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.primary,
                                     maxLines = 1,
@@ -934,7 +914,7 @@ private fun ChatRowItem(
                                 )
                             }
                             AnimatedVisibility(
-                                visible = chat.unreadCount > 0 || chat.isMarkedAsUnread,
+                                visible = chat.unreadCount > 0,
                                 enter = scaleIn(spring(stiffness = Spring.StiffnessMedium)),
                                 exit = scaleOut()
                             ) {
@@ -944,7 +924,7 @@ private fun ChatRowItem(
                                     else fluxColors.unreadBadge
                                 ) {
                                     Text(
-                                        text = if (chat.unreadCount > 0) chat.unreadCount.toString() else " ",
+                                        text = chat.unreadCount.toString(),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (chat.isMuted) MaterialTheme.colorScheme.onSurface
                                         else fluxColors.unreadBadgeText,
@@ -956,11 +936,6 @@ private fun ChatRowItem(
                     }
                 }
             }
-            HorizontalDivider(
-                modifier = Modifier.padding(start = 78.dp, end = 12.dp),
-                thickness = 0.75.dp,
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f)
-            )
         }
 
         DropdownMenu(
@@ -981,7 +956,7 @@ private fun ChatRowItem(
                     onMuteToggle()
                 }
             )
-            if (chat.unreadCount > 0 || chat.isMarkedAsUnread) {
+            if (chat.unreadCount > 0) {
                 DropdownMenuItem(
                     text = { Text(strings.markAsRead) },
                     onClick = {
@@ -1217,7 +1192,7 @@ private fun NewChatBottomSheet(
 
 @Composable
 private fun StoryViewerDialog(
-    story: StoryContentUi,
+    story: StoryStatusUi,
     strings: FluxStrings,
     onDismiss: () -> Unit,
     onOpenChat: () -> Unit
@@ -1243,11 +1218,11 @@ private fun StoryViewerDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    FluxAvatar(title = story.posterTitle, localPath = story.posterAvatarPath, size = 36.dp)
+                    FluxAvatar(title = story.senderName, localPath = story.senderAvatarPath, size = 36.dp)
                     Column {
-                        Text(story.posterTitle, style = MaterialTheme.typography.titleMedium)
+                        Text(story.senderName, style = MaterialTheme.typography.titleMedium)
                         Text(
-                            TdLibMappers.formatTimestamp(story.date),
+                            MaxUiHelpers.formatTimestamp(story.date),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1257,18 +1232,24 @@ private fun StoryViewerDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (!story.photoPath.isNullOrBlank() && File(story.photoPath).exists()) {
-                    Image(
-                        painter = rememberAsyncImagePainter(File(story.photoPath)),
-                        contentDescription = story.posterTitle,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(260.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                    )
-                } else if (story.isVideo) {
-                    Text(strings.videoLabel, style = MaterialTheme.typography.bodyMedium)
+                when (val content = story.content) {
+                    is StoryContentUi.Photo -> {
+                        val src = content.localPath?.takeIf { File(it).exists() } ?: content.remoteUrl
+                        if (!src.isNullOrBlank()) {
+                            Image(
+                                painter = rememberAsyncImagePainter(model = if (src.startsWith("http")) src else File(src)),
+                                contentDescription = story.senderName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(260.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                            )
+                        }
+                    }
+                    is StoryContentUi.Video -> {
+                        Text(strings.videoLabel, style = MaterialTheme.typography.bodyMedium)
+                    }
                 }
                 if (story.caption.isNotBlank()) {
                     Text(story.caption, style = MaterialTheme.typography.bodyMedium)

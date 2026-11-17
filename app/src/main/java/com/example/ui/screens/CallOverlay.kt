@@ -99,7 +99,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.example.data.ActiveCallUi
 import com.example.data.CallUiPhase
-import com.example.data.TdLibMappers
+import com.example.data.MaxUiHelpers
 import com.example.localization.FluxStrings
 import com.example.ui.components.FluxAvatar
 import com.example.ui.theme.LocalFluxColors
@@ -300,7 +300,7 @@ fun CallOverlay(
         CallUiPhase.OUTGOING_RINGING -> strings.outgoingCall
         CallUiPhase.EXCHANGING_KEYS -> strings.exchangingKeys
         CallUiPhase.ACTIVE -> buildString {
-            append(TdLibMappers.formatDuration(elapsedSec))
+            append(MaxUiHelpers.formatDuration(elapsedSec))
             if (transportStatus.isNotBlank()) append(" • $transportStatus")
             else if (isMediaConnected) append(" • HD")
         }
@@ -508,7 +508,7 @@ fun CallOverlay(
             .background(Color(0xFF0B0F17))
             .testTag("call_overlay")
     ) {
-        // Multi-layered Telegram-style atmospheric mesh background
+        // Multi-layered Soft Cloud atmospheric mesh background
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawRect(
                 brush = Brush.verticalGradient(

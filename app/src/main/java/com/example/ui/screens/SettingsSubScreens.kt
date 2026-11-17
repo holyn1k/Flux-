@@ -75,10 +75,10 @@ import androidx.compose.ui.unit.sp
 import com.example.data.AccountSlotUi
 import com.example.data.BlockedUserUi
 import com.example.data.ChatFolderUi
+import com.example.data.MaxUiHelpers
 import com.example.data.PrivacyOption
 import com.example.data.ScopeNotificationUi
 import com.example.data.SessionItemUi
-import com.example.data.TdLibMappers
 import com.example.data.UserAppPreferences
 import com.example.data.UserProfileUi
 import com.example.localization.AppLanguage
@@ -423,18 +423,18 @@ fun SecuritySettingsScreen(
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column {
                                     Text(
-                                        text = "${session.deviceModel} • ${session.appName} ${session.appVersion}",
+                                        text = "${session.deviceModel} • ${session.applicationName}".trim(' ', '•'),
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
-                                        text = "${session.platform} • ${session.location} (${session.ipAddress})",
+                                        text = "${session.platform} • ${session.country} (${session.ipAddress})".trim(),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
                                         text = if (session.isCurrent) strings.online
-                                        else TdLibMappers.formatTimestamp(session.lastActiveDate),
+                                        else MaxUiHelpers.formatTimestamp(session.lastActiveDate),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.primary
                                     )
@@ -630,7 +630,8 @@ private fun NotificationScopeCard(
     onChange: (Boolean, Boolean) -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -641,7 +642,7 @@ private fun NotificationScopeCard(
             ) {
                 Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Switch(
-                    checked = !state.isMuted,
+                    checked = !state.muted,
                     onCheckedChange = { enabled -> onChange(!enabled, state.showPreview) }
                 )
             }
@@ -653,7 +654,7 @@ private fun NotificationScopeCard(
                 Text(strings.showPreview, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Switch(
                     checked = state.showPreview,
-                    onCheckedChange = { preview -> onChange(state.isMuted, preview) }
+                    onCheckedChange = { preview -> onChange(state.muted, preview) }
                 )
             }
         }
@@ -734,9 +735,9 @@ fun PrivacySettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                FluxAvatar(title = b.name, localPath = b.avatarPath, size = 38.dp)
+                                FluxAvatar(title = b.fullName, localPath = b.avatarPath, size = 38.dp)
                                 Spacer(modifier = Modifier.width(10.dp))
-                                Text(b.name, style = MaterialTheme.typography.bodyLarge)
+                                Text(b.fullName, style = MaterialTheme.typography.bodyLarge)
                             }
                             TextButton(onClick = {
                                 onUnblock(b.userId)
@@ -872,7 +873,7 @@ fun BusinessToolsScreen(
                 }
             }
             if (folders.isEmpty()) {
-                Text("Папки синхронизируются с сервером Telegram.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Папки хранятся локально и синхронизируются с аккаунтом Макс.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 folders.forEach { folder ->
                     Row(
@@ -1050,9 +1051,9 @@ fun HelpAboutScreen(
             Text("flux v1.0", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Text(
                 text = if (isAbout) {
-                    "Легкий клиент Telegram с кастомным интерфейсом, работающий напрямую через официальную библиотеку TDLib 1.8.56 по протоколу MTProto."
+                    "Лёгкий и плавный клиент Макс на базе общего ядра Kotlin Multiplatform (Android & iOS). Токен сессии, чаты и оформление хранятся локально на устройстве без сторонних серверов."
                 } else {
-                    "• Для входа введите номер телефона и код из Telegram или SMS.\n• Долгое нажатие на чат открывает закрепление, звук и удаление.\n• Долгое нажатие на сообщение открывает реакции, ответ, редактирование и пересылку.\n• Боковая полоса переключает между «Чатами и сообществами» и «Настройками»."
+                    "• Для входа используйте номер телефона с СМС или QR-код Макс.\n• Долгое нажатие на чат открывает закрепление, беззвучный режим, архив и удаление.\n• Долгое нажатие на сообщение открывает реакции, ответ, редактирование и пересылку.\n• Боковая полоса и свайп переключают между «Чатами и сообществами» и «Настройками»."
                 },
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant

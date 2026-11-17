@@ -3,7 +3,7 @@ import Combine
 import FluxShared
 
 struct FluxCallOverlayView: View {
-    @EnvironmentObject private var telegram: FluxTelegramClient
+    @EnvironmentObject private var maxClient: FluxMaxClient
     let call: FluxActiveCall
     let strings: FluxStrings
     let palette: FluxPalette
@@ -11,19 +11,14 @@ struct FluxCallOverlayView: View {
     @State private var isMinimized = false
     @State private var isMuted = false
     @State private var isSpeaker = false
-    @State private var showEmojiAlert = false
     @State private var elapsedSeconds = 0
     @State private var pulse = false
-    @State private var rating = 5
-    @State private var ratingComment = ""
 
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
         Group {
-            if call.phase == .ended && call.needRating {
-                ratingOverlay
-            } else if isMinimized {
+            if isMinimized {
                 minimizedBar
             } else {
                 fullScreenCall
@@ -40,9 +35,10 @@ struct FluxCallOverlayView: View {
         switch call.phase {
         case .outgoingRinging: return strings.outgoingCall
         case .incomingRinging: return strings.incomingCall
-        case .exchangingKeys: return strings.exchangingKeys
+        case .connecting: return strings.exchangingKeys
         case .active: return SharedFormatting.shared.formatDuration(seconds: Int32(elapsedSeconds))
-        case .hangingUp, .ended: return strings.callEnded
+        case .ended: return strings.callEnded
+        default: return strings.outgoingCall
         }
     }
 
@@ -63,9 +59,7 @@ struct FluxCallOverlayView: View {
                 }
                 Spacer()
                 Button {
-                    Task {
-                        await telegram.discardCall(callId: call.id, duration: elapsedSeconds, isVideo: call.isVideo)
-                    }
+                    Task { await maxClient.endCall() }
                 } label: {
                     Image(systemName: "phone.down.fill")
                         .font(.subheadline.bold())
@@ -123,22 +117,12 @@ struct FluxCallOverlayView: View {
                             .background(Color.white.opacity(0.14), in: Circle())
                     }
                     Spacer()
-                    if !call.emojis.isEmpty {
-                        Button {
-                            showEmojiAlert = true
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "lock.fill")
-                                    .font(.caption2)
-                                Text(call.emojis.joined(separator: " "))
-                                    .font(.callout)
-                            }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(Color.white.opacity(0.15), in: Capsule())
-                        }
-                    }
+                    Text(call.isVideo ? "MAX Video" : "MAX Call")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.white.opacity(0.14), in: Capsule())
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 14)
@@ -206,14 +190,14 @@ struct FluxCallOverlayView: View {
                             label: strings.declineCall,
                             bg: .red
                         ) {
-                            Task { await telegram.discardCall(callId: call.id, duration: 0, isVideo: call.isVideo) }
+                            Task { await maxClient.endCall() }
                         }
                         callControlButton(
                             icon: "phone.fill",
                             label: strings.acceptCall,
                             bg: Color(red: 0.18, green: 0.72, blue: 0.36)
                         ) {
-                            Task { await telegram.acceptCall(callId: call.id) }
+                            Task { await maxClient.acceptCall() }
                         }
                     } else {
                         callControlButton(
@@ -237,9 +221,7 @@ struct FluxCallOverlayView: View {
                             label: strings.endCall,
                             bg: .red
                         ) {
-                            Task {
-                                await telegram.discardCall(callId: call.id, duration: elapsedSeconds, isVideo: call.isVideo)
-                            }
+                            Task { await maxClient.endCall() }
                         }
                     }
                 }
@@ -249,48 +231,6 @@ struct FluxCallOverlayView: View {
                 .padding(.horizontal, 20)
                 .padding(.bottom, 30)
             }
-        }
-        .alert("Сквозное шифрование", isPresented: $showEmojiAlert) {
-            Button(strings.close, role: .cancel) {}
-        } message: {
-            Text("Если эти эмодзи совпадают на экране собеседника (\(call.emojis.joined(separator: " "))), звонок защищён на 100%.")
-        }
-    }
-
-    private var ratingOverlay: some View {
-        ZStack {
-            Color.black.opacity(0.55).ignoresSafeArea()
-            VStack(spacing: 16) {
-                Text(strings.rateCallTitle)
-                    .font(.headline)
-                HStack(spacing: 10) {
-                    ForEach(1...5, id: \.self) { star in
-                        Button {
-                            rating = star
-                        } label: {
-                            Image(systemName: star <= rating ? "star.fill" : "star")
-                                .font(.title2)
-                                .foregroundStyle(.yellow)
-                        }
-                    }
-                }
-                TextField("Комментарий (необязательно)", text: $ratingComment)
-                    .textFieldStyle(.roundedBorder)
-                HStack(spacing: 12) {
-                    Button(strings.close) {
-                        telegram.dismissEndedCall()
-                    }
-                    .buttonStyle(.bordered)
-                    Button(strings.save) {
-                        Task { await telegram.sendCallRating(callId: call.id, rating: rating, comment: ratingComment) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(palette.primary)
-                }
-            }
-            .padding(24)
-            .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .padding(.horizontal, 32)
         }
     }
 

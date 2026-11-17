@@ -11,7 +11,6 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.localization.AppLanguage
 import com.example.ui.theme.FluxAccentPreset
 import com.example.ui.theme.ThemeMode
-import com.example.vpn.DEFAULT_VPN_SUBSCRIPTION_URL
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -33,10 +32,8 @@ data class UserAppPreferences(
     val passcodeEnabled: Boolean = false,
     val passcodePin: String = "",
     val quickReplies: List<String> = emptyList(),
-    val autoVpnBypass: Boolean = true,
-    val vpnSubscriptionUrl: String = DEFAULT_VPN_SUBSCRIPTION_URL,
     val activeAccountId: String = "default",
-    val accounts: List<AccountSlotUi> = listOf(AccountSlotUi("default", "tdlib", "Основной аккаунт", ""))
+    val accounts: List<AccountSlotUi> = listOf(AccountSlotUi("default", "max_default", "Основной аккаунт", ""))
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -49,28 +46,26 @@ class PreferencesRepository(private val context: Context) {
         val PASSCODE_ENABLED = booleanPreferencesKey("passcode_enabled")
         val PASSCODE_PIN = stringPreferencesKey("passcode_pin")
         val QUICK_REPLIES = stringPreferencesKey("quick_replies")
-        val AUTO_VPN_BYPASS = booleanPreferencesKey("auto_vpn_bypass")
-        val VPN_SUBSCRIPTION_URL = stringPreferencesKey("vpn_subscription_url")
         val ACTIVE_ACCOUNT_ID = stringPreferencesKey("active_account_id")
         val ACCOUNTS_DATA = stringPreferencesKey("accounts_data")
     }
 
     private fun parseAccounts(raw: String?): List<AccountSlotUi> {
         if (raw.isNullOrBlank()) {
-            return listOf(AccountSlotUi("default", "tdlib", "Аккаунт 1", ""))
+            return listOf(AccountSlotUi("default", "max_default", "Аккаунт 1", ""))
         }
         val parsed = raw.split("\u001E").mapNotNull { entry ->
             val parts = entry.split("\u001F")
             if (parts.size >= 2) {
                 AccountSlotUi(
                     id = parts[0],
-                    dbDirName = parts[1],
+                    dbDirName = parts[1].ifBlank { "max_default" },
                     displayName = parts.getOrElse(2) { "" },
                     phone = parts.getOrElse(3) { "" }
                 )
             } else null
         }
-        return parsed.ifEmpty { listOf(AccountSlotUi("default", "tdlib", "Аккаунт 1", "")) }
+        return parsed.ifEmpty { listOf(AccountSlotUi("default", "max_default", "Аккаунт 1", "")) }
     }
 
     private fun serializeAccounts(accounts: List<AccountSlotUi>): String =
@@ -117,9 +112,6 @@ class PreferencesRepository(private val context: Context) {
             passcodeEnabled = prefs[Keys.PASSCODE_ENABLED] ?: false,
             passcodePin = prefs[Keys.PASSCODE_PIN] ?: "",
             quickReplies = quickReplies,
-            autoVpnBypass = prefs[Keys.AUTO_VPN_BYPASS] ?: true,
-            vpnSubscriptionUrl = prefs[Keys.VPN_SUBSCRIPTION_URL]?.takeIf { it.isNotBlank() }
-                ?: DEFAULT_VPN_SUBSCRIPTION_URL,
             activeAccountId = activeAcc,
             accounts = accounts
         )
@@ -158,14 +150,6 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun setAutoVpnBypass(enabled: Boolean) {
-        context.fluxDataStore.edit { it[Keys.AUTO_VPN_BYPASS] = enabled }
-    }
-
-    suspend fun setVpnSubscriptionUrl(url: String) {
-        context.fluxDataStore.edit { it[Keys.VPN_SUBSCRIPTION_URL] = url }
-    }
-
     suspend fun setActiveAccount(accountId: String) {
         context.fluxDataStore.edit { it[Keys.ACTIVE_ACCOUNT_ID] = accountId }
     }
@@ -182,7 +166,7 @@ class PreferencesRepository(private val context: Context) {
     suspend fun removeAccountSlot(accountId: String) {
         context.fluxDataStore.edit { prefs ->
             val current = parseAccounts(prefs[Keys.ACCOUNTS_DATA]).filterNot { it.id == accountId }
-            val safe = current.ifEmpty { listOf(AccountSlotUi("default", "tdlib", "Аккаунт 1", "")) }
+            val safe = current.ifEmpty { listOf(AccountSlotUi("default", "max_default", "Аккаунт 1", "")) }
             prefs[Keys.ACCOUNTS_DATA] = serializeAccounts(safe)
             if (prefs[Keys.ACTIVE_ACCOUNT_ID] == accountId) {
                 prefs[Keys.ACTIVE_ACCOUNT_ID] = safe.first().id

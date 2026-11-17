@@ -27,24 +27,24 @@ data class FluxExtendedColors(
 
 val LocalFluxColors = staticCompositionLocalOf {
     FluxExtendedColors(
-        stripeMint = FluxMintPastel,
-        stripeLavender = FluxLavenderPastel,
-        stripeSky = FluxSkyPastel,
-        outgoingBubble = Color(0xFFDDF4E5),
-        outgoingBubbleText = Color(0xFF13261B),
+        stripeMint = FluxMint,
+        stripeLavender = FluxLavender,
+        stripeSky = FluxSky,
+        outgoingBubble = Color(0xFFE3F2FD),
+        outgoingBubbleText = Color(0xFF10243A),
         incomingBubble = Color(0xFFFFFFFF),
-        incomingBubbleText = Color(0xFF181C20),
+        incomingBubbleText = Color(0xFF151921),
         unreadBadge = FluxLightPrimary,
         unreadBadgeText = Color.White,
-        onlineDot = Color(0xFF2CC46C)
+        onlineDot = Color(0xFF28C778)
     )
 }
 
 val FluxShapes = Shapes(
     small = RoundedCornerShape(10.dp),
     medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(32.dp)
+    large = RoundedCornerShape(22.dp),
+    extraLarge = RoundedCornerShape(28.dp)
 )
 
 enum class ThemeMode {
@@ -111,29 +111,29 @@ fun FluxTheme(
 
     val extendedColors = if (darkTheme) {
         FluxExtendedColors(
-            stripeMint = accentPreset.stripeA.copy(alpha = 0.28f),
-            stripeLavender = accentPreset.stripeB.copy(alpha = 0.28f),
-            stripeSky = FluxSkyDark,
-            outgoingBubble = Color(0xFF1F4732),
-            outgoingBubbleText = Color(0xFFE7F7ED),
-            incomingBubble = Color(0xFF1E242B),
-            incomingBubbleText = Color(0xFFEAEEF0),
+            stripeMint = accentPreset.stripeA.copy(alpha = 0.24f),
+            stripeLavender = accentPreset.stripeB.copy(alpha = 0.24f),
+            stripeSky = FluxDarkSky,
+            outgoingBubble = Color(0xFF1F3854),
+            outgoingBubbleText = Color(0xFFE9F2FF),
+            incomingBubble = Color(0xFF1E232D),
+            incomingBubbleText = Color(0xFFE8EDF5),
             unreadBadge = accentPreset.primaryDark,
-            unreadBadgeText = Color(0xFF0A2416),
+            unreadBadgeText = Color(0xFF082947),
             onlineDot = Color(0xFF4BE088)
         )
     } else {
         FluxExtendedColors(
             stripeMint = accentPreset.stripeA,
             stripeLavender = accentPreset.stripeB,
-            stripeSky = FluxSkyPastel,
-            outgoingBubble = Color(0xFFDDF4E5),
-            outgoingBubbleText = Color(0xFF12281B),
+            stripeSky = FluxSky,
+            outgoingBubble = Color(0xFFE3F2FD),
+            outgoingBubbleText = Color(0xFF10243A),
             incomingBubble = Color(0xFFFFFFFF),
-            incomingBubbleText = Color(0xFF181C20),
+            incomingBubbleText = Color(0xFF151921),
             unreadBadge = accentPreset.primaryLight,
             unreadBadgeText = Color.White,
-            onlineDot = Color(0xFF28B865)
+            onlineDot = Color(0xFF28C778)
         )
     }
 

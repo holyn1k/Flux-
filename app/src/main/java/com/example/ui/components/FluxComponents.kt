@@ -61,8 +61,7 @@ import java.io.File
 import kotlin.math.abs
 
 /**
- * Custom Canvas rendering of the hand-sketched "flux" icon:
- * Rounded square with diagonal mint/lavender/sky pastel stripes and bold speech bubble containing "flux".
+ * Signature rounded square "flux" emblem with diagonal mint & lavender pastel stripes.
  */
 @Composable
 fun FluxLogo(
@@ -74,53 +73,39 @@ fun FluxLogo(
     Box(
         modifier = modifier
             .size(size)
-            .clip(RoundedCornerShape(size * 0.28f)),
+            .clip(RoundedCornerShape(size * 0.26f)),
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = this.size.width
             val h = this.size.height
-            val corner = w * 0.28f
+            val corner = w * 0.26f
 
-            // Diagonal soft pastel stripe gradient matching the user's sketch
-            val stripeBrush = Brush.linearGradient(
-                0.0f to fluxColors.stripeMint,
-                0.25f to fluxColors.stripeLavender,
-                0.50f to fluxColors.stripeSky,
-                0.75f to fluxColors.stripeMint,
-                1.0f to fluxColors.stripeLavender,
-                start = Offset(0f, 0f),
-                end = Offset(w, h)
-            )
             drawRoundRect(
-                brush = stripeBrush,
+                color = fluxColors.stripeMint,
                 cornerRadius = CornerRadius(corner, corner)
             )
 
-            // Subtle diagonal marker-stroke bands clipped cleanly inside icon bounds
-            val bandWidth = w * 0.14f
+            val bandWidth = w * 0.16f
             clipRect {
-                for (i in -3..8) {
-                    val startX = i * bandWidth * 1.4f
+                for (i in -4..10) {
+                    val startX = i * bandWidth * 1.45f
                     drawLine(
-                        color = if (i % 2 == 0) fluxColors.stripeMint.copy(alpha = 0.45f)
-                        else fluxColors.stripeLavender.copy(alpha = 0.45f),
+                        color = if (i % 2 == 0) fluxColors.stripeLavender else fluxColors.stripeMint,
                         start = Offset(startX - bandWidth, h + bandWidth),
-                        end = Offset(startX + w * 0.65f + bandWidth, -bandWidth),
-                        strokeWidth = bandWidth * 0.55f
+                        end = Offset(startX + w * 0.72f + bandWidth, -bandWidth),
+                        strokeWidth = bandWidth * 0.62f
                     )
                 }
             }
 
-            // Outer squircle border
-            val borderStroke = (w * 0.045f).coerceAtLeast(2f)
+            val borderStroke = (w * 0.042f).coerceAtLeast(2f)
             drawRoundRect(
                 color = strokeColor,
                 cornerRadius = CornerRadius(corner, corner),
                 style = Stroke(width = borderStroke)
             )
 
-            // Speech bubble path inside
             val cx = w * 0.5f
             val cy = h * 0.48f
             val bw = w * 0.66f
@@ -166,16 +151,16 @@ fun FluxLogo(
 }
 
 /**
- * Diagonal pastel mint & lavender header strip inspired directly by Sketch 1 ("Чаты и сообщества").
+ * Translucent Flux Pastel diagonal-striped top banner so scrolled chats & messages peek softly beneath.
  */
 @Composable
 fun FluxPastelBanner(
     modifier: Modifier = Modifier,
-    alphaScale: Float = 0.52f,
+    alphaScale: Float = 0.42f,
     content: @Composable () -> Unit
 ) {
     val fluxColors = LocalFluxColors.current
-    val surfaceBackdrop = MaterialTheme.colorScheme.background
+    val surfaceBackdrop = MaterialTheme.colorScheme.surface
     val dividerColor = MaterialTheme.colorScheme.outline
     Box(
         modifier = modifier
@@ -186,31 +171,34 @@ fun FluxPastelBanner(
             val w = size.width
             val h = size.height
             if (w <= 0f || h <= 0f) return@Canvas
-            val a = alphaScale.coerceIn(0.15f, 1.0f)
+            val a = alphaScale.coerceIn(0.15f, 0.85f)
             clipRect {
                 drawRect(
-                    color = surfaceBackdrop.copy(alpha = (0.78f * a + 0.14f).coerceIn(0f, 0.90f))
+                    brush = Brush.verticalGradient(
+                        0.0f to surfaceBackdrop.copy(alpha = (0.72f * a + 0.14f).coerceIn(0.28f, 0.78f)),
+                        0.75f to surfaceBackdrop.copy(alpha = (0.58f * a + 0.10f).coerceIn(0.20f, 0.66f)),
+                        1.0f to surfaceBackdrop.copy(alpha = 0.10f)
+                    )
                 )
                 drawRect(
                     brush = Brush.horizontalGradient(
                         colors = listOf(
-                            fluxColors.stripeMint.copy(alpha = (0.20f * a).coerceAtMost(0.36f)),
-                            fluxColors.stripeLavender.copy(alpha = (0.18f * a).coerceAtMost(0.34f)),
-                            fluxColors.stripeSky.copy(alpha = (0.20f * a).coerceAtMost(0.36f))
+                            fluxColors.stripeMint.copy(alpha = (0.28f * a).coerceAtMost(0.40f)),
+                            fluxColors.stripeLavender.copy(alpha = (0.28f * a).coerceAtMost(0.40f))
                         )
                     )
                 )
                 val step = 30.dp.toPx()
-                val strokeW = step * 0.36f
-                val pad = strokeW * 1.6f
+                val strokeW = step * 0.42f
+                val pad = strokeW * 1.5f
                 var x = -h - pad
                 var idx = 0
                 while (x < w + h + pad) {
                     drawLine(
-                        color = if (idx % 2 == 0) fluxColors.stripeMint.copy(alpha = (0.16f * a).coerceAtMost(0.32f))
-                        else fluxColors.stripeLavender.copy(alpha = (0.16f * a).coerceAtMost(0.32f)),
+                        color = if (idx % 2 == 0) fluxColors.stripeMint.copy(alpha = (0.22f * a).coerceAtMost(0.32f))
+                        else fluxColors.stripeLavender.copy(alpha = (0.22f * a).coerceAtMost(0.32f)),
                         start = Offset(x, h + pad),
-                        end = Offset(x + h * 0.92f + pad, -pad),
+                        end = Offset(x + h * 0.90f + pad, -pad),
                         strokeWidth = strokeW,
                         cap = StrokeCap.Butt
                     )
@@ -218,7 +206,7 @@ fun FluxPastelBanner(
                     idx++
                 }
                 drawLine(
-                    color = dividerColor.copy(alpha = 0.18f),
+                    color = dividerColor.copy(alpha = 0.25f),
                     start = Offset(0f, h - 0.5.dp.toPx()),
                     end = Offset(w, h - 0.5.dp.toPx()),
                     strokeWidth = 0.75.dp.toPx()
@@ -230,9 +218,7 @@ fun FluxPastelBanner(
 }
 
 /**
- * Signature vertical edge-rail navigation bar from Sketches 1 & 4:
- * - On Chats screen (right edge): "Настройки"
- * - On Settings screen (left edge): "Чаты и сообщества"
+ * Signature vertical edge-rail navigation bar ("Настройки" / "Чаты").
  */
 @Composable
 fun FluxEdgeRail(
@@ -243,7 +229,7 @@ fun FluxEdgeRail(
     modifier: Modifier = Modifier
 ) {
     val fluxColors = LocalFluxColors.current
-    val borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+    val borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
 
     Box(
         modifier = modifier
@@ -262,21 +248,21 @@ fun FluxEdgeRail(
                 drawRect(
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            fluxColors.stripeMint.copy(alpha = 0.48f),
-                            fluxColors.stripeLavender.copy(alpha = 0.48f),
-                            fluxColors.stripeMint.copy(alpha = 0.48f)
+                            fluxColors.stripeMint.copy(alpha = 0.44f),
+                            fluxColors.stripeLavender.copy(alpha = 0.44f),
+                            fluxColors.stripeMint.copy(alpha = 0.44f)
                         )
                     )
                 )
                 val step = 28.dp.toPx()
-                val strokeW = step * 0.48f
-                val pad = strokeW * 1.6f
+                val strokeW = step * 0.44f
+                val pad = strokeW * 1.5f
                 var y = -w - pad
                 var idx = 0
                 while (y < h + w + pad) {
                     drawLine(
-                        color = if (idx % 2 == 0) fluxColors.stripeMint.copy(alpha = 0.56f)
-                        else fluxColors.stripeLavender.copy(alpha = 0.56f),
+                        color = if (idx % 2 == 0) fluxColors.stripeMint.copy(alpha = 0.52f)
+                        else fluxColors.stripeLavender.copy(alpha = 0.52f),
                         start = Offset(-pad, y - pad * 0.5f),
                         end = Offset(w + pad, y + w * 0.85f + pad * 0.5f),
                         strokeWidth = strokeW,
@@ -290,12 +276,11 @@ fun FluxEdgeRail(
                     color = borderColor,
                     start = Offset(lineX, 0f),
                     end = Offset(lineX, h),
-                    strokeWidth = 1.2.dp.toPx()
+                    strokeWidth = 1.dp.toPx()
                 )
             }
         }
 
-        // Rotated vertical label
         Box(
             modifier = Modifier
                 .graphicsLayer {
@@ -336,12 +321,12 @@ fun FluxAvatar(
         .ifEmpty { "F" }
 
     val bgPalette = listOf(
-        Color(0xFF7AC99B),
-        Color(0xFFA78CE0),
-        Color(0xFF69B5DC),
-        Color(0xFFE0977A),
-        Color(0xFF68BEB0),
-        Color(0xFFC289CA)
+        Color(0xFF4F8FF7),
+        Color(0xFF45B592),
+        Color(0xFF7D6DF0),
+        Color(0xFFE08C6D),
+        Color(0xFF4EAEC4),
+        Color(0xFFB578C9)
     )
     val fallbackBg = bgPalette[abs(title.hashCode()) % bgPalette.size]
 
@@ -352,7 +337,7 @@ fun FluxAvatar(
                 .border(
                     width = 2.5.dp,
                     brush = Brush.linearGradient(
-                        listOf(fluxColors.stripeMint, MaterialTheme.colorScheme.secondary)
+                        listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.secondary)
                     ),
                     shape = CircleShape
                 )
@@ -376,9 +361,11 @@ fun FluxAvatar(
                         modifier = Modifier.size(size * 0.48f)
                     )
                 }
-                !localPath.isNullOrBlank() && File(localPath).exists() -> {
+                !localPath.isNullOrBlank() && (localPath.startsWith("http") || File(localPath).exists()) -> {
                     Image(
-                        painter = rememberAsyncImagePainter(model = File(localPath)),
+                        painter = rememberAsyncImagePainter(
+                            model = if (localPath.startsWith("http")) localPath else File(localPath)
+                        ),
                         contentDescription = title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -416,9 +403,6 @@ fun FluxAvatar(
     }
 }
 
-/**
- * Pill-shaped outlined search bar matching Sketches 1 & 2.
- */
 @Composable
 fun FluxSearchBar(
     query: String,
@@ -430,12 +414,11 @@ fun FluxSearchBar(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .height(48.dp)
+            .height(46.dp)
             .testTag(testTag),
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(23.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-        tonalElevation = 2.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
     ) {
         Row(
             modifier = Modifier
@@ -527,37 +510,3 @@ fun TypingDotsIndicator(
         }
     }
 }
-
-@Composable
-fun GiftSparkleOverlay(
-    modifier: Modifier = Modifier,
-    tint: Color = Color.White
-) {
-    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "sparkle")
-    val pulse = transition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 0.95f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            animation = androidx.compose.animation.core.tween(1300),
-            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
-        ),
-        label = "sparkle_alpha"
-    )
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val stars = listOf(
-            Offset(w * 0.14f, h * 0.22f) to 5.dp.toPx(),
-            Offset(w * 0.86f, h * 0.18f) to 6.dp.toPx(),
-            Offset(w * 0.22f, h * 0.82f) to 4.dp.toPx(),
-            Offset(w * 0.80f, h * 0.78f) to 5.5.dp.toPx()
-        )
-        stars.forEachIndexed { i, (center, r) ->
-            val alpha = if (i % 2 == 0) pulse.value else 1.15f - pulse.value
-            val c = tint.copy(alpha = alpha.coerceIn(0.15f, 0.9f))
-            drawLine(c, Offset(center.x - r, center.y), Offset(center.x + r, center.y), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
-            drawLine(c, Offset(center.x, center.y - r), Offset(center.x, center.y + r), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
-        }
-    }
-}
-

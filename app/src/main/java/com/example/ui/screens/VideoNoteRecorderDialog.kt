@@ -62,7 +62,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.example.data.TdLibMappers
+import com.example.data.MaxUiHelpers
 import com.example.localization.FluxStrings
 import kotlinx.coroutines.delay
 import java.io.File
@@ -229,7 +229,7 @@ fun VideoNoteRecorderDialog(
                         Spacer(modifier = Modifier.height(18.dp))
 
                         Text(
-                            text = TdLibMappers.formatDuration(elapsedSec),
+                            text = MaxUiHelpers.formatDuration(elapsedSec),
                             style = MaterialTheme.typography.titleLarge,
                             color = if (isRecording) Color(0xFFFF6B6B) else Color.White
                         )

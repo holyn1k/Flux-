@@ -37,41 +37,31 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.Call
-import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -79,8 +69,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -91,21 +79,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import coil.compose.rememberAsyncImagePainter
-import com.example.data.AvailableGiftUi
 import com.example.data.ChatFullProfileUi
 import com.example.data.ChatItemUi
 import com.example.data.ChatKind
 import com.example.data.ChatMemberUi
-import com.example.data.ReceivedGiftUi
-import com.example.data.TdLibMappers
+import com.example.data.MaxUiHelpers
 import com.example.data.UserFullProfileUi
+import com.example.data.UserStatusUi
 import com.example.localization.FluxStrings
 import com.example.ui.components.FluxAvatar
 import com.example.ui.components.FluxPastelBanner
-import com.example.ui.components.GiftSparkleOverlay
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -121,15 +106,11 @@ fun ProfileDetailScreen(
     onFetchUserProfile: suspend (Long) -> UserFullProfileUi?,
     onFetchCommonGroups: suspend (Long) -> List<ChatItemUi>,
     onFetchChatMembers: suspend (Long) -> List<ChatMemberUi>,
-    onFetchUserGifts: suspend (Long) -> List<ReceivedGiftUi>,
-    onFetchAvailableGifts: suspend () -> List<AvailableGiftUi>,
-    onSendGift: suspend (Long, Long, String, Boolean) -> Result<Unit>,
     onStartCall: (Long, Boolean) -> Unit,
     onToggleMute: (Long, Boolean) -> Unit,
     onLeaveOrDelete: (Long) -> Unit,
     onAddOrEditContact: suspend (Long, String, String, String) -> Result<Unit>,
     onSetBlocked: suspend (Long, Boolean) -> Result<Unit>,
-    onStartSecretChat: suspend (Long) -> Long? = { null },
     onStartOrJoinVoiceChat: (Long, String) -> Unit = { _, _ -> },
     onShowToast: (String) -> Unit
 ) {
@@ -141,13 +122,10 @@ fun ProfileDetailScreen(
     var userProfile by remember { mutableStateOf<UserFullProfileUi?>(null) }
     var commonGroups by remember { mutableStateOf<List<ChatItemUi>>(emptyList()) }
     var members by remember { mutableStateOf<List<ChatMemberUi>>(emptyList()) }
-    var userGifts by remember { mutableStateOf<List<ReceivedGiftUi>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
-    var selectedSubTab by remember { mutableIntStateOf(0) }
 
     var showAvatarPreview by remember { mutableStateOf(false) }
     var showContactDialog by remember { mutableStateOf(false) }
-    var showGiftSheet by remember { mutableStateOf(false) }
     var pendingCallArgs by remember { mutableStateOf<Pair<Long, Boolean>?>(null) }
 
     val micPermLauncher = rememberLauncherForActivityResult(
@@ -181,7 +159,6 @@ fun ProfileDetailScreen(
         val uid = cp?.peerUserId
         if (uid != null && uid > 0L) {
             userProfile = onFetchUserProfile(uid)
-            userGifts = onFetchUserGifts(uid)
             commonGroups = onFetchCommonGroups(uid)
         } else if (cp != null && (cp.kind == ChatKind.GROUP || cp.kind == ChatKind.SUPERGROUP)) {
             members = onFetchChatMembers(chatId)
@@ -196,7 +173,7 @@ fun ProfileDetailScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            FluxPastelBanner {
+            FluxPastelBanner(alphaScale = 0.40f) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -267,47 +244,27 @@ fun ProfileDetailScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    val isUserOnline = up?.status == UserStatusUi.ONLINE
                     FluxAvatar(
                         title = cp?.title ?: strings.profile,
                         localPath = cp?.avatarLocalPath,
                         size = 92.dp,
-                        isOnline = up?.isOnline == true,
+                        isOnline = isUserOnline,
                         isSavedMessages = cp?.kind == ChatKind.SAVED_MESSAGES,
                         modifier = Modifier.clickable(enabled = !cp?.avatarLocalPath.isNullOrBlank()) {
                             showAvatarPreview = true
                         }
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = cp?.title.orEmpty(),
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center
-                        )
-                        if (up?.isVerified == true) {
-                            Icon(
-                                imageVector = Icons.Rounded.Verified,
-                                contentDescription = "Verified",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        if (up?.isPremium == true) {
-                            Icon(
-                                imageVector = Icons.Rounded.Star,
-                                contentDescription = "Premium",
-                                tint = Color(0xFFFFA000),
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
+                    Text(
+                        text = cp?.title.orEmpty(),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
                     Spacer(modifier = Modifier.height(4.dp))
                     val sub = when {
-                        up != null -> up.statusText
+                        up != null -> MaxUiHelpers.formatLastSeen(up.lastSeenSeconds, up.status, strings)
                         cp?.kind == ChatKind.CHANNEL -> "${cp.memberCount} ${strings.subscribers}"
                         cp != null -> "${cp.memberCount} ${strings.members}"
                         else -> ""
@@ -316,7 +273,7 @@ fun ProfileDetailScreen(
                         Text(
                             text = sub,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = if (up?.isOnline == true) MaterialTheme.colorScheme.primary
+                            color = if (isUserOnline) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -335,27 +292,17 @@ fun ProfileDetailScreen(
                         onClick = { onOpenChat(chatId) },
                         modifier = Modifier.weight(1f)
                     )
-                    if (up != null && up.canBeCalled && !up.isBot) {
+                    if (up != null && !up.isBot) {
                         ProfileActionPill(
                             icon = Icons.Rounded.Call,
                             label = strings.callAction,
                             onClick = { startCallWithPermission(up.userId, false) },
                             modifier = Modifier.weight(1f)
                         )
-                        if (up.supportsVideoCalls) {
-                            ProfileActionPill(
-                                icon = Icons.Rounded.Videocam,
-                                label = strings.videoCallAction,
-                                onClick = { startCallWithPermission(up.userId, true) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                    if (up != null && !up.isBot) {
                         ProfileActionPill(
-                            icon = Icons.Rounded.CardGiftcard,
-                            label = strings.giftLabel,
-                            onClick = { showGiftSheet = true },
+                            icon = Icons.Rounded.Videocam,
+                            label = strings.videoCallAction,
+                            onClick = { startCallWithPermission(up.userId, true) },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -389,9 +336,9 @@ fun ProfileDetailScreen(
                     up?.birthdate != null
                 if (hasInfo) {
                     Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                        color = MaterialTheme.colorScheme.surface,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -433,18 +380,6 @@ fun ProfileDetailScreen(
                                         onShowToast(strings.copiedToast)
                                     }
                                 )
-                            }
-                            if (cp != null && cp.isSecretChat) {
-                                ProfileInfoRow(
-                                    label = "${strings.secretChatLabel} (E2E Ключ)",
-                                    value = cp.secretKeyHex.ifBlank { "Активно шифрование" }
-                                )
-                                if (cp.autoDeleteTime > 0) {
-                                    ProfileInfoRow(
-                                        label = strings.autoDeleteTimer,
-                                        value = TdLibMappers.formatDuration(cp.autoDeleteTime)
-                                    )
-                                }
                             }
                         }
                     }
@@ -503,24 +438,6 @@ fun ProfileDetailScreen(
                             )
                         }
                     }
-                    if (cp?.isSecretChat != true) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedButton(
-                            onClick = {
-                                scope.launch {
-                                    val secretCid = onStartSecretChat(up.userId)
-                                    if (secretCid != null) onOpenChat(secretCid)
-                                    else onShowToast("Не удалось создать секретный чат")
-                                }
-                            },
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(strings.startSecretChat)
-                        }
-                    }
                 }
             } else if (cp != null && (cp.kind == ChatKind.GROUP || cp.kind == ChatKind.SUPERGROUP || cp.kind == ChatKind.CHANNEL)) {
                 item {
@@ -563,78 +480,35 @@ fun ProfileDetailScreen(
                 }
             }
 
-            // Profile Tabs (Gifts / Common Groups for users, Members for groups)
+            // Common Groups for users, Members for groups
             if (up != null) {
                 item {
-                    TabRow(selectedTabIndex = selectedSubTab) {
-                        Tab(
-                            selected = selectedSubTab == 0,
-                            onClick = { selectedSubTab = 0 },
-                            text = { Text("${strings.giftLabel} (${userGifts.size})") }
-                        )
-                        Tab(
-                            selected = selectedSubTab == 1,
-                            onClick = { selectedSubTab = 1 },
-                            text = { Text("${strings.commonGroups} (${commonGroups.size})") }
-                        )
-                    }
+                    Text(
+                        text = "${strings.commonGroups} (${commonGroups.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
-
-                if (selectedSubTab == 0) {
-                    if (userGifts.isEmpty()) {
-                        item {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text(strings.noGiftsYet, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                if (!up.isBot) {
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    Button(onClick = { showGiftSheet = true }) {
-                                        Icon(Icons.Rounded.CardGiftcard, contentDescription = null)
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(strings.sendGift)
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        items(userGifts.chunked(2)) { pair ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                pair.forEach { gift ->
-                                    ProfileGiftCard(gift = gift, modifier = Modifier.weight(1f))
-                                }
-                                if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
-                            }
-                        }
+                if (commonGroups.isEmpty()) {
+                    item {
+                        Text(
+                            text = "Нет общих групп",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
                     }
                 } else {
-                    if (commonGroups.isEmpty()) {
-                        item {
-                            Text(
-                                text = "Нет общих групп",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(16.dp)
-                            )
-                        }
-                    } else {
-                        items(commonGroups, key = { it.id }) { grp ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onOpenChat(grp.id) }
-                                    .padding(vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                FluxAvatar(title = grp.title, localPath = grp.avatarLocalPath, size = 44.dp)
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Text(grp.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
+                    items(commonGroups, key = { it.id }) { grp ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenChat(grp.id) }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FluxAvatar(title = grp.title, localPath = grp.avatarLocalPath, size = 44.dp)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(grp.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -659,13 +533,10 @@ fun ProfileDetailScreen(
                             .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        FluxAvatar(title = m.name, localPath = m.avatarPath, size = 42.dp, isOnline = m.isOnline)
+                        FluxAvatar(title = m.displayName, localPath = m.avatarPath, size = 42.dp, isOnline = m.isOnline)
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(m.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                            if (m.username.isNotBlank()) {
-                                Text(m.username, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                            Text(m.displayName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                         }
                         if (m.roleLabel.isNotBlank()) {
                             Surface(
@@ -687,10 +558,11 @@ fun ProfileDetailScreen(
     }
 
     if (showAvatarPreview && !chatProfile?.avatarLocalPath.isNullOrBlank()) {
+        val src = chatProfile!!.avatarLocalPath!!
         Dialog(onDismissRequest = { showAvatarPreview = false }) {
             Surface(shape = RoundedCornerShape(20.dp)) {
                 Image(
-                    painter = rememberAsyncImagePainter(File(chatProfile!!.avatarLocalPath!!)),
+                    painter = rememberAsyncImagePainter(model = if (src.startsWith("http")) src else File(src)),
                     contentDescription = chatProfile?.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -742,25 +614,6 @@ fun ProfileDetailScreen(
             }
         )
     }
-
-    if (showGiftSheet && userProfile != null) {
-        SendGiftToUserSheet(
-            targetUser = userProfile!!,
-            strings = strings,
-            onDismiss = { showGiftSheet = false },
-            onFetchAvailableGifts = onFetchAvailableGifts,
-            onSendGift = { giftId, msg, priv ->
-                val res = onSendGift(giftId, userProfile!!.userId, msg, priv)
-                if (res.isSuccess) {
-                    showGiftSheet = false
-                    reload()
-                    onShowToast("${strings.giftLabel} ✓")
-                } else {
-                    onShowToast(res.exceptionOrNull()?.message ?: "Ошибка отправки подарка")
-                }
-            }
-        )
-    }
 }
 
 @Composable
@@ -776,7 +629,8 @@ private fun ProfileActionPill(
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)),
+        color = MaterialTheme.colorScheme.surface
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
@@ -834,161 +688,6 @@ private fun ProfileInfoRow(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(16.dp)
             )
-        }
-    }
-}
-
-@Composable
-private fun ProfileGiftCard(gift: ReceivedGiftUi, modifier: Modifier = Modifier) {
-    val bgBrush = if (gift.backdropCenterColor != null && gift.backdropEdgeColor != null) {
-        Brush.radialGradient(
-            listOf(Color(gift.backdropCenterColor or 0xFF000000.toInt()), Color(gift.backdropEdgeColor or 0xFF000000.toInt()))
-        )
-    } else {
-        Brush.linearGradient(
-            listOf(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.secondaryContainer)
-        )
-    }
-
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(bgBrush)
-                .padding(12.dp)
-        ) {
-            if (gift.isUpgraded) {
-                GiftSparkleOverlay(modifier = Modifier.matchParentSize())
-            }
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                if (!gift.stickerPath.isNullOrBlank() && File(gift.stickerPath).exists()) {
-                    Image(
-                        painter = rememberAsyncImagePainter(File(gift.stickerPath)),
-                        contentDescription = gift.title,
-                        modifier = Modifier.size(64.dp)
-                    )
-                } else {
-                    Text(gift.emoji, fontSize = 42.sp)
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = if (gift.isUpgraded && gift.giftNumber > 0) "${gift.title} #${gift.giftNumber}" else gift.title,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (gift.senderName.isNotBlank()) {
-                    Text(
-                        text = gift.senderName,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SendGiftToUserSheet(
-    targetUser: UserFullProfileUi,
-    strings: FluxStrings,
-    onDismiss: () -> Unit,
-    onFetchAvailableGifts: suspend () -> List<AvailableGiftUi>,
-    onSendGift: suspend (Long, String, Boolean) -> Unit
-) {
-    val scope = rememberCoroutineScope()
-    var gifts by remember { mutableStateOf<List<AvailableGiftUi>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var selected by remember { mutableStateOf<AvailableGiftUi?>(null) }
-    var message by remember { mutableStateOf("") }
-    var isPrivate by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) {
-        gifts = onFetchAvailableGifts()
-        loading = false
-    }
-
-    ModalBottomSheet(onDismissRequest = onDismiss, contentWindowInsets = { WindowInsets(0) }) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text("${strings.sendGift} → ${targetUser.fullName}", style = MaterialTheme.typography.titleLarge)
-            if (loading) {
-                Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-            } else {
-                LazyColumn(modifier = Modifier.height(230.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(gifts.chunked(3)) { row ->
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            row.forEach { gift ->
-                                val isSel = selected?.id == gift.id
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(
-                                        width = if (isSel) 2.dp else 1.dp,
-                                        color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable { selected = gift }
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(10.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        Text(gift.emoji, fontSize = 30.sp)
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text("${gift.starCount} ★", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            }
-                            repeat(3 - row.size) { Spacer(modifier = Modifier.weight(1f)) }
-                        }
-                    }
-                }
-                OutlinedTextField(
-                    value = message,
-                    onValueChange = { message = it },
-                    label = { Text(strings.giftMessageHint) },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(strings.sendAnonymously, style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = isPrivate, onCheckedChange = { isPrivate = it })
-                }
-                Button(
-                    onClick = {
-                        selected?.let { g -> scope.launch { onSendGift(g.id, message, isPrivate) } }
-                    },
-                    enabled = selected != null,
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                    shape = RoundedCornerShape(24.dp)
-                ) {
-                    Text(strings.sendGift)
-                }
-            }
         }
     }
 }

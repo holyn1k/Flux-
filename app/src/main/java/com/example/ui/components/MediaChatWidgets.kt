@@ -93,9 +93,9 @@ import com.airbnb.lottie.compose.rememberLottieComposition
 import com.example.data.GifItemUi
 import com.example.data.InlineButtonTypeKind
 import com.example.data.InlineButtonUi
+import com.example.data.MaxUiHelpers
 import com.example.data.MessageMediaUi
 import com.example.data.StickerFormatKind
-import com.example.data.TdLibMappers
 import com.example.data.TextEntityKind
 import com.example.data.TextEntityUi
 import com.example.localization.FluxStrings
@@ -312,7 +312,7 @@ fun VideoNoteBubble(
         }
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = "📹 ${TdLibMappers.formatDuration(videoNote.durationSec)}",
+            text = "📹 ${MaxUiHelpers.formatDuration(videoNote.durationSec)}",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -403,7 +403,7 @@ fun AudioTrackBubble(
             Text(
                 text = buildString {
                     if (audio.performer.isNotBlank()) append("${audio.performer} • ")
-                    append(TdLibMappers.formatDuration(audio.durationSec))
+                    append(MaxUiHelpers.formatDuration(audio.durationSec))
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

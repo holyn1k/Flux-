@@ -48,24 +48,9 @@ jobs:
 
       - name: Build Flux iOS App (.app -> .ipa)
         working-directory: iosApp
-        env:
-          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
-          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
         run: |
           ls -la ../shared/build/XCFrameworks/release/FluxShared.xcframework
           mkdir -p ../dist build/DerivedData
-          xcodebuild -resolvePackageDependencies \
-            -project Flux.xcodeproj \
-            -scheme Flux \
-            -derivedDataPath build/DerivedData
-
-          EXTRA_ARGS=()
-          if [ -n "$TELEGRAM_API_ID" ]; then
-            EXTRA_ARGS+=("TELEGRAM_API_ID=${TELEGRAM_API_ID}")
-          fi
-          if [ -n "$TELEGRAM_API_HASH" ]; then
-            EXTRA_ARGS+=("TELEGRAM_API_HASH=${TELEGRAM_API_HASH}")
-          fi
 
           set -o pipefail
           if ! xcodebuild build \
@@ -77,8 +62,7 @@ jobs:
             -derivedDataPath build/DerivedData \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            "${EXTRA_ARGS[@]}" 2>&1 | tee build/xcodebuild.log; then
+            CODE_SIGN_IDENTITY="" 2>&1 | tee build/xcodebuild.log; then
             echo "=== XCODEBUILD DIAGNOSTICS ==="
             grep -nE "error:|fatal error:|Undefined symbol|ld: |failed to emit" build/xcodebuild.log | tail -n 80 || true
             exit 1

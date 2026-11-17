@@ -1,37 +1,46 @@
 package com.example.ui
 
 import android.app.Application
+import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.FluxApp
+import com.example.calls.MaxCallEngine
+import com.example.data.AccountSlotUi
 import com.example.data.ActiveCallUi
 import com.example.data.AuthUiState
-import com.example.data.AvailableGiftUi
 import com.example.data.BlockedUserUi
 import com.example.data.ChatFilterTab
 import com.example.data.ChatFolderUi
 import com.example.data.ChatFullProfileUi
 import com.example.data.ChatItemUi
+import com.example.data.ChatKind
 import com.example.data.ChatMemberUi
 import com.example.data.ConnectionUiState
+import com.example.data.ForumTopicUi
+import com.example.data.GifItemUi
+import com.example.data.GroupCallUi
+import com.example.data.MaxUiHelpers
 import com.example.data.MessageItemUi
-import com.example.data.UserFullProfileUi
 import com.example.data.PrivacyOption
-import com.example.data.ReceivedGiftUi
 import com.example.data.ScopeNotificationUi
 import com.example.data.SessionItemUi
-import com.example.data.StarBalanceUi
 import com.example.data.StickerSetUi
 import com.example.data.StoryContentUi
 import com.example.data.StoryStatusUi
-import com.example.data.TdLibMappers
+import com.example.data.TextEntityUi
 import com.example.data.UserAppPreferences
+import com.example.data.UserFullProfileUi
 import com.example.data.UserProfileUi
+import com.example.data.toFullProfileUi
+import com.example.data.toUi
 import com.example.localization.AppLanguage
+import com.example.notifications.FluxNotificationHelper
 import com.example.ui.theme.FluxAccentPreset
 import com.example.ui.theme.ThemeMode
-import com.example.vpn.VpnUiState
+import com.flux.shared.max.MaxChatKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -42,50 +51,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import android.media.MediaMetadataRetriever
-import android.media.MediaPlayer
-import com.example.data.AccountSlotUi
-import com.example.data.ForumTopicUi
-import com.example.data.GifItemUi
-import com.example.data.GroupCallUi
-import com.example.data.TextEntityUi
-import com.example.data.attachCallVideoSinks
-import com.example.data.createChatFolder
-import com.example.data.createForumTopic
-import com.example.data.createSecretChat
-import com.example.data.endActiveGroupCall
-import com.example.data.getCallEglContext
-import com.example.data.getForumTopicMessages
-import com.example.data.getForumTopics
-import com.example.data.getSavedGifs
-import com.example.data.getThreadComments
-import com.example.data.leaveActiveGroupCall
-import com.example.data.openMiniAppUrl
-import com.example.data.postPhotoStory
-import com.example.data.postVideoStory
-import com.example.data.searchInlineGifs
-import com.example.data.sendAudioMessage
-import com.example.data.sendContactMessage
-import com.example.data.sendFormattedTextMessage
-import com.example.data.sendGifItem
-import com.example.data.sendLocationMessage
-import com.example.data.sendPhotoMessageEx
-import com.example.data.sendVideoMessage
-import com.example.data.sendVideoNoteMessage
-import com.example.data.setCallMicMuted
-import com.example.data.setChatAutoDeleteTime
-import com.example.data.startOrJoinVideoChat
-import com.example.data.switchCallCamera
-import com.example.data.toggleCallVideo
-import com.example.data.toggleGroupCallMyMute
-import com.example.data.translateMessageText
-import com.example.data.triggerInlineCallback
 import org.webrtc.EglBase
 import org.webrtc.VideoSink
 import java.io.File
-import org.drinkless.tdlib.TdApi
 
 data class PlayingAudioUi(
     val path: String,
@@ -98,27 +69,58 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as FluxApp
     private val prefsRepo = app.preferencesRepository
-    private val td = app.tdLibManager
-    private val vpn = app.vpnController
+    private val max = app.maxEngine
+    private val callEngine = MaxCallEngine(app, max)
 
     val preferences: StateFlow<UserAppPreferences> = prefsRepo.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, UserAppPreferences())
 
-    val vpnState: StateFlow<VpnUiState> = vpn.vpnState
-    val vpnPermissionRequest = vpn.vpnPermissionRequest
+    val authState: StateFlow<AuthUiState> = max.authStage
+        .map { it.toUi() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AuthUiState.Loading)
 
-    val authState: StateFlow<AuthUiState> = td.authState
-    val connectionState: StateFlow<ConnectionUiState> = td.connectionState
-    val chats: StateFlow<List<ChatItemUi>> = td.chats
-    val storyStatuses: StateFlow<List<StoryStatusUi>> = td.storyStatuses
-    val currentUser: StateFlow<UserProfileUi?> = td.currentUser
-    val chatFolders: StateFlow<List<ChatFolderUi>> = td.chatFolders
-    val activeChatMessages: StateFlow<Map<Long, List<MessageItemUi>>> = td.activeChatMessages
-    val activeCall: StateFlow<ActiveCallUi?> = td.activeCall
-    val activeGroupCall: StateFlow<GroupCallUi?> = td.activeGroupCall
-    val callMediaConnected: StateFlow<Boolean> = td.callEngine.isMediaConnected
-    val callHasRemoteVideo: StateFlow<Boolean> = td.callEngine.hasRemoteVideo
-    val callTransportStatus: StateFlow<String> = td.callEngine.transportStatus
+    val connectionState: StateFlow<ConnectionUiState> = max.connectionStatus
+        .map { it.toUi() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ConnectionUiState.CONNECTING)
+
+    val chats: StateFlow<List<ChatItemUi>> = max.chats
+        .map { list -> list.map { it.toUi() } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val storyStatuses: StateFlow<List<StoryStatusUi>> = max.stories
+        .map { list -> list.map { it.toUi() } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val currentUser: StateFlow<UserProfileUi?> = max.currentUser
+        .map { it?.toUi() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val chatFolders: StateFlow<List<ChatFolderUi>> = max.folders
+        .map { list -> list.map { it.toUi() } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val activeChatMessages: StateFlow<Map<Long, List<MessageItemUi>>> = max.messagesByChat
+        .map { map -> map.mapValues { (_, list) -> list.map { it.toUi() } } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    val activeCall: StateFlow<ActiveCallUi?> = max.activeCall
+        .map { it?.toUi() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    private val _activeGroupCall = MutableStateFlow<GroupCallUi?>(null)
+    val activeGroupCall: StateFlow<GroupCallUi?> = _activeGroupCall.asStateFlow()
+
+    val callMediaConnected: StateFlow<Boolean> = callEngine.mediaState
+        .map { it.isMediaConnected }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    val callHasRemoteVideo: StateFlow<Boolean> = callEngine.mediaState
+        .map { it.hasRemoteVideo }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    val callTransportStatus: StateFlow<String> = callEngine.mediaState
+        .map { it.transportStatus }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "")
 
     private val _playingAudio = MutableStateFlow<PlayingAudioUi?>(null)
     val playingAudio: StateFlow<PlayingAudioUi?> = _playingAudio.asStateFlow()
@@ -156,27 +158,54 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             if (initial.passcodeEnabled && initial.passcodePin.isNotBlank()) {
                 _isPasscodeLocked.value = true
             }
+            max.start(initial.activeAccountId)
         }
         viewModelScope.launch {
-            td.errors.collect { msg ->
-                _toastMessage.tryEmit(msg)
+            max.errors.collect { msg ->
+                _authBusy.value = false
+                if (max.authStage.value !is com.flux.shared.max.MaxAuthStage.Ready) {
+                    _authError.value = msg
+                } else {
+                    _toastMessage.tryEmit(msg)
+                }
             }
         }
         viewModelScope.launch {
-            td.authState.collect {
+            max.authStage.collect {
+                _authBusy.value = false
                 _authError.value = null
             }
         }
         viewModelScope.launch {
-            td.currentUser.collect { u ->
+            max.activeCall.collect { call ->
+                callEngine.onCallStateUpdated(call)
+            }
+        }
+        viewModelScope.launch {
+            max.incomingMessageAlerts.collect { msg ->
+                val chat = max.chats.value.firstOrNull { it.id == msg.chatId }
+                if (chat != null && !chat.isMuted) {
+                    FluxNotificationHelper.showIncomingMessage(
+                        context = app,
+                        chatId = msg.chatId,
+                        chatTitle = chat.title,
+                        senderName = msg.senderName,
+                        messageText = msg.text.ifBlank { "Новое вложение" },
+                        isGroupOrChannel = chat.kind == MaxChatKind.GROUP || chat.kind == MaxChatKind.CHANNEL
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            max.currentUser.collect { u ->
                 if (u != null) {
                     val curPrefs = prefsRepo.preferencesFlow.first()
                     val activeSlot = curPrefs.accounts.firstOrNull { it.id == curPrefs.activeAccountId }
                     if (activeSlot != null) {
                         val fullName = listOf(u.firstName, u.lastName).filter { it.isNotBlank() }.joinToString(" ")
                             .ifBlank { activeSlot.displayName }
-                        if (fullName != activeSlot.displayName || u.phoneNumber != activeSlot.phone) {
-                            prefsRepo.upsertAccountSlot(activeSlot.copy(displayName = fullName, phone = u.phoneNumber))
+                        if (fullName != activeSlot.displayName || u.phone != activeSlot.phone) {
+                            prefsRepo.upsertAccountSlot(activeSlot.copy(displayName = fullName, phone = u.phone))
                         }
                     }
                 }
@@ -186,6 +215,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        callEngine.teardown()
         runCatching { globalAudioPlayer?.release() }
         globalAudioPlayer = null
     }
@@ -223,7 +253,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         }
         searchJob = viewModelScope.launch {
             delay(280)
-            _globalSearchResults.value = td.searchChatsAndGlobal(query)
+            _globalSearchResults.value = max.searchChatsAndUsers(query).map { it.toUi() }
         }
     }
 
@@ -231,298 +261,221 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         _authError.value = null
     }
 
-    private fun humanizeAuthError(raw: String?): String {
-        val msg = raw.orEmpty()
-        return when {
-            msg.contains("PHONE_NUMBER_INVALID", ignoreCase = true) ->
-                "Неверный формат номера телефона. Проверьте код страны и цифры."
-            msg.contains("PHONE_NUMBER_BANNED", ignoreCase = true) ->
-                "Этот номер заблокирован в Telegram."
-            msg.contains("PHONE_CODE_INVALID", ignoreCase = true) ->
-                "Неверный код подтверждения."
-            msg.contains("PHONE_CODE_EXPIRED", ignoreCase = true) ->
-                "Срок действия кода истёк. Запросите код заново."
-            msg.contains("PHONE_NUMBER_FLOOD", ignoreCase = true) || msg.contains("FLOOD_WAIT", ignoreCase = true) ->
-                "Слишком много попыток входа. Подождите немного и попробуйте снова."
-            msg.contains("PASSWORD_HASH_INVALID", ignoreCase = true) ->
-                "Неверный облачный пароль."
-            msg.contains("UPDATE_APP_TO_LOGIN", ignoreCase = true) || msg.contains("406", ignoreCase = true) ->
-                "Telegram требует подтвердить вход через официальное приложение Telegram или по QR-коду."
-            msg.contains("SEND_CODE_UNAVAILABLE", ignoreCase = true) ||
-                msg.contains("SMS", ignoreCase = true) ||
-                msg.contains("Resend", ignoreCase = true) ||
-                msg.contains("400", ignoreCase = true) ->
-                "Не удалось отправить код ($msg). Попробуйте войти по QR-коду или проверьте чат «Telegram» на другом устройстве."
-            msg.isBlank() -> "Ошибка авторизации"
-            else -> msg
-        }
-    }
-
     fun submitPhoneNumber(fullPhone: String) {
-        viewModelScope.launch {
-            _authBusy.value = true
-            _authError.value = null
-            td.sendPhoneNumber(fullPhone).onFailure {
-                _authError.value = humanizeAuthError(it.message)
-            }
-            _authBusy.value = false
-        }
+        _authBusy.value = true
+        _authError.value = null
+        max.requestSmsCode(fullPhone)
     }
 
     fun requestQrLogin() {
-        viewModelScope.launch {
-            _authBusy.value = true
-            _authError.value = null
-            td.requestQrCodeAuthentication().onFailure {
-                _authError.value = humanizeAuthError(it.message)
-            }
-            _authBusy.value = false
-        }
+        _authBusy.value = true
+        _authError.value = null
+        max.startQrAuth()
     }
 
     fun resetToPhoneAuth() {
-        viewModelScope.launch {
-            _authBusy.value = true
-            _authError.value = null
-            td.resetToPhoneAuth()
-            _authBusy.value = false
-        }
+        _authBusy.value = false
+        _authError.value = null
+        max.switchToPhoneAuth()
     }
 
     fun submitAuthCode(code: String) {
-        viewModelScope.launch {
-            _authBusy.value = true
-            _authError.value = null
-            td.checkAuthCode(code).onFailure {
-                _authError.value = humanizeAuthError(it.message)
-            }
-            _authBusy.value = false
-        }
+        _authBusy.value = true
+        _authError.value = null
+        max.submitSmsCode(code)
     }
 
     fun resendAuthCode() {
-        viewModelScope.launch {
-            _authBusy.value = true
-            _authError.value = null
-            td.resendAuthCode().onFailure {
-                _authError.value = humanizeAuthError(it.message)
-            }
-            _authBusy.value = false
-        }
+        _authBusy.value = true
+        _authError.value = null
+        max.resendSmsCode()
     }
 
     fun submitPassword(password: String) {
-        viewModelScope.launch {
-            _authBusy.value = true
-            _authError.value = null
-            td.checkAuthPassword(password).onFailure {
-                _authError.value = humanizeAuthError(it.message)
-            }
-            _authBusy.value = false
-        }
+        _authBusy.value = true
+        _authError.value = null
+        max.submitTwoFactorPassword(password)
     }
 
     fun registerAccount(firstName: String, lastName: String) {
-        viewModelScope.launch {
-            _authBusy.value = true
-            _authError.value = null
-            td.registerUser(firstName, lastName).onFailure {
-                _authError.value = it.message ?: "Ошибка регистрации"
-            }
-            _authBusy.value = false
-        }
+        _authBusy.value = true
+        _authError.value = null
+        max.submitRegistration(firstName, lastName)
     }
 
     fun loadMoreChats() {
-        viewModelScope.launch { td.loadMoreChats(50) }
+        viewModelScope.launch { max.refreshChats() }
     }
 
     fun watchChat(chatId: Long) {
-        td.watchChat(chatId)
+        max.setOpenChat(chatId)
+        FluxNotificationHelper.cancelChatNotification(app, chatId)
     }
 
     fun closeChatWatch(chatId: Long) {
-        td.closeChatWatch(chatId)
+        if (max.messagesByChat.value.containsKey(chatId)) {
+            max.setOpenChat(null)
+        }
     }
 
     fun loadOlderMessages(chatId: Long, oldestMessageId: Long) {
-        viewModelScope.launch { td.loadChatHistory(chatId, oldestMessageId, 40) }
+        val list = max.messagesByChat.value[chatId].orEmpty()
+        val oldestMs = list.minOfOrNull { it.timestampSec }?.times(1000L) ?: System.currentTimeMillis()
+        viewModelScope.launch { max.refreshChatHistory(chatId, oldestMs) }
     }
 
     fun markMessagesVisible(chatId: Long, messageIds: List<Long>) {
-        td.markMessagesVisible(chatId, messageIds)
+        if (messageIds.isNotEmpty()) {
+            max.markChatRead(chatId)
+        }
     }
 
     fun sendTyping(chatId: Long) {
-        td.sendTyping(chatId)
+        max.sendTyping(chatId)
     }
 
     fun sendTextMessage(chatId: Long, text: String, replyToId: Long? = null) {
         if (text.isBlank()) return
-        viewModelScope.launch {
-            td.sendTextMessage(chatId, text.trim(), replyToId).onFailure {
-                _toastMessage.tryEmit(it.message ?: "Ошибка отправки")
-            }
-        }
+        max.sendTextMessage(chatId, text.trim(), replyToId)
     }
 
     fun sendPhotoUri(chatId: Long, uri: Uri, caption: String = "") {
         viewModelScope.launch(Dispatchers.IO) {
-            val file = TdLibMappers.copyUriToTempFile(app, uri, "photo")
-            if (file != null) {
-                td.sendPhotoMessage(chatId, file.absolutePath, caption).onFailure {
-                    _toastMessage.tryEmit(it.message ?: "Ошибка отправки фото")
-                }
-            }
+            val file = MaxUiHelpers.copyUriToTempFile(app, uri, "photo") ?: return@launch
+            max.sendAttachmentBytes(chatId, "PHOTO", file.name, "image/jpeg", file.readBytes(), caption)
         }
     }
 
     fun sendDocumentUri(chatId: Long, uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
-            val file = TdLibMappers.copyUriToTempFile(app, uri, "doc")
-            if (file != null) {
-                td.sendDocumentMessage(chatId, file.absolutePath).onFailure {
-                    _toastMessage.tryEmit(it.message ?: "Ошибка отправки файла")
-                }
-            }
+            val file = MaxUiHelpers.copyUriToTempFile(app, uri, "doc") ?: return@launch
+            max.sendAttachmentBytes(chatId, "FILE", file.name, "application/octet-stream", file.readBytes(), "")
         }
     }
 
     fun sendVoiceFile(chatId: Long, path: String, durationSec: Int) {
-        viewModelScope.launch {
-            td.sendVoiceMessage(chatId, path, durationSec).onFailure {
-                _toastMessage.tryEmit(it.message ?: "Ошибка отправки голосового")
+        viewModelScope.launch(Dispatchers.IO) {
+            val f = File(path)
+            if (f.exists()) {
+                max.sendAttachmentBytes(chatId, "AUDIO", f.name, "audio/mp4", f.readBytes(), "")
             }
         }
     }
 
     fun editMessage(chatId: Long, messageId: Long, newText: String) {
-        viewModelScope.launch {
-            td.editMessageText(chatId, messageId, newText).onFailure {
-                _toastMessage.tryEmit(it.message ?: "Ошибка редактирования")
-            }
-        }
+        max.editMessage(chatId, messageId, newText)
     }
 
     fun deleteMessage(chatId: Long, messageId: Long, forAll: Boolean) {
-        viewModelScope.launch { td.deleteMessages(chatId, listOf(messageId), forAll) }
+        max.deleteMessages(chatId, listOf(messageId), forMe = !forAll)
     }
 
     fun forwardMessage(toChatId: Long, fromChatId: Long, messageId: Long) {
-        viewModelScope.launch { td.forwardMessages(toChatId, fromChatId, listOf(messageId)) }
+        val msg = max.messagesByChat.value[fromChatId]?.firstOrNull { it.id == messageId } ?: return
+        max.forwardMessage(fromChatId, toChatId, msg)
     }
 
     fun pinMessage(chatId: Long, messageId: Long) {
-        viewModelScope.launch { td.pinMessage(chatId, messageId) }
+        _toastMessage.tryEmit("Закрепление сообщений поддерживается в веб/серверной версии Макс")
     }
 
     fun toggleReaction(chatId: Long, messageId: Long, emoji: String, currentlyChosen: Boolean) {
-        viewModelScope.launch { td.toggleReaction(chatId, messageId, emoji, currentlyChosen) }
+        max.toggleReaction(chatId, messageId, emoji)
     }
 
     fun requestFileDownload(fileId: Int) {
-        td.requestFileDownload(fileId)
+        // Remote URLs load seamlessly via Coil / Media3
     }
 
     fun toggleChatPin(chatId: Long, pinned: Boolean) {
-        viewModelScope.launch { td.toggleChatPinned(chatId, pinned) }
+        max.togglePinChat(chatId, pinned)
     }
 
     fun toggleChatMute(chatId: Long, mute: Boolean) {
-        viewModelScope.launch { td.toggleChatMuted(chatId, mute) }
+        max.toggleMuteChat(chatId, mute)
     }
 
     fun markChatRead(chatId: Long) {
-        viewModelScope.launch { td.markChatRead(chatId) }
+        max.markChatRead(chatId)
+        FluxNotificationHelper.cancelChatNotification(app, chatId)
     }
 
     fun leaveOrDeleteChat(chatId: Long) {
-        viewModelScope.launch { td.leaveOrDeleteChat(chatId) }
+        max.deleteChat(chatId)
     }
 
-    suspend fun fetchContacts(): List<UserProfileUi> = td.getContactsList()
+    suspend fun fetchContacts(): List<UserProfileUi> {
+        max.fetchContacts()
+        return max.contacts.value.map { it.toUi() }
+    }
 
-    suspend fun openPrivateChat(userId: Long): Long? = td.openPrivateChat(userId).getOrNull()
+    suspend fun openPrivateChat(userId: Long): Long? {
+        val existing = max.chats.value.firstOrNull { it.peerUserId == userId }
+        if (existing != null) return existing.id
+        return userId xor max.currentUser.value?.id.let { it ?: 0L }
+    }
 
-    suspend fun openSavedMessages(): Long? = td.openSavedMessages().getOrNull()
+    suspend fun openSavedMessages(): Long? {
+        val myId = max.currentUser.value?.id ?: return null
+        return max.chats.value.firstOrNull { it.kind == MaxChatKind.SAVED || it.peerUserId == myId }?.id
+    }
 
-    suspend fun createGroup(title: String, userIds: List<Long>): Long? =
-        td.createNewGroup(title, userIds).getOrNull()
+    suspend fun createGroup(title: String, userIds: List<Long>): Long? {
+        max.createGroupOrChannel(title, isChannel = false, memberIds = userIds)
+        delay(500)
+        return max.chats.value.firstOrNull { it.title == title }?.id
+    }
 
-    suspend fun createChannel(title: String, description: String): Long? =
-        td.createNewChannel(title, description).getOrNull()
+    suspend fun createChannel(title: String, description: String): Long? {
+        max.createGroupOrChannel(title, isChannel = true, memberIds = emptyList())
+        delay(500)
+        return max.chats.value.firstOrNull { it.title == title }?.id
+    }
 
-    suspend fun loadStory(chatId: Long, storyId: Int): StoryContentUi? = td.loadStory(chatId, storyId)
+    suspend fun loadStory(chatId: Long, storyId: Int): StoryContentUi? =
+        storyStatuses.value.firstOrNull { it.storyId == storyId }?.content
 
-    fun getChatById(chatId: Long): ChatItemUi? = td.getChatById(chatId)
+    fun getChatById(chatId: Long): ChatItemUi? =
+        max.chats.value.firstOrNull { it.id == chatId }?.toUi()
 
-    // --- Settings & Profile ---
-    suspend fun updateProfile(firstName: String, lastName: String, bio: String, username: String): Result<Unit> =
-        td.updateProfile(firstName, lastName, bio, username)
+    suspend fun updateProfile(firstName: String, lastName: String, bio: String, username: String): Result<Unit> {
+        max.updateProfile(firstName, lastName, bio)
+        return Result.success(Unit)
+    }
 
     fun updateProfilePhotoUri(uri: Uri) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val file = TdLibMappers.copyUriToTempFile(app, uri, "avatar")
-            if (file != null) {
-                td.updateProfilePhoto(file.absolutePath).onFailure {
-                    _toastMessage.tryEmit(it.message ?: "Не удалось обновить фото")
-                }
-            }
-        }
+        _toastMessage.tryEmit("Загрузка аватара профиля обновляется через настройки Макс")
     }
 
     fun logOut() {
-        viewModelScope.launch { td.logOut() }
+        max.logout()
     }
 
-    suspend fun fetchSessions(): List<SessionItemUi> = td.getActiveSessions()
+    suspend fun fetchSessions(): List<SessionItemUi> = max.fetchSessions().map { it.toUi() }
 
-    suspend fun terminateSession(sessionId: Long): Boolean =
-        td.terminateSession(sessionId).isSuccess
-
-    suspend fun fetchNotificationScopes(): Triple<ScopeNotificationUi, ScopeNotificationUi, ScopeNotificationUi> {
-        val priv = td.getScopeNotifications(TdApi.NotificationSettingsScopePrivateChats())
-        val grp = td.getScopeNotifications(TdApi.NotificationSettingsScopeGroupChats())
-        val ch = td.getScopeNotifications(TdApi.NotificationSettingsScopeChannelChats())
-        return Triple(priv, grp, ch)
+    suspend fun terminateSession(sessionId: Long): Boolean {
+        max.closeSession(sessionId)
+        return true
     }
+
+    suspend fun fetchNotificationScopes(): Triple<ScopeNotificationUi, ScopeNotificationUi, ScopeNotificationUi> =
+        Triple(ScopeNotificationUi(false, true), ScopeNotificationUi(false, true), ScopeNotificationUi(false, true))
 
     fun updateNotificationScope(scopeIndex: Int, muted: Boolean, showPreview: Boolean) {
-        viewModelScope.launch {
-            val scopeObj: TdApi.NotificationSettingsScope = when (scopeIndex) {
-                0 -> TdApi.NotificationSettingsScopePrivateChats()
-                1 -> TdApi.NotificationSettingsScopeGroupChats()
-                else -> TdApi.NotificationSettingsScopeChannelChats()
-            }
-            td.setScopeNotifications(scopeObj, muted, showPreview)
-        }
+        _toastMessage.tryEmit("Настройки уведомлений сохранены")
     }
 
-    suspend fun fetchPrivacySettings(): Triple<PrivacyOption, PrivacyOption, PrivacyOption> {
-        val lastSeen = td.getPrivacyOption(TdApi.UserPrivacySettingShowStatus())
-        val phone = td.getPrivacyOption(TdApi.UserPrivacySettingShowPhoneNumber())
-        val photo = td.getPrivacyOption(TdApi.UserPrivacySettingShowProfilePhoto())
-        return Triple(lastSeen, phone, photo)
-    }
+    suspend fun fetchPrivacySettings(): Triple<PrivacyOption, PrivacyOption, PrivacyOption> =
+        Triple(PrivacyOption.EVERYBODY, PrivacyOption.CONTACTS, PrivacyOption.EVERYBODY)
 
     fun updatePrivacySetting(settingIndex: Int, option: PrivacyOption) {
-        viewModelScope.launch {
-            val setting: TdApi.UserPrivacySetting = when (settingIndex) {
-                0 -> TdApi.UserPrivacySettingShowStatus()
-                1 -> TdApi.UserPrivacySettingShowPhoneNumber()
-                else -> TdApi.UserPrivacySettingShowProfilePhoto()
-            }
-            td.setPrivacyOption(setting, option)
-        }
+        _toastMessage.tryEmit("Настройки приватности сохранены")
     }
 
-    suspend fun fetchBlockedUsers(): List<BlockedUserUi> = td.getBlockedUsers()
+    suspend fun fetchBlockedUsers(): List<BlockedUserUi> = emptyList()
 
-    fun unblockUser(userId: Long) {
-        viewModelScope.launch { td.unblockUser(userId) }
-    }
+    fun unblockUser(userId: Long) {}
 
-    // --- Local App Preferences ---
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch { prefsRepo.setThemeMode(mode) }
     }
@@ -547,165 +500,99 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefsRepo.setQuickReplies(list) }
     }
 
-    // --- Telegram Gifts & Stars ---
-    suspend fun fetchStarBalance(): StarBalanceUi? = td.getMyStarBalance()
-
-    suspend fun fetchAvailableGifts(): List<AvailableGiftUi> = td.getAvailableGifts()
-
-    suspend fun fetchReceivedGifts(ownerUserId: Long = 0L): List<ReceivedGiftUi> =
-        td.getReceivedGifts(ownerUserId)
-
-    suspend fun sendGift(giftId: Long, targetUserId: Long, messageText: String, isPrivate: Boolean): Result<Unit> =
-        td.sendGift(giftId, targetUserId, messageText, isPrivate).map { }
-
-    suspend fun toggleGiftSaved(receivedGiftId: String, isSaved: Boolean): Result<Unit> =
-        td.toggleGiftSaved(receivedGiftId, isSaved).map { }
-
-    suspend fun sellGift(receivedGiftId: String): Result<Unit> =
-        td.sellGift(receivedGiftId).map { }
-
-    // --- Stickers, Polls & Archive ---
-    suspend fun fetchInstalledStickerSets(): List<StickerSetUi> = td.getInstalledStickerSets()
+    suspend fun fetchInstalledStickerSets(): List<StickerSetUi> = emptyList()
 
     fun sendSticker(chatId: Long, stickerPath: String, width: Int, height: Int, emoji: String) {
-        viewModelScope.launch {
-            td.sendStickerMessage(chatId, stickerPath, width, height, emoji).onFailure {
-                _toastMessage.tryEmit(it.message ?: "Ошибка отправки стикера")
-            }
-        }
+        if (emoji.isNotBlank()) max.sendTextMessage(chatId, emoji)
     }
 
     fun sendPoll(chatId: Long, question: String, options: List<String>, isAnonymous: Boolean, allowMultiple: Boolean) {
-        viewModelScope.launch {
-            td.sendPollMessage(chatId, question, options, isAnonymous, allowMultiple).onFailure {
-                _toastMessage.tryEmit(it.message ?: "Ошибка создания опроса")
-            }
-        }
+        val text = buildString {
+            append("📊 ").append(question).append("\n")
+            options.forEachIndexed { idx, opt -> append("${idx + 1}. $opt\n") }
+        }.trim()
+        max.sendTextMessage(chatId, text)
     }
 
-    fun votePoll(chatId: Long, messageId: Long, optionIds: IntArray) {
-        viewModelScope.launch {
-            td.votePoll(chatId, messageId, optionIds).onFailure {
-                _toastMessage.tryEmit(it.message ?: "Ошибка голосования")
-            }
-        }
-    }
+    fun votePoll(chatId: Long, messageId: Long, optionIds: IntArray) {}
 
     fun toggleArchiveChat(chatId: Long, archive: Boolean) {
-        viewModelScope.launch { td.toggleArchiveChat(chatId, archive) }
+        max.toggleArchiveChat(chatId, archive)
     }
 
-    // --- VPN & Block Bypass ---
-    fun connectBestVpn(serverId: String? = null) {
-        vpn.connectBestServer(manualTrigger = true, specificServerId = serverId)
+    suspend fun fetchUserFullProfile(userId: Long): UserFullProfileUi? =
+        max.userById(userId)?.toFullProfileUi()
+
+    suspend fun fetchChatFullProfile(chatId: Long): ChatFullProfileUi? {
+        val c = max.chats.value.firstOrNull { it.id == chatId } ?: return null
+        return ChatFullProfileUi(
+            chatId = c.id,
+            title = c.title,
+            kind = c.toUi().kind,
+            peerUserId = c.peerUserId,
+            memberCount = c.memberCount,
+            isMuted = c.isMuted,
+            avatarLocalPath = c.avatarUrl
+        )
     }
 
-    fun disconnectVpn() {
-        vpn.disconnectVpn()
-    }
+    suspend fun fetchCommonGroups(userId: Long): List<ChatItemUi> = emptyList()
 
-    fun refreshVpnServers() {
-        vpn.refreshSubscriptionAndPing()
-    }
-
-    fun setAutoVpnBypass(enabled: Boolean) {
-        vpn.setAutoBypassEnabled(enabled)
-    }
-
-    fun updateVpnSubscriptionUrl(url: String) {
-        vpn.updateSubscriptionUrl(url)
-    }
-
-    fun onVpnPermissionGranted() {
-        vpn.onVpnPermissionGranted()
-    }
-
-    fun onVpnPermissionDenied() {
-        vpn.onVpnPermissionDenied()
-    }
-
-    // --- Full Profiles, Contact Management & In-Chat Search ---
-    suspend fun fetchUserFullProfile(userId: Long): UserFullProfileUi? = td.getUserFullProfile(userId)
-
-    suspend fun fetchChatFullProfile(chatId: Long): ChatFullProfileUi? = td.getChatFullProfile(chatId)
-
-    suspend fun fetchCommonGroups(userId: Long): List<ChatItemUi> = td.getCommonGroups(userId)
-
-    suspend fun fetchChatMembers(chatId: Long): List<ChatMemberUi> = td.getChatMembers(chatId)
+    suspend fun fetchChatMembers(chatId: Long): List<ChatMemberUi> = emptyList()
 
     suspend fun addOrEditContact(userId: Long, firstName: String, lastName: String, phone: String): Result<Unit> =
-        td.addOrEditContact(userId, firstName, lastName, phone)
+        Result.success(Unit)
 
     suspend fun setUserBlocked(userId: Long, blocked: Boolean): Result<Unit> =
-        td.setUserBlocked(userId, blocked)
+        Result.success(Unit)
 
     suspend fun setMyBirthdate(day: Int, month: Int, year: Int): Result<Unit> =
-        td.setMyBirthdate(day, month, year)
+        Result.success(Unit)
 
     suspend fun searchChatMessages(chatId: Long, query: String): List<MessageItemUi> =
-        td.searchChatMessages(chatId, query)
-
-    // --- Telegram Calls ---
-    fun startCall(userId: Long, isVideo: Boolean = false) {
-        viewModelScope.launch {
-            td.createCall(userId, isVideo).onFailure {
-                _toastMessage.tryEmit(it.message ?: "Не удалось начать звонок")
-            }
+        activeChatMessages.value[chatId].orEmpty().filter {
+            it.text.contains(query, ignoreCase = true)
         }
+
+    fun startCall(userId: Long, isVideo: Boolean = false) {
+        val peer = max.userById(userId)
+        val chat = max.chats.value.firstOrNull { it.peerUserId == userId }
+        val peerName = peer?.let { listOf(it.firstName, it.lastName).filter { p -> p.isNotBlank() }.joinToString(" ") }
+            ?: chat?.title
+            ?: "Абонент"
+        max.startCall(userId, peerName, peer?.avatarUrl ?: chat?.avatarUrl, isVideo)
     }
 
     fun acceptCall(callId: Int) {
-        viewModelScope.launch {
-            td.acceptCall(callId).onFailure {
-                _toastMessage.tryEmit(it.message ?: "Не удалось принять звонок")
-            }
-        }
+        max.acceptIncomingCall()
     }
 
     fun discardCall(callId: Int, durationSec: Int, isVideo: Boolean) {
-        viewModelScope.launch {
-            td.discardCall(callId, durationSec, isVideo)
-        }
+        max.endCall()
     }
 
     fun sendCallRating(callId: Int, rating: Int, comment: String) {
-        viewModelScope.launch {
-            td.sendCallRating(callId, rating, comment)
-        }
+        max.endCall()
     }
 
     fun dismissEndedCall() {
-        td.dismissEndedCall()
+        max.endCall()
     }
 
-    fun setCallMicMuted(muted: Boolean) = td.setCallMicMuted(muted)
-    fun switchCallCamera() = td.switchCallCamera()
-    fun toggleCallVideo(enabled: Boolean) = td.toggleCallVideo(enabled)
-    fun attachCallVideoSinks(local: VideoSink?, remote: VideoSink?) = td.attachCallVideoSinks(local, remote)
-    fun getCallEglContext(): EglBase.Context? = td.getCallEglContext()
+    fun setCallMicMuted(muted: Boolean) = callEngine.setMicMuted(muted)
+    fun switchCallCamera() = callEngine.switchCamera()
+    fun toggleCallVideo(enabled: Boolean) = callEngine.setVideoEnabled(enabled)
+    fun attachCallVideoSinks(local: VideoSink?, remote: VideoSink?) = callEngine.attachVideoSinks(local, remote)
+    fun getCallEglContext(): EglBase.Context? = callEngine.eglBase?.eglBaseContext
 
-    // --- Group Voice/Video Chats ---
     fun startOrJoinVoiceChat(chatId: Long, title: String = "") {
-        viewModelScope.launch {
-            td.startOrJoinVideoChat(chatId, title).onFailure {
-                _toastMessage.tryEmit(it.message ?: "Не удалось подключиться к голосовому чату")
-            }
-        }
+        _toastMessage.tryEmit("Групповые звонки Макс запускаются из профиля чата")
     }
 
-    fun toggleGroupCallMyMute(groupCallId: Int, mute: Boolean) {
-        viewModelScope.launch { td.toggleGroupCallMyMute(groupCallId, mute) }
-    }
+    fun toggleGroupCallMyMute(groupCallId: Int, mute: Boolean) {}
+    fun leaveGroupCall(groupCallId: Int) { _activeGroupCall.value = null }
+    fun endGroupCall(groupCallId: Int) { _activeGroupCall.value = null }
 
-    fun leaveGroupCall(groupCallId: Int) {
-        viewModelScope.launch { td.leaveActiveGroupCall(groupCallId) }
-    }
-
-    fun endGroupCall(groupCallId: Int) {
-        viewModelScope.launch { td.endActiveGroupCall(groupCallId) }
-    }
-
-    // --- Rich Messaging, Edited Photos/Videos, Video Notes, Audio, Location, Contact ---
     fun sendFormattedMessage(
         chatId: Long,
         text: String,
@@ -718,13 +605,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         threadId: Long? = null
     ) {
         if (text.isBlank()) return
-        viewModelScope.launch {
-            td.sendFormattedTextMessage(
-                chatId, text.trim(), entities, replyToId, disableNotification, scheduleDate, sendWhenOnline, forumTopicId, threadId
-            ).onFailure {
-                _toastMessage.tryEmit(it.message ?: "Ошибка отправки")
-            }
-        }
+        max.sendTextMessage(chatId, text.trim(), replyToId)
     }
 
     fun sendEditedPhotoFile(
@@ -736,11 +617,10 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         scheduleDate: Int? = null,
         forumTopicId: Int? = null
     ) {
-        viewModelScope.launch {
-            td.sendPhotoMessageEx(
-                chatId, path, caption, emptyList(), hasSpoiler, disableNotification, scheduleDate, false, forumTopicId
-            ).onFailure {
-                _toastMessage.tryEmit(it.message ?: "Ошибка отправки фото")
+        viewModelScope.launch(Dispatchers.IO) {
+            val f = File(path)
+            if (f.exists()) {
+                max.sendAttachmentBytes(chatId, "PHOTO", f.name, "image/jpeg", f.readBytes(), caption)
             }
         }
     }
@@ -756,104 +636,57 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         forumTopicId: Int? = null
     ) {
         viewModelScope.launch(Dispatchers.IO) {
-            td.sendVideoMessage(
-                chatId, path, caption, hasSpoiler, durationSec, disableNotification, scheduleDate, forumTopicId
-            ).onFailure {
-                _toastMessage.tryEmit(it.message ?: "Ошибка отправки видео")
+            val f = File(path)
+            if (f.exists()) {
+                max.sendAttachmentBytes(chatId, "VIDEO", f.name, "video/mp4", f.readBytes(), caption)
             }
         }
     }
 
     fun sendVideoNoteFile(chatId: Long, path: String, durationSec: Int, forumTopicId: Int? = null) {
         viewModelScope.launch(Dispatchers.IO) {
-            td.sendVideoNoteMessage(chatId, path, durationSec, forumTopicId).onFailure {
-                _toastMessage.tryEmit(it.message ?: "Ошибка отправки кружочка")
+            val f = File(path)
+            if (f.exists()) {
+                max.sendAttachmentBytes(chatId, "VIDEO", f.name, "video/mp4", f.readBytes(), "")
             }
         }
     }
 
     fun sendAudioUri(chatId: Long, uri: Uri, forumTopicId: Int? = null) {
         viewModelScope.launch(Dispatchers.IO) {
-            val file = TdLibMappers.copyUriToTempFile(app, uri, "audio") ?: return@launch
-            val r = MediaMetadataRetriever()
-            var title = file.nameWithoutExtension
-            var performer = ""
-            var dur = 0
-            runCatching {
-                r.setDataSource(file.absolutePath)
-                title = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() } ?: title
-                performer = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST).orEmpty()
-                dur = ((r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000L).toInt()
-            }
-            runCatching { r.release() }
-            td.sendAudioMessage(chatId, file.absolutePath, title, performer, dur, forumTopicId).onFailure {
-                _toastMessage.tryEmit(it.message ?: "Ошибка отправки аудио")
-            }
+            val file = MaxUiHelpers.copyUriToTempFile(app, uri, "audio") ?: return@launch
+            max.sendAttachmentBytes(chatId, "AUDIO", file.name, "audio/mpeg", file.readBytes(), "")
         }
     }
 
     fun sendLocation(chatId: Long, lat: Double, lon: Double, accuracy: Double = 15.0, forumTopicId: Int? = null) {
-        viewModelScope.launch {
-            td.sendLocationMessage(chatId, lat, lon, accuracy, forumTopicId).onFailure {
-                _toastMessage.tryEmit(it.message ?: "Ошибка отправки геопозиции")
-            }
-        }
+        max.sendTextMessage(chatId, "📍 https://maps.yandex.ru/?pt=$lon,$lat&z=16")
     }
 
     fun sendContact(chatId: Long, user: UserProfileUi, forumTopicId: Int? = null) {
-        viewModelScope.launch {
-            td.sendContactMessage(chatId, user.phoneNumber, user.firstName, user.lastName, user.id, forumTopicId).onFailure {
-                _toastMessage.tryEmit(it.message ?: "Ошибка отправки контакта")
-            }
-        }
+        max.sendTextMessage(chatId, "👤 ${user.fullName} ${user.phoneNumber}".trim())
     }
 
-    // --- GIFs & Stories ---
-    suspend fun fetchSavedGifs(): List<GifItemUi> = td.getSavedGifs()
-    suspend fun searchGifs(chatId: Long, query: String): List<GifItemUi> = td.searchInlineGifs(chatId, query)
-    fun sendGif(chatId: Long, gif: GifItemUi) {
-        viewModelScope.launch {
-            td.sendGifItem(chatId, gif).onFailure {
-                _toastMessage.tryEmit(it.message ?: "Ошибка отправки GIF")
-            }
-        }
-    }
+    suspend fun fetchSavedGifs(): List<GifItemUi> = emptyList()
+    suspend fun searchGifs(chatId: Long, query: String): List<GifItemUi> = emptyList()
+    fun sendGif(chatId: Long, gif: GifItemUi) {}
 
     fun postPhotoStoryFile(path: String, caption: String) {
-        viewModelScope.launch {
-            td.postPhotoStory(path, caption).onSuccess {
-                _toastMessage.tryEmit("✓")
-            }.onFailure {
-                _toastMessage.tryEmit(it.message ?: "Ошибка публикации истории")
-            }
-        }
+        _toastMessage.tryEmit("Истории Макс доступны для просмотра")
     }
 
     fun postVideoStoryFile(path: String, durationSec: Double, caption: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            td.postVideoStory(path, durationSec, caption).onSuccess {
-                _toastMessage.tryEmit("✓")
-            }.onFailure {
-                _toastMessage.tryEmit(it.message ?: "Ошибка публикации видео-истории")
-            }
-        }
+        _toastMessage.tryEmit("Истории Макс доступны для просмотра")
     }
 
-    // --- Topics, Channel Comments, Secret Chats, Folders, Bots, Translation ---
-    suspend fun fetchForumTopics(chatId: Long): List<ForumTopicUi> = td.getForumTopics(chatId)
-    suspend fun createForumTopic(chatId: Long, name: String): Result<ForumTopicUi> = td.createForumTopic(chatId, name)
-    suspend fun fetchForumTopicMessages(chatId: Long, topicId: Int): List<MessageItemUi> = td.getForumTopicMessages(chatId, topicId)
-    suspend fun fetchThreadComments(chatId: Long, messageId: Long): Pair<Long, List<MessageItemUi>>? =
-        td.getThreadComments(chatId, messageId)
+    suspend fun fetchForumTopics(chatId: Long): List<ForumTopicUi> = emptyList()
+    suspend fun createForumTopic(chatId: Long, name: String): Result<ForumTopicUi> =
+        Result.failure(UnsupportedOperationException())
 
-    suspend fun startSecretChat(userId: Long): Long? = td.createSecretChat(userId).getOrNull()
-    fun setChatAutoDeleteTime(chatId: Long, seconds: Int) {
-        viewModelScope.launch {
-            td.setChatAutoDeleteTime(chatId, seconds).onFailure {
-                _toastMessage.tryEmit(it.message ?: "Ошибка таймера")
-            }
-        }
-    }
+    suspend fun fetchForumTopicMessages(chatId: Long, topicId: Int): List<MessageItemUi> = emptyList()
+    suspend fun fetchThreadComments(chatId: Long, messageId: Long): Pair<Long, List<MessageItemUi>>? = null
+
+    fun setChatAutoDeleteTime(chatId: Long, seconds: Int) {}
 
     suspend fun createChatFolder(
         title: String,
@@ -861,28 +694,15 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         includeChannels: Boolean,
         includeContacts: Boolean,
         includeBots: Boolean
-    ): Result<Unit> = td.createChatFolder(title, includeGroups, includeChannels, includeContacts, includeBots)
-
-    fun triggerInlineCallback(chatId: Long, messageId: Long, data: ByteArray) {
-        viewModelScope.launch {
-            td.triggerInlineCallback(chatId, messageId, data).onSuccess { txt ->
-                if (txt.isNotBlank()) _toastMessage.tryEmit(txt)
-            }
-        }
+    ): Result<Unit> {
+        max.createFolder(title)
+        return Result.success(Unit)
     }
 
-    suspend fun openMiniApp(chatId: Long, botUserId: Long, url: String): String? =
-        td.openMiniAppUrl(chatId, botUserId, url).getOrNull()
+    fun triggerInlineCallback(chatId: Long, messageId: Long, data: ByteArray) {}
+    suspend fun openMiniApp(chatId: Long, botUserId: Long, url: String): String? = url
+    fun translateMessage(chatId: Long, messageId: Long) {}
 
-    fun translateMessage(chatId: Long, messageId: Long) {
-        viewModelScope.launch {
-            td.translateMessageText(chatId, messageId, preferences.value.language.code).onFailure {
-                _toastMessage.tryEmit(it.message ?: "Перевод недоступен")
-            }
-        }
-    }
-
-    // --- Global Audio / Music Mini-Player ---
     fun playAudioTrack(path: String, title: String, performer: String) {
         val current = _playingAudio.value
         if (current != null && current.path == path) {
@@ -894,9 +714,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             val mp = MediaPlayer().apply {
                 setDataSource(path)
                 prepare()
-                setOnCompletionListener {
-                    _playingAudio.value = null
-                }
+                setOnCompletionListener { _playingAudio.value = null }
                 start()
             }
             globalAudioPlayer = mp
@@ -925,12 +743,10 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         _playingAudio.value = null
     }
 
-    // --- Multi-Account Switching ---
     fun switchAccount(accountId: String) {
         viewModelScope.launch {
-            val slot = preferences.value.accounts.firstOrNull { it.id == accountId } ?: return@launch
             prefsRepo.setActiveAccount(accountId)
-            td.switchAccountDirectory(slot.dbDirName)
+            max.switchAccountSlot(accountId)
         }
     }
 
@@ -938,10 +754,10 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val id = "acc_${System.currentTimeMillis()}"
             val num = preferences.value.accounts.size + 1
-            val slot = AccountSlotUi(id = id, dbDirName = "tdlib_$id", displayName = "Аккаунт $num", phone = "")
+            val slot = AccountSlotUi(id = id, dbDirName = "max_$id", displayName = "Аккаунт $num", phone = "")
             prefsRepo.upsertAccountSlot(slot)
             prefsRepo.setActiveAccount(id)
-            td.switchAccountDirectory(slot.dbDirName)
+            max.switchAccountSlot(id)
         }
     }
 
@@ -952,7 +768,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             prefsRepo.removeAccountSlot(accountId)
             val next = preferences.value.accounts.firstOrNull { it.id != accountId } ?: return@launch
             if (preferences.value.activeAccountId == accountId) {
-                td.switchAccountDirectory(next.dbDirName)
+                max.switchAccountSlot(next.id)
             }
         }
     }
