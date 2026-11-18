@@ -9,8 +9,11 @@ import com.flux.shared.max.MaxActiveCall
 import com.flux.shared.max.MaxAttachment
 import com.flux.shared.max.MaxAuthStage
 import com.flux.shared.max.MaxCallPhase
+import com.flux.shared.max.MaxCallRecord
 import com.flux.shared.max.MaxChat
 import com.flux.shared.max.MaxChatKind
+import com.flux.shared.max.MaxChatMediaItem
+import com.flux.shared.max.MaxChatMember
 import com.flux.shared.max.MaxConnectionStatus
 import com.flux.shared.max.MaxFolder
 import com.flux.shared.max.MaxMessage
@@ -480,6 +483,18 @@ data class ActiveCallUi(
     val endpointUrl: String? = null
 )
 
+data class CallRecordUi(
+    val id: String,
+    val peerUserId: Long,
+    val peerName: String,
+    val peerAvatarPath: String?,
+    val isOutgoing: Boolean,
+    val isVideo: Boolean,
+    val durationSec: Int,
+    val timestampSec: Long,
+    val isMissed: Boolean
+)
+
 object MaxUiHelpers {
     fun formatTimestamp(epochSeconds: Int): String {
         if (epochSeconds <= 0) return ""
@@ -784,3 +799,76 @@ fun MaxActiveCall.toUi(): ActiveCallUi = ActiveCallUi(
     callToken = callToken,
     endpointUrl = endpointUrl
 )
+
+fun MaxCallRecord.toUi(): CallRecordUi = CallRecordUi(
+    id = id,
+    peerUserId = peerUserId,
+    peerName = peerName,
+    peerAvatarPath = peerAvatarUrl,
+    isOutgoing = isOutgoing,
+    isVideo = isVideo,
+    durationSec = durationSec,
+    timestampSec = timestampSec,
+    isMissed = isMissed
+)
+
+fun MaxChatMember.toUi(): ChatMemberUi = ChatMemberUi(
+    userId = user.id,
+    displayName = user.fullName,
+    avatarPath = user.avatarUrl,
+    roleLabel = role,
+    isOnline = user.isOnline
+)
+
+fun MaxChatMediaItem.toUi(): SharedMediaItemUi = when (val att = attachment) {
+    is MaxAttachment.Photo -> SharedMediaItemUi(
+        messageId = messageId,
+        type = "PHOTO",
+        title = text.ifBlank { "Фото" },
+        subtitle = senderName,
+        timestamp = timestampSec.toInt(),
+        fileId = att.photoToken.hashCode(),
+        localPath = att.localPath,
+        remoteUrl = att.url
+    )
+    is MaxAttachment.Video -> SharedMediaItemUi(
+        messageId = messageId,
+        type = "VIDEO",
+        title = text.ifBlank { "Видео" },
+        subtitle = "$senderName • ${MaxUiHelpers.formatDuration(att.durationSec)}",
+        timestamp = timestampSec.toInt(),
+        fileId = att.videoId.toInt(),
+        localPath = att.localPath,
+        remoteUrl = att.url
+    )
+    is MaxAttachment.File -> SharedMediaItemUi(
+        messageId = messageId,
+        type = "FILE",
+        title = att.fileName.ifBlank { "Файл" },
+        subtitle = MaxUiHelpers.formatFileSize(att.sizeBytes),
+        timestamp = timestampSec.toInt(),
+        fileId = att.fileId.toInt(),
+        localPath = att.localPath,
+        remoteUrl = att.url
+    )
+    is MaxAttachment.Audio -> SharedMediaItemUi(
+        messageId = messageId,
+        type = "AUDIO",
+        title = att.title.ifBlank { if (att.isVoice) "Голосовое сообщение" else "Аудио" },
+        subtitle = listOf(att.performer, MaxUiHelpers.formatDuration(att.durationSec)).filter { it.isNotBlank() }.joinToString(" • "),
+        timestamp = timestampSec.toInt(),
+        fileId = att.audioId.toInt(),
+        localPath = att.localPath,
+        remoteUrl = att.url
+    )
+    else -> SharedMediaItemUi(
+        messageId = messageId,
+        type = "LINK",
+        title = text.ifBlank { senderName },
+        subtitle = senderName,
+        timestamp = timestampSec.toInt(),
+        fileId = messageId.toInt(),
+        localPath = null,
+        remoteUrl = null
+    )
+}

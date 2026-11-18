@@ -83,6 +83,7 @@ struct FluxMessageItem: Identifiable {
     let isRead: Bool
     let isSending: Bool
     let isFailed: Bool
+    let isPinned: Bool
     let photoUrl: String?
     let replySnippet: String?
     let mediaLabel: String?
@@ -109,6 +110,24 @@ struct FluxActiveCall: Identifiable {
     let connectedAt: Date?
 }
 
+struct FluxCallHistoryItem: Identifiable {
+    let id: String
+    let peerUserId: Int64
+    let peerName: String
+    let isOutgoing: Bool
+    let isVideo: Bool
+    let durationSec: Int
+    let timestampSec: Int64
+    let isMissed: Bool
+}
+
+struct FluxChatMemberItem: Identifiable {
+    var id: Int64 { user.id }
+    let user: FluxUserItem
+    let role: String
+    let isAdmin: Bool
+}
+
 @MainActor
 final class FluxMaxClient: ObservableObject {
     private let engine = MaxClientEngine()
@@ -133,6 +152,7 @@ final class FluxMaxClient: ObservableObject {
     @Published var contacts: [FluxUserItem] = []
     @Published var messagesByChat: [Int64: [FluxMessageItem]] = [:]
     @Published var activeCall: FluxActiveCall? = nil
+    @Published var callHistory: [FluxCallHistoryItem] = []
     @Published var isAuthBusy: Bool = false
     @Published var authError: String? = nil
 
@@ -223,6 +243,23 @@ final class FluxMaxClient: ObservableObject {
                     )
                 } else {
                     self?.activeCall = nil
+                }
+            }
+        })
+
+        watchers.append(engine.watchCallHistory { [weak self] list in
+            DispatchQueue.main.async {
+                self?.callHistory = list.map {
+                    FluxCallHistoryItem(
+                        id: $0.id,
+                        peerUserId: $0.peerUserId,
+                        peerName: $0.peerName,
+                        isOutgoing: $0.isOutgoing,
+                        isVideo: $0.isVideo,
+                        durationSec: Int($0.durationSec),
+                        timestampSec: $0.timestampSec,
+                        isMissed: $0.isMissed
+                    )
                 }
             }
         })
@@ -331,33 +368,40 @@ final class FluxMaxClient: ObservableObject {
     }
 
     func openChat(_ chatId: Int64) async {
-        engine.setOpenChat(chatId: KotlinLong(value: chatId))
+        engine.openChatSession(chatId: chatId)
     }
 
     func closeChat(_ chatId: Int64) {
-        engine.setOpenChat(chatId: nil)
+        engine.closeChatSession()
     }
 
     func sendText(chatId: Int64, text: String, replyToId: Int64 = 0) async {
-        let replyArg: KotlinLong? = replyToId > 0 ? KotlinLong(value: replyToId) : nil
-        engine.sendTextMessage(chatId: chatId, text: text, replyToMessageId: replyArg, silent: false)
+        engine.sendTextSimple(chatId: chatId, text: text, replyToMessageId: replyToId, silent: false)
+    }
+
+    func sendAttachment(chatId: Int64, kind: String, fileName: String, mimeType: String, data: Data, caption: String = "", isVideoNote: Bool = false) async {
+        let kBytes = Self.toKotlinBytes(data)
+        engine.sendAttachmentBytesExt(
+            chatId: chatId,
+            kind: kind,
+            fileName: fileName,
+            mimeType: mimeType,
+            bytes: kBytes,
+            caption: caption,
+            isVideoNote: isVideoNote,
+            replyToMessageId: nil
+        )
     }
 
     func sendPhoto(chatId: Int64, imageData: Data, caption: String = "") async {
-        let kBytes = KotlinByteArray(size: Int32(imageData.count))
-        imageData.withUnsafeBytes { rawBuf in
-            let ptr = rawBuf.bindMemory(to: Int8.self)
-            for i in 0..<imageData.count {
-                kBytes.set(index: Int32(i), value: ptr[i])
-            }
-        }
-        engine.sendAttachmentBytes(
+        await sendAttachment(
             chatId: chatId,
             kind: "PHOTO",
             fileName: "photo_\(Int(Date().timeIntervalSince1970)).jpg",
             mimeType: "image/jpeg",
-            bytes: kBytes,
-            caption: caption
+            data: imageData,
+            caption: caption,
+            isVideoNote: false
         )
     }
 
@@ -366,7 +410,19 @@ final class FluxMaxClient: ObservableObject {
     }
 
     func deleteMessage(chatId: Int64, messageId: Int64, revoke: Bool) async {
-        engine.deleteMessages(chatId: chatId, messageIds: [KotlinLong(value: messageId)], forMe: !revoke)
+        engine.deleteSingleMessage(chatId: chatId, messageId: messageId, forMe: !revoke)
+    }
+
+    func pinMessage(chatId: Int64, messageId: Int64, pin: Bool = true) {
+        engine.pinMessage(chatId: chatId, messageId: messageId, pin: pin)
+    }
+
+    func clearChatHistory(chatId: Int64, forAll: Bool = false) {
+        engine.clearChatHistory(chatId: chatId, forAll: forAll)
+    }
+
+    func setChatAutoDelete(chatId: Int64, ttlSeconds: Int32) {
+        engine.setChatAutoDelete(chatId: chatId, ttlSeconds: ttlSeconds)
     }
 
     func toggleReaction(chatId: Int64, messageId: Int64, emoji: String) {
@@ -389,6 +445,43 @@ final class FluxMaxClient: ObservableObject {
         engine.updateProfile(firstName: firstName, lastName: lastName, bio: bio)
     }
 
+    // MARK: - Discovery, QR, Members, Phone Lookup
+
+    func findUserByPhone(_ phone: String) async -> FluxUserItem? {
+        await withCheckedContinuation { cont in
+            engine.findUserByPhoneAsync(phone: phone) { u in
+                cont.resume(returning: u.map(Self.mapUser))
+            }
+        }
+    }
+
+    func openOrCreateDialog(userId: Int64) async -> Int64? {
+        await withCheckedContinuation { cont in
+            engine.openOrCreateDialogAsync(userId: userId) { cid in
+                cont.resume(returning: cid?.int64Value)
+            }
+        }
+    }
+
+    func approveQrLogin(_ linkOrToken: String) async -> String? {
+        await withCheckedContinuation { cont in
+            engine.approveQrLoginAsync(qrLinkOrTrackId: linkOrToken) { err in
+                cont.resume(returning: err)
+            }
+        }
+    }
+
+    func loadChatMembers(_ chatId: Int64) async -> [FluxChatMemberItem] {
+        await withCheckedContinuation { cont in
+            engine.loadChatMembers(chatId: chatId) { list in
+                let mapped = list.map {
+                    FluxChatMemberItem(user: Self.mapUser($0.user), role: $0.role, isAdmin: $0.isAdmin)
+                }
+                cont.resume(returning: mapped)
+            }
+        }
+    }
+
     // MARK: - Calls
 
     func startCall(userId: Int64, peerName: String, isVideo: Bool) async {
@@ -409,7 +502,22 @@ final class FluxMaxClient: ObservableObject {
         engine.endCall()
     }
 
+    func clearCallHistory() {
+        engine.clearCallHistory()
+    }
+
     // MARK: - Mappers
+
+    private static func toKotlinBytes(_ data: Data) -> KotlinByteArray {
+        let kBytes = KotlinByteArray(size: Int32(data.count))
+        data.withUnsafeBytes { rawBuf in
+            let ptr = rawBuf.bindMemory(to: Int8.self)
+            for i in 0..<data.count {
+                kBytes.set(index: Int32(i), value: ptr[i])
+            }
+        }
+        return kBytes
+    }
 
     private static func mapAuthStage(_ stage: MaxAuthStage) -> FluxAuthStage {
         if stage is MaxAuthStageLoading {
@@ -487,8 +595,8 @@ final class FluxMaxClient: ObservableObject {
             if let photo = first as? MaxAttachmentPhoto {
                 photoUrl = photo.url ?? photo.localPath
                 mediaLabel = "📷 Фото"
-            } else if first is MaxAttachmentVideo {
-                mediaLabel = "🎬 Видео"
+            } else if let vid = first as? MaxAttachmentVideo {
+                mediaLabel = vid.isVideoNote ? "⭕ Видеосообщение" : "🎬 Видео"
             } else if first is MaxAttachmentAudio {
                 mediaLabel = "🎤 Голосовое сообщение"
             } else if let file = first as? MaxAttachmentFile {
@@ -515,6 +623,7 @@ final class FluxMaxClient: ObservableObject {
             isRead: m.isRead,
             isSending: m.isSending,
             isFailed: m.isFailed,
+            isPinned: m.isPinned,
             photoUrl: photoUrl,
             replySnippet: m.replyTo.map { "\($0.senderName): \($0.snippet)" },
             mediaLabel: mediaLabel,

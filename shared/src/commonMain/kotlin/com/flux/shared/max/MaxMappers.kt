@@ -84,7 +84,11 @@ object MaxMappers {
             lastSeenSeconds = if (lastSeenSec > 0L) lastSeenSec else existing?.lastSeenSeconds ?: 0L,
             isBot = "BOT" in options || (obj.boolOrNull("bot") ?: existing?.isBot ?: false),
             isContact = "CONTACT" in options || (obj.boolOrNull("contact") ?: existing?.isContact ?: false),
-            isBlocked = "BLOCKED" in options || (obj.boolOrNull("blocked") ?: existing?.isBlocked ?: false)
+            isBlocked = "BLOCKED" in options || (obj.boolOrNull("blocked") ?: existing?.isBlocked ?: false),
+            isVerified = "OFFICIAL" in options ||
+                "VERIFIED" in options ||
+                "TRUSTED" in options ||
+                (obj.boolOrNull("official") ?: obj.boolOrNull("verified") ?: obj.boolOrNull("isVerified") ?: existing?.isVerified ?: false)
         )
     }
 
@@ -159,6 +163,14 @@ object MaxMappers {
             runCatching { it.jsonPrimitive.contentOrNull }.getOrNull()
         }?.toSet() ?: emptySet()
 
+        val chatOptions = obj.arr("options")?.mapNotNull {
+            runCatching { it.jsonPrimitive.contentOrNull }.getOrNull()?.uppercase()
+        }?.toSet() ?: emptySet()
+        val isVerified = "OFFICIAL" in chatOptions ||
+            "VERIFIED" in chatOptions ||
+            "TRUSTED" in chatOptions ||
+            (obj.boolOrNull("official") ?: obj.boolOrNull("verified") ?: obj.boolOrNull("isVerified") ?: (peerUser?.isVerified == true))
+
         return MaxChat(
             id = id,
             title = title,
@@ -174,6 +186,7 @@ object MaxMappers {
             isLastRead = parsedLastMsg?.isRead ?: false,
             peerUserId = peerId,
             isOnline = peerUser?.isOnline == true,
+            isVerified = isVerified,
             memberCount = memberCount,
             description = obj.str("description").orEmpty(),
             inviteLink = obj.str("link").orEmpty(),
@@ -456,14 +469,36 @@ object MaxMappers {
     }
 
     fun parseSession(obj: JsonObject): MaxSession? {
-        val id = obj.longOrNull("id") ?: obj.longOrNull("sessionId") ?: return null
+        val id = obj.longOrNull("id")
+            ?: obj.longOrNull("sessionId")
+            ?: obj.longOrNull("tokenId")
+            ?: obj.str("id")?.hashCode()?.toLong()
+            ?: return null
+        val clientName = obj.str("client")
+            ?: obj.str("deviceName")
+            ?: obj.str("name")
+            ?: obj.str("deviceModel")
+            ?: "MAX App / Web"
+        val osInfo = obj.str("info")
+            ?: obj.str("osVersion")
+            ?: obj.str("os")
+            ?: obj.str("appVersion").orEmpty()
+        val loc = obj.str("location")
+            ?: obj.str("country")
+            ?: obj.str("city").orEmpty()
+        val ip = obj.str("ip") ?: obj.str("ipAddress").orEmpty()
+        val activeTs = obj.longOrNull("time")
+            ?: obj.longOrNull("lastActivityTime")
+            ?: obj.longOrNull("lastActive")
+            ?: 0L
         return MaxSession(
             id = id,
-            clientName = obj.str("client") ?: obj.str("deviceName") ?: "MAX Web / App",
-            info = obj.str("info") ?: obj.str("osVersion").orEmpty(),
-            location = obj.str("location").orEmpty(),
-            lastActiveSec = normalizeTimestampSec(obj.longOrNull("time") ?: 0L),
-            isCurrent = obj.boolOrNull("current") ?: false
+            clientName = clientName,
+            info = osInfo,
+            location = loc,
+            ip = ip,
+            lastActiveSec = normalizeTimestampSec(activeTs),
+            isCurrent = obj.boolOrNull("current") ?: obj.boolOrNull("isCurrent") ?: false
         )
     }
 }

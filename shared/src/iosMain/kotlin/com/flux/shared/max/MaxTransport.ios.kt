@@ -353,7 +353,10 @@ actual fun platformRandomUuid(): String = NSUUID().UUIDString.lowercase()
 actual fun platformEpochMillis(): Long = (NSDate().timeIntervalSince1970 * 1000.0).toLong()
 
 actual fun platformDeviceProfile(): MaxDeviceProfile {
-    val lang = NSLocale.currentLocale.languageCode.ifBlank { "ru" }
+    val lang = NSLocale.currentLocale.localeIdentifier
+        .substringBefore("_")
+        .substringBefore("-")
+        .ifBlank { "ru" }
     val dev = UIDevice.currentDevice
     val osVer = "${dev.systemName} ${dev.systemVersion}"
     return MaxDeviceProfile(
@@ -366,6 +369,8 @@ actual fun platformDeviceProfile(): MaxDeviceProfile {
         appVersion = MaxEndpoints.MOBILE_APP_VERSION,
         buildNumber = MaxEndpoints.MOBILE_BUILD_NUMBER,
         screen = "1179x2556 3.0x",
-        timezone = NSTimeZone.localTimeZone.name.ifBlank { "Europe/Moscow" }
+        timezone = NSTimeZone.localTimeZone.name.ifBlank { "Europe/Moscow" },
+        pushDeviceType = "APNS",
+        arch = "arm64-v8a"
     )
 }

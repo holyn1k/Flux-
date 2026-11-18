@@ -2,6 +2,7 @@ package com.flux.shared
 
 import com.example.localization.AppLanguage
 import com.example.localization.stringsFor
+import com.flux.shared.max.ApkFingerprintCatalog
 import com.flux.shared.max.MaxChatKind
 import com.flux.shared.max.MaxCmd
 import com.flux.shared.max.MaxDeviceProfile
@@ -11,6 +12,8 @@ import com.flux.shared.max.MaxMappers
 import com.flux.shared.max.MaxMessagePackCodec
 import com.flux.shared.max.MaxOpcode
 import com.flux.shared.max.MaxPacketCodec
+import com.flux.shared.max.MaxSha256
+import com.flux.shared.max.MaxTransportKind
 import com.flux.shared.max.intOrNull
 import com.flux.shared.max.longOrNull
 import com.flux.shared.max.obj
@@ -22,6 +25,7 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -29,7 +33,7 @@ import kotlin.test.assertTrue
 class MaxProtocolTest {
     @Test
     fun packetCodecRoundTripAndClientHello() {
-        val hello = MaxPacketCodec.buildClientHelloPayload("dev-uuid-123", MaxDeviceProfile())
+        val hello = MaxPacketCodec.buildClientHelloPayload("0123456789abcdef", MaxDeviceProfile())
         val raw = MaxPacketCodec.encodeFrame(seq = 4, opcode = MaxOpcode.SESSION_INIT, payload = hello)
         val decoded = MaxPacketCodec.decodeFrame(raw)
         assertNotNull(decoded)
@@ -56,7 +60,7 @@ class MaxProtocolTest {
                 add(JsonPrimitive(42))
             })
             put("nested", buildJsonObject {
-                put("buildNumber", JsonPrimitive(6804))
+                put("buildNumber", JsonPrimitive(6900))
             })
         }
         val encoded = MaxMessagePackCodec.encodeObject(sample)
@@ -68,8 +72,87 @@ class MaxProtocolTest {
         assertEquals(-40_000, decoded.intOrNull("negativeInt"))
         assertEquals(1_730_000_000_123L, decoded.longOrNull("bigLong"))
         assertEquals(true, decoded["flag"] == JsonPrimitive(true))
-        assertEquals(6804, decoded.obj("nested")?.intOrNull("buildNumber"))
+        assertEquals(6900, decoded.obj("nested")?.intOrNull("buildNumber"))
         assertEquals(2, (decoded["tags"] as? JsonArray)?.size)
+    }
+
+    @Test
+    fun sha256VectorsAndApkFingerprintModeEncodingMatchSpec() {
+        val emptyHex = MaxSha256.digest(ByteArray(0)).joinToString("") {
+            (it.toInt() and 0xFF).toString(16).padStart(2, '0')
+        }
+        assertEquals("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", emptyHex)
+
+        val abcHex = MaxSha256.digest("abc".encodeToByteArray()).joinToString("") {
+            (it.toInt() and 0xFF).toString(16).padStart(2, '0')
+        }
+        assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", abcHex)
+
+        val beBytes = MaxSha256.longToBigEndianBytes(0x0102030405060708L)
+        assertContentEquals(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8), beBytes)
+
+        val fp = ApkFingerprintCatalog.resolve("26.37.1")
+        val mode1 = fp.generateModeBytes("0123456789abcdef", 5385877024575153439L, "arm64-v8a")
+        val mode2 = fp.generateModeBytes("0123456789abcdef", 5385877024575153439L, "arm64-v8a")
+        assertEquals(96, mode1.size)
+        assertContentEquals(mode1, mode2)
+
+        val msgPack = MaxMessagePackCodec.encodeMap(
+            MaxPacketCodec.buildRequestCodeMap(
+                phone = "+79991112233",
+                type = "START_AUTH",
+                mode = mode1
+            )
+        )
+        var hasBin8Mode = false
+        for (i in 0 until msgPack.size - 10) {
+            if ((msgPack[i].toInt() and 0xFF) == 0xC4 && (msgPack[i + 1].toInt() and 0xFF) == 0x60) {
+                if (msgPack.copyOfRange(i + 2, i + 10).contentEquals(mode1.copyOfRange(0, 8))) {
+                    hasBin8Mode = true
+                    break
+                }
+            }
+        }
+        assertTrue(hasBin8Mode, "Expected MessagePack bin8 (0xC4 0x60) encoding for mode bytes")
+    }
+
+    @Test
+    fun opcodesAndPayloadsMatchPyMaxSpec() {
+        assertEquals(291, MaxOpcode.LOGIN_BY_QR)
+        assertEquals(115, MaxOpcode.AUTH_LOGIN_CHECK_PASSWORD)
+        assertEquals(115, MaxOpcode.TWO_FA_AUTH)
+        assertEquals(23, MaxOpcode.AUTH_CONFIRM)
+        assertEquals(60, MaxOpcode.PUBLIC_SEARCH)
+        assertEquals(10, MaxEndpoints.TCP_PROTOCOL_VERSION)
+
+        val hsMap = MaxPacketCodec.buildMobileHandshakeMap(
+            deviceId = "0123456789abcdef",
+            mtInstanceId = "fedcba9876543210",
+            clientSessionId = 42,
+            profile = MaxDeviceProfile()
+        )
+        assertEquals("fedcba9876543210", hsMap["mt_instanceid"])
+        assertEquals(42, hsMap["clientSessionId"])
+        assertEquals("0123456789abcdef", hsMap["deviceId"])
+
+        val webHs = MaxPacketCodec.buildWebHandshakeMap("0123456789abcdef", MaxPacketCodec.webDeviceProfile())
+        assertEquals("0123456789abcdef", webHs["deviceId"])
+
+        val webSync = MaxPacketCodec.buildWebSyncMap(token = "tok")
+        assertEquals(40, webSync["chatsCount"])
+        assertEquals(-1L, webSync["chatsSync"])
+
+        val mobileSync = MaxPacketCodec.buildMobileSyncMap(
+            token = "tok",
+            profile = MaxDeviceProfile(),
+            chatCacheFingerprint = ByteArray(96)
+        )
+        assertEquals("tok", mobileSync["token"])
+        assertTrue(mobileSync["chatCacheFingerprint"] is ByteArray)
+
+        val pem = MaxEndpoints.russianTrustedRootCaPem()
+        assertTrue(pem.startsWith("-----BEGIN CERTIFICATE-----"))
+        assertTrue(pem.endsWith("-----END CERTIFICATE-----"))
     }
 
     @Test
@@ -85,7 +168,7 @@ class MaxProtocolTest {
             payload = payload,
             cmd = MaxCmd.REQUEST
         )
-        assertEquals(11, frameBytes[0].toInt() and 0xFF)
+        assertEquals(MaxEndpoints.TCP_PROTOCOL_VERSION, frameBytes[0].toInt() and 0xFF)
         assertEquals(MaxCmd.REQUEST, frameBytes[1].toInt() and 0xFF)
         assertEquals(0x01, frameBytes[2].toInt() and 0xFF)
         assertEquals(0x05, frameBytes[3].toInt() and 0xFF)
@@ -94,7 +177,7 @@ class MaxProtocolTest {
 
         val hdr = MaxPacketCodec.decodeBinaryHeader(frameBytes)
         assertNotNull(hdr)
-        assertEquals(11, hdr.ver)
+        assertEquals(MaxEndpoints.TCP_PROTOCOL_VERSION, hdr.ver)
         assertEquals(MaxCmd.REQUEST, hdr.cmd)
         assertEquals(0x0105, hdr.seq)
         assertEquals(MaxOpcode.AUTH_REQUEST, hdr.opcode)
@@ -110,27 +193,21 @@ class MaxProtocolTest {
 
     @Test
     fun lz4DecompressorDecodesRawAndSizePrefixedMsgPackPayloads() {
-        // MessagePack map: {"a": "AAAAAAAAAAAAAAAAAAAA"} (3 + 1 + 1 + 1 + 20 = 26 bytes)
         val obj = buildJsonObject {
             put("a", JsonPrimitive("AAAAAAAAAAAAAAAAAAAA"))
         }
         val msgPack = MaxMessagePackCodec.encodeObject(obj)
         assertEquals(24, msgPack.size)
 
-        // Craft valid LZ4 raw block:
-        // Header literals = msgPack[0..4] (0x81, 0xA1, 'a', 0xB4, 'A') = 5 literals
-        // Match offset = 1 (repeat 'A'), match length = 19 -> token low nibble = 19 - 4 = 15 + 0x00 ext
-        // Wait: to end cleanly after match, we usually leave final literals (at least 1 literal or end of block after match).
-        // Let's make last literal 'B': {"a": "AAAAAAAAAAAAAAAAAAAB"} (size = 25)
         val objWithTail = buildJsonObject {
             put("a", JsonPrimitive("AAAAAAAAAAAAAAAAAAAB"))
         }
         val targetBytes = MaxMessagePackCodec.encodeObject(objWithTail)
         val rawLz4 = byteArrayOf(
-            ((5 shl 4) or 14).toByte(), // 5 literals, matchLen = 14 + 4 = 18
+            ((5 shl 4) or 14).toByte(),
             targetBytes[0], targetBytes[1], targetBytes[2], targetBytes[3], targetBytes[4],
-            0x01, 0x00, // offset = 1 LE -> copies 18 'A's (total 19 'A's)
-            (1 shl 4).toByte(), // 1 final literal
+            0x01, 0x00,
+            (1 shl 4).toByte(),
             'B'.code.toByte()
         )
 
@@ -138,7 +215,6 @@ class MaxProtocolTest {
         assertNotNull(decodedRaw)
         assertEquals("AAAAAAAAAAAAAAAAAAAB", decodedRaw.str("a"))
 
-        // 4-byte LE uncompressed size prefix + rawLz4
         val len = targetBytes.size
         val prefixed = byteArrayOf(
             (len and 0xFF).toByte(),
@@ -200,5 +276,64 @@ class MaxProtocolTest {
         val ru = stringsFor(AppLanguage.RU)
         assertEquals("flux", ru.appName)
         assertTrue(ru.qrLoginTitle.contains("QR"))
+    }
+
+    @Test
+    fun negotiationMethodsOrderAndFallbackIpsAreConfigured() {
+        val androidMethods = MaxPacketCodec.buildNegotiationMethods(MaxDeviceProfile(deviceType = "ANDROID"))
+        assertEquals(5, androidMethods.size)
+        assertEquals("tcp_api2_primary", androidMethods.first().id)
+        assertEquals("ws_web_fallback", androidMethods.last().id)
+        assertEquals(MaxTransportKind.TCP_BINARY, androidMethods.first().transportKind)
+        assertEquals(MaxTransportKind.WEBSOCKET_WEB, androidMethods.last().transportKind)
+        assertTrue(androidMethods.any { it.profileOverride?.appVersion == MaxEndpoints.ALT_MOBILE_APP_VERSION })
+        assertTrue(androidMethods.any { it.profileOverride?.appVersion == MaxEndpoints.LTS_MOBILE_APP_VERSION })
+
+        val iosMethods = MaxPacketCodec.buildNegotiationMethods(MaxDeviceProfile(deviceType = "IOS"))
+        assertEquals("tcp_api1_primary", iosMethods.first().id)
+        assertEquals(MaxEndpoints.ALT_TCP_HOST, iosMethods.first().host)
+        assertEquals("ANDROID", iosMethods.first().profileOverride?.deviceType)
+
+        val qrMethods = MaxPacketCodec.buildQrNegotiationMethods(MaxDeviceProfile())
+        assertEquals("qr_ws_web_primary", qrMethods.first().id)
+        assertEquals(MaxTransportKind.WEBSOCKET_WEB, qrMethods.first().transportKind)
+
+        assertTrue(MaxEndpoints.TCP_FALLBACK_IPS.isNotEmpty())
+        assertTrue(MaxEndpoints.WS_FALLBACK_IPS.isNotEmpty())
+    }
+
+    @Test
+    fun appearanceTokensLocalizationAndCallRecordSerializationWork() {
+        assertEquals(5, SharedThemeTokens.presets.size)
+        assertTrue(SharedThemeTokens.presets.any { it.id == "lavender_sky" })
+        assertTrue(SharedThemeTokens.presets.any { it.id == "rose_quartz" })
+        assertEquals(5, SharedThemeTokens.wallpapers.size)
+
+        val ru = stringsFor(AppLanguage.RU)
+        val en = stringsFor(AppLanguage.EN)
+        assertTrue(ru.callsHistoryTitle.isNotBlank())
+        assertTrue(en.callsHistoryTitle.isNotBlank())
+        assertTrue(ru.discoveryTitle.isNotBlank())
+        assertTrue(en.discoveryTitle.isNotBlank())
+        assertTrue(ru.sharedMediaTitle.isNotBlank())
+        assertTrue(en.sharedMediaTitle.isNotBlank())
+        assertTrue(ru.backgroundSyncLabel.isNotBlank())
+        assertTrue(en.backgroundSyncLabel.isNotBlank())
+
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val record = com.flux.shared.max.MaxCallRecord(
+            id = "call_1",
+            peerUserId = 42L,
+            peerName = "Анна",
+            peerAvatarUrl = null,
+            isVideo = true,
+            isOutgoing = true,
+            isMissed = false,
+            durationSec = 95,
+            timestampSec = 1730000100L
+        )
+        val encoded = json.encodeToString(com.flux.shared.max.MaxCallRecord.serializer(), record)
+        val decoded = json.decodeFromString(com.flux.shared.max.MaxCallRecord.serializer(), encoded)
+        assertEquals(record, decoded)
     }
 }

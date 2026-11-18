@@ -20,6 +20,12 @@ object MaxMessagePackCodec {
         return out.toByteArray()
     }
 
+    fun encodeMap(map: Map<String, Any?>): ByteArray {
+        val out = ByteBufferWriter()
+        writeDynamicMap(out, map)
+        return out.toByteArray()
+    }
+
     fun decodeObject(bytes: ByteArray): JsonObject? {
         if (bytes.isEmpty()) return null
         return runCatching {
@@ -28,6 +34,86 @@ object MaxMessagePackCodec {
             if (reader.remaining() != 0) return null
             el as? JsonObject
         }.getOrNull()
+    }
+
+    private fun writeDynamicMap(out: ByteBufferWriter, map: Map<*, *>) {
+        val len = map.size
+        when {
+            len <= 15 -> out.writeByte(0x80 or len)
+            len <= 0xFFFF -> {
+                out.writeByte(0xDE)
+                out.writeShortBE(len)
+            }
+            else -> {
+                out.writeByte(0xDF)
+                out.writeIntBE(len)
+            }
+        }
+        for ((k, v) in map) {
+            writeString(out, k?.toString().orEmpty())
+            writeDynamicValue(out, v)
+        }
+    }
+
+    private fun writeDynamicValue(out: ByteBufferWriter, value: Any?) {
+        when (value) {
+            null -> out.writeByte(0xC0)
+            is JsonElement -> writeElement(out, value)
+            is ByteArray -> writeBinary(out, value)
+            is Boolean -> out.writeByte(if (value) 0xC3 else 0xC2)
+            is Byte -> writeLong(out, value.toLong())
+            is Short -> writeLong(out, value.toLong())
+            is Int -> writeLong(out, value.toLong())
+            is Long -> writeLong(out, value)
+            is Float -> {
+                out.writeByte(0xCB)
+                out.writeLongBE(value.toDouble().toRawBits())
+            }
+            is Double -> {
+                out.writeByte(0xCB)
+                out.writeLongBE(value.toRawBits())
+            }
+            is String -> writeString(out, value)
+            is Map<*, *> -> writeDynamicMap(out, value)
+            is Iterable<*> -> {
+                val list = value.toList()
+                val len = list.size
+                when {
+                    len <= 15 -> out.writeByte(0x90 or len)
+                    len <= 0xFFFF -> {
+                        out.writeByte(0xDC)
+                        out.writeShortBE(len)
+                    }
+                    else -> {
+                        out.writeByte(0xDD)
+                        out.writeIntBE(len)
+                    }
+                }
+                for (item in list) {
+                    writeDynamicValue(out, item)
+                }
+            }
+            else -> writeString(out, value.toString())
+        }
+    }
+
+    private fun writeBinary(out: ByteBufferWriter, bytes: ByteArray) {
+        val len = bytes.size
+        when {
+            len <= 0xFF -> {
+                out.writeByte(0xC4)
+                out.writeByte(len)
+            }
+            len <= 0xFFFF -> {
+                out.writeByte(0xC5)
+                out.writeShortBE(len)
+            }
+            else -> {
+                out.writeByte(0xC6)
+                out.writeIntBE(len)
+            }
+        }
+        out.writeBytes(bytes)
     }
 
     private fun writeElement(out: ByteBufferWriter, element: JsonElement) {

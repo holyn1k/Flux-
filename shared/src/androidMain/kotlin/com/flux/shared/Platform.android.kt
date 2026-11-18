@@ -26,11 +26,17 @@ actual fun decodeUtf8Base64(encoded: String): String? {
 
 object AndroidSharedStorageHolder {
     @Volatile
+    var appContext: Context? = null
+        private set
+
+    @Volatile
     private var prefs: SharedPreferences? = null
     private val memoryFallback = LinkedHashMap<String, String>()
 
     fun init(context: Context) {
-        prefs = context.applicationContext.getSharedPreferences("flux_max_core", Context.MODE_PRIVATE)
+        val app = context.applicationContext
+        appContext = app
+        prefs = app.getSharedPreferences("flux_max_core", Context.MODE_PRIVATE)
     }
 
     fun get(key: String): String? =

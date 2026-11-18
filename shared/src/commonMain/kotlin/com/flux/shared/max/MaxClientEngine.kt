@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -33,15 +34,15 @@ import kotlin.random.Random
  * for Phone+SMS auth, sync, chats, media & calls, and uses WebSocket (web.max.ru) for QR MAX login.
  */
 class MaxClientEngine {
-    private enum class TransportMode {
-        TCP_BINARY,
-        WEBSOCKET_WEB
-    }
-
     companion object {
         private const val KEY_DEVICE_ID = "device_id"
+        private const val KEY_MT_INSTANCE_ID = "mt_instance_id"
         private const val KEY_AUTH_TOKEN = "auth_token"
+        private const val KEY_AUTH_TRANSPORT = "auth_transport"
         private const val KEY_SNAPSHOT = "cached_snapshot"
+        private const val KEY_CONFIG_HASH = "config_hash"
+        private const val KEY_CALL_HISTORY = "call_history"
+        private const val KEY_BLOCKED_IDS = "blocked_user_ids"
         private const val RESPONSE_TIMEOUT_MS = 18_000L
     }
 
@@ -77,6 +78,9 @@ class MaxClientEngine {
     private val _activeCall = MutableStateFlow<MaxActiveCall?>(null)
     val activeCall: StateFlow<MaxActiveCall?> = _activeCall.asStateFlow()
 
+    private val _callHistory = MutableStateFlow<List<MaxCallRecord>>(emptyList())
+    val callHistory: StateFlow<List<MaxCallRecord>> = _callHistory.asStateFlow()
+
     private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val errors: SharedFlow<String> = _errors.asSharedFlow()
 
@@ -91,8 +95,13 @@ class MaxClientEngine {
     private var isSocketOpen = false
     private var isConnecting = false
     private var handshakeCompleted = false
+    private var callsSeed: Long? = null
+    private var clientSessionId: Int = Random.nextInt(1, 71)
     private var activeSlotPrefix = "default"
-    private var transportMode = TransportMode.TCP_BINARY
+    private var transportMode = MaxTransportKind.TCP_BINARY
+    private var strategyIndex = 0
+    private var qrStrategyIndex = 0
+    private var activeProfileOverride: MaxDeviceProfile? = null
     private var connectionGeneration = 0
     private var pendingQrAuthOnOpen = false
     private var lastConnectionError: String? = null
@@ -102,23 +111,93 @@ class MaxClientEngine {
     private var reconnectAttempt = 0
     private var openChatId: Long? = null
 
+    private fun negotiationMethods(): List<MaxConnectionMethod> =
+        MaxPacketCodec.buildNegotiationMethods(platformDeviceProfile())
+
+    private fun qrNegotiationMethods(): List<MaxConnectionMethod> =
+        MaxPacketCodec.buildQrNegotiationMethods(platformDeviceProfile())
+
+    private fun currentMethod(): MaxConnectionMethod {
+        val methods = negotiationMethods()
+        return methods[strategyIndex.coerceIn(0, methods.lastIndex)]
+    }
+
     private fun slotKey(base: String): String =
         if (activeSlotPrefix == "default") base else "${activeSlotPrefix}_$base"
 
     private fun deviceId(): String {
         val existing = storage.getString(slotKey(KEY_DEVICE_ID))
-        if (!existing.isNullOrBlank()) return existing
-        val generated = platformRandomUuid()
+        val hasToken = !storage.getString(slotKey(KEY_AUTH_TOKEN)).isNullOrBlank()
+        if (!existing.isNullOrBlank() && (hasToken || !existing.contains('-'))) {
+            return existing
+        }
+        val generated = MaxSha256.randomHex(8)
         storage.putString(slotKey(KEY_DEVICE_ID), generated)
         return generated
+    }
+
+    private fun mtInstanceId(): String {
+        val existing = storage.getString(slotKey(KEY_MT_INSTANCE_ID))
+        if (!existing.isNullOrBlank()) return existing
+        val generated = MaxSha256.randomHex(8)
+        storage.putString(slotKey(KEY_MT_INSTANCE_ID), generated)
+        return generated
+    }
+
+    private fun activeProfileForCurrentMode(): MaxDeviceProfile {
+        val nativeProfile = platformDeviceProfile()
+        return activeProfileOverride ?: when (transportMode) {
+            MaxTransportKind.TCP_BINARY -> {
+                if (nativeProfile.deviceType == "ANDROID") nativeProfile
+                else MaxPacketCodec.buildNegotiationMethods(nativeProfile).first().profileOverride ?: nativeProfile
+            }
+            MaxTransportKind.WEBSOCKET_WEB -> MaxPacketCodec.webDeviceProfile(
+                locale = nativeProfile.locale,
+                timezone = nativeProfile.timezone
+            )
+        }
+    }
+
+    private fun computeModeFingerprint(profile: MaxDeviceProfile): ByteArray? {
+        if (transportMode != MaxTransportKind.TCP_BINARY) return null
+        if (profile.deviceType == "WEB" || profile.deviceType == "DESKTOP") return null
+        val seed = callsSeed ?: return null
+        val fp = ApkFingerprintCatalog.resolve(profile.appVersion)
+        val arch = profile.arch.ifBlank { "arm64-v8a" }
+        return fp.generateModeBytes(deviceId = deviceId(), callsSeed = seed, arch = arch)
     }
 
     fun start(accountSlotId: String = "default") {
         if (started && activeSlotPrefix == accountSlotId) return
         activeSlotPrefix = accountSlotId
         started = true
+        strategyIndex = preferredInitialStrategyIndex()
+        activeProfileOverride = null
         restoreCachedSnapshot()
         connectSocket()
+    }
+
+    private fun preferredInitialStrategyIndex(): Int {
+        val methods = negotiationMethods()
+        val hasToken = !storage.getString(slotKey(KEY_AUTH_TOKEN)).isNullOrBlank()
+        val savedTransport = storage.getString(slotKey(KEY_AUTH_TRANSPORT))
+        return if (hasToken && savedTransport == "WEB") {
+            methods.indexOfLast { it.transportKind == MaxTransportKind.WEBSOCKET_WEB }.coerceAtLeast(0)
+        } else {
+            0
+        }
+    }
+
+    fun shutdown() {
+        started = false
+        qrPollJob?.cancel()
+        pingJob?.cancel()
+        reconnectJob?.cancel()
+        pendingQrAuthOnOpen = false
+        closeActiveSockets()
+        isSocketOpen = false
+        isConnecting = false
+        handshakeCompleted = false
     }
 
     fun switchAccountSlot(accountSlotId: String) {
@@ -127,11 +206,13 @@ class MaxClientEngine {
         pingJob?.cancel()
         reconnectJob?.cancel()
         pendingQrAuthOnOpen = false
-        transportMode = TransportMode.TCP_BINARY
+        activeSlotPrefix = accountSlotId
+        strategyIndex = preferredInitialStrategyIndex()
+        activeProfileOverride = null
+        transportMode = negotiationMethods()[strategyIndex].transportKind
         closeActiveSockets()
         isSocketOpen = false
         handshakeCompleted = false
-        activeSlotPrefix = accountSlotId
         usersById.clear()
         _currentUser.value = null
         _chats.value = emptyList()
@@ -145,6 +226,7 @@ class MaxClientEngine {
     }
 
     private fun restoreCachedSnapshot() {
+        restoreCallHistory()
         val raw = storage.getString(slotKey(KEY_SNAPSHOT)) ?: return
         runCatching {
             val snap = MaxPacketCodec.json.decodeFromString(MaxCachedSnapshot.serializer(), raw)
@@ -155,6 +237,55 @@ class MaxClientEngine {
             if (snap.chats.isNotEmpty()) _chats.value = sortChats(snap.chats)
             if (snap.folders.isNotEmpty()) _folders.value = snap.folders
         }
+    }
+
+    private fun restoreCallHistory() {
+        val raw = storage.getString(slotKey(KEY_CALL_HISTORY)) ?: run {
+            _callHistory.value = emptyList()
+            return
+        }
+        runCatching {
+            _callHistory.value = MaxPacketCodec.json.decodeFromString(
+                ListSerializer(MaxCallRecord.serializer()),
+                raw
+            )
+        }
+    }
+
+    private fun saveCallHistory() {
+        runCatching {
+            val encoded = MaxPacketCodec.json.encodeToString(
+                ListSerializer(MaxCallRecord.serializer()),
+                _callHistory.value.take(100)
+            )
+            storage.putString(slotKey(KEY_CALL_HISTORY), encoded)
+        }
+    }
+
+    private fun recordCallToHistory(call: MaxActiveCall, missed: Boolean = false) {
+        val nowMs = platformEpochMillis()
+        val durationSec = if (call.connectedAtMillis > 0L) {
+            ((nowMs - call.connectedAtMillis) / 1000L).toInt().coerceAtLeast(1)
+        } else 0
+        val record = MaxCallRecord(
+            id = call.callId,
+            peerUserId = call.peerUserId,
+            peerName = call.peerName,
+            peerAvatarUrl = call.peerAvatarUrl,
+            isOutgoing = call.isOutgoing,
+            isVideo = call.isVideo,
+            durationSec = durationSec,
+            timestampSec = nowMs / 1000L,
+            isMissed = missed || (!call.isOutgoing && durationSec == 0)
+        )
+        val filtered = _callHistory.value.filterNot { it.id == record.id }
+        _callHistory.value = listOf(record) + filtered
+        saveCallHistory()
+    }
+
+    fun clearCallHistory() {
+        _callHistory.value = emptyList()
+        storage.remove(slotKey(KEY_CALL_HISTORY))
     }
 
     private fun saveCachedSnapshot() {
@@ -171,6 +302,7 @@ class MaxClientEngine {
 
     private fun closeActiveSockets() {
         connectionGeneration++
+        callsSeed = null
         runCatching { binarySocket.close() }
         runCatching { webSocket.close() }
     }
@@ -178,7 +310,17 @@ class MaxClientEngine {
     private fun connectSocket() {
         reconnectJob?.cancel()
         closeActiveSockets()
+        clientSessionId = Random.nextInt(1, 71)
         val gen = connectionGeneration
+        val method = if (pendingQrAuthOnOpen) {
+            val qrMethods = qrNegotiationMethods()
+            qrMethods[qrStrategyIndex.coerceIn(0, qrMethods.lastIndex)]
+        } else {
+            currentMethod()
+        }
+        transportMode = method.transportKind
+        activeProfileOverride = method.profileOverride
+
         isSocketOpen = false
         isConnecting = true
         handshakeCompleted = false
@@ -189,9 +331,9 @@ class MaxClientEngine {
         }
 
         when (transportMode) {
-            TransportMode.TCP_BINARY -> {
+            MaxTransportKind.TCP_BINARY -> {
                 binarySocket.connect(
-                    host = MaxEndpoints.TCP_HOST,
+                    host = method.host,
                     port = MaxEndpoints.TCP_PORT,
                     listener = object : MaxBinarySocketListener {
                         override fun onOpen() {
@@ -200,7 +342,6 @@ class MaxClientEngine {
                                 isSocketOpen = true
                                 isConnecting = false
                                 lastConnectionError = null
-                                reconnectAttempt = 0
                                 performHandshakeAndAutoLogin(gen)
                             }
                         }
@@ -228,14 +369,15 @@ class MaxClientEngine {
                     }
                 )
             }
-            TransportMode.WEBSOCKET_WEB -> {
+            MaxTransportKind.WEBSOCKET_WEB -> {
                 val nativeProfile = platformDeviceProfile()
-                val webProfile = MaxPacketCodec.webDeviceProfile(
+                val webProfile = activeProfileOverride ?: MaxPacketCodec.webDeviceProfile(
                     locale = nativeProfile.locale,
                     timezone = nativeProfile.timezone
                 )
+                activeProfileOverride = webProfile
                 webSocket.connect(
-                    url = MaxEndpoints.WS_URL,
+                    url = method.wsUrl,
                     origin = MaxEndpoints.ORIGIN,
                     userAgent = webProfile.headerUserAgent,
                     listener = object : MaxWebSocketListener {
@@ -245,7 +387,6 @@ class MaxClientEngine {
                                 isSocketOpen = true
                                 isConnecting = false
                                 lastConnectionError = null
-                                reconnectAttempt = 0
                                 performHandshakeAndAutoLogin(gen)
                             }
                         }
@@ -276,13 +417,24 @@ class MaxClientEngine {
         }
     }
 
+    private fun advanceConnectionStrategy() {
+        val methods = negotiationMethods()
+        if (methods.isNotEmpty()) {
+            strategyIndex = (strategyIndex + 1) % methods.size
+        }
+    }
+
     private fun handleDisconnect(reason: String) {
+        val wasHandshaked = handshakeCompleted
         isSocketOpen = false
         isConnecting = false
         handshakeCompleted = false
         lastConnectionError = reason
         pingJob?.cancel()
         failAllPending("Соединение разорвано: $reason")
+        if (!wasHandshaked && !pendingQrAuthOnOpen) {
+            advanceConnectionStrategy()
+        }
         if (_authStage.value is MaxAuthStage.Loading &&
             !pendingQrAuthOnOpen &&
             storage.getString(slotKey(KEY_AUTH_TOKEN)).isNullOrBlank()
@@ -290,22 +442,26 @@ class MaxClientEngine {
             _authStage.value = MaxAuthStage.WaitPhoneNumber
         }
         _connectionStatus.value = MaxConnectionStatus.RECONNECTING
-        scheduleReconnect()
+        scheduleReconnect(fastRetry = !wasHandshaked && strategyIndex != 0)
     }
 
-    private fun scheduleReconnect() {
+    private fun scheduleReconnect(fastRetry: Boolean = false) {
         if (!started) return
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
-            val delayMs = when (reconnectAttempt) {
-                0 -> 1500L
-                1 -> 3000L
-                2 -> 5000L
-                else -> 8000L
+            val delayMs = if (fastRetry) {
+                300L
+            } else {
+                when (reconnectAttempt) {
+                    0 -> 1500L
+                    1 -> 3000L
+                    2 -> 5000L
+                    else -> 8000L
+                }
             }
             reconnectAttempt++
             delay(delayMs)
-            if (started && !isSocketOpen) {
+            if (started && !isSocketOpen && !isConnecting) {
                 connectSocket()
             }
         }
@@ -317,21 +473,37 @@ class MaxClientEngine {
         copy.forEach { it.complete(Result.failure(IllegalStateException(message))) }
     }
 
-    private suspend fun performHandshakeAndAutoLogin(expectedGen: Int) {
-        try {
-            val nativeProfile = platformDeviceProfile()
-            val activeProfile = when (transportMode) {
-                TransportMode.TCP_BINARY -> nativeProfile
-                TransportMode.WEBSOCKET_WEB -> MaxPacketCodec.webDeviceProfile(
-                    locale = nativeProfile.locale,
-                    timezone = nativeProfile.timezone
-                )
-            }
+    private suspend fun sendHandshakeForMode(): Result<JsonObject> {
+        val activeProfile = activeProfileForCurrentMode()
+        return if (transportMode == MaxTransportKind.TCP_BINARY &&
+            activeProfile.deviceType != "WEB" &&
+            activeProfile.deviceType != "DESKTOP"
+        ) {
+            val map = MaxPacketCodec.buildMobileHandshakeMap(
+                deviceId = deviceId(),
+                mtInstanceId = mtInstanceId(),
+                clientSessionId = clientSessionId,
+                profile = activeProfile
+            )
+            sendMapRequest(MaxOpcode.SESSION_INIT, map)
+        } else if (transportMode == MaxTransportKind.WEBSOCKET_WEB) {
+            val map = MaxPacketCodec.buildWebHandshakeMap(
+                deviceId = deviceId(),
+                profile = activeProfile
+            )
+            sendMapRequest(MaxOpcode.SESSION_INIT, map)
+        } else {
             val helloPayload = MaxPacketCodec.buildClientHelloPayload(
                 deviceId = deviceId(),
                 profile = activeProfile
             )
-            val helloRes = sendRequest(MaxOpcode.SESSION_INIT, helloPayload)
+            sendRequest(MaxOpcode.SESSION_INIT, helloPayload)
+        }
+    }
+
+    private suspend fun performHandshakeAndAutoLogin(expectedGen: Int) {
+        try {
+            val helloRes = sendHandshakeForMode()
             if (expectedGen != connectionGeneration) return
             if (helloRes.isFailure) {
                 val reason = helloRes.exceptionOrNull()?.message ?: "Handshake failed"
@@ -345,21 +517,26 @@ class MaxClientEngine {
                     pendingQrAuthOnOpen = false
                     _authStage.value = MaxAuthStage.WaitPhoneNumber
                     _errors.tryEmit("Не удалось подключиться к серверу QR MAX: $reason")
-                } else if (_authStage.value is MaxAuthStage.Loading &&
-                    storage.getString(slotKey(KEY_AUTH_TOKEN)).isNullOrBlank()
-                ) {
-                    _authStage.value = MaxAuthStage.WaitPhoneNumber
+                } else {
+                    advanceConnectionStrategy()
+                    if (_authStage.value is MaxAuthStage.Loading &&
+                        storage.getString(slotKey(KEY_AUTH_TOKEN)).isNullOrBlank()
+                    ) {
+                        _authStage.value = MaxAuthStage.WaitPhoneNumber
+                    }
                 }
-                scheduleReconnect()
+                scheduleReconnect(fastRetry = strategyIndex != 0)
                 return
             }
+            callsSeed = helloRes.getOrNull()?.longOrNull("callsSeed")
             handshakeCompleted = true
+            reconnectAttempt = 0
             lastConnectionError = null
             startHeartbeat()
 
-            if (pendingQrAuthOnOpen && transportMode == TransportMode.WEBSOCKET_WEB) {
+            if (pendingQrAuthOnOpen) {
                 pendingQrAuthOnOpen = false
-                requestQrCodeOnCurrentWebSocket()
+                requestQrCodeWithFallback()
                 return
             }
 
@@ -371,6 +548,7 @@ class MaxClientEngine {
                     val errMsg = loginRes.exceptionOrNull()?.message.orEmpty()
                     if (errMsg.contains("token", ignoreCase = true) || errMsg.contains("auth", ignoreCase = true)) {
                         storage.remove(slotKey(KEY_AUTH_TOKEN))
+                        storage.remove(slotKey(KEY_AUTH_TRANSPORT))
                         _authStage.value = MaxAuthStage.WaitPhoneNumber
                     }
                     _errors.tryEmit(errMsg.ifBlank { "Не удалось обновить сессию MAX" })
@@ -418,16 +596,17 @@ class MaxClientEngine {
         val deferred = CompletableDeferred<Result<JsonObject>>()
         pendingResponses[seq] = deferred
         val sent = when (transportMode) {
-            TransportMode.TCP_BINARY -> {
+            MaxTransportKind.TCP_BINARY -> {
                 val frame = MaxPacketCodec.encodeBinaryFrame(
                     seq = seq,
                     opcode = opcode,
                     payload = payload,
-                    cmd = MaxCmd.REQUEST
+                    cmd = MaxCmd.REQUEST,
+                    ver = MaxEndpoints.TCP_PROTOCOL_VERSION
                 )
                 binarySocket.sendFrame(frame)
             }
-            TransportMode.WEBSOCKET_WEB -> {
+            MaxTransportKind.WEBSOCKET_WEB -> {
                 val raw = MaxPacketCodec.encodeFrame(
                     seq = seq,
                     opcode = opcode,
@@ -446,11 +625,70 @@ class MaxClientEngine {
         return result ?: Result.failure(IllegalStateException("Сервер MAX не ответил вовремя"))
     }
 
+    private suspend fun sendMapRequest(opcode: Int, payload: Map<String, Any?>): Result<JsonObject> {
+        if (!isSocketOpen) {
+            return Result.failure(IllegalStateException("Нет подключения к серверу MAX"))
+        }
+        val seq = ++seqCounter
+        val deferred = CompletableDeferred<Result<JsonObject>>()
+        pendingResponses[seq] = deferred
+        val sent = when (transportMode) {
+            MaxTransportKind.TCP_BINARY -> {
+                val frame = MaxPacketCodec.encodeBinaryMapFrame(
+                    seq = seq,
+                    opcode = opcode,
+                    payload = payload,
+                    cmd = MaxCmd.REQUEST,
+                    ver = MaxEndpoints.TCP_PROTOCOL_VERSION
+                )
+                binarySocket.sendFrame(frame)
+            }
+            MaxTransportKind.WEBSOCKET_WEB -> {
+                val raw = MaxPacketCodec.encodeFrame(
+                    seq = seq,
+                    opcode = opcode,
+                    payload = mapToJsonObject(payload),
+                    cmd = MaxCmd.REQUEST
+                )
+                webSocket.send(raw)
+            }
+        }
+        if (!sent) {
+            pendingResponses.remove(seq)
+            return Result.failure(IllegalStateException("Ошибка отправки пакета MAX"))
+        }
+        val result = withTimeoutOrNull(RESPONSE_TIMEOUT_MS) { deferred.await() }
+        pendingResponses.remove(seq)
+        return result ?: Result.failure(IllegalStateException("Сервер MAX не ответил вовремя"))
+    }
+
+    private fun mapToJsonObject(map: Map<*, *>): JsonObject = buildJsonObject {
+        for ((k, v) in map) {
+            val key = k?.toString() ?: continue
+            val el = anyToJsonElement(v)
+            if (el != null) put(key, el)
+        }
+    }
+
+    private fun anyToJsonElement(value: Any?): kotlinx.serialization.json.JsonElement? = when (value) {
+        null -> null
+        is ByteArray -> null // Binary APK blobs are TCP MessagePack-only
+        is kotlinx.serialization.json.JsonElement -> value
+        is Boolean -> JsonPrimitive(value)
+        is Number -> JsonPrimitive(value)
+        is String -> JsonPrimitive(value)
+        is Map<*, *> -> mapToJsonObject(value)
+        is Iterable<*> -> buildJsonArray {
+            value.forEach { item -> anyToJsonElement(item)?.let { add(it) } }
+        }
+        else -> JsonPrimitive(value.toString())
+    }
+
     private fun sendAck(seq: Int, opcode: Int) {
         if (!isSocketOpen) return
         val emptyPayload = buildJsonObject { }
         when (transportMode) {
-            TransportMode.TCP_BINARY -> {
+            MaxTransportKind.TCP_BINARY -> {
                 val frame = MaxPacketCodec.encodeBinaryFrame(
                     seq = seq,
                     opcode = opcode,
@@ -459,7 +697,7 @@ class MaxClientEngine {
                 )
                 binarySocket.sendFrame(frame)
             }
-            TransportMode.WEBSOCKET_WEB -> {
+            MaxTransportKind.WEBSOCKET_WEB -> {
                 val raw = MaxPacketCodec.encodeFrame(
                     seq = seq,
                     opcode = opcode,
@@ -576,6 +814,7 @@ class MaxClientEngine {
                 val caller = usersById[callerId]
                 val event = payload.str("event")?.uppercase().orEmpty()
                 if (event == "HANGUP" || event == "ENDED" || event == "DECLINED") {
+                    _activeCall.value?.let { recordCallToHistory(it, missed = event == "DECLINED") }
                     _activeCall.value = _activeCall.value?.copy(phase = MaxCallPhase.ENDED)
                     scope.launch {
                         delay(1200L)
@@ -608,13 +847,22 @@ class MaxClientEngine {
 
     fun retryConnectionNow() {
         reconnectAttempt = 0
+        strategyIndex = 0
         lastConnectionError = null
         connectSocket()
     }
 
-    private suspend fun ensureTcpHandshakeReady(maxWaitMs: Long = 16_000L): Boolean {
-        if (transportMode != TransportMode.TCP_BINARY) {
-            transportMode = TransportMode.TCP_BINARY
+    private suspend fun ensureHandshakeReady(
+        preferMobileTcp: Boolean = true,
+        maxWaitMs: Long = 22_000L
+    ): Boolean {
+        if (preferMobileTcp && transportMode != MaxTransportKind.TCP_BINARY && !handshakeCompleted) {
+            strategyIndex = 0
+            reconnectAttempt = 0
+            lastConnectionError = null
+            connectSocket()
+        } else if (preferMobileTcp && transportMode == MaxTransportKind.WEBSOCKET_WEB) {
+            strategyIndex = 0
             reconnectAttempt = 0
             lastConnectionError = null
             connectSocket()
@@ -624,12 +872,13 @@ class MaxClientEngine {
             connectSocket()
         }
 
+        val methodsCount = negotiationMethods().size
         var waitedMs = 0L
-        var retriedAfterDrop = false
+        var attempts = 0
         while (!handshakeCompleted && waitedMs < maxWaitMs) {
             if (!isConnecting && !isSocketOpen) {
-                if (!retriedAfterDrop) {
-                    retriedAfterDrop = true
+                if (attempts < methodsCount) {
+                    attempts++
                     reconnectAttempt = 0
                     connectSocket()
                 } else {
@@ -642,6 +891,23 @@ class MaxClientEngine {
         return handshakeCompleted
     }
 
+    private fun shouldRetryWithAnotherMethod(errorMsg: String): Boolean {
+        val lower = errorMsg.lowercase()
+        if (lower.contains("phone") && (lower.contains("wrong") || lower.contains("invalid"))) return false
+        if (lower.contains("limit") || lower.contains("too many") || lower.contains("слишком часто")) return false
+        return lower.contains("разорвано") ||
+            lower.contains("отправки") ||
+            lower.contains("нет подключения") ||
+            lower.contains("вовремя") ||
+            lower.contains("устарело") ||
+            lower.contains("unsupported") ||
+            lower.contains("version") ||
+            lower.contains("captcha") ||
+            lower.contains("капч") ||
+            lower.contains("проверка") ||
+            lower.contains("forbidden")
+    }
+
     fun requestSmsCode(phoneNumber: String) {
         val cleanPhone = SharedFormatting.sanitizePhoneDigits(phoneNumber)
         if (cleanPhone.length < 7) {
@@ -651,7 +917,7 @@ class MaxClientEngine {
         qrPollJob?.cancel()
         pendingQrAuthOnOpen = false
         scope.launch {
-            if (!ensureTcpHandshakeReady()) {
+            if (!ensureHandshakeReady(preferMobileTcp = true, maxWaitMs = 22_000L)) {
                 val detail = lastConnectionError?.takeIf { it.isNotBlank() }
                 _errors.tryEmit(
                     if (detail != null) "Не удалось подключиться к серверу MAX ($detail)"
@@ -659,33 +925,62 @@ class MaxClientEngine {
                 )
                 return@launch
             }
-            val authPayload = buildJsonObject {
-                put("phone", JsonPrimitive(cleanPhone))
-                put("type", JsonPrimitive("START_AUTH"))
-                put("language", JsonPrimitive(platformDeviceProfile().locale))
-            }
-            var res = sendRequest(MaxOpcode.AUTH_REQUEST, authPayload)
-            val firstErr = res.exceptionOrNull()?.message.orEmpty()
-            if (res.isFailure && (
-                    firstErr.contains("разорвано", ignoreCase = true) ||
-                        firstErr.contains("отправки", ignoreCase = true) ||
-                        firstErr.contains("Нет подключения", ignoreCase = true)
-                    )
-            ) {
+
+            val methodsCount = negotiationMethods().size
+            var lastRes: Result<JsonObject> = Result.failure(IllegalStateException("Не удалось отправить код"))
+            var tries = 0
+
+            while (tries < methodsCount) {
+                tries++
+                if (!handshakeCompleted) {
+                    if (!ensureHandshakeReady(preferMobileTcp = false, maxWaitMs = 9_000L)) {
+                        break
+                    }
+                }
+                val activeProfile = activeProfileForCurrentMode()
+                val modeBytes = computeModeFingerprint(activeProfile)
+                val authPayloadMap = MaxPacketCodec.buildRequestCodeMap(
+                    phone = cleanPhone,
+                    type = "START_AUTH",
+                    mode = modeBytes
+                )
+                val res = sendMapRequest(MaxOpcode.AUTH_REQUEST, authPayloadMap)
+                lastRes = res
+                if (res.isSuccess) break
+
+                val errMsg = res.exceptionOrNull()?.message.orEmpty()
+                if (!shouldRetryWithAnotherMethod(errMsg)) break
+
+                val nextIdx = (strategyIndex + 1) % methodsCount
+                if (nextIdx == 0 && tries >= methodsCount) break
+
+                strategyIndex = nextIdx
                 handshakeCompleted = false
                 isSocketOpen = false
-                if (ensureTcpHandshakeReady(12_000L)) {
-                    res = sendRequest(MaxOpcode.AUTH_REQUEST, authPayload)
+                reconnectAttempt = 0
+                connectSocket()
+
+                var waitMs = 0L
+                while (!handshakeCompleted && waitMs < 9_000L) {
+                    if (!isConnecting && !isSocketOpen) break
+                    delay(120L)
+                    waitMs += 120L
                 }
             }
-            res.onSuccess { p ->
+
+            lastRes.onSuccess { p ->
                 val verifyToken = p.str("token").orEmpty()
                 if (verifyToken.isBlank()) {
                     _errors.tryEmit("Сервер не вернул токен подтверждения")
                     return@onSuccess
                 }
                 val codeLen = p.intOrNull("codeLength") ?: 6
-                val retryAfter = p.intOrNull("requestMaxDuration") ?: p.intOrNull("retryAfter") ?: 60
+                val rawDuration = p.intOrNull("requestMaxDuration")
+                val retryAfter = when {
+                    rawDuration != null && rawDuration >= 1000 -> (rawDuration / 1000).coerceAtLeast(15)
+                    rawDuration != null && rawDuration > 0 -> rawDuration
+                    else -> p.intOrNull("retryAfter") ?: 60
+                }
                 _authStage.value = MaxAuthStage.WaitSmsCode(
                     phone = cleanPhone,
                     verifyToken = verifyToken,
@@ -694,7 +989,19 @@ class MaxClientEngine {
                     attemptMillis = platformEpochMillis()
                 )
             }.onFailure { err ->
-                _errors.tryEmit(err.message ?: "Не удалось отправить код")
+                val msg = err.message ?: "Не удалось отправить код"
+                if (transportMode == MaxTransportKind.WEBSOCKET_WEB &&
+                    (msg.contains("captcha", ignoreCase = true) ||
+                        msg.contains("проверка", ignoreCase = true) ||
+                        msg.contains("капч", ignoreCase = true))
+                ) {
+                    strategyIndex = 0
+                    _errors.tryEmit(
+                        "Мобильный шлюз api.oneme.ru:443 недоступен в этой сети, а веб-шлюз запросил капчу. Используйте вход по QR MAX или повторите позже."
+                    )
+                } else {
+                    _errors.tryEmit(msg)
+                }
             }
         }
     }
@@ -702,12 +1009,22 @@ class MaxClientEngine {
     fun resendSmsCode() {
         val stage = _authStage.value as? MaxAuthStage.WaitSmsCode ?: return
         scope.launch {
-            val res = sendRequest(
-                MaxOpcode.AUTH_REQUEST,
-                buildJsonObject {
-                    put("token", JsonPrimitive(stage.verifyToken))
-                    put("type", JsonPrimitive("RESEND"))
+            if (!handshakeCompleted) {
+                if (!ensureHandshakeReady(preferMobileTcp = true, maxWaitMs = 9_000L)) {
+                    _errors.tryEmit("Нет подключения к серверу MAX")
+                    return@launch
                 }
+            }
+            val activeProfile = activeProfileForCurrentMode()
+            val modeBytes = computeModeFingerprint(activeProfile)
+            val res = sendMapRequest(
+                MaxOpcode.AUTH_REQUEST,
+                MaxPacketCodec.buildRequestCodeMap(
+                    phone = stage.phone,
+                    type = "RESEND",
+                    token = stage.verifyToken,
+                    mode = modeBytes
+                )
             )
             res.onSuccess { p ->
                 val nextToken = p.str("token") ?: stage.verifyToken
@@ -745,37 +1062,163 @@ class MaxClientEngine {
     fun startQrAuth() {
         qrPollJob?.cancel()
         scope.launch {
-            if (transportMode == TransportMode.WEBSOCKET_WEB && handshakeCompleted) {
-                requestQrCodeOnCurrentWebSocket()
+            qrStrategyIndex = 0
+            val desired = qrNegotiationMethods().first()
+            if (transportMode == desired.transportKind &&
+                activeProfileOverride?.deviceType == desired.profileOverride?.deviceType &&
+                activeProfileOverride?.appVersion == desired.profileOverride?.appVersion &&
+                handshakeCompleted
+            ) {
+                requestQrCodeWithFallback()
             } else {
                 pendingQrAuthOnOpen = true
-                transportMode = TransportMode.WEBSOCKET_WEB
                 reconnectAttempt = 0
                 connectSocket()
             }
         }
     }
 
-    private suspend fun requestQrCodeOnCurrentWebSocket() {
-        val res = sendRequest(MaxOpcode.QR_AUTH_REQUEST, buildJsonObject { })
-        res.onSuccess { p ->
-            val qrLink = p.str("qrLink") ?: p.str("url").orEmpty()
-            val trackId = p.str("trackId").orEmpty()
-            val intervalMs = (p.longOrNull("pollingInterval") ?: 3000L).coerceAtLeast(1500L)
-            val expiresAt = p.longOrNull("expiresAt") ?: (platformEpochMillis() + 180_000L)
-            if (qrLink.isBlank() || trackId.isBlank()) {
-                _errors.tryEmit("Не удалось получить QR-код от MAX")
-                return@onSuccess
+    private suspend fun requestQrCodeWithFallback() {
+        val qrMethods = qrNegotiationMethods()
+        var lastErr = "Ошибка запроса QR-кода"
+        var tries = 0
+        while (tries < qrMethods.size) {
+            tries++
+            if (handshakeCompleted) {
+                val res = sendRequest(MaxOpcode.QR_AUTH_REQUEST, buildJsonObject { })
+                if (res.isSuccess) {
+                    val p = res.getOrThrow()
+                    val qrLink = p.str("qrLink") ?: p.str("url").orEmpty()
+                    val trackId = p.str("trackId").orEmpty()
+                    val intervalMs = (p.longOrNull("pollingInterval") ?: 3000L).coerceAtLeast(1500L)
+                    val expiresAt = p.longOrNull("expiresAt") ?: (platformEpochMillis() + 180_000L)
+                    if (qrLink.isNotBlank() && trackId.isNotBlank()) {
+                        _authStage.value = MaxAuthStage.WaitQrCode(
+                            qrLink = qrLink,
+                            trackId = trackId,
+                            pollingIntervalMs = intervalMs,
+                            expiresAtMillis = expiresAt
+                        )
+                        startQrPolling(trackId, intervalMs)
+                        return
+                    }
+                    lastErr = "Не удалось получить QR-код от MAX"
+                } else {
+                    lastErr = res.exceptionOrNull()?.message ?: lastErr
+                }
             }
-            _authStage.value = MaxAuthStage.WaitQrCode(
-                qrLink = qrLink,
-                trackId = trackId,
-                pollingIntervalMs = intervalMs,
-                expiresAtMillis = expiresAt
-            )
-            startQrPolling(trackId, intervalMs)
-        }.onFailure { err ->
-            _errors.tryEmit(err.message ?: "Ошибка запроса QR-кода")
+
+            if (tries >= qrMethods.size) break
+            qrStrategyIndex = (qrStrategyIndex + 1) % qrMethods.size
+            pendingQrAuthOnOpen = false
+            handshakeCompleted = false
+            isSocketOpen = false
+            reconnectAttempt = 0
+            val nextMethod = qrMethods[qrStrategyIndex]
+            transportMode = nextMethod.transportKind
+            activeProfileOverride = nextMethod.profileOverride
+            closeActiveSockets()
+            val gen = connectionGeneration
+            isConnecting = true
+            when (nextMethod.transportKind) {
+                MaxTransportKind.TCP_BINARY -> {
+                    binarySocket.connect(
+                        host = nextMethod.host,
+                        port = MaxEndpoints.TCP_PORT,
+                        listener = object : MaxBinarySocketListener {
+                            override fun onOpen() {
+                                scope.launch {
+                                    if (gen != connectionGeneration) return@launch
+                                    isSocketOpen = true
+                                    isConnecting = false
+                                    lastConnectionError = null
+                                    performHandshakeOnly(gen)
+                                }
+                            }
+                            override fun onFrame(frame: MaxFrame) {
+                                scope.launch {
+                                    if (gen != connectionGeneration) return@launch
+                                    handleIncomingMaxFrame(frame)
+                                }
+                            }
+                            override fun onClosed(reason: String?) {
+                                scope.launch {
+                                    if (gen != connectionGeneration) return@launch
+                                    handleDisconnect(reason ?: "closed")
+                                }
+                            }
+                            override fun onFailure(error: String) {
+                                scope.launch {
+                                    if (gen != connectionGeneration) return@launch
+                                    handleDisconnect(error)
+                                }
+                            }
+                        }
+                    )
+                }
+                MaxTransportKind.WEBSOCKET_WEB -> {
+                    val profile = nextMethod.profileOverride ?: MaxPacketCodec.webDeviceProfile()
+                    webSocket.connect(
+                        url = nextMethod.wsUrl,
+                        origin = MaxEndpoints.ORIGIN,
+                        userAgent = profile.headerUserAgent,
+                        listener = object : MaxWebSocketListener {
+                            override fun onOpen() {
+                                scope.launch {
+                                    if (gen != connectionGeneration) return@launch
+                                    isSocketOpen = true
+                                    isConnecting = false
+                                    lastConnectionError = null
+                                    performHandshakeOnly(gen)
+                                }
+                            }
+                            override fun onMessage(text: String) {
+                                scope.launch {
+                                    if (gen != connectionGeneration) return@launch
+                                    MaxPacketCodec.decodeFrame(text)?.let { handleIncomingMaxFrame(it) }
+                                }
+                            }
+                            override fun onClosed(reason: String?) {
+                                scope.launch {
+                                    if (gen != connectionGeneration) return@launch
+                                    handleDisconnect(reason ?: "closed")
+                                }
+                            }
+                            override fun onFailure(error: String) {
+                                scope.launch {
+                                    if (gen != connectionGeneration) return@launch
+                                    handleDisconnect(error)
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+            var waitMs = 0L
+            while (!handshakeCompleted && waitMs < 9_000L) {
+                if (!isConnecting && !isSocketOpen) break
+                delay(120L)
+                waitMs += 120L
+            }
+        }
+        _errors.tryEmit(lastErr)
+    }
+
+    private suspend fun performHandshakeOnly(expectedGen: Int) {
+        val helloRes = sendHandshakeForMode()
+        if (expectedGen != connectionGeneration) return
+        if (helloRes.isSuccess) {
+            callsSeed = helloRes.getOrNull()?.longOrNull("callsSeed")
+            handshakeCompleted = true
+            reconnectAttempt = 0
+            lastConnectionError = null
+            startHeartbeat()
+        } else {
+            lastConnectionError = helloRes.exceptionOrNull()?.message ?: "Handshake failed"
+            closeActiveSockets()
+            isSocketOpen = false
+            isConnecting = false
+            handshakeCompleted = false
         }
     }
 
@@ -784,33 +1227,53 @@ class MaxClientEngine {
         qrPollJob = scope.launch {
             while (_authStage.value is MaxAuthStage.WaitQrCode) {
                 delay(intervalMs)
-                if (_authStage.value !is MaxAuthStage.WaitQrCode) break
+                val currentQr = _authStage.value as? MaxAuthStage.WaitQrCode ?: break
+                if (currentQr.trackId != trackId) break
+                if (currentQr.expiresAtMillis > 0L && platformEpochMillis() > currentQr.expiresAtMillis) {
+                    if (handshakeCompleted) {
+                        requestQrCodeWithFallback()
+                    } else {
+                        _errors.tryEmit("Срок действия QR-кода истёк, нажмите «Обновить QR»")
+                    }
+                    break
+                }
+                if (!isSocketOpen || !handshakeCompleted) continue
+
                 val pollRes = sendRequest(
                     MaxOpcode.QR_AUTH_POLL,
                     buildJsonObject { put("trackId", JsonPrimitive(trackId)) }
                 )
-                pollRes.onSuccess { p ->
-                    val statusObj = p.obj("status")
-                    val loginAvail = statusObj?.boolOrNull("loginAvailable") ?: false
-                    val tokenAttrs = p.obj("tokenAttrs")
-                    val directToken = tokenAttrs?.obj("LOGIN")?.str("token") ?: p.str("token")
-                    if (!directToken.isNullOrBlank()) {
-                        performTokenLogin(directToken)
+                if (pollRes.isFailure) {
+                    val err = pollRes.exceptionOrNull()?.message.orEmpty().lowercase()
+                    if (err.contains("expired") || err.contains("track") || err.contains("not found")) {
+                        requestQrCodeWithFallback()
+                        break
+                    }
+                    continue
+                }
+
+                val p = pollRes.getOrThrow()
+                val statusObj = p.obj("status")
+                val loginAvail = statusObj?.boolOrNull("loginAvailable") ?: false
+                val tokenAttrs = p.obj("tokenAttrs")
+                val directToken = tokenAttrs?.obj("LOGIN")?.str("token") ?: p.str("token")
+                if (!directToken.isNullOrBlank()) {
+                    val loginRes = performTokenLogin(directToken)
+                    if (loginRes.isFailure) {
+                        _errors.tryEmit(loginRes.exceptionOrNull()?.message ?: "Ошибка входа по QR")
+                    }
+                    return@launch
+                } else if (loginAvail) {
+                    val confirmRes = sendRequest(
+                        MaxOpcode.LOGIN_BY_QR,
+                        buildJsonObject { put("trackId", JsonPrimitive(trackId)) }
+                    )
+                    confirmRes.onSuccess { cp ->
+                        handleAuthTokenResponse(cp)
                         return@launch
-                    } else if (loginAvail) {
-                        val confirmRes = sendRequest(
-                            MaxOpcode.AUTH_CONFIRM_TRACK,
-                            buildJsonObject { put("trackId", JsonPrimitive(trackId)) }
-                        )
-                        confirmRes.onSuccess { cp ->
-                            val tok = cp.obj("tokenAttrs")?.obj("LOGIN")?.str("token") ?: cp.str("token")
-                            if (!tok.isNullOrBlank()) {
-                                performTokenLogin(tok)
-                                return@launch
-                            } else {
-                                handleAuthTokenResponse(cp)
-                            }
-                        }
+                    }.onFailure { err ->
+                        _errors.tryEmit(err.message ?: "Не удалось завершить вход по QR")
+                        return@launch
                     }
                 }
             }
@@ -821,8 +1284,9 @@ class MaxClientEngine {
         qrPollJob?.cancel()
         pendingQrAuthOnOpen = false
         _authStage.value = MaxAuthStage.WaitPhoneNumber
-        if (transportMode != TransportMode.TCP_BINARY) {
-            transportMode = TransportMode.TCP_BINARY
+        if (transportMode != MaxTransportKind.TCP_BINARY) {
+            strategyIndex = 0
+            transportMode = MaxTransportKind.TCP_BINARY
             reconnectAttempt = 0
             connectSocket()
         }
@@ -832,14 +1296,20 @@ class MaxClientEngine {
         val stage = _authStage.value as? MaxAuthStage.WaitTwoFactor ?: return
         scope.launch {
             val res = sendRequest(
-                MaxOpcode.TWO_FA_AUTH,
+                MaxOpcode.AUTH_LOGIN_CHECK_PASSWORD,
                 buildJsonObject {
+                    put("trackId", JsonPrimitive(stage.trackId))
                     put("password", JsonPrimitive(password))
-                    if (stage.trackId.isNotBlank()) put("trackId", JsonPrimitive(stage.trackId))
                 }
             )
-            res.onSuccess { handleAuthTokenResponse(it) }
-                .onFailure { _errors.tryEmit(it.message ?: "Неверный пароль") }
+            res.onSuccess { p ->
+                val errMsg = p.str("error")
+                if (!errMsg.isNullOrBlank()) {
+                    _errors.tryEmit(errMsg)
+                } else {
+                    handleAuthTokenResponse(p)
+                }
+            }.onFailure { _errors.tryEmit(it.message ?: "Неверный пароль") }
         }
     }
 
@@ -847,7 +1317,7 @@ class MaxClientEngine {
         val stage = _authStage.value as? MaxAuthStage.WaitRegistration ?: return
         scope.launch {
             val res = sendRequest(
-                MaxOpcode.REGISTER_AUTH,
+                MaxOpcode.AUTH_CONFIRM,
                 buildJsonObject {
                     put("firstName", JsonPrimitive(firstName.trim()))
                     if (lastName.isNotBlank()) put("lastName", JsonPrimitive(lastName.trim()))
@@ -864,7 +1334,18 @@ class MaxClientEngine {
         val tokenAttrs = payload.obj("tokenAttrs")
         val loginToken = tokenAttrs?.obj("LOGIN")?.str("token") ?: payload.str("loginToken")
         if (!loginToken.isNullOrBlank()) {
-            performTokenLogin(loginToken)
+            val res = performTokenLogin(loginToken)
+            if (res.isFailure) {
+                _errors.tryEmit(res.exceptionOrNull()?.message ?: "Не удалось выполнить вход MAX")
+            }
+            return
+        }
+        val challenge = payload.obj("passwordChallenge")
+        if (challenge != null) {
+            _authStage.value = MaxAuthStage.WaitTwoFactor(
+                hint = challenge.str("hint").orEmpty(),
+                trackId = challenge.str("trackId").orEmpty()
+            )
             return
         }
         val registerToken = tokenAttrs?.obj("REGISTER")?.str("token")
@@ -883,7 +1364,10 @@ class MaxClientEngine {
         }
         val fallbackToken = payload.str("token")
         if (!fallbackToken.isNullOrBlank()) {
-            performTokenLogin(fallbackToken)
+            val res = performTokenLogin(fallbackToken)
+            if (res.isFailure) {
+                _errors.tryEmit(res.exceptionOrNull()?.message ?: "Не удалось выполнить вход MAX")
+            }
         } else {
             _errors.tryEmit("Неизвестный ответ авторизации MAX")
         }
@@ -891,10 +1375,66 @@ class MaxClientEngine {
 
     private suspend fun performTokenLogin(token: String): Result<JsonObject> {
         qrPollJob?.cancel()
-        val res = sendRequest(MaxOpcode.LOGIN, MaxPacketCodec.buildLoginPayload(token, interactive = true))
+        val activeProfile = activeProfileForCurrentMode()
+        val configHash = storage.getString(slotKey(KEY_CONFIG_HASH)) ?: MaxEndpoints.DEFAULT_CONFIG_HASH
+        val res = if (transportMode == MaxTransportKind.TCP_BINARY &&
+            activeProfile.deviceType != "WEB" &&
+            activeProfile.deviceType != "DESKTOP"
+        ) {
+            val ccf = computeModeFingerprint(activeProfile)
+            sendMapRequest(
+                MaxOpcode.LOGIN,
+                MaxPacketCodec.buildMobileSyncMap(
+                    token = token,
+                    profile = activeProfile,
+                    chatCacheFingerprint = ccf,
+                    interactive = true,
+                    configHash = configHash
+                )
+            )
+        } else {
+            sendMapRequest(
+                MaxOpcode.LOGIN,
+                MaxPacketCodec.buildWebSyncMap(
+                    token = token,
+                    interactive = true
+                )
+            )
+        }
         return res.onSuccess { payload ->
             storage.putString(slotKey(KEY_AUTH_TOKEN), token)
+            storage.putString(
+                slotKey(KEY_AUTH_TRANSPORT),
+                if (transportMode == MaxTransportKind.WEBSOCKET_WEB) "WEB" else "TCP"
+            )
+            payload.obj("config")?.str("hash")?.takeIf { it.isNotBlank() }?.let {
+                storage.putString(slotKey(KEY_CONFIG_HASH), it)
+            }
             applyLoginOrSyncPayload(payload)
+
+            val login2Flags = payload.obj("login2Flags")
+            if (login2Flags != null) {
+                val needProfile = login2Flags.boolOrNull("profileEnabled") ?: false
+                val contactEnabled = login2Flags.boolOrNull("contactEnabled") ?: false
+                val configEnabled = login2Flags.boolOrNull("configEnabled") ?: false
+                if (needProfile || contactEnabled || configEnabled) {
+                    val savedHash = storage.getString(slotKey(KEY_CONFIG_HASH)) ?: MaxEndpoints.DEFAULT_CONFIG_HASH
+                    sendRequest(
+                        MaxOpcode.LOGIN2,
+                        buildJsonObject {
+                            put("needProfile", JsonPrimitive(needProfile))
+                            put("contactsSync", JsonPrimitive(if (contactEnabled) 0 else -1))
+                            put("configHash", JsonPrimitive(savedHash))
+                        }
+                    ).onSuccess { l2 ->
+                        l2.obj("config")?.str("hash")?.takeIf { it.isNotBlank() }?.let {
+                            storage.putString(slotKey(KEY_CONFIG_HASH), it)
+                        }
+                        applyLoginOrSyncPayload(l2)
+                    }
+                }
+            }
+
             _authStage.value = MaxAuthStage.Ready
             _connectionStatus.value = MaxConnectionStatus.READY
             fetchFolders()
@@ -936,6 +1476,7 @@ class MaxClientEngine {
         scope.launch {
             runCatching { sendRequest(MaxOpcode.LOGOUT, buildJsonObject { }) }
             storage.remove(slotKey(KEY_AUTH_TOKEN))
+            storage.remove(slotKey(KEY_AUTH_TRANSPORT))
             storage.remove(slotKey(KEY_SNAPSHOT))
             usersById.clear()
             _currentUser.value = null
@@ -945,8 +1486,9 @@ class MaxClientEngine {
             _stories.value = emptyList()
             _contacts.value = emptyList()
             _authStage.value = MaxAuthStage.WaitPhoneNumber
-            if (transportMode != TransportMode.TCP_BINARY) {
-                transportMode = TransportMode.TCP_BINARY
+            if (transportMode != MaxTransportKind.TCP_BINARY) {
+                strategyIndex = 0
+                transportMode = MaxTransportKind.TCP_BINARY
                 reconnectAttempt = 0
                 connectSocket()
             }
@@ -1067,6 +1609,20 @@ class MaxClientEngine {
         }
     }
 
+    fun sendTextSimple(
+        chatId: Long,
+        text: String,
+        replyToMessageId: Long,
+        silent: Boolean
+    ) {
+        sendTextMessage(
+            chatId = chatId,
+            text = text,
+            replyToMessageId = if (replyToMessageId > 0L) replyToMessageId else null,
+            silent = silent
+        )
+    }
+
     fun sendAttachmentBytes(
         chatId: Long,
         kind: String, // "PHOTO", "VIDEO", "AUDIO", "FILE"
@@ -1074,6 +1630,28 @@ class MaxClientEngine {
         mimeType: String,
         bytes: ByteArray,
         caption: String = ""
+    ) {
+        sendAttachmentBytesExt(
+            chatId = chatId,
+            kind = kind,
+            fileName = fileName,
+            mimeType = mimeType,
+            bytes = bytes,
+            caption = caption,
+            isVideoNote = false,
+            replyToMessageId = null
+        )
+    }
+
+    fun sendAttachmentBytesExt(
+        chatId: Long,
+        kind: String, // "PHOTO", "VIDEO", "AUDIO", "FILE"
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray,
+        caption: String = "",
+        isVideoNote: Boolean = false,
+        replyToMessageId: Long? = null
     ) {
         scope.launch {
             val uploadOpcode = when (kind) {
@@ -1121,17 +1699,26 @@ class MaxClientEngine {
                 }
                 "VIDEO" -> buildJsonObject {
                     put("_type", JsonPrimitive("VIDEO"))
-                    val vidId = initPayload.arr("info")?.firstOrNull()?.asObjOrNull()?.longOrNull("videoId") ?: 0L
+                    val vidId = initPayload.arr("info")?.firstOrNull()?.asObjOrNull()?.longOrNull("videoId")
+                        ?: parsedUpload?.longOrNull("videoId")
+                        ?: 0L
                     put("videoId", JsonPrimitive(vidId))
+                    if (isVideoNote) {
+                        put("videoType", JsonPrimitive("VIDEO_NOTE"))
+                    }
                 }
                 "AUDIO" -> buildJsonObject {
                     put("_type", JsonPrimitive("AUDIO"))
-                    val audId = initPayload.arr("info")?.firstOrNull()?.asObjOrNull()?.longOrNull("audioId") ?: 0L
+                    val audId = initPayload.arr("info")?.firstOrNull()?.asObjOrNull()?.longOrNull("audioId")
+                        ?: parsedUpload?.longOrNull("audioId")
+                        ?: 0L
                     put("audioId", JsonPrimitive(audId))
                 }
                 else -> buildJsonObject {
                     put("_type", JsonPrimitive("FILE"))
-                    val fileId = initPayload.arr("info")?.firstOrNull()?.asObjOrNull()?.longOrNull("fileId") ?: 0L
+                    val fileId = initPayload.arr("info")?.firstOrNull()?.asObjOrNull()?.longOrNull("fileId")
+                        ?: parsedUpload?.longOrNull("fileId")
+                        ?: 0L
                     put("fileId", JsonPrimitive(fileId))
                     put("name", JsonPrimitive(fileName))
                 }
@@ -1143,6 +1730,12 @@ class MaxClientEngine {
                 put("cid", JsonPrimitive(cid))
                 put("elements", JsonArray(emptyList()))
                 put("attaches", buildJsonArray { add(attachJson) })
+                if (replyToMessageId != null && replyToMessageId > 0L) {
+                    put("link", buildJsonObject {
+                        put("type", JsonPrimitive("REPLY"))
+                        put("messageId", JsonPrimitive(replyToMessageId.toString()))
+                    })
+                }
             }
             val sendRes = sendRequest(
                 MaxOpcode.MSG_SEND,
@@ -1205,6 +1798,10 @@ class MaxClientEngine {
                 _messagesByChat.value = map
             }
         }
+    }
+
+    fun deleteSingleMessage(chatId: Long, messageId: Long, forMe: Boolean) {
+        deleteMessages(chatId = chatId, messageIds = listOf(messageId), forMe = forMe)
     }
 
     fun toggleReaction(chatId: Long, messageId: Long, emoji: String) {
@@ -1553,6 +2150,7 @@ class MaxClientEngine {
 
     fun endCall() {
         val current = _activeCall.value ?: return
+        recordCallToHistory(current, missed = false)
         _activeCall.value = current.copy(phase = MaxCallPhase.ENDED)
         scope.launch {
             sendRequest(
@@ -1573,7 +2171,378 @@ class MaxClientEngine {
         )
     }
 
+    // --- Extended MAX Protocol Features (Pin, Clear, Auto-delete, Members, Media, Phone Lookup, Contacts, Block, QR Approve, Avatar) ---
+
+    fun pinMessage(chatId: Long, messageId: Long, pin: Boolean = true) {
+        scope.launch {
+            val res = sendRequest(
+                MaxOpcode.CHAT_PIN,
+                buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
+                    put("pinMessageId", JsonPrimitive(if (pin) messageId else 0L))
+                    put("notifyPin", JsonPrimitive(true))
+                }
+            )
+            res.onSuccess {
+                val map = _messagesByChat.value.toMutableMap()
+                map[chatId] = map[chatId].orEmpty().map { msg ->
+                    msg.copy(isPinned = if (msg.id == messageId) pin else false)
+                }
+                _messagesByChat.value = map
+            }.onFailure { err ->
+                _errors.tryEmit(err.message ?: "Не удалось закрепить сообщение")
+            }
+        }
+    }
+
+    fun clearChatHistory(chatId: Long, forAll: Boolean = false) {
+        scope.launch {
+            val res = sendRequest(
+                MaxOpcode.CHAT_CLEAR,
+                buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
+                    put("lastEventTime", JsonPrimitive(platformEpochMillis()))
+                    put("forAll", JsonPrimitive(forAll))
+                }
+            )
+            res.onSuccess {
+                val map = _messagesByChat.value.toMutableMap()
+                map[chatId] = emptyList()
+                _messagesByChat.value = map
+                _chats.value = _chats.value.map { c ->
+                    if (c.id == chatId) c.copy(lastMessagePreview = "", unreadCount = 0) else c
+                }
+                saveCachedSnapshot()
+            }.onFailure { err ->
+                _errors.tryEmit(err.message ?: "Не удалось очистить историю")
+            }
+        }
+    }
+
+    fun setChatAutoDelete(chatId: Long, ttlSeconds: Int) {
+        scope.launch {
+            sendRequest(
+                MaxOpcode.CHAT_UPDATE,
+                buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
+                    put("options", buildJsonObject {
+                        put("MESSAGES_TTL_SEC", JsonPrimitive(ttlSeconds.coerceAtLeast(0)))
+                    })
+                }
+            ).onFailure { err ->
+                _errors.tryEmit(err.message ?: "Не удалось изменить таймер автоудаления")
+            }
+        }
+    }
+
+    suspend fun fetchChatMembers(chatId: Long): List<MaxChatMember> {
+        val res = sendRequest(
+            MaxOpcode.CHAT_MEMBERS,
+            buildJsonObject {
+                put("chatId", JsonPrimitive(chatId))
+                put("marker", JsonPrimitive(0))
+                put("count", JsonPrimitive(100))
+            }
+        )
+        val payload = res.getOrNull() ?: return emptyList()
+        val parsed = payload.arr("members")?.mapNotNull { el ->
+            val obj = el.asObjOrNull() ?: return@mapNotNull null
+            val contactObj = obj.obj("contact") ?: obj
+            val user = MaxMappers.parseUser(contactObj) ?: return@mapNotNull null
+            usersById[user.id] = user
+            val typeStr = obj.str("type")?.uppercase() ?: obj.str("role")?.uppercase() ?: "MEMBER"
+            val admin = typeStr == "OWNER" || typeStr == "ADMIN" || (obj.intOrNull("permissions") ?: 0) > 0
+            MaxChatMember(user = user, role = typeStr, isAdmin = admin)
+        }.orEmpty()
+        if (parsed.isNotEmpty()) return parsed
+
+        // Fallback to participants returned in CHAT_INFO
+        val infoRes = sendRequest(
+            MaxOpcode.CHAT_INFO,
+            buildJsonObject { put("chatIds", buildJsonArray { add(JsonPrimitive(chatId)) }) }
+        ).getOrNull() ?: return emptyList()
+        infoRes.arr("contacts")?.forEach { el ->
+            el.asObjOrNull()?.let { uObj ->
+                MaxMappers.parseUser(uObj)?.let { usersById[it.id] = it }
+            }
+        }
+        val chatObj = infoRes.arr("chats")?.firstOrNull()?.asObjOrNull()
+        val participantIds = chatObj?.obj("participants")?.keys?.mapNotNull { it.toLongOrNull() }.orEmpty()
+        return participantIds.mapNotNull { uid -> usersById[uid]?.let { MaxChatMember(user = it) } }
+    }
+
+    fun loadChatMembers(chatId: Long, completion: (List<MaxChatMember>) -> Unit) {
+        scope.launch { completion(fetchChatMembers(chatId)) }
+    }
+
+    suspend fun fetchChatMedia(chatId: Long, attachType: String = "PHOTO"): List<MaxChatMediaItem> {
+        val res = sendRequest(
+            MaxOpcode.CHAT_MEDIA,
+            buildJsonObject {
+                put("chatId", JsonPrimitive(chatId))
+                put("attachTypes", buildJsonArray { add(JsonPrimitive(attachType)) })
+                put("from", JsonPrimitive(platformEpochMillis()))
+                put("backward", JsonPrimitive(60))
+                put("forward", JsonPrimitive(0))
+            }
+        )
+        val myId = _currentUser.value?.id ?: 0L
+        val remoteMsgs = res.getOrNull()?.arr("messages")?.mapNotNull { el ->
+            el.asObjOrNull()?.let { MaxMappers.parseMessage(it, chatId, myId, usersById) }
+        }.orEmpty()
+        val source = if (remoteMsgs.isNotEmpty()) remoteMsgs else _messagesByChat.value[chatId].orEmpty()
+        val items = mutableListOf<MaxChatMediaItem>()
+        for (msg in source.sortedByDescending { it.timestampSec }) {
+            for (att in msg.attachments) {
+                val matches = when (attachType) {
+                    "PHOTO" -> att is MaxAttachment.Photo || att is MaxAttachment.Video
+                    "VIDEO" -> att is MaxAttachment.Video
+                    "FILE" -> att is MaxAttachment.File
+                    "AUDIO" -> att is MaxAttachment.Audio
+                    else -> true
+                }
+                if (matches) {
+                    items.add(
+                        MaxChatMediaItem(
+                            messageId = msg.id,
+                            chatId = chatId,
+                            senderName = msg.senderName,
+                            timestampSec = msg.timestampSec,
+                            text = msg.text,
+                            attachment = att
+                        )
+                    )
+                }
+            }
+        }
+        return items
+    }
+
+    suspend fun searchChatMessagesRemote(chatId: Long, query: String): List<MaxMessage> {
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
+        val local = _messagesByChat.value[chatId].orEmpty().filter {
+            it.text.contains(q, ignoreCase = true)
+        }
+        val res = sendRequest(
+            MaxOpcode.MSG_SEARCH,
+            buildJsonObject {
+                put("chatId", JsonPrimitive(chatId))
+                put("query", JsonPrimitive(q))
+                put("count", JsonPrimitive(30))
+            }
+        )
+        val myId = _currentUser.value?.id ?: 0L
+        val remote = res.getOrNull()?.arr("messages")?.mapNotNull { el ->
+            el.asObjOrNull()?.let { MaxMappers.parseMessage(it, chatId, myId, usersById) }
+        }.orEmpty()
+        return (remote + local).distinctBy { it.id }.sortedByDescending { it.timestampSec }
+    }
+
+    suspend fun findUserByPhone(phone: String): MaxUser? {
+        val clean = SharedFormatting.sanitizePhoneDigits(phone)
+        if (clean.length < 5) return null
+        val res = sendRequest(
+            MaxOpcode.CONTACT_INFO_BY_PHONE,
+            buildJsonObject { put("phone", JsonPrimitive(clean)) }
+        )
+        val p = res.getOrNull() ?: return null
+        val uObj = p.obj("contact") ?: p.arr("contacts")?.firstOrNull()?.asObjOrNull() ?: return null
+        val user = MaxMappers.parseUser(uObj) ?: return null
+        usersById[user.id] = user
+        return user
+    }
+
+    fun findUserByPhoneAsync(phone: String, completion: (MaxUser?) -> Unit) {
+        scope.launch { completion(findUserByPhone(phone)) }
+    }
+
+    suspend fun openOrCreateDialog(userId: Long): Long? {
+        val myId = _currentUser.value?.id ?: 0L
+        if (userId == myId) {
+            val existingSaved = _chats.value.firstOrNull { it.kind == MaxChatKind.SAVED || it.peerUserId == myId }
+            if (existingSaved != null) return existingSaved.id
+        }
+        val existing = _chats.value.firstOrNull { it.kind == MaxChatKind.DIALOG && it.peerUserId == userId }
+        if (existing != null) return existing.id
+        val res = sendRequest(
+            MaxOpcode.CHAT_CREATE,
+            buildJsonObject {
+                put("type", JsonPrimitive("DIALOG"))
+                put("participants", buildJsonArray { add(JsonPrimitive(userId)) })
+            }
+        )
+        val p = res.getOrNull()
+        val parsed = p?.obj("chat")?.let { MaxMappers.parseChat(it, myId, usersById) }
+        if (parsed != null) {
+            upsertChat(parsed)
+            return parsed.id
+        }
+        val syntheticId = p?.longOrNull("chatId") ?: userId
+        val user = usersById[userId]
+        val placeholder = MaxChat(
+            id = syntheticId,
+            title = user?.fullName ?: "Чат MAX",
+            kind = if (user?.isBot == true) MaxChatKind.BOT else MaxChatKind.DIALOG,
+            avatarUrl = user?.avatarUrl,
+            peerUserId = userId,
+            isOnline = user?.isOnline == true
+        )
+        upsertChat(placeholder)
+        return syntheticId
+    }
+
+    fun openOrCreateDialogAsync(userId: Long, completion: (Long?) -> Unit) {
+        scope.launch { completion(openOrCreateDialog(userId)) }
+    }
+
+    fun addOrUpdateContact(userId: Long, firstName: String, lastName: String, phone: String = "") {
+        scope.launch {
+            sendRequest(
+                MaxOpcode.CONTACT_UPDATE,
+                buildJsonObject {
+                    put("contactId", JsonPrimitive(userId))
+                    put("firstName", JsonPrimitive(firstName.trim()))
+                    if (lastName.isNotBlank()) put("lastName", JsonPrimitive(lastName.trim()))
+                    if (phone.isNotBlank()) put("phone", JsonPrimitive(SharedFormatting.sanitizePhoneDigits(phone)))
+                    put("action", JsonPrimitive("ADD"))
+                }
+            ).onSuccess { p ->
+                val parsed = p.obj("contact")?.let { MaxMappers.parseUser(it, usersById[userId]) }
+                    ?: usersById[userId]?.copy(firstName = firstName.trim(), lastName = lastName.trim(), isContact = true)
+                if (parsed != null) {
+                    usersById[parsed.id] = parsed
+                    _contacts.value = (_contacts.value.filterNot { it.id == parsed.id } + parsed)
+                }
+            }.onFailure { err ->
+                _errors.tryEmit(err.message ?: "Не удалось обновить контакт")
+            }
+        }
+    }
+
+    fun setUserBlocked(userId: Long, blocked: Boolean) {
+        scope.launch {
+            val opcode = if (blocked) MaxOpcode.CONTACT_BLOCK else MaxOpcode.CONTACT_UNBLOCK
+            sendRequest(
+                opcode,
+                buildJsonObject {
+                    put("contactId", JsonPrimitive(userId))
+                    put("userId", JsonPrimitive(userId))
+                }
+            ).onSuccess {
+                val ids = storage.getString(slotKey(KEY_BLOCKED_IDS))
+                    ?.split(",")
+                    ?.mapNotNull { it.toLongOrNull() }
+                    ?.toMutableSet()
+                    ?: mutableSetOf()
+                if (blocked) ids.add(userId) else ids.remove(userId)
+                storage.putString(slotKey(KEY_BLOCKED_IDS), ids.joinToString(","))
+            }.onFailure { err ->
+                _errors.tryEmit(err.message ?: "Не удалось изменить блокировку")
+            }
+        }
+    }
+
+    fun blockedUsers(): List<MaxUser> {
+        val ids = storage.getString(slotKey(KEY_BLOCKED_IDS))
+            ?.split(",")
+            ?.mapNotNull { it.toLongOrNull() }
+            ?: emptyList()
+        return ids.map { uid ->
+            usersById[uid] ?: MaxUser(id = uid, firstName = "Пользователь $uid")
+        }
+    }
+
+    suspend fun approveQrLogin(qrLinkOrToken: String): String? {
+        val raw = qrLinkOrToken.trim()
+        if (raw.isEmpty()) return "Пустой QR-код"
+        val extracted = when {
+            raw.contains("max.ru/qr", ignoreCase = true) -> {
+                raw.substringAfter("?").split("&")
+                    .firstOrNull { it.startsWith("t=") || it.startsWith("trackId=") || it.startsWith("token=") }
+                    ?.substringAfter("=")
+                    ?: raw.substringAfterLast("/").substringBefore("?")
+            }
+            raw.contains("://") -> raw.substringAfterLast("/").substringBefore("?")
+            else -> raw
+        }.trim()
+        if (extracted.isEmpty()) return "Некорректная QR-ссылка"
+        val res = sendRequest(
+            MaxOpcode.AUTH_QR_APPROVE,
+            buildJsonObject {
+                put("qrLink", JsonPrimitive(raw))
+                put("trackId", JsonPrimitive(extracted))
+            }
+        )
+        return res.exceptionOrNull()?.message
+    }
+
+    fun approveQrLoginAsync(qrLinkOrToken: String, completion: (String?) -> Unit) {
+        scope.launch { completion(approveQrLogin(qrLinkOrToken)) }
+    }
+
+    fun updateProfilePhotoBytes(fileName: String, mimeType: String, bytes: ByteArray) {
+        scope.launch {
+            val initRes = sendRequest(
+                MaxOpcode.PHOTO_UPLOAD,
+                buildJsonObject {
+                    put("count", JsonPrimitive(1))
+                    put("profile", JsonPrimitive(true))
+                }
+            )
+            val initPayload = initRes.getOrElse {
+                _errors.tryEmit(it.message ?: "Ошибка подготовки загрузки фото")
+                return@launch
+            }
+            val uploadUrl = initPayload.str("url")
+                ?: initPayload.arr("info")?.firstOrNull()?.asObjOrNull()?.str("url")
+            if (uploadUrl.isNullOrBlank()) {
+                _errors.tryEmit("Сервер MAX не вернул URL загрузки")
+                return@launch
+            }
+            val uploadedBody = platformHttpUpload(
+                uploadUrl = uploadUrl,
+                fieldName = "file",
+                fileName = fileName,
+                mimeType = mimeType,
+                bytes = bytes
+            ) ?: run {
+                _errors.tryEmit("Не удалось загрузить фото профиля")
+                return@launch
+            }
+            val parsedUpload = runCatching {
+                MaxPacketCodec.json.decodeFromString(JsonObject.serializer(), uploadedBody)
+            }.getOrNull()
+            val token = parsedUpload?.obj("photos")?.values?.firstOrNull()?.asObjOrNull()?.str("token")
+                ?: parsedUpload?.str("token")
+                .orEmpty()
+            if (token.isBlank()) {
+                _errors.tryEmit("Токен фотографии не получен")
+                return@launch
+            }
+            sendRequest(
+                MaxOpcode.PROFILE_UPDATE,
+                buildJsonObject {
+                    put("photoToken", JsonPrimitive(token))
+                }
+            ).onSuccess { p ->
+                val updated = p.obj("profile")?.let { MaxMappers.parseUser(it, _currentUser.value) }
+                if (updated != null) {
+                    _currentUser.value = updated
+                    usersById[updated.id] = updated
+                    saveCachedSnapshot()
+                }
+            }.onFailure { err ->
+                _errors.tryEmit(err.message ?: "Не удалось обновить фото профиля")
+            }
+        }
+    }
+
     fun userById(userId: Long): MaxUser? = usersById[userId]
+
+    fun openChatSession(chatId: Long) = setOpenChat(chatId)
+
+    fun closeChatSession() = setOpenChat(null)
 
     // --- Swift / iOS Friendly Observers ---
 
@@ -1603,6 +2572,9 @@ class MaxClientEngine {
 
     fun watchActiveCall(callback: (MaxActiveCall?) -> Unit): SharedCancellable =
         watchFlow(_activeCall, callback)
+
+    fun watchCallHistory(callback: (List<MaxCallRecord>) -> Unit): SharedCancellable =
+        watchFlow(_callHistory, callback)
 
     fun watchErrors(callback: (String) -> Unit): SharedCancellable {
         val job = scope.launch { errors.collect { callback(it) } }

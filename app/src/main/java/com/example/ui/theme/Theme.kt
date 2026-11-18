@@ -47,6 +47,16 @@ val FluxShapes = Shapes(
     extraLarge = RoundedCornerShape(28.dp)
 )
 
+data class FluxVisualConfig(
+    val wallpaper: FluxWallpaperPreset = FluxWallpaperPreset.PASTEL_BREEZE,
+    val bubbleCornerDp: Float = 20f,
+    val compactMode: Boolean = false,
+    val animationsEnabled: Boolean = true,
+    val glassHeaderEnabled: Boolean = true
+)
+
+val LocalFluxVisualConfig = staticCompositionLocalOf { FluxVisualConfig() }
+
 enum class ThemeMode {
     SYSTEM, LIGHT, DARK
 }
@@ -55,6 +65,7 @@ enum class ThemeMode {
 fun FluxTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     accentPreset: FluxAccentPreset = FluxAccentPreset.FLUX_PASTEL,
+    visualConfig: FluxVisualConfig = FluxVisualConfig(),
     content: @Composable () -> Unit
 ) {
     val darkTheme = when (themeMode) {
@@ -137,7 +148,10 @@ fun FluxTheme(
         )
     }
 
-    CompositionLocalProvider(LocalFluxColors provides extendedColors) {
+    CompositionLocalProvider(
+        LocalFluxColors provides extendedColors,
+        LocalFluxVisualConfig provides visualConfig
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = FluxTypography,

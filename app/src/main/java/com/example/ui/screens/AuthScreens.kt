@@ -3,9 +3,15 @@ package com.example.ui.screens
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +30,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -58,16 +65,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -475,31 +490,23 @@ fun CodeAuthScreen(
                         textAlign = TextAlign.Center
                     )
 
-                    Spacer(modifier = Modifier.height(20.dp))
+                    Spacer(modifier = Modifier.height(22.dp))
 
-                    OutlinedTextField(
-                        value = code,
-                        onValueChange = { input ->
-                            val digits = input.filter { it.isDigit() }.take(8)
+                    SegmentedOtpInput(
+                        code = code,
+                        length = expectedLength.coerceIn(4, 8),
+                        hasError = !error.isNullOrBlank(),
+                        enabled = !busy,
+                        onCodeChange = { digits ->
                             code = digits
                             if (error != null) onClearError()
                             if (digits.length == expectedLength && !busy) {
                                 onSubmitCode(digits)
                             }
                         },
-                        label = { Text(strings.enterCodeHint) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Number,
-                            imeAction = ImeAction.Done
-                        ),
-                        keyboardActions = KeyboardActions(onDone = {
+                        onDone = {
                             if (code.length >= 4 && !busy) onSubmitCode(code)
-                        }),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("auth_code_input")
+                        }
                     )
 
                     if (!error.isNullOrBlank()) {
@@ -581,6 +588,120 @@ fun CodeAuthScreen(
             }
         }
     }
+}
+
+@Composable
+private fun SegmentedOtpInput(
+    code: String,
+    length: Int,
+    hasError: Boolean,
+    enabled: Boolean,
+    onCodeChange: (String) -> Unit,
+    onDone: () -> Unit
+) {
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(Unit) {
+        focusRequester.requestFocus()
+        keyboardController?.show()
+    }
+
+    val fieldValue = TextFieldValue(
+        text = code,
+        selection = TextRange(code.length)
+    )
+
+    BasicTextField(
+        value = fieldValue,
+        onValueChange = { tfv ->
+            val digits = tfv.text.filter { it.isDigit() }.take(length)
+            if (digits != code) {
+                onCodeChange(digits)
+            }
+        },
+        enabled = enabled,
+        singleLine = true,
+        textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),
+        cursorBrush = SolidColor(Color.Transparent),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Number,
+            imeAction = ImeAction.Done
+        ),
+        keyboardActions = KeyboardActions(onDone = { onDone() }),
+        modifier = Modifier
+            .fillMaxWidth()
+            .focusRequester(focusRequester)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {
+                focusRequester.requestFocus()
+                keyboardController?.show()
+            }
+            .testTag("auth_code_input"),
+        decorationBox = { innerTextField ->
+            Box(contentAlignment = Alignment.Center) {
+                // Keep actual TextField host minimal & invisible while keeping IME focus intact
+                Box(modifier = Modifier.size(1.dp)) {
+                    innerTextField()
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val activeIndex = code.length.coerceAtMost(length - 1)
+                    for (idx in 0 until length) {
+                        val char = code.getOrNull(idx)?.toString().orEmpty()
+                        val isActive = idx == activeIndex && code.length < length
+                        val isFilled = char.isNotEmpty()
+                        val borderColor by animateColorAsState(
+                            targetValue = when {
+                                hasError -> MaterialTheme.colorScheme.error
+                                isActive -> MaterialTheme.colorScheme.primary
+                                isFilled -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                            },
+                            label = "otp_border_$idx"
+                        )
+                        val boxBg by animateColorAsState(
+                            targetValue = when {
+                                isActive -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.36f)
+                                isFilled -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+                                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            },
+                            label = "otp_bg_$idx"
+                        )
+                        val cellScale by animateFloatAsState(
+                            targetValue = if (isActive) 1.06f else 1f,
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                            label = "otp_scale_$idx"
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = boxBg,
+                            border = BorderStroke(if (isActive) 2.dp else 1.2.dp, borderColor),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(56.dp)
+                                .scale(cellScale)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = if (char.isNotEmpty()) char else if (isActive) "•" else "",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (char.isNotEmpty()) MaterialTheme.colorScheme.onSurface
+                                    else MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    )
 }
 
 @Composable

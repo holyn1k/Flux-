@@ -58,6 +58,7 @@ data class MaxUser(
     val isBot: Boolean = false,
     val isContact: Boolean = false,
     val isBlocked: Boolean = false,
+    val isVerified: Boolean = false,
     val birthDay: Int = 0,
     val birthMonth: Int = 0,
     val birthYear: Int = 0
@@ -84,6 +85,7 @@ data class MaxChat(
     val isLastRead: Boolean = false,
     val peerUserId: Long? = null,
     val isOnline: Boolean = false,
+    val isVerified: Boolean = false,
     val typingText: String? = null,
     val memberCount: Int = 0,
     val description: String = "",
@@ -263,8 +265,18 @@ data class MaxSession(
     val clientName: String,
     val info: String,
     val location: String = "",
+    val ip: String = "",
     val lastActiveSec: Long = 0L,
     val isCurrent: Boolean = false
+)
+
+@Serializable
+data class MaxResolvedLink(
+    val kind: String,
+    val chatId: Long? = null,
+    val userId: Long? = null,
+    val url: String = "",
+    val title: String = ""
 )
 
 enum class MaxCallPhase {
@@ -287,6 +299,36 @@ data class MaxActiveCall(
     val joinLink: String = "",
     val endpointUrl: String = "",
     val connectedAtMillis: Long = 0L
+)
+
+@Serializable
+data class MaxCallRecord(
+    val id: String,
+    val peerUserId: Long,
+    val peerName: String,
+    val peerAvatarUrl: String? = null,
+    val isOutgoing: Boolean,
+    val isVideo: Boolean,
+    val durationSec: Int = 0,
+    val timestampSec: Long = 0L,
+    val isMissed: Boolean = false
+)
+
+@Serializable
+data class MaxChatMember(
+    val user: MaxUser,
+    val role: String = "MEMBER",
+    val isAdmin: Boolean = false
+)
+
+@Serializable
+data class MaxChatMediaItem(
+    val messageId: Long,
+    val chatId: Long,
+    val senderName: String,
+    val timestampSec: Long,
+    val text: String,
+    val attachment: MaxAttachment
 )
 
 @Serializable

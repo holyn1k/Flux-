@@ -17,23 +17,164 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
 object MaxEndpoints {
-    const val TCP_HOST = "api.oneme.ru"
+    const val TCP_HOST = "api2.oneme.ru"
+    const val ALT_TCP_HOST = "api.oneme.ru"
     const val TCP_PORT = 443
+    val TCP_FALLBACK_IPS = listOf("155.212.204.194", "155.212.204.90", "155.212.204.150")
     const val WS_URL = "wss://ws-api.oneme.ru/websocket"
+    const val ALT_WS_URL = "wss://api.oneme.ru/websocket"
+    val WS_FALLBACK_IPS = listOf("155.212.204.133", "155.212.204.70")
     const val ORIGIN = "https://web.max.ru"
     const val PROTOCOL_VERSION = 11
-    const val MOBILE_APP_VERSION = "26.28.0"
-    const val MOBILE_BUILD_NUMBER = 6804
-    const val WEB_APP_VERSION = "25.11.2"
+    const val TCP_PROTOCOL_VERSION = 10
+    const val MOBILE_APP_VERSION = "26.37.1"
+    const val MOBILE_BUILD_NUMBER = 6900
+    const val ALT_MOBILE_APP_VERSION = "26.37.0"
+    const val ALT_MOBILE_BUILD_NUMBER = 6886
+    const val LTS_MOBILE_APP_VERSION = "26.36.2"
+    const val LTS_MOBILE_BUILD_NUMBER = 6879
+    const val WEB_APP_VERSION = "26.28.0"
+    const val ALT_WEB_APP_VERSION = "26.8.4"
     const val DEFAULT_MOBILE_USER_AGENT =
-        "OKMessages/26.28.0 (Android 15; Pixel 8; ru)"
+        "OKMessages/26.37.1 (Android 15; samsung SM-S911B; ru)"
     const val DEFAULT_WEB_USER_AGENT =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36"
     const val DEFAULT_USER_AGENT = DEFAULT_MOBILE_USER_AGENT
+    const val DEFAULT_CONFIG_HASH =
+        "00000000-0000000000000000-00000000-0000000000000000-0000000000000000-0-0000000000000000-00000000"
+
+    const val RUSSIAN_TRUSTED_ROOT_CA_BASE64 =
+        "MIIFwjCCA6qgAwIBAgICEAAwDQYJKoZIhvcNAQELBQAwcDELMAkGA1UEBhMCUlUx" +
+            "PzA9BgNVBAoMNlRoZSBNaW5pc3RyeSBvZiBEaWdpdGFsIERldmVsb3BtZW50IGFu" +
+            "ZCBDb21tdW5pY2F0aW9uczEgMB4GA1UEAwwXUnVzc2lhbiBUcnVzdGVkIFJvb3Qg" +
+            "Q0EwHhcNMjIwMzAxMjEwNDE1WhcNMzIwMjI3MjEwNDE1WjBwMQswCQYDVQQGEwJS" +
+            "VTE/MD0GA1UECgw2VGhlIE1pbmlzdHJ5IG9mIERpZ2l0YWwgRGV2ZWxvcG1lbnQg" +
+            "YW5kIENvbW11bmljYXRpb25zMSAwHgYDVQQDDBdSdXNzaWFuIFRydXN0ZWQgUm9v" +
+            "dCBDQTCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCCAgoCggIBAMfFOZ8pUAL3+r2n" +
+            "qqE0Zp52selXsKGFYoG0GM5bwz1bSFtCt+AZQMhkWQheI3poZAToYJu69pHLKS6Q" +
+            "XBiwBC1cvzYmUYKMYZC7jE5YhEU2bSL0mX7NaMxMDmH2/NwuOVRj8OImVa5s1F4U" +
+            "zn4Kv3PFlDBjjSjXKVY9kmjUBsXQrIHeaqmUIsPIlNWUnimXS0I0abExqkbdrXbX" +
+            "YwCOXhOO2pDUx3ckmJlCMUGacUTnylyQW2VsJIyIGA8V0xzdaeUXg0VZ6ZmNUr5Y" +
+            "Ber/EAOLPb8NYpsAhJe2mXjMB/J9HNsoFMBFJ0lLOT/+dQvjbdRZoOT8eqJpWnVD" +
+            "U+QL/qEZnz57N88OWM3rabJkRNdU/Z7x5SFIM9FrqtN8xewsiBWBI0K6XFuOBOTD" +
+            "4V08o4TzJ8+Ccq5XlCUW2L48pZNCYuBDfBh7FxkB7qDgGDiaftEkZZfApRg2E+M9" +
+            "G8wkNKTPLDc4wH0FDTijhgxR3Y4PiS1HL2Zhw7bD3CbslmEGgfnnZojNkJtcLeBH" +
+            "BLa52/dSwNU4WWLubaYSiAmA9IUMX1/RpfpxOxd4Ykmhz97oFbUaDJFipIggx5sX" +
+            "ePAlkTdWnv+RWBxlJwMQ25oEHmRguNYf4Zr/Rxr9cS93Y+mdXIZaBEE0KS2iLRqa" +
+            "OiWBki9IMQU4phqPOBAaG7A+eP8PAgMBAAGjZjBkMB0GA1UdDgQWBBTh0YHlzlpf" +
+            "BKrS6badZrHF+qwshzAfBgNVHSMEGDAWgBTh0YHlzlpfBKrS6badZrHF+qwshzAS" +
+            "BgNVHRMBAf8ECDAGAQH/AgEEMA4GA1UdDwEB/wQEAwIBhjANBgkqhkiG9w0BAQsF" +
+            "AAOCAgEAALIY1wkilt/urfEVM5vKzr6utOeDWCUczmWX/RX4ljpRdgF+5fAIS4vH" +
+            "tmXkqpSCOVeWUrJV9QvZn6L227ZwuE15cWi8DCDal3Ue90WgAJJZMfTshN4OI8cq" +
+            "W9E4EG9wglbEtMnObHlms8F3CHmrw3k6KmUkWGoa+/ENmcVl68u/cMRl1JbW2bM+" +
+            "/3A+SAg2c6iPDlehczKx2oa95QW0SkPPWGuNA/CE8CpyANIhu9XFrj3RQ3EqeRcS" +
+            "AQQod1RNuHpfETLU/A2gMmvn/w/sx7TB3W5BPs6rprOA37tutPq9u6FTZOcG1Oqj" +
+            "C/B7yTqgI7rbyvox7DEXoX7rIiEqyNNUguTk/u3SZ4VXE2kmxdmSh3TQvybfbnXV" +
+            "4JbCZVaqiZraqc7oZMnRoWrXRG3ztbnbes/9qhRGI7PqXqeKJBztxRTEVj8ONs1d" +
+            "WN5szTwaPIvhkhO3CO5ErU2rVdUr89wKpNXbBODFKRtgxUT70YpmJ46VVaqdAhOZ" +
+            "D9EUUn4YaeLaS8AjSF/h7UkjOibNc4qVDiPP+rkehFWM66PVnP1Msh93tc+taIfC" +
+            "EYVMxjh8zNbFuoc7fzvvrFILLe7ifvEIUqSVIC/AzplM/Jxw7buXFeGP1qVCBEHq" +
+            "391d/9RAfaZ12zkwFsl+IKwE/OZxW8AHa9i1p4GO0YSNuczzEm4="
+
+    fun russianTrustedRootCaPem(): String = buildString {
+        appendLine("-----BEGIN CERTIFICATE-----")
+        var idx = 0
+        while (idx < RUSSIAN_TRUSTED_ROOT_CA_BASE64.length) {
+            val end = (idx + 64).coerceAtMost(RUSSIAN_TRUSTED_ROOT_CA_BASE64.length)
+            appendLine(RUSSIAN_TRUSTED_ROOT_CA_BASE64.substring(idx, end))
+            idx = end
+        }
+        append("-----END CERTIFICATE-----")
+    }
 }
 
+data class ApkBuildFingerprint(
+    val appVersion: String,
+    val buildNumber: Int,
+    val certMetaSha256: String,
+    val dexMetaSha256: String,
+    val soMetaSha256: Map<String, String>
+) {
+    fun generateModeBytes(
+        deviceId: String,
+        callsSeed: Long,
+        arch: String = "arm64-v8a"
+    ): ByteArray {
+        val seedBytes = MaxSha256.longToBigEndianBytes(callsSeed)
+        val deviceBytes = deviceId.encodeToByteArray()
+        val certBytes = MaxSha256.hexToBytes(certMetaSha256)
+        val dexBytes = MaxSha256.hexToBytes(dexMetaSha256)
+        val soHex = soMetaSha256[arch] ?: soMetaSha256["arm64-v8a"].orEmpty()
+        val soBytes = MaxSha256.hexToBytes(soHex)
+
+        val h1 = MaxSha256.digest(certBytes + seedBytes + deviceBytes)
+        val h2 = MaxSha256.digest(dexBytes + seedBytes + deviceBytes)
+        val h3 = MaxSha256.digest(soBytes + seedBytes + deviceBytes)
+        return h1 + h2 + h3
+    }
+}
+
+object ApkFingerprintCatalog {
+    private val entries: Map<String, ApkBuildFingerprint> = mapOf(
+        "26.37.1" to ApkBuildFingerprint(
+            appVersion = "26.37.1",
+            buildNumber = 6900,
+            certMetaSha256 = "1684414033eb263e2c615f8b7df5ed8793850a07656304997fbf07e9e21e1e93",
+            dexMetaSha256 = "dfa98ab26b96aed92da79424d30b71d265a51d8df4d2278c1a53e78a877f647b",
+            soMetaSha256 = mapOf(
+                "arm64-v8a" to "09d48edd1d5de5ff00f8dab591b69a5f2bea41d74747a8bbede13a682d3a9aa7",
+                "armeabi-v7a" to "61930b6f9dcb7f1b26b38493917957bd028584ab4927edff8264a85cf7f16303",
+                "x86" to "1a676b7e2885cdb4270d97ad121cd07b463c28295602910df8d8ea406ab55403",
+                "x86_64" to "7eafe59f98f49642cc786bbf9532148d2bdb20f7fe3738f2fa7b77b096a395b3"
+            )
+        ),
+        "26.37.0" to ApkBuildFingerprint(
+            appVersion = "26.37.0",
+            buildNumber = 6886,
+            certMetaSha256 = "1684414033eb263e2c615f8b7df5ed8793850a07656304997fbf07e9e21e1e93",
+            dexMetaSha256 = "9d941aea70a93c825d979111d518c4cc5061db9ecec530407205c289f0b06f2b",
+            soMetaSha256 = mapOf(
+                "arm64-v8a" to "09d48edd1d5de5ff00f8dab591b69a5f2bea41d74747a8bbede13a682d3a9aa7",
+                "armeabi-v7a" to "61930b6f9dcb7f1b26b38493917957bd028584ab4927edff8264a85cf7f16303",
+                "x86" to "1a676b7e2885cdb4270d97ad121cd07b463c28295602910df8d8ea406ab55403",
+                "x86_64" to "7eafe59f98f49642cc786bbf9532148d2bdb20f7fe3738f2fa7b77b096a395b3"
+            )
+        ),
+        "26.36.2" to ApkBuildFingerprint(
+            appVersion = "26.36.2",
+            buildNumber = 6879,
+            certMetaSha256 = "1684414033eb263e2c615f8b7df5ed8793850a07656304997fbf07e9e21e1e93",
+            dexMetaSha256 = "3d960099bcd1b97bc21bf7826f87689a44ce0d29de5534d24ea9e0c1efc78a7f",
+            soMetaSha256 = mapOf(
+                "arm64-v8a" to "85ba5340d5a9e031623d938d7180ab4ad5ba1e6ed596215bd3278f71f280fa46",
+                "armeabi-v7a" to "722f9e5254e247576d99f7f3c46382151bcdbdc4ef1a58d432d612d400cc7720",
+                "x86" to "e22fd336b2a4bb00bdefde00f5618ae385dc73a49040aa5167b1b23f5b6fb188",
+                "x86_64" to "00a641e017691534957f2b0775f4768c5f3ad2334c6c2d6c7a7b1b723ade8031"
+            )
+        )
+    )
+
+    fun resolve(appVersion: String?): ApkBuildFingerprint =
+        entries[appVersion] ?: entries.getValue(MaxEndpoints.MOBILE_APP_VERSION)
+}
+
+enum class MaxTransportKind {
+    TCP_BINARY,
+    WEBSOCKET_WEB
+}
+
+data class MaxConnectionMethod(
+    val id: String,
+    val transportKind: MaxTransportKind,
+    val label: String,
+    val profileOverride: MaxDeviceProfile? = null,
+    val host: String = MaxEndpoints.TCP_HOST,
+    val wsUrl: String = MaxEndpoints.WS_URL,
+    val binaryProtocolVersion: Int = MaxEndpoints.PROTOCOL_VERSION
+)
+
 /**
- * MAX (OneMe) protocol opcodes mapped from PyMax & OneMe ver=11 spec.
+ * MAX (OneMe) protocol opcodes mapped from PyMax & OneMe ver=10/11 spec.
  */
 object MaxOpcode {
     const val PING = 1
@@ -41,6 +182,7 @@ object MaxOpcode {
     const val RECONNECT = 3
     const val LOG = 5
     const val SESSION_INIT = 6
+    const val LOGIN2 = 8
 
     const val PROFILE_UPDATE = 16
     const val AUTH_REQUEST = 17
@@ -49,6 +191,7 @@ object MaxOpcode {
     const val LOGOUT = 20
     const val SYNC = 21
     const val CONFIG = 22
+    const val AUTH_CONFIRM = 23
     const val AUTH_CONFIRM_TRACK = 23
 
     const val GET_CONTACTS = 32
@@ -58,7 +201,7 @@ object MaxOpcode {
     const val CONTACTS_PRESENCE = 36
     const val CONTACT_BLOCK = 37
     const val CONTACT_UNBLOCK = 38
-    const val PUBLIC_SEARCH = 46
+    const val CONTACT_INFO_BY_PHONE = 46
 
     const val CHAT_INFO = 48
     const val CHAT_HISTORY = 49
@@ -71,6 +214,7 @@ object MaxOpcode {
     const val CHAT_JOIN = 57
     const val CHAT_LEAVE = 58
     const val CHAT_MEMBERS = 59
+    const val PUBLIC_SEARCH = 60
     const val CHAT_CREATE = 63
 
     const val MSG_SEND = 64
@@ -81,7 +225,8 @@ object MaxOpcode {
     const val CHAT_PIN = 75
 
     const val PHOTO_UPLOAD = 80
-    const val VIDEO_UPLOAD = 81
+    const val STICKER_UPLOAD = 81
+    const val VIDEO_UPLOAD = 82
     const val AUDIO_UPLOAD = 82
     const val VIDEO_PLAY_URL = 83
     const val FILE_UPLOAD = 87
@@ -89,6 +234,9 @@ object MaxOpcode {
 
     const val SESSIONS_INFO = 96
     const val SESSION_CLOSE = 97
+    const val AUTH_2FA_DETAILS = 104
+    const val AUTH_VALIDATE_PASSWORD = 107
+    const val AUTH_LOGIN_CHECK_PASSWORD = 115
 
     // Real-time server push opcodes
     const val NOTIF_MESSAGE = 128
@@ -126,8 +274,10 @@ object MaxOpcode {
     // QR Web Auth & 2FA / Registration
     const val QR_AUTH_REQUEST = 288
     const val QR_AUTH_POLL = 289
-    const val TWO_FA_AUTH = 290
-    const val REGISTER_AUTH = 291
+    const val AUTH_QR_APPROVE = 290
+    const val LOGIN_BY_QR = 291
+    const val TWO_FA_AUTH = 115
+    const val REGISTER_AUTH = 23
 }
 
 object MaxCmd {
@@ -159,17 +309,21 @@ data class MaxDeviceProfile(
     val locale: String = "ru",
     val deviceLocale: String = "ru",
     val osVersion: String = "Android 15",
-    val deviceName: String = "Pixel 8",
+    val deviceName: String = "samsung SM-S911B",
     val headerUserAgent: String = MaxEndpoints.DEFAULT_MOBILE_USER_AGENT,
     val appVersion: String = MaxEndpoints.MOBILE_APP_VERSION,
     val buildNumber: Int = MaxEndpoints.MOBILE_BUILD_NUMBER,
-    val screen: String = "xxhdpi 440dpi 1080x2400",
-    val timezone: String = "Europe/Moscow"
+    val screen: String = "xxhdpi 480dpi 1080x2340",
+    val timezone: String = "Europe/Moscow",
+    val pushDeviceType: String = "GCM",
+    val arch: String = "arm64-v8a"
 )
 
 object MaxPacketCodec {
     const val BINARY_HEADER_SIZE = 10
     const val MAX_BINARY_PAYLOAD_BYTES = 8 * 1024 * 1024
+
+    var platformBinaryFallbackDecoder: ((ByteArray, Int) -> JsonObject?)? = null
 
     val json = Json {
         ignoreUnknownKeys = true
@@ -177,7 +331,11 @@ object MaxPacketCodec {
         isLenient = true
     }
 
-    fun webDeviceProfile(locale: String = "ru", timezone: String = "Europe/Moscow"): MaxDeviceProfile =
+    fun webDeviceProfile(
+        locale: String = "ru",
+        timezone: String = "Europe/Moscow",
+        appVersion: String = MaxEndpoints.WEB_APP_VERSION
+    ): MaxDeviceProfile =
         MaxDeviceProfile(
             deviceType = "WEB",
             locale = locale,
@@ -185,11 +343,162 @@ object MaxPacketCodec {
             osVersion = "Linux",
             deviceName = "Chrome",
             headerUserAgent = MaxEndpoints.DEFAULT_WEB_USER_AGENT,
-            appVersion = MaxEndpoints.WEB_APP_VERSION,
+            appVersion = appVersion,
             buildNumber = 0,
-            screen = "1080x2400 2.0x",
-            timezone = timezone
+            screen = "1080x1920 1.0x",
+            timezone = timezone,
+            pushDeviceType = "",
+            arch = ""
         )
+
+    fun desktopDeviceProfile(
+        locale: String = "ru",
+        timezone: String = "Europe/Moscow",
+        appVersion: String = MaxEndpoints.MOBILE_APP_VERSION,
+        buildNumber: Int = MaxEndpoints.MOBILE_BUILD_NUMBER
+    ): MaxDeviceProfile =
+        MaxDeviceProfile(
+            deviceType = "DESKTOP",
+            locale = locale,
+            deviceLocale = locale,
+            osVersion = "Windows 11",
+            deviceName = "Chrome",
+            headerUserAgent = MaxEndpoints.DEFAULT_WEB_USER_AGENT,
+            appVersion = appVersion,
+            buildNumber = buildNumber,
+            screen = "1920x1080 2.0x",
+            timezone = timezone,
+            pushDeviceType = "",
+            arch = ""
+        )
+
+    fun buildQrNegotiationMethods(nativeProfile: MaxDeviceProfile): List<MaxConnectionMethod> = listOf(
+        MaxConnectionMethod(
+            id = "qr_ws_web_primary",
+            transportKind = MaxTransportKind.WEBSOCKET_WEB,
+            label = "WebSocket WEB (${MaxEndpoints.WEB_APP_VERSION})",
+            profileOverride = webDeviceProfile(nativeProfile.locale, nativeProfile.timezone, MaxEndpoints.WEB_APP_VERSION),
+            wsUrl = MaxEndpoints.WS_URL
+        ),
+        MaxConnectionMethod(
+            id = "qr_ws_api_alt",
+            transportKind = MaxTransportKind.WEBSOCKET_WEB,
+            label = "WebSocket api.oneme.ru (${MaxEndpoints.WEB_APP_VERSION})",
+            profileOverride = webDeviceProfile(nativeProfile.locale, nativeProfile.timezone, MaxEndpoints.WEB_APP_VERSION),
+            wsUrl = MaxEndpoints.ALT_WS_URL
+        ),
+        MaxConnectionMethod(
+            id = "qr_ws_web_alt",
+            transportKind = MaxTransportKind.WEBSOCKET_WEB,
+            label = "WebSocket WEB (${MaxEndpoints.ALT_WEB_APP_VERSION})",
+            profileOverride = webDeviceProfile(nativeProfile.locale, nativeProfile.timezone, MaxEndpoints.ALT_WEB_APP_VERSION),
+            wsUrl = MaxEndpoints.WS_URL
+        ),
+        MaxConnectionMethod(
+            id = "qr_tcp_desktop_v11",
+            transportKind = MaxTransportKind.TCP_BINARY,
+            label = "TCP Desktop v11 (${MaxEndpoints.MOBILE_APP_VERSION})",
+            profileOverride = desktopDeviceProfile(nativeProfile.locale, nativeProfile.timezone),
+            host = MaxEndpoints.TCP_HOST,
+            binaryProtocolVersion = MaxEndpoints.PROTOCOL_VERSION
+        ),
+        MaxConnectionMethod(
+            id = "qr_tcp_desktop_v10",
+            transportKind = MaxTransportKind.TCP_BINARY,
+            label = "TCP Desktop v10 (${MaxEndpoints.MOBILE_APP_VERSION})",
+            profileOverride = desktopDeviceProfile(nativeProfile.locale, nativeProfile.timezone),
+            host = MaxEndpoints.ALT_TCP_HOST,
+            binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
+        )
+    )
+
+    fun buildNegotiationMethods(nativeProfile: MaxDeviceProfile): List<MaxConnectionMethod> {
+        val primaryAndroid = if (nativeProfile.deviceType == "ANDROID") {
+            nativeProfile.copy(
+                appVersion = MaxEndpoints.MOBILE_APP_VERSION,
+                buildNumber = MaxEndpoints.MOBILE_BUILD_NUMBER,
+                pushDeviceType = "GCM",
+                arch = nativeProfile.arch.ifBlank { "arm64-v8a" }
+            )
+        } else {
+            MaxDeviceProfile(
+                deviceType = "ANDROID",
+                locale = nativeProfile.locale,
+                deviceLocale = nativeProfile.deviceLocale,
+                osVersion = "Android 15",
+                deviceName = "samsung SM-S911B",
+                headerUserAgent = "OKMessages/${MaxEndpoints.MOBILE_APP_VERSION} (Android 15; samsung SM-S911B; ${nativeProfile.locale})",
+                appVersion = MaxEndpoints.MOBILE_APP_VERSION,
+                buildNumber = MaxEndpoints.MOBILE_BUILD_NUMBER,
+                screen = "xxhdpi 480dpi 1080x2340",
+                timezone = nativeProfile.timezone,
+                pushDeviceType = "GCM",
+                arch = "arm64-v8a"
+            )
+        }
+        val altAndroid2637 = primaryAndroid.copy(
+            appVersion = MaxEndpoints.ALT_MOBILE_APP_VERSION,
+            buildNumber = MaxEndpoints.ALT_MOBILE_BUILD_NUMBER
+        )
+        val ltsAndroid = primaryAndroid.copy(
+            osVersion = "Android 14",
+            deviceName = "Google Pixel 8",
+            appVersion = MaxEndpoints.LTS_MOBILE_APP_VERSION,
+            buildNumber = MaxEndpoints.LTS_MOBILE_BUILD_NUMBER,
+            screen = "420dpi 420dpi 1080x2400"
+        )
+        val tcpApi2Primary = MaxConnectionMethod(
+            id = "tcp_api2_primary",
+            transportKind = MaxTransportKind.TCP_BINARY,
+            label = "TCP v11 ${MaxEndpoints.TCP_HOST} (${primaryAndroid.appVersion})",
+            profileOverride = primaryAndroid,
+            host = MaxEndpoints.TCP_HOST,
+            binaryProtocolVersion = MaxEndpoints.PROTOCOL_VERSION
+        )
+        val tcpApi1Primary = MaxConnectionMethod(
+            id = "tcp_api1_primary",
+            transportKind = MaxTransportKind.TCP_BINARY,
+            label = "TCP v11 ${MaxEndpoints.ALT_TCP_HOST} (${primaryAndroid.appVersion})",
+            profileOverride = primaryAndroid,
+            host = MaxEndpoints.ALT_TCP_HOST,
+            binaryProtocolVersion = MaxEndpoints.PROTOCOL_VERSION
+        )
+        val tcpApi2V10 = MaxConnectionMethod(
+            id = "tcp_api2_v10",
+            transportKind = MaxTransportKind.TCP_BINARY,
+            label = "TCP v10 ${MaxEndpoints.TCP_HOST} (${altAndroid2637.appVersion})",
+            profileOverride = altAndroid2637,
+            host = MaxEndpoints.TCP_HOST,
+            binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
+        )
+        val tcpApi1V10 = MaxConnectionMethod(
+            id = "tcp_api1_v10",
+            transportKind = MaxTransportKind.TCP_BINARY,
+            label = "TCP v10 ${MaxEndpoints.ALT_TCP_HOST} (${ltsAndroid.appVersion})",
+            profileOverride = ltsAndroid,
+            host = MaxEndpoints.ALT_TCP_HOST,
+            binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
+        )
+        val wsAltFallback = MaxConnectionMethod(
+            id = "ws_api_fallback",
+            transportKind = MaxTransportKind.WEBSOCKET_WEB,
+            label = "WebSocket (api.oneme.ru)",
+            profileOverride = webDeviceProfile(nativeProfile.locale, nativeProfile.timezone),
+            wsUrl = MaxEndpoints.ALT_WS_URL
+        )
+        val wsFallback = MaxConnectionMethod(
+            id = "ws_web_fallback",
+            transportKind = MaxTransportKind.WEBSOCKET_WEB,
+            label = "WebSocket (ws-api.oneme.ru)",
+            profileOverride = webDeviceProfile(nativeProfile.locale, nativeProfile.timezone),
+            wsUrl = MaxEndpoints.WS_URL
+        )
+        return if (nativeProfile.deviceType == "IOS") {
+            listOf(tcpApi1Primary, tcpApi2Primary, tcpApi1V10, tcpApi2V10, wsAltFallback, wsFallback)
+        } else {
+            listOf(tcpApi2Primary, tcpApi1Primary, tcpApi2V10, tcpApi1V10, wsAltFallback, wsFallback)
+        }
+    }
 
     fun encodeFrame(seq: Int, opcode: Int, payload: JsonObject, cmd: Int = MaxCmd.REQUEST): String {
         val frame = MaxFrame(
@@ -211,9 +520,36 @@ object MaxPacketCodec {
         opcode: Int,
         payload: JsonObject,
         cmd: Int = MaxCmd.REQUEST,
-        ver: Int = MaxEndpoints.PROTOCOL_VERSION
+        ver: Int = MaxEndpoints.TCP_PROTOCOL_VERSION
+    ): ByteArray = packBinaryHeaderAndBody(
+        seq = seq,
+        opcode = opcode,
+        body = MaxMessagePackCodec.encodeObject(payload),
+        cmd = cmd,
+        ver = ver
+    )
+
+    fun encodeBinaryMapFrame(
+        seq: Int,
+        opcode: Int,
+        payload: Map<String, Any?>,
+        cmd: Int = MaxCmd.REQUEST,
+        ver: Int = MaxEndpoints.TCP_PROTOCOL_VERSION
+    ): ByteArray = packBinaryHeaderAndBody(
+        seq = seq,
+        opcode = opcode,
+        body = MaxMessagePackCodec.encodeMap(payload),
+        cmd = cmd,
+        ver = ver
+    )
+
+    private fun packBinaryHeaderAndBody(
+        seq: Int,
+        opcode: Int,
+        body: ByteArray,
+        cmd: Int,
+        ver: Int
     ): ByteArray {
-        val body = MaxMessagePackCodec.encodeObject(payload)
         val out = ByteArray(BINARY_HEADER_SIZE + body.size)
         val safeSeq = seq and 0xFFFF
         val packedLen = body.size and 0x00FFFFFF
@@ -258,7 +594,8 @@ object MaxPacketCodec {
 
     fun decodeBinaryPayload(payloadBytes: ByteArray, compFlag: Int): JsonObject? {
         if (payloadBytes.isEmpty()) return JsonObject(emptyMap())
-        return MaxLz4Decompressor.decompressPayloadToObject(payloadBytes, compFlag)
+        MaxLz4Decompressor.decompressPayloadToObject(payloadBytes, compFlag)?.let { return it }
+        return platformBinaryFallbackDecoder?.invoke(payloadBytes, compFlag)
     }
 
     fun decodeBinaryFrame(frameBytes: ByteArray): MaxFrame? {
@@ -275,6 +612,58 @@ object MaxPacketCodec {
         )
     }
 
+    fun buildMobileUserAgentMap(profile: MaxDeviceProfile): Map<String, Any?> {
+        val map = LinkedHashMap<String, Any?>()
+        map["deviceType"] = profile.deviceType
+        map["appVersion"] = profile.appVersion
+        map["osVersion"] = profile.osVersion
+        map["timezone"] = profile.timezone
+        map["screen"] = profile.screen
+        if (profile.pushDeviceType.isNotBlank()) {
+            map["pushDeviceType"] = profile.pushDeviceType
+        }
+        if (profile.arch.isNotBlank()) {
+            map["arch"] = profile.arch
+        }
+        map["locale"] = profile.locale
+        if (profile.buildNumber > 0) {
+            map["buildNumber"] = profile.buildNumber
+        }
+        map["deviceName"] = profile.deviceName
+        map["deviceLocale"] = profile.deviceLocale
+        return map
+    }
+
+    fun buildMobileHandshakeMap(
+        deviceId: String,
+        mtInstanceId: String,
+        clientSessionId: Int,
+        profile: MaxDeviceProfile
+    ): Map<String, Any?> = mapOf(
+        "mt_instanceid" to mtInstanceId,
+        "userAgent" to buildMobileUserAgentMap(profile),
+        "clientSessionId" to clientSessionId,
+        "deviceId" to deviceId
+    )
+
+    fun buildWebHandshakeMap(
+        deviceId: String,
+        profile: MaxDeviceProfile
+    ): Map<String, Any?> = mapOf(
+        "userAgent" to mapOf(
+            "deviceType" to profile.deviceType,
+            "locale" to profile.locale,
+            "deviceLocale" to profile.deviceLocale,
+            "osVersion" to profile.osVersion,
+            "deviceName" to profile.deviceName,
+            "headerUserAgent" to profile.headerUserAgent,
+            "appVersion" to profile.appVersion,
+            "screen" to profile.screen,
+            "timezone" to profile.timezone
+        ),
+        "deviceId" to deviceId
+    )
+
     fun buildClientHelloPayload(deviceId: String, profile: MaxDeviceProfile): JsonObject = buildJsonObject {
         put("userAgent", buildJsonObject {
             put("deviceType", JsonPrimitive(profile.deviceType))
@@ -282,7 +671,15 @@ object MaxPacketCodec {
             put("deviceLocale", JsonPrimitive(profile.deviceLocale))
             put("osVersion", JsonPrimitive(profile.osVersion))
             put("deviceName", JsonPrimitive(profile.deviceName))
-            put("headerUserAgent", JsonPrimitive(profile.headerUserAgent))
+            if (profile.deviceType == "WEB" || profile.deviceType == "DESKTOP") {
+                put("headerUserAgent", JsonPrimitive(profile.headerUserAgent))
+            }
+            if (profile.pushDeviceType.isNotBlank()) {
+                put("pushDeviceType", JsonPrimitive(profile.pushDeviceType))
+            }
+            if (profile.arch.isNotBlank()) {
+                put("arch", JsonPrimitive(profile.arch))
+            }
             put("appVersion", JsonPrimitive(profile.appVersion))
             if (profile.buildNumber > 0) {
                 put("buildNumber", JsonPrimitive(profile.buildNumber))
@@ -293,14 +690,73 @@ object MaxPacketCodec {
         put("deviceId", JsonPrimitive(deviceId))
     }
 
+    fun buildRequestCodeMap(
+        phone: String,
+        type: String = "START_AUTH",
+        token: String? = null,
+        mode: ByteArray? = null
+    ): Map<String, Any?> {
+        val map = LinkedHashMap<String, Any?>()
+        map["phone"] = phone
+        map["type"] = type
+        if (!token.isNullOrBlank()) {
+            map["token"] = token
+        }
+        map["mode"] = mode
+        return map
+    }
+
+    fun buildMobileSyncMap(
+        token: String,
+        profile: MaxDeviceProfile,
+        chatCacheFingerprint: ByteArray?,
+        interactive: Boolean = true,
+        chatsSync: Long = -1L,
+        contactsSync: Long = -1L,
+        draftsSync: Long = -1L,
+        presenceSync: Long = -1L,
+        configHash: String = MaxEndpoints.DEFAULT_CONFIG_HASH
+    ): Map<String, Any?> {
+        val map = LinkedHashMap<String, Any?>()
+        map["userAgent"] = buildMobileUserAgentMap(profile)
+        map["token"] = token
+        map["chatCacheFingerprint"] = chatCacheFingerprint
+        map["chatsSync"] = chatsSync
+        map["contactsSync"] = contactsSync
+        map["draftsSync"] = draftsSync
+        map["interactive"] = interactive
+        map["presenceSync"] = presenceSync
+        map["exp"] = mapOf("chatsCountGroups" to byteArrayOf(0x0A, 0x32))
+        map["configHash"] = configHash
+        return map
+    }
+
+    fun buildWebSyncMap(
+        token: String,
+        interactive: Boolean = true,
+        chatsCount: Int = 40,
+        chatsSync: Long = -1L,
+        contactsSync: Long = -1L,
+        presenceSync: Long = -1L,
+        draftsSync: Long = -1L
+    ): Map<String, Any?> = mapOf(
+        "token" to token,
+        "chatsCount" to chatsCount,
+        "interactive" to interactive,
+        "chatsSync" to chatsSync,
+        "contactsSync" to contactsSync,
+        "presenceSync" to presenceSync,
+        "draftsSync" to draftsSync
+    )
+
     fun buildLoginPayload(token: String, interactive: Boolean = true): JsonObject = buildJsonObject {
         put("interactive", JsonPrimitive(interactive))
         put("token", JsonPrimitive(token))
-        put("chatsSync", JsonPrimitive(0))
-        put("contactsSync", JsonPrimitive(0))
-        put("presenceSync", JsonPrimitive(0))
-        put("draftsSync", JsonPrimitive(0))
-        put("chatsCount", JsonPrimitive(60))
+        put("chatsSync", JsonPrimitive(-1))
+        put("contactsSync", JsonPrimitive(-1))
+        put("presenceSync", JsonPrimitive(-1))
+        put("draftsSync", JsonPrimitive(-1))
+        put("chatsCount", JsonPrimitive(40))
     }
 }
 

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import FluxShared
 
 extension Color {
@@ -32,6 +33,42 @@ struct FluxPalette {
     }
 }
 
+struct FluxWallpaperBackground: View {
+    let wallpaperId: String
+    let palette: FluxPalette
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        let presets = SharedThemeTokens.shared.wallpapers
+        let wp = presets.first(where: { $0.id == wallpaperId }) ?? presets.first!
+        if isDark {
+            LinearGradient(
+                colors: [
+                    Color(.systemGroupedBackground),
+                    palette.primary.opacity(0.14),
+                    palette.secondary.opacity(0.10),
+                    Color(.systemGroupedBackground)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .ignoresSafeArea()
+        } else {
+            LinearGradient(
+                colors: [
+                    Color(argbHex: wp.topHex),
+                    Color(argbHex: wp.midHex),
+                    Color(argbHex: wp.bottomHex)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .ignoresSafeArea()
+        }
+    }
+}
+
 struct FluxStripeBackground: View {
     let palette: FluxPalette
     @Environment(\.colorScheme) private var colorScheme
@@ -42,8 +79,8 @@ struct FluxStripeBackground: View {
             ZStack {
                 LinearGradient(
                     colors: [
-                        palette.stripeA.opacity(isDark ? 0.22 : 0.72),
-                        palette.stripeB.opacity(isDark ? 0.22 : 0.72)
+                        palette.stripeA.opacity(isDark ? 0.22 : 0.76),
+                        palette.stripeB.opacity(isDark ? 0.22 : 0.76)
                     ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
@@ -75,6 +112,7 @@ struct FluxStripeBackground: View {
 
 struct FluxTranslucentHeader<Content: View>: View {
     let palette: FluxPalette
+    var useGlass: Bool = true
     @Environment(\.colorScheme) private var colorScheme
     @ViewBuilder let content: () -> Content
 
@@ -88,9 +126,13 @@ struct FluxTranslucentHeader<Content: View>: View {
         }
         .background(
             ZStack {
-                Rectangle().fill(.ultraThinMaterial)
-                FluxStripeBackground(palette: palette)
-                    .opacity(isDark ? 0.22 : 0.32)
+                if useGlass {
+                    Rectangle().fill(.ultraThinMaterial)
+                    FluxStripeBackground(palette: palette)
+                        .opacity(isDark ? 0.20 : 0.34)
+                } else {
+                    Rectangle().fill(Color(.systemBackground))
+                }
             }
         )
         .overlay(
@@ -117,6 +159,7 @@ struct FluxCardModifier: ViewModifier {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(Color.primary.opacity(isDark ? 0.12 : 0.08), lineWidth: 0.8)
             )
+            .shadow(color: Color.black.opacity(isDark ? 0.16 : 0.04), radius: 8, x: 0, y: 3)
     }
 }
 

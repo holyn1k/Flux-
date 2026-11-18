@@ -44,14 +44,17 @@ import androidx.navigation.navArgument
 import com.example.data.AuthUiState
 import com.example.localization.stringsFor
 import com.example.notifications.FluxNotificationHelper
+import com.example.notifications.MaxBackgroundService
 import com.example.ui.FluxViewModel
 import com.example.ui.screens.AccountsSettingsScreen
 import com.example.ui.screens.AppearanceSettingsScreen
 import com.example.ui.screens.BusinessToolsScreen
 import com.example.ui.screens.CallOverlay
+import com.example.ui.screens.CallsHistoryScreen
 import com.example.ui.screens.ChatDetailScreen
 import com.example.ui.screens.ChatsScreen
 import com.example.ui.screens.CodeAuthScreen
+import com.example.ui.screens.DiscoveryAndQrScreen
 import com.example.ui.screens.GroupCallBottomSheet
 import com.example.ui.screens.HelpAboutScreen
 import com.example.ui.screens.LanguageSettingsScreen
@@ -67,8 +70,10 @@ import com.example.ui.screens.RegistrationAuthScreen
 import com.example.ui.screens.SecuritySettingsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SettingsSection
+import com.example.ui.screens.SharedMediaScreen
 import com.example.ui.screens.WelcomeScreen
 import com.example.ui.theme.FluxTheme
+import com.example.ui.theme.FluxVisualConfig
 import kotlinx.coroutines.launch
 
 const val ROUTE_LOADING = "loading"
@@ -83,6 +88,9 @@ const val ROUTE_SETTINGS = "settings"
 const val ROUTE_CHAT_DETAIL = "chat/{chatId}"
 const val ROUTE_PROFILE = "profile/{chatId}"
 const val ROUTE_SETTINGS_SUB = "settings_sub/{section}"
+const val ROUTE_CALLS = "calls"
+const val ROUTE_DISCOVERY = "discovery"
+const val ROUTE_SHARED_MEDIA = "shared_media/{chatId}"
 
 class MainActivity : ComponentActivity() {
     private var openChatIdState = mutableStateOf<Long?>(null)
@@ -98,6 +106,16 @@ class MainActivity : ComponentActivity() {
                 onConsumedOpenChatId = { openChatIdState.value = null }
             )
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        (applicationContext as? FluxApp)?.isUiInForeground = true
+    }
+
+    override fun onStop() {
+        super.onStop()
+        (applicationContext as? FluxApp)?.isUiInForeground = false
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -145,6 +163,7 @@ fun FluxRootApp(
     val callTransportStatus by viewModel.callTransportStatus.collectAsStateWithLifecycle()
     val selectedFolderId by viewModel.selectedFolderId.collectAsStateWithLifecycle()
     val playingAudio by viewModel.playingAudio.collectAsStateWithLifecycle()
+    val callHistory by viewModel.callHistory.collectAsStateWithLifecycle()
 
     var showGroupCallSheet by remember { mutableStateOf(false) }
 
@@ -172,6 +191,14 @@ fun FluxRootApp(
         }
     }
 
+    LaunchedEffect(authState, prefs.backgroundSyncEnabled) {
+        if (authState is AuthUiState.Ready && prefs.backgroundSyncEnabled) {
+            MaxBackgroundService.start(context)
+        } else {
+            MaxBackgroundService.stop(context)
+        }
+    }
+
     LaunchedEffect(authState, prefs.acceptedTerms) {
         val target = when {
             !prefs.acceptedTerms && authState !is AuthUiState.Ready -> ROUTE_WELCOME
@@ -189,7 +216,10 @@ fun FluxRootApp(
             currentRoute == ROUTE_SETTINGS ||
             currentRoute == ROUTE_CHAT_DETAIL ||
             currentRoute == ROUTE_PROFILE ||
-            currentRoute == ROUTE_SETTINGS_SUB
+            currentRoute == ROUTE_SETTINGS_SUB ||
+            currentRoute == ROUTE_CALLS ||
+            currentRoute == ROUTE_DISCOVERY ||
+            currentRoute == ROUTE_SHARED_MEDIA
 
         if (target == ROUTE_CHATS && isInAuthorizedSection) {
             return@LaunchedEffect
@@ -214,7 +244,14 @@ fun FluxRootApp(
 
     FluxTheme(
         themeMode = prefs.themeMode,
-        accentPreset = prefs.accentPreset
+        accentPreset = prefs.accentPreset,
+        visualConfig = FluxVisualConfig(
+            wallpaper = prefs.wallpaperPreset,
+            bubbleCornerDp = prefs.bubbleCornerDp,
+            compactMode = prefs.compactMode,
+            animationsEnabled = prefs.animationsEnabled,
+            glassHeaderEnabled = prefs.glassHeaderEnabled
+        )
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             NavHost(
@@ -352,6 +389,8 @@ fun FluxRootApp(
                                         )
                                     }
                                 },
+                                onOpenCalls = { navController.navigate(ROUTE_CALLS) },
+                                onOpenDiscovery = { navController.navigate(ROUTE_DISCOVERY) },
                                 onTogglePin = { id, pin -> viewModel.toggleChatPin(id, pin) },
                                 onToggleMute = { id, mute -> viewModel.toggleChatMute(id, mute) },
                                 onToggleArchive = { id, archive -> viewModel.toggleArchiveChat(id, archive) },
@@ -512,6 +551,8 @@ fun FluxRootApp(
                         onRequestFileDownload = { fid -> viewModel.requestFileDownload(fid) },
                         onToggleMute = { cid, mute -> viewModel.toggleChatMute(cid, mute) },
                         onOpenProfile = { cid -> navController.navigate("profile/$cid") },
+                        onOpenSharedMedia = { cid -> navController.navigate("shared_media/$cid") },
+                        onClearChatHistory = { cid, forAll -> viewModel.clearChatHistory(cid, forAll) },
                         onStartCall = { uid, isVideo -> viewModel.startCall(uid, isVideo) },
                         onSearchMessages = { cid, q -> viewModel.searchChatMessages(cid, q) }
                     )
@@ -626,14 +667,21 @@ fun FluxRootApp(
                             onBack = onBack,
                             onThemeModeChange = { viewModel.setThemeMode(it) },
                             onAccentChange = { viewModel.setAccentPreset(it) },
-                            onTextSizeChange = { viewModel.setChatTextSize(it) }
+                            onTextSizeChange = { viewModel.setChatTextSize(it) },
+                            onWallpaperChange = { viewModel.setWallpaperPreset(it) },
+                            onBubbleCornerChange = { viewModel.setBubbleCornerDp(it) },
+                            onCompactModeChange = { viewModel.setCompactMode(it) },
+                            onAnimationsChange = { viewModel.setAnimationsEnabled(it) },
+                            onGlassHeaderChange = { viewModel.setGlassHeaderEnabled(it) }
                         )
 
                         SettingsSection.NOTIFICATIONS -> NotificationsSettingsScreen(
                             strings = strings,
                             onBack = onBack,
                             onFetchScopes = { viewModel.fetchNotificationScopes() },
-                            onUpdateScope = { idx, muted, preview -> viewModel.updateNotificationScope(idx, muted, preview) }
+                            onUpdateScope = { idx, muted, preview -> viewModel.updateNotificationScope(idx, muted, preview) },
+                            backgroundSyncEnabled = prefs.backgroundSyncEnabled,
+                            onToggleBackgroundSync = { viewModel.setBackgroundSyncEnabled(it) }
                         )
 
                         SettingsSection.PRIVACY -> PrivacySettingsScreen(
@@ -681,6 +729,51 @@ fun FluxRootApp(
                             onBack = onBack
                         )
                     }
+                }
+
+                composable(route = ROUTE_CALLS) {
+                    CallsHistoryScreen(
+                        strings = strings,
+                        callHistory = callHistory,
+                        onBack = { navController.popBackStack() },
+                        onStartCall = { uid, isVideo -> viewModel.startCall(uid, isVideo) },
+                        onClearHistory = { viewModel.clearCallHistory() }
+                    )
+                }
+
+                composable(route = ROUTE_DISCOVERY) {
+                    DiscoveryAndQrScreen(
+                        strings = strings,
+                        currentUser = currentUser,
+                        globalSearchQuery = searchQuery,
+                        globalSearchResults = globalSearchResults,
+                        onBack = { navController.popBackStack() },
+                        onSearchQueryChange = { viewModel.updateSearchQuery(it) },
+                        onFindByPhone = { phone -> viewModel.findUserByPhone(phone) },
+                        onOpenUserChat = { uid -> viewModel.openPrivateChat(uid) },
+                        onOpenChat = { cid -> navController.navigate("chat/$cid") },
+                        onStartCall = { uid, isVideo -> viewModel.startCall(uid, isVideo) },
+                        onApproveQrLogin = { link -> viewModel.approveQrLogin(link) }
+                    )
+                }
+
+                composable(
+                    route = ROUTE_SHARED_MEDIA,
+                    arguments = listOf(navArgument("chatId") { type = NavType.LongType })
+                ) { backStackEntry ->
+                    val cid = backStackEntry.arguments?.getLong("chatId") ?: 0L
+                    val chat = chats.firstOrNull { it.id == cid } ?: viewModel.getChatById(cid)
+                    val msgs = activeMessages[cid].orEmpty()
+                    SharedMediaScreen(
+                        chatId = cid,
+                        chatTitle = chat?.title.orEmpty(),
+                        messages = msgs,
+                        strings = strings,
+                        onBack = { navController.popBackStack() },
+                        onFetchChatMedia = { id, type -> viewModel.fetchChatMedia(id, type) },
+                        onSetAutoDeleteTime = { id, sec -> viewModel.setChatAutoDeleteTime(id, sec) },
+                        onClearChatHistory = { id, forAll -> viewModel.clearChatHistory(id, forAll) }
+                    )
                 }
             }
 

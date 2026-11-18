@@ -83,10 +83,15 @@ import com.example.data.UserAppPreferences
 import com.example.data.UserProfileUi
 import com.example.localization.AppLanguage
 import com.example.localization.FluxStrings
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.ui.graphics.Brush
 import com.example.ui.components.FluxAvatar
 import com.example.ui.components.FluxLogo
 import com.example.ui.components.FluxPastelBanner
 import com.example.ui.theme.FluxAccentPreset
+import com.example.ui.theme.FluxWallpaperPreset
+import com.example.ui.theme.LocalFluxColors
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.launch
 
@@ -494,8 +499,22 @@ fun AppearanceSettingsScreen(
     onBack: () -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
     onAccentChange: (FluxAccentPreset) -> Unit,
-    onTextSizeChange: (Float) -> Unit
+    onTextSizeChange: (Float) -> Unit,
+    onWallpaperChange: (FluxWallpaperPreset) -> Unit = {},
+    onBubbleCornerChange: (Float) -> Unit = {},
+    onCompactModeChange: (Boolean) -> Unit = {},
+    onAnimationsChange: (Boolean) -> Unit = {},
+    onGlassHeaderChange: (Boolean) -> Unit = {}
 ) {
+    val isDark = when (prefs.themeMode) {
+        ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+    }
+    val fluxColors = LocalFluxColors.current
+    val cornerDp = prefs.bubbleCornerDp.coerceIn(10f, 26f)
+    val tailDp = (cornerDp * 0.3f).coerceAtLeast(4f)
+
     SettingsSubScaffold(title = strings.appearance, onBack = onBack) {
         Column(
             modifier = Modifier
@@ -529,7 +548,10 @@ fun AppearanceSettingsScreen(
             HorizontalDivider()
 
             Text(strings.accentColor, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 FluxAccentPreset.entries.forEach { preset ->
                     val selected = prefs.accentPreset == preset
                     Surface(
@@ -538,6 +560,7 @@ fun AppearanceSettingsScreen(
                         modifier = Modifier
                             .size(54.dp)
                             .clickable { onAccentChange(preset) }
+                            .testTag("accent_preset_${preset.id}")
                     ) {
                         Column(modifier = Modifier.fillMaxSize()) {
                             Box(modifier = Modifier.weight(1f).fillMaxWidth().background(preset.stripeA))
@@ -549,6 +572,76 @@ fun AppearanceSettingsScreen(
 
             HorizontalDivider()
 
+            Text(strings.chatWallpaperLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FluxWallpaperPreset.entries.forEach { wp ->
+                    val selected = prefs.wallpaperPreset == wp
+                    val colors = if (isDark) wp.darkColors else wp.lightColors
+                    val title = if (prefs.language == AppLanguage.RU) wp.titleRu else wp.titleEn
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .width(86.dp)
+                            .clickable { onWallpaperChange(wp) }
+                            .testTag("wallpaper_preset_${wp.id}")
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(
+                                if (selected) 2.5.dp else 1.dp,
+                                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(68.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Brush.verticalGradient(colors)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (selected) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primary
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.padding(4.dp).size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            Text(
+                text = "${strings.bubbleRoundnessLabel}: ${cornerDp.toInt()} dp",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Slider(
+                value = cornerDp,
+                onValueChange = onBubbleCornerChange,
+                valueRange = 10f..26f
+            )
+
             Text(
                 text = "${strings.textSize}: ${prefs.chatTextSizeSp.toInt()} sp",
                 style = MaterialTheme.typography.titleMedium,
@@ -559,15 +652,91 @@ fun AppearanceSettingsScreen(
                 onValueChange = onTextSizeChange,
                 valueRange = 13f..20f
             )
+
+            // Live two-bubble preview
+            val previewWpColors = if (isDark) prefs.wallpaperPreset.darkColors else prefs.wallpaperPreset.lightColors
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Brush.verticalGradient(previewWpColors))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(
+                            topStart = cornerDp.dp,
+                            topEnd = cornerDp.dp,
+                            bottomStart = tailDp.dp,
+                            bottomEnd = cornerDp.dp
+                        ),
+                        color = fluxColors.incomingBubble,
+                        modifier = Modifier.align(Alignment.Start)
+                    ) {
+                        Text(
+                            text = "Привет! Как дела в MAX?",
+                            fontSize = prefs.chatTextSizeSp.sp,
+                            color = fluxColors.incomingBubbleText,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(
+                            topStart = cornerDp.dp,
+                            topEnd = cornerDp.dp,
+                            bottomStart = cornerDp.dp,
+                            bottomEnd = tailDp.dp
+                        ),
+                        color = fluxColors.outgoingBubble,
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Text(
+                            text = "Отлично! Оформление flux на высоте ✨",
+                            fontSize = prefs.chatTextSizeSp.sp,
+                            color = fluxColors.outgoingBubbleText,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
             ) {
-                Text(
-                    text = "Привет! Это предпросмотр размера сообщений в flux.",
-                    fontSize = prefs.chatTextSizeSp.sp,
-                    modifier = Modifier.padding(14.dp)
-                )
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(strings.compactModeLabel, style = MaterialTheme.typography.bodyLarge)
+                        Switch(checked = prefs.compactMode, onCheckedChange = onCompactModeChange)
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(strings.glassHeaderLabel, style = MaterialTheme.typography.bodyLarge)
+                        Switch(checked = prefs.glassHeaderEnabled, onCheckedChange = onGlassHeaderChange)
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(strings.animationsEnabledLabel, style = MaterialTheme.typography.bodyLarge)
+                        Switch(checked = prefs.animationsEnabled, onCheckedChange = onAnimationsChange)
+                    }
+                }
             }
         }
     }
@@ -578,7 +747,9 @@ fun NotificationsSettingsScreen(
     strings: FluxStrings,
     onBack: () -> Unit,
     onFetchScopes: suspend () -> Triple<ScopeNotificationUi, ScopeNotificationUi, ScopeNotificationUi>,
-    onUpdateScope: (Int, Boolean, Boolean) -> Unit
+    onUpdateScope: (Int, Boolean, Boolean) -> Unit,
+    backgroundSyncEnabled: Boolean = true,
+    onToggleBackgroundSync: (Boolean) -> Unit = {}
 ) {
     var priv by remember { mutableStateOf(ScopeNotificationUi(false, true)) }
     var grp by remember { mutableStateOf(ScopeNotificationUi(false, true)) }
@@ -602,9 +773,35 @@ fun NotificationsSettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text(strings.backgroundSyncLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(strings.backgroundSyncDesc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = backgroundSyncEnabled,
+                            onCheckedChange = onToggleBackgroundSync,
+                            modifier = Modifier.testTag("background_sync_switch")
+                        )
+                    }
+                }
+
                 NotificationScopeCard(strings.privateChats, strings, priv) { muted, preview ->
                     priv = ScopeNotificationUi(muted, preview)
                     onUpdateScope(0, muted, preview)

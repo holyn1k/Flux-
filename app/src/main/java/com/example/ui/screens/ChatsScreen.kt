@@ -41,6 +41,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -116,9 +118,11 @@ import com.example.ui.components.FluxAvatar
 import com.example.ui.components.FluxEdgeRail
 import com.example.ui.components.FluxPastelBanner
 import com.example.ui.components.FluxSearchBar
+import com.example.ui.components.FluxWallpaperBackground
 import com.example.ui.components.GlobalAudioMiniPlayerBar
 import com.example.ui.components.TypingDotsIndicator
 import com.example.ui.theme.LocalFluxColors
+import com.example.ui.theme.LocalFluxVisualConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -154,6 +158,8 @@ fun ChatsScreen(
     onSearchQueryChange: (String) -> Unit,
     onOpenChat: (Long) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenCalls: () -> Unit = {},
+    onOpenDiscovery: () -> Unit = {},
     onTogglePin: (Long, Boolean) -> Unit,
     onToggleMute: (Long, Boolean) -> Unit,
     onToggleArchive: (Long, Boolean) -> Unit,
@@ -237,6 +243,8 @@ fun ChatsScreen(
                 .weight(1f)
                 .fillMaxHeight()
         ) {
+            FluxWallpaperBackground()
+
             Column(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
                     contentPadding = PaddingValues(top = topHeaderHeightDp, bottom = 4.dp),
@@ -546,22 +554,63 @@ fun ChatsScreen(
                             }
                         }
 
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                            modifier = Modifier.size(44.dp)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            IconButton(
-                                onClick = { showNewChatSheet = true },
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("new_chat_button")
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                                modifier = Modifier.size(48.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Add,
-                                    contentDescription = strings.newChat,
-                                    tint = MaterialTheme.colorScheme.onSurface
-                                )
+                                IconButton(
+                                    onClick = onOpenCalls,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("open_calls_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Call,
+                                        contentDescription = strings.callsHistoryTitle,
+                                        tint = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                IconButton(
+                                    onClick = onOpenDiscovery,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("open_discovery_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.QrCodeScanner,
+                                        contentDescription = strings.discoveryTitle,
+                                        tint = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                IconButton(
+                                    onClick = { showNewChatSheet = true },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("new_chat_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = strings.newChat,
+                                        tint = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
                             }
                         }
                     }
@@ -775,14 +824,15 @@ private fun ChatRowItem(
     onLeaveOrDelete: () -> Unit
 ) {
     val fluxColors = LocalFluxColors.current
+    val compactMode = LocalFluxVisualConfig.current.compactMode
     var menuExpanded by remember { mutableStateOf(false) }
 
     Box(
-        modifier = modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+        modifier = modifier.padding(horizontal = 10.dp, vertical = if (compactMode) 2.5.dp else 4.dp)
     ) {
         Surface(
             shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surface,
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
             border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -793,14 +843,14 @@ private fun ChatRowItem(
                         onClick = onClick,
                         onLongClick = { menuExpanded = true }
                     )
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                    .padding(horizontal = 14.dp, vertical = if (compactMode) 7.dp else 12.dp)
                     .testTag("chat_item_${chat.id}"),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 FluxAvatar(
                     title = chat.title,
                     localPath = chat.avatarLocalPath,
-                    size = 52.dp,
+                    size = if (compactMode) 42.dp else 52.dp,
                     isOnline = chat.isOnline,
                     isSavedMessages = chat.kind == ChatKind.SAVED_MESSAGES
                 )

@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import PhotosUI
 import CoreImage.CIFilterBuiltins
 import FluxShared
 
@@ -122,7 +121,82 @@ private struct WelcomeScreen: View {
     }
 }
 
-// MARK: - Auth Flow Screen (Phone + SMS, QR MAX, 2FA, Registration)
+// MARK: - Segmented OTP Digit Boxes (Persistent Single Focus, Never Dismisses Keyboard)
+
+private struct SegmentedOtpInput: View {
+    @Binding var code: String
+    let length: Int
+    let palette: FluxPalette
+    let onComplete: (String) -> Void
+
+    @FocusState private var isOtpFocused: Bool
+
+    private var sanitizedDigits: String {
+        String(code.filter { $0.isNumber }.prefix(max(4, min(length, 8))))
+    }
+
+    var body: some View {
+        let count = max(4, min(length, 8))
+        let chars = Array(sanitizedDigits)
+        ZStack {
+            // Single hidden persistent capturing TextField so focus NEVER leaves on digit entry
+            TextField("", text: $code)
+                .keyboardType(.numberPad)
+                .textContentType(.oneTimeCode)
+                .focused($isOtpFocused)
+                .frame(width: 1, height: 1)
+                .opacity(0.01)
+                .onChange(of: code) { newValue in
+                    let digitsOnly = String(newValue.filter { $0.isNumber }.prefix(count))
+                    if digitsOnly != newValue {
+                        code = digitsOnly
+                    }
+                    if digitsOnly.count == count {
+                        onComplete(digitsOnly)
+                    }
+                }
+
+            HStack(spacing: 8) {
+                ForEach(0..<count, id: \.self) { index in
+                    let isFilled = index < chars.count
+                    let isActive = isOtpFocused && (index == min(chars.count, count - 1))
+                    let digitStr = isFilled ? String(chars[index]) : ""
+
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(isFilled ? palette.primary.opacity(0.10) : Color(.secondarySystemBackground))
+                        .frame(height: 54)
+                        .frame(maxWidth: .infinity)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(
+                                    isActive ? palette.primary : (isFilled ? palette.primary.opacity(0.55) : Color.primary.opacity(0.12)),
+                                    lineWidth: isActive ? 2.0 : 1.2
+                                )
+                        )
+                        .overlay(
+                            Text(digitStr)
+                                .font(.title2.bold())
+                                .monospacedDigit()
+                                .foregroundStyle(.primary)
+                                .scaleEffect(isFilled ? 1.0 : 0.7)
+                                .animation(.spring(response: 0.22, dampingFraction: 0.72), value: isFilled)
+                        )
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                isOtpFocused = true
+            }
+        }
+        .onAppear {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                isOtpFocused = true
+            }
+        }
+    }
+}
+
+// MARK: - Auth Flow Screen
 
 private struct AuthFlowScreen: View {
     @EnvironmentObject private var maxClient: FluxMaxClient
@@ -165,175 +239,180 @@ private struct AuthFlowScreen: View {
                         )
                         .shadow(color: Color.black.opacity(0.05), radius: 14, x: 0, y: 6)
 
-                    VStack(alignment: .leading, spacing: 14) {
-                        switch maxClient.authStage {
-                        case .loading:
-                            HStack {
-                                Spacer()
-                                ProgressView(strings.connecting)
-                                    .padding(.vertical, 28)
-                                Spacer()
-                            }
-
-                        case .phoneNumber:
-                            Text(strings.enterPhoneNumber)
-                                .font(.title3.bold())
-                            TextField("+7 999 000 00 00", text: $phoneInput)
-                                .keyboardType(.phonePad)
-                                .font(.title3)
-                                .padding()
-                                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
-                            Button {
-                                maxClient.submitPhone(phoneInput)
-                            } label: {
-                                Text(strings.continueAction)
-                                    .font(.headline)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 15)
-                                    .background(palette.primary, in: RoundedRectangle(cornerRadius: 16))
-                                    .foregroundStyle(.white)
-                            }
-                            .disabled(maxClient.isAuthBusy)
-
-                            Button {
-                                maxClient.requestQrAuth()
-                            } label: {
-                                Label(strings.qrLoginTitle, systemImage: "qrcode")
-                                    .font(.subheadline.weight(.semibold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                                    .background(palette.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
-                            }
-                            .disabled(maxClient.isAuthBusy)
-
-                        case .qrCode(let link):
-                            VStack(spacing: 16) {
-                                Text(strings.qrLoginTitle)
-                                    .font(.title3.bold())
-                                    .multilineTextAlignment(.center)
-                                if let qr = generateQrImage(link) {
-                                    Image(uiImage: qr)
-                                        .interpolation(.none)
-                                        .resizable()
-                                        .scaledToFit()
-                                        .frame(width: 220, height: 220)
-                                        .padding(14)
-                                        .background(Color.white, in: RoundedRectangle(cornerRadius: 20))
-                                        .shadow(color: Color.black.opacity(0.06), radius: 10, x: 0, y: 4)
-                                }
-                                Text(strings.qrLoginHint)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .multilineTextAlignment(.center)
-                                HStack(spacing: 12) {
-                                    Button(strings.qrRefresh) {
-                                        maxClient.requestQrAuth()
-                                    }
-                                    .buttonStyle(.bordered)
-                                    Button(strings.changeNumber) {
-                                        maxClient.switchToPhoneAuth()
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(palette.primary)
-                                }
-                            }
-                            .frame(maxWidth: .infinity)
-
-                        case .verificationCode(let phone, let codeLength, _):
-                            Text(strings.verificationCodeTitle)
-                                .font(.title3.bold())
-                            Text("\(strings.codeSentTo) \(phone)")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                            TextField("\(strings.enterCodeHint) (\(codeLength))", text: $codeInput)
-                                .keyboardType(.numberPad)
-                                .font(.title2.monospaced())
-                                .padding()
-                                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
-                            Button {
-                                maxClient.submitCode(codeInput)
-                            } label: {
-                                Text(strings.signIn)
-                                    .font(.headline)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 15)
-                                    .background(palette.primary, in: RoundedRectangle(cornerRadius: 16))
-                                    .foregroundStyle(.white)
-                            }
-                            .disabled(maxClient.isAuthBusy)
-
-                            HStack {
-                                Button(strings.resendCode) {
-                                    maxClient.resendCode()
-                                }
-                                Spacer()
-                                Button(strings.changeNumber) {
-                                    maxClient.switchToPhoneAuth()
-                                }
-                            }
-                            .font(.subheadline)
-
-                        case .twoFactorPassword(let hint):
-                            Text(strings.twoFaTitle)
-                                .font(.title3.bold())
-                            if !hint.isEmpty {
-                                Text("\(strings.passwordHintPrefix) \(hint)")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                            SecureField(strings.enterPassword, text: $passwordInput)
-                                .padding()
-                                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
-                            Button {
-                                maxClient.submitPassword(passwordInput)
-                            } label: {
-                                Text(strings.signIn)
-                                    .font(.headline)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 15)
-                                    .background(palette.primary, in: RoundedRectangle(cornerRadius: 16))
-                                    .foregroundStyle(.white)
-                            }
-                            .disabled(maxClient.isAuthBusy)
-
-                        case .registration:
-                            Text(strings.registrationTitle)
-                                .font(.title3.bold())
-                            TextField(strings.firstName, text: $firstNameInput)
-                                .padding()
-                                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
-                            TextField(strings.lastName, text: $lastNameInput)
-                                .padding()
-                                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
-                            Button {
-                                maxClient.registerUser(firstName: firstNameInput, lastName: lastNameInput)
-                            } label: {
-                                Text(strings.continueAction)
-                                    .font(.headline)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 15)
-                                    .background(palette.primary, in: RoundedRectangle(cornerRadius: 16))
-                                    .foregroundStyle(.white)
-                            }
-                            .disabled(maxClient.isAuthBusy || firstNameInput.trimmingCharacters(in: .whitespaces).isEmpty)
-
-                        case .ready:
-                            EmptyView()
-                        }
-
-                        if let err = maxClient.authError {
-                            Text(err)
-                                .font(.footnote)
-                                .foregroundStyle(.red)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                    .padding(20)
-                    .fluxCard(cornerRadius: 20)
+                    authCardContent
+                        .padding(20)
+                        .fluxCard(cornerRadius: 22)
                 }
                 .padding(18)
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        }
+    }
+
+    @ViewBuilder
+    private var authCardContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            switch maxClient.authStage {
+            case .loading:
+                HStack {
+                    Spacer()
+                    ProgressView(strings.connecting)
+                        .padding(.vertical, 28)
+                    Spacer()
+                }
+
+            case .phoneNumber:
+                Text(strings.enterPhoneNumber)
+                    .font(.title3.bold())
+                TextField("+7 999 000 00 00", text: $phoneInput)
+                    .keyboardType(.phonePad)
+                    .font(.title3)
+                    .padding()
+                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+                Button {
+                    maxClient.submitPhone(phoneInput)
+                } label: {
+                    Text(strings.continueAction)
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 15)
+                        .background(palette.primary, in: RoundedRectangle(cornerRadius: 16))
+                        .foregroundStyle(.white)
+                }
+                .disabled(maxClient.isAuthBusy)
+
+                Button {
+                    maxClient.requestQrAuth()
+                } label: {
+                    Label(strings.qrLoginTitle, systemImage: "qrcode")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(palette.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+                }
+                .disabled(maxClient.isAuthBusy)
+
+            case .qrCode(let link):
+                VStack(spacing: 16) {
+                    Text(strings.qrLoginTitle)
+                        .font(.title3.bold())
+                        .multilineTextAlignment(.center)
+                    if let qr = generateQrImage(link) {
+                        Image(uiImage: qr)
+                            .interpolation(.none)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 220, height: 220)
+                            .padding(14)
+                            .background(Color.white, in: RoundedRectangle(cornerRadius: 20))
+                            .shadow(color: Color.black.opacity(0.06), radius: 10, x: 0, y: 4)
+                    }
+                    Text(strings.qrLoginHint)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    HStack(spacing: 12) {
+                        Button(strings.qrRefresh) {
+                            maxClient.requestQrAuth()
+                        }
+                        .buttonStyle(.bordered)
+                        Button(strings.changeNumber) {
+                            maxClient.switchToPhoneAuth()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(palette.primary)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+
+            case .verificationCode(let phone, let codeLength, _):
+                Text(strings.verificationCodeTitle)
+                    .font(.title3.bold())
+                Text("\(strings.codeSentTo) \(phone)")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                SegmentedOtpInput(code: $codeInput, length: codeLength, palette: palette) { completed in
+                    maxClient.submitCode(completed)
+                }
+                Button {
+                    maxClient.submitCode(codeInput)
+                } label: {
+                    Text(strings.signIn)
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 15)
+                        .background(palette.primary, in: RoundedRectangle(cornerRadius: 16))
+                        .foregroundStyle(.white)
+                }
+                .disabled(maxClient.isAuthBusy || codeInput.count < 4)
+
+                HStack {
+                    Button(strings.resendCode) {
+                        codeInput = ""
+                        maxClient.resendCode()
+                    }
+                    Spacer()
+                    Button(strings.changeNumber) {
+                        codeInput = ""
+                        maxClient.switchToPhoneAuth()
+                    }
+                }
+                .font(.subheadline)
+
+            case .twoFactorPassword(let hint):
+                Text(strings.twoFaTitle)
+                    .font(.title3.bold())
+                if !hint.isEmpty {
+                    Text("\(strings.passwordHintPrefix) \(hint)")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                SecureField(strings.enterPassword, text: $passwordInput)
+                    .padding()
+                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+                Button {
+                    maxClient.submitPassword(passwordInput)
+                } label: {
+                    Text(strings.signIn)
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 15)
+                        .background(palette.primary, in: RoundedRectangle(cornerRadius: 16))
+                        .foregroundStyle(.white)
+                }
+                .disabled(maxClient.isAuthBusy)
+
+            case .registration:
+                Text(strings.registrationTitle)
+                    .font(.title3.bold())
+                TextField(strings.firstName, text: $firstNameInput)
+                    .padding()
+                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+                TextField(strings.lastName, text: $lastNameInput)
+                    .padding()
+                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+                Button {
+                    maxClient.registerUser(firstName: firstNameInput, lastName: lastNameInput)
+                } label: {
+                    Text(strings.continueAction)
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 15)
+                        .background(palette.primary, in: RoundedRectangle(cornerRadius: 16))
+                        .foregroundStyle(.white)
+                }
+                .disabled(maxClient.isAuthBusy || firstNameInput.trimmingCharacters(in: .whitespaces).isEmpty)
+
+            case .ready:
+                EmptyView()
+            }
+
+            if let err = maxClient.authError {
+                Text(err)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 
@@ -345,37 +424,81 @@ private struct AuthFlowScreen: View {
         case .connecting: return strings.connecting
         }
     }
-
-    private func generateQrImage(_ string: String) -> UIImage? {
-        let context = CIContext()
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(string.utf8)
-        guard let output = filter.outputImage else { return nil }
-        let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
-        guard let cg = context.createCGImage(scaled, from: scaled.extent) else { return nil }
-        return UIImage(cgImage: cg)
-    }
 }
 
-// MARK: - Main Chats + Settings Shell
+func generateQrImage(_ string: String) -> UIImage? {
+    let context = CIContext()
+    let filter = CIFilter.qrCodeGenerator()
+    filter.message = Data(string.utf8)
+    guard let output = filter.outputImage else { return nil }
+    let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+    guard let cg = context.createCGImage(scaled, from: scaled.extent) else { return nil }
+    return UIImage(cgImage: cg)
+}
+
+// MARK: - Main Tabbed Shell
 
 private struct MainShellScreen: View {
     @EnvironmentObject private var maxClient: FluxMaxClient
-    @Environment(\.colorScheme) private var colorScheme
     let strings: FluxStrings
     let palette: FluxPalette
 
-    @State private var selectedTab = 0 // 0 all, 1 channels, 2 unread
+    @State private var currentTab = 0
+    @State private var navPath: [FluxChatItem] = []
+
+    var body: some View {
+        NavigationStack(path: $navPath) {
+            TabView(selection: $currentTab) {
+                ChatsTabView(strings: strings, palette: palette)
+                    .tabItem {
+                        Label(strings.chatsAndCommunities, systemImage: "bubble.left.and.bubble.right.fill")
+                    }
+                    .tag(0)
+
+                CallsHistoryTabView(strings: strings, palette: palette)
+                    .tabItem {
+                        Label(strings.callsHistoryTitle, systemImage: "phone.fill")
+                    }
+                    .tag(1)
+
+                DiscoveryQrTabView(strings: strings, palette: palette) { chat in
+                    navPath.append(chat)
+                }
+                .tabItem {
+                    Label(strings.discoveryTitle, systemImage: "qrcode.viewfinder")
+                }
+                .tag(2)
+
+                SettingsScreen(strings: strings, palette: palette)
+                    .tabItem {
+                        Label(strings.settings, systemImage: "gearshape.fill")
+                    }
+                    .tag(3)
+            }
+            .tint(palette.primary)
+            .navigationDestination(for: FluxChatItem.self) { chat in
+                ChatDetailScreen(chat: chat, strings: strings, palette: palette)
+            }
+        }
+    }
+}
+
+private struct ChatsTabView: View {
+    @EnvironmentObject private var maxClient: FluxMaxClient
+    @AppStorage("flux_compact_mode") private var compactMode: Bool = false
+    @AppStorage("flux_glass_header") private var glassHeader: Bool = true
+    let strings: FluxStrings
+    let palette: FluxPalette
+
+    @State private var selectedFilter = 0
     @State private var searchQuery = ""
     @State private var isSearching = false
-    @State private var showSettings = false
     @State private var showNewChatAlert = false
     @State private var newGroupTitle = ""
-    @State private var newIsChannel = false
 
     private var visibleChats: [FluxChatItem] {
         let base = (!searchQuery.isEmpty ? maxClient.searchResults : maxClient.chats)
-        switch selectedTab {
+        switch selectedFilter {
         case 1: return base.filter { $0.isChannel }
         case 2: return base.filter { $0.unreadCount > 0 }
         default: return base
@@ -383,157 +506,128 @@ private struct MainShellScreen: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ZStack(alignment: .bottomTrailing) {
-                Color(.systemGroupedBackground)
-                    .ignoresSafeArea()
+        ZStack {
+            Color(.systemGroupedBackground).ignoresSafeArea()
 
-                VStack(spacing: 0) {
-                    // Floating translucent soft cloud header
-                    FluxTranslucentHeader(palette: palette) {
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(strings.chatsAndCommunities)
-                                    .font(.headline.bold())
-                                HStack(spacing: 6) {
-                                    Circle()
-                                        .fill(maxClient.connectionStatus == .ready ? palette.primary : Color.orange)
-                                        .frame(width: 7, height: 7)
-                                    Text(connectionText)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            Spacer()
-                            Button {
-                                withAnimation(.spring()) { isSearching.toggle() }
-                                if !isSearching { searchQuery = "" }
-                            } label: {
-                                Image(systemName: isSearching ? "xmark" : "magnifyingglass")
-                                    .frame(width: 38, height: 38)
-                                    .background(Color.primary.opacity(0.06), in: Circle())
-                            }
-                            Button {
-                                showNewChatAlert = true
-                            } label: {
-                                Image(systemName: "square.and.pencil")
-                                    .foregroundStyle(palette.primary)
-                                    .frame(width: 38, height: 38)
-                                    .background(Color.primary.opacity(0.06), in: Circle())
+            VStack(spacing: 0) {
+                FluxTranslucentHeader(palette: palette, useGlass: glassHeader) {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(strings.chatsAndCommunities)
+                                .font(.headline.bold())
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(maxClient.connectionStatus == .ready ? palette.primary : Color.orange)
+                                    .frame(width: 7, height: 7)
+                                Text(connectionText)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
                         }
-
-                        if isSearching {
-                            TextField(strings.searchContacts, text: $searchQuery)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(Color(.systemBackground).opacity(0.85), in: RoundedRectangle(cornerRadius: 12))
-                                .padding(.top, 8)
-                                .onChange(of: searchQuery) { newValue in
-                                    Task { await maxClient.searchChats(newValue) }
-                                }
+                        Spacer()
+                        Button {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) { isSearching.toggle() }
+                            if !isSearching { searchQuery = "" }
+                        } label: {
+                            Image(systemName: isSearching ? "xmark" : "magnifyingglass")
+                                .frame(width: 38, height: 38)
+                                .background(Color.primary.opacity(0.06), in: Circle())
                         }
-
-                        Picker("", selection: $selectedTab) {
-                            Text(strings.tabAll).tag(0)
-                            Text(strings.tabChannels).tag(1)
-                            Text(strings.tabUnread).tag(2)
+                        Button {
+                            showNewChatAlert = true
+                        } label: {
+                            Image(systemName: "square.and.pencil")
+                                .foregroundStyle(palette.primary)
+                                .frame(width: 38, height: 38)
+                                .background(Color.primary.opacity(0.06), in: Circle())
                         }
-                        .pickerStyle(.segmented)
-                        .padding(.top, 8)
                     }
 
-                    if visibleChats.isEmpty {
-                        VStack(spacing: 10) {
-                            Spacer()
-                            Image(systemName: "bubble.left.and.bubble.right")
-                                .font(.system(size: 46))
-                                .foregroundStyle(palette.primary.opacity(0.75))
-                            Text(strings.noChatsTitle)
-                                .font(.headline)
-                            Text(selectedTab == 2 ? strings.noUnreadSubtitle : (selectedTab == 1 ? strings.noChannelsSubtitle : strings.noChatsSubtitle))
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
-                                .padding(.horizontal, 36)
-                            Spacer()
-                        }
-                    } else {
-                        ScrollView {
-                            LazyVStack(spacing: 10) {
-                                ForEach(visibleChats) { chat in
-                                    NavigationLink(value: chat) {
-                                        ChatRowView(chat: chat, palette: palette)
-                                            .padding(.horizontal, 14)
-                                            .padding(.vertical, 12)
-                                            .fluxCard(cornerRadius: 18)
+                    if isSearching {
+                        TextField(strings.searchContacts, text: $searchQuery)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color(.systemBackground).opacity(0.9), in: RoundedRectangle(cornerRadius: 12))
+                            .padding(.top, 8)
+                            .onChange(of: searchQuery) { newValue in
+                                Task { await maxClient.searchChats(newValue) }
+                            }
+                    }
+
+                    Picker("", selection: $selectedFilter) {
+                        Text(strings.tabAll).tag(0)
+                        Text(strings.tabChannels).tag(1)
+                        Text(strings.tabUnread).tag(2)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.top, 8)
+                }
+
+                if visibleChats.isEmpty {
+                    VStack(spacing: 10) {
+                        Spacer()
+                        Image(systemName: "bubble.left.and.bubble.right")
+                            .font(.system(size: 46))
+                            .foregroundStyle(palette.primary.opacity(0.75))
+                        Text(strings.noChatsTitle)
+                            .font(.headline)
+                        Text(selectedFilter == 2 ? strings.noUnreadSubtitle : (selectedFilter == 1 ? strings.noChannelsSubtitle : strings.noChatsSubtitle))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 36)
+                        Spacer()
+                    }
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: compactMode ? 6 : 10) {
+                            ForEach(visibleChats) { chat in
+                                NavigationLink(value: chat) {
+                                    ChatRowView(chat: chat, palette: palette, compact: compactMode)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, compactMode ? 8 : 12)
+                                        .fluxCard(cornerRadius: compactMode ? 14 : 18)
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button {
+                                        maxClient.togglePin(chatId: chat.id, pinned: !chat.isPinned)
+                                    } label: {
+                                        Label(chat.isPinned ? strings.unpin : strings.pin, systemImage: "pin")
                                     }
-                                    .buttonStyle(.plain)
-                                    .contextMenu {
-                                        Button {
-                                            maxClient.togglePin(chatId: chat.id, pinned: !chat.isPinned)
-                                        } label: {
-                                            Label(chat.isPinned ? strings.unpin : strings.pin, systemImage: "pin")
-                                        }
-                                        Button {
-                                            maxClient.toggleMute(chatId: chat.id, muted: !chat.isMuted)
-                                        } label: {
-                                            Label(chat.isMuted ? strings.unmute : strings.mute, systemImage: chat.isMuted ? "bell" : "bell.slash")
-                                        }
+                                    Button {
+                                        maxClient.toggleMute(chatId: chat.id, muted: !chat.isMuted)
+                                    } label: {
+                                        Label(chat.isMuted ? strings.unmute : strings.mute, systemImage: chat.isMuted ? "bell" : "bell.slash")
                                     }
                                 }
                             }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
-                            .padding(.bottom, 72)
                         }
-                        .refreshable {
-                            await maxClient.loadMainChats()
-                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                    }
+                    .refreshable {
+                        await maxClient.loadMainChats()
                     }
                 }
-
-                // Floating Settings Pill
-                Button {
-                    showSettings = true
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "gearshape.fill")
-                        Text(strings.settings)
-                            .fontWeight(.semibold)
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 13)
-                    .background(palette.primary, in: Capsule())
-                    .foregroundStyle(.white)
-                    .shadow(color: palette.primary.opacity(0.32), radius: 12, x: 0, y: 5)
-                }
-                .padding(.trailing, 20)
-                .padding(.bottom, 24)
             }
-            .navigationDestination(for: FluxChatItem.self) { chat in
-                ChatDetailScreen(chat: chat, strings: strings, palette: palette)
-            }
-            .navigationDestination(isPresented: $showSettings) {
-                SettingsScreen(strings: strings, palette: palette)
-            }
-            .alert(newIsChannel ? strings.newChannel : strings.newGroup, isPresented: $showNewChatAlert) {
-                TextField("Название", text: $newGroupTitle)
-                Button("Создать группу") {
-                    if !newGroupTitle.trimmingCharacters(in: .whitespaces).isEmpty {
-                        maxClient.createGroupOrChannel(title: newGroupTitle, isChannel: false)
-                        newGroupTitle = ""
-                    }
-                }
-                Button("Создать канал") {
-                    if !newGroupTitle.trimmingCharacters(in: .whitespaces).isEmpty {
-                        maxClient.createGroupOrChannel(title: newGroupTitle, isChannel: true)
-                        newGroupTitle = ""
-                    }
-                }
-                Button(strings.cancel, role: .cancel) {
+        }
+        .alert(strings.newChat, isPresented: $showNewChatAlert) {
+            TextField("Название", text: $newGroupTitle)
+            Button(strings.newGroup) {
+                if !newGroupTitle.trimmingCharacters(in: .whitespaces).isEmpty {
+                    maxClient.createGroupOrChannel(title: newGroupTitle, isChannel: false)
                     newGroupTitle = ""
                 }
+            }
+            Button(strings.newChannel) {
+                if !newGroupTitle.trimmingCharacters(in: .whitespaces).isEmpty {
+                    maxClient.createGroupOrChannel(title: newGroupTitle, isChannel: true)
+                    newGroupTitle = ""
+                }
+            }
+            Button(strings.cancel, role: .cancel) {
+                newGroupTitle = ""
             }
         }
     }
@@ -551,6 +645,7 @@ private struct MainShellScreen: View {
 private struct ChatRowView: View {
     let chat: FluxChatItem
     let palette: FluxPalette
+    var compact: Bool = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -563,21 +658,21 @@ private struct ChatRowView: View {
                             endPoint: .bottomTrailing
                         )
                     )
-                    .frame(width: 52, height: 52)
+                    .frame(width: compact ? 42 : 52, height: compact ? 42 : 52)
                     .overlay(
                         Text(chat.initials)
-                            .font(.headline.bold())
+                            .font((compact ? Font.subheadline : Font.headline).bold())
                             .foregroundStyle(.white)
                     )
                 if chat.isOnline {
                     Circle()
                         .fill(Color.green)
-                        .frame(width: 13, height: 13)
+                        .frame(width: 12, height: 12)
                         .overlay(Circle().stroke(Color.white, lineWidth: 2))
                 }
             }
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     if chat.isPinned {
                         Image(systemName: "pin.fill")
@@ -619,319 +714,241 @@ private struct ChatRowView: View {
     }
 }
 
-// MARK: - Chat Detail Screen
+// MARK: - Calls History Tab
 
-private struct ChatDetailScreen: View {
+private struct CallsHistoryTabView: View {
     @EnvironmentObject private var maxClient: FluxMaxClient
-    @Environment(\.colorScheme) private var colorScheme
-    let chat: FluxChatItem
     let strings: FluxStrings
     let palette: FluxPalette
 
-    @State private var draftText = ""
-    @State private var replyingTo: FluxMessageItem? = nil
-    @State private var editingMessage: FluxMessageItem? = nil
-    @State private var pickedPhotoItem: PhotosPickerItem? = nil
-    @Environment(\.dismiss) private var dismiss
-
-    private var messages: [FluxMessageItem] {
-        maxClient.messagesByChat[chat.id] ?? []
-    }
-
     var body: some View {
-        ZStack {
-            Color(.systemGroupedBackground)
-                .ignoresSafeArea()
-
-            VStack(spacing: 0) {
-                FluxTranslucentHeader(palette: palette) {
-                    HStack(spacing: 12) {
-                        Button {
-                            dismiss()
-                        } label: {
-                            Image(systemName: "chevron.left")
-                                .font(.headline)
-                                .frame(width: 36, height: 36)
-                                .background(Color.primary.opacity(0.06), in: Circle())
+        VStack(spacing: 0) {
+            FluxTranslucentHeader(palette: palette) {
+                HStack {
+                    Text(strings.callsHistoryTitle)
+                        .font(.headline.bold())
+                    Spacer()
+                    if !maxClient.callHistory.isEmpty {
+                        Button(strings.clearHistory) {
+                            maxClient.clearCallHistory()
                         }
+                        .font(.caption.bold())
+                        .foregroundStyle(.red)
+                    }
+                }
+            }
+
+            if maxClient.callHistory.isEmpty {
+                VStack(spacing: 12) {
+                    Spacer()
+                    Image(systemName: "phone.badge.waveform")
+                        .font(.system(size: 46))
+                        .foregroundStyle(palette.primary.opacity(0.75))
+                    Text(strings.noCallsYet)
+                        .font(.headline)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+            } else {
+                List(maxClient.callHistory) { rec in
+                    HStack(spacing: 12) {
                         Circle()
-                            .fill(palette.primary)
-                            .frame(width: 38, height: 38)
-                            .overlay(Text(chat.initials).font(.caption.bold()).foregroundStyle(.white))
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(chat.title)
-                                .font(.headline)
-                                .lineLimit(1)
-                            Text(chat.typingText ?? (chat.isChannel ? strings.channels : (chat.isGroup ? strings.groups : (chat.isOnline ? strings.online : strings.connected))))
-                                .font(.caption2)
-                                .foregroundStyle(chat.typingText != nil || chat.isOnline ? palette.primary : .secondary)
+                            .fill(rec.isMissed ? Color.red.opacity(0.15) : palette.primary.opacity(0.15))
+                            .frame(width: 44, height: 44)
+                            .overlay(
+                                Image(systemName: rec.isVideo ? "video.fill" : (rec.isOutgoing ? "phone.arrow.up.right" : "phone.arrow.down.left"))
+                                    .foregroundStyle(rec.isMissed ? Color.red : palette.primary)
+                            )
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(rec.peerName)
+                                .font(.subheadline.bold())
+                            Text("\(formatUnixTime(rec.timestampSec)) • \(rec.durationSec > 0 ? SharedFormatting.shared.formatDuration(seconds: Int32(rec.durationSec)) : (rec.isMissed ? "Пропущен" : ""))")
+                                .font(.caption)
+                                .foregroundStyle(rec.isMissed ? .red : .secondary)
                         }
                         Spacer()
-                        if let uid = chat.peerUserId {
-                            Button {
-                                Task { await maxClient.startCall(userId: uid, peerName: chat.title, isVideo: false) }
-                            } label: {
-                                Image(systemName: "phone.fill")
-                                    .font(.subheadline)
-                                    .foregroundStyle(palette.primary)
-                                    .frame(width: 36, height: 36)
-                                    .background(Color.primary.opacity(0.06), in: Circle())
-                            }
-                            Button {
-                                Task { await maxClient.startCall(userId: uid, peerName: chat.title, isVideo: true) }
-                            } label: {
-                                Image(systemName: "video.fill")
-                                    .font(.subheadline)
-                                    .foregroundStyle(palette.primary)
-                                    .frame(width: 36, height: 36)
-                                    .background(Color.primary.opacity(0.06), in: Circle())
-                            }
+                        Button {
+                            Task { await maxClient.startCall(userId: rec.peerUserId, peerName: rec.peerName, isVideo: rec.isVideo) }
+                        } label: {
+                            Image(systemName: rec.isVideo ? "video.fill" : "phone.fill")
+                                .foregroundStyle(palette.primary)
+                                .padding(10)
+                                .background(palette.primary.opacity(0.12), in: Circle())
                         }
                     }
                 }
+                .listStyle(.insetGrouped)
+            }
+        }
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
+    }
+}
 
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 9) {
-                            ForEach(messages) { msg in
-                                MessageBubble(
-                                    msg: msg,
-                                    strings: strings,
-                                    palette: palette,
-                                    onReaction: { emoji in
-                                        maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: emoji)
-                                    }
-                                )
-                                .id(msg.id)
-                                .contextMenu {
-                                    Button {
-                                        maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: "👍")
-                                    } label: {
-                                        Label("👍 Реакция", systemImage: "hand.thumbsup")
-                                    }
-                                    Button {
-                                        maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: "❤️")
-                                    } label: {
-                                        Label("❤️ Реакция", systemImage: "heart")
-                                    }
-                                    Button {
-                                        replyingTo = msg
-                                        editingMessage = nil
-                                    } label: {
-                                        Label(strings.reply, systemImage: "arrowshape.turn.up.left")
-                                    }
-                                    if msg.isOutgoing && !msg.text.isEmpty {
-                                        Button {
-                                            editingMessage = msg
-                                            replyingTo = nil
-                                            draftText = msg.text
-                                        } label: {
-                                            Label(strings.edit, systemImage: "pencil")
-                                        }
-                                    }
-                                    if !msg.text.isEmpty {
-                                        Button {
-                                            UIPasteboard.general.string = msg.text
-                                        } label: {
-                                            Label(strings.copy, systemImage: "doc.on.doc")
-                                        }
-                                    }
-                                    Button(role: .destructive) {
-                                        Task { await maxClient.deleteMessage(chatId: chat.id, messageId: msg.id, revoke: true) }
-                                    } label: {
-                                        Label(strings.delete, systemImage: "trash")
+// MARK: - Discovery & MAX QR Tab
+
+private struct DiscoveryQrTabView: View {
+    @EnvironmentObject private var maxClient: FluxMaxClient
+    let strings: FluxStrings
+    let palette: FluxPalette
+    let onOpenChat: (FluxChatItem) -> Void
+
+    @State private var phoneQuery = ""
+    @State private var foundUser: FluxUserItem? = nil
+    @State private var lookupDone = false
+    @State private var qrApproveInput = ""
+    @State private var qrApproveStatus: String? = nil
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                FluxTranslucentHeader(palette: palette) {
+                    HStack {
+                        Text(strings.discoveryTitle)
+                            .font(.headline.bold())
+                        Spacer()
+                    }
+                }
+
+                // My MAX QR Card
+                VStack(spacing: 12) {
+                    Text(strings.myQrCard)
+                        .font(.headline)
+                    let qrPayload = maxClient.me.username.isEmpty
+                        ? "https://max.ru/u/\(maxClient.me.id)"
+                        : "https://max.ru/\(maxClient.me.username)"
+                    if let img = generateQrImage(qrPayload) {
+                        Image(uiImage: img)
+                            .interpolation(.none)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 170, height: 170)
+                            .padding(10)
+                            .background(Color.white, in: RoundedRectangle(cornerRadius: 18))
+                    }
+                    Text(maxClient.me.fullName)
+                        .font(.subheadline.bold())
+                }
+                .frame(maxWidth: .infinity)
+                .padding(18)
+                .fluxCard(cornerRadius: 20)
+                .padding(.horizontal, 16)
+
+                // Find by phone
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(strings.findByPhone)
+                        .font(.headline)
+                    HStack {
+                        TextField(strings.phoneLookupHint, text: $phoneQuery)
+                            .keyboardType(.phonePad)
+                            .padding(12)
+                            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+                        Button {
+                            Task {
+                                foundUser = await maxClient.findUserByPhone(phoneQuery)
+                                lookupDone = true
+                            }
+                        } label: {
+                            Image(systemName: "magnifyingglass")
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                                .padding(12)
+                                .background(palette.primary, in: Circle())
+                        }
+                    }
+                    if let user = foundUser {
+                        HStack {
+                            Text(user.fullName)
+                                .font(.subheadline.bold())
+                            Spacer()
+                            Button(strings.writeMessage) {
+                                Task {
+                                    if let cid = await maxClient.openOrCreateDialog(userId: user.id) {
+                                        let chat = maxClient.chats.first(where: { $0.id == cid }) ?? FluxChatItem(
+                                            id: cid,
+                                            title: user.fullName,
+                                            lastMessage: "",
+                                            lastTimestamp: 0,
+                                            unreadCount: 0,
+                                            isPinned: false,
+                                            isMuted: false,
+                                            isGroup: false,
+                                            isChannel: false,
+                                            isBot: false,
+                                            isSaved: false,
+                                            isLastOutgoing: false,
+                                            isLastRead: false,
+                                            typingText: nil,
+                                            avatarUrl: user.avatarUrl,
+                                            peerUserId: user.id,
+                                            isOnline: user.isOnline,
+                                            memberCount: 2
+                                        )
+                                        onOpenChat(chat)
                                     }
                                 }
                             }
+                            .buttonStyle(.borderedProminent)
+                            .tint(palette.primary)
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                    }
-                    .onChange(of: messages.count) { _ in
-                        if let last = messages.last {
-                            withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
-                        }
+                        .padding(.top, 4)
+                    } else if lookupDone {
+                        Text("Пользователь не найден")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
+                .padding(18)
+                .fluxCard(cornerRadius: 20)
+                .padding(.horizontal, 16)
 
-                if let rep = replyingTo {
-                    HStack {
-                        Label("\(strings.reply): \(rep.text.prefix(40))", systemImage: "arrowshape.turn.up.left")
-                            .font(.caption)
-                            .lineLimit(1)
-                        Spacer()
-                        Button { replyingTo = nil } label: { Image(systemName: "xmark.circle.fill") }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 6)
-                    .background(.ultraThinMaterial)
-                } else if let edit = editingMessage {
-                    HStack {
-                        Label("\(strings.edit): \(edit.text.prefix(40))", systemImage: "pencil")
-                            .font(.caption)
-                            .lineLimit(1)
-                        Spacer()
-                        Button {
-                            editingMessage = nil
-                            draftText = ""
-                        } label: { Image(systemName: "xmark.circle.fill") }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 6)
-                    .background(.ultraThinMaterial)
-                }
-
-                // Composer
-                HStack(spacing: 10) {
-                    PhotosPicker(selection: $pickedPhotoItem, matching: .images) {
-                        Image(systemName: "photo.on.rectangle.angled")
-                            .font(.title3)
-                            .foregroundStyle(palette.primary)
-                    }
-                    .onChange(of: pickedPhotoItem) { newItem in
-                        guard let newItem else { return }
-                        Task {
-                            if let data = try? await newItem.loadTransferable(type: Data.self) {
-                                await maxClient.sendPhoto(chatId: chat.id, imageData: data)
-                            }
-                            pickedPhotoItem = nil
-                        }
-                    }
-
-                    TextField(strings.messagePlaceholder, text: $draftText, axis: .vertical)
-                        .lineLimit(1...5)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 20))
-
+                // Approve QR login on Desktop/Web
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(strings.scanOrApproveQr)
+                        .font(.headline)
+                    TextField(strings.qrLinkPlaceholder, text: $qrApproveInput)
+                        .padding(12)
+                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
                     Button {
-                        let text = draftText
-                        let replyId = replyingTo?.id ?? 0
-                        let editTarget = editingMessage
-                        draftText = ""
-                        replyingTo = nil
-                        editingMessage = nil
                         Task {
-                            if let editTarget {
-                                await maxClient.editMessage(chatId: chat.id, messageId: editTarget.id, newText: text)
-                            } else {
-                                await maxClient.sendText(chatId: chat.id, text: text, replyToId: replyId)
-                            }
+                            let err = await maxClient.approveQrLogin(qrApproveInput)
+                            qrApproveStatus = err ?? strings.qrApprovedSuccess
                         }
                     } label: {
-                        Image(systemName: editingMessage != nil ? "checkmark.circle.fill" : "arrow.up.circle.fill")
-                            .font(.system(size: 32))
-                            .foregroundStyle(palette.primary)
+                        Text(strings.approveQrAction)
+                            .font(.subheadline.bold())
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(palette.primary, in: RoundedRectangle(cornerRadius: 14))
+                            .foregroundStyle(.white)
                     }
-                    .disabled(draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if let status = qrApproveStatus {
+                        Text(status)
+                            .font(.caption)
+                            .foregroundStyle(status == strings.qrApprovedSuccess ? Color.green : Color.red)
+                    }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(.ultraThinMaterial)
+                .padding(18)
+                .fluxCard(cornerRadius: 20)
+                .padding(.horizontal, 16)
             }
+            .padding(.bottom, 24)
         }
-        .navigationBarBackButtonHidden(true)
-        .onAppear {
-            Task { await maxClient.openChat(chat.id) }
-        }
-        .onDisappear {
-            maxClient.closeChat(chat.id)
-        }
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
     }
 }
 
-private struct MessageBubble: View {
-    let msg: FluxMessageItem
-    let strings: FluxStrings
-    let palette: FluxPalette
-    let onReaction: (String) -> Void
-
-    var body: some View {
-        HStack {
-            if msg.isOutgoing { Spacer(minLength: 48) }
-            VStack(alignment: .leading, spacing: 5) {
-                if !msg.isOutgoing && !msg.senderName.isEmpty {
-                    Text(msg.senderName)
-                        .font(.caption.bold())
-                        .foregroundStyle(palette.primary)
-                }
-                if let reply = msg.replySnippet {
-                    Text(reply)
-                        .font(.caption)
-                        .lineLimit(2)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-                }
-                if let urlStr = msg.photoUrl, let url = URL(string: urlStr), urlStr.hasPrefix("http") {
-                    AsyncImage(url: url) { phase in
-                        if let img = phase.image {
-                            img.resizable()
-                                .scaledToFit()
-                                .frame(maxWidth: 230, maxHeight: 260)
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
-                        }
-                    }
-                } else if let mediaLabel = msg.mediaLabel, msg.text.isEmpty {
-                    Text(mediaLabel)
-                        .font(.subheadline)
-                        .italic()
-                }
-                if !msg.text.isEmpty {
-                    Text(msg.text)
-                        .font(.body)
-                }
-                if !msg.reactions.isEmpty {
-                    HStack(spacing: 6) {
-                        ForEach(msg.reactions, id: \.self) { r in
-                            Button {
-                                onReaction(r.emoji)
-                            } label: {
-                                Text("\(r.emoji) \(r.count)")
-                                    .font(.caption2.bold())
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(r.isChosen ? Color.white.opacity(0.28) : Color.primary.opacity(0.08), in: Capsule())
-                            }
-                        }
-                    }
-                }
-                HStack(spacing: 4) {
-                    if msg.isEdited {
-                        Text(strings.editedLabel).font(.caption2)
-                    }
-                    Text(formatUnixTime(msg.date))
-                        .font(.caption2)
-                    if msg.isOutgoing {
-                        Image(systemName: msg.isFailed ? "exclamationmark.circle" : (msg.isSending ? "clock" : (msg.isRead ? "checkmark.circle.fill" : "checkmark")))
-                            .font(.caption2)
-                    }
-                }
-                .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.80) : Color.secondary)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(
-                msg.isOutgoing
-                    ? AnyShapeStyle(LinearGradient(colors: [palette.primary, palette.secondary], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    : AnyShapeStyle(Color(.systemBackground)),
-                in: RoundedRectangle(cornerRadius: 20, style: .continuous)
-            )
-            .shadow(color: Color.black.opacity(msg.isOutgoing ? 0.12 : 0.05), radius: 7, x: 0, y: 3)
-            .foregroundStyle(msg.isOutgoing ? Color.white : Color.primary)
-            if !msg.isOutgoing { Spacer(minLength: 48) }
-        }
-    }
-}
-
-// MARK: - Settings Screen
+// MARK: - Settings Screen (Expanded Appearance Studio)
 
 private struct SettingsScreen: View {
     @EnvironmentObject private var maxClient: FluxMaxClient
     @AppStorage("flux_language") private var langCode: String = "ru"
     @AppStorage("flux_theme_mode") private var themeMode: String = "system"
     @AppStorage("flux_palette_id") private var paletteId: String = "flux_pastel"
+    @AppStorage("flux_wallpaper_id") private var wallpaperId: String = "pastel_breeze"
+    @AppStorage("flux_bubble_radius") private var bubbleRadius: Double = 20
+    @AppStorage("flux_compact_mode") private var compactMode: Bool = false
+    @AppStorage("flux_glass_header") private var glassHeader: Bool = true
+    @AppStorage("flux_animations_enabled") private var animationsEnabled: Bool = true
 
     let strings: FluxStrings
     let palette: FluxPalette
@@ -992,6 +1009,44 @@ private struct SettingsScreen: View {
                     }
                 }
 
+                Picker(strings.chatWallpaperLabel, selection: $wallpaperId) {
+                    ForEach(SharedThemeTokens.shared.wallpapers, id: \.id) { wp in
+                        Text(langCode == "en" ? wp.titleEn : wp.titleRu).tag(wp.id)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(strings.bubbleRoundnessLabel)
+                        Spacer()
+                        Text("\(Int(bubbleRadius)) pt")
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $bubbleRadius, in: 10...26, step: 1)
+                        .tint(palette.primary)
+                }
+
+                // Live Preview Bubble
+                HStack {
+                    Spacer()
+                    Text("flux • MAX ✨")
+                        .font(.subheadline)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(
+                            LinearGradient(colors: [palette.primary, palette.secondary], startPoint: .topLeading, endPoint: .bottomTrailing),
+                            in: RoundedRectangle(cornerRadius: bubbleRadius, style: .continuous)
+                        )
+                }
+                .padding(.vertical, 4)
+
+                Toggle(strings.compactModeLabel, isOn: $compactMode)
+                Toggle(strings.glassHeaderLabel, isOn: $glassHeader)
+                Toggle(strings.animationsEnabledLabel, isOn: $animationsEnabled)
+
                 Picker(strings.appLanguageLabel, selection: $langCode) {
                     Text("Русский").tag("ru")
                     Text("English").tag("en")
@@ -1046,7 +1101,7 @@ private struct SettingsScreen: View {
     }
 }
 
-private func formatUnixTime(_ epoch: Int64) -> String {
+func formatUnixTime(_ epoch: Int64) -> String {
     guard epoch > 0 else { return "" }
     let date = Date(timeIntervalSince1970: TimeInterval(epoch))
     let formatter = DateFormatter()

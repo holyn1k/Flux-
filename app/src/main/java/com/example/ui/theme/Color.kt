@@ -94,5 +94,67 @@ enum class FluxAccentPreset(
         secondaryDark = Color(0xFFD4A5D9),
         stripeA = Color(0xFFFCE9DF),
         stripeB = Color(0xFFF5E5F2)
+    ),
+    LAVENDER_SKY(
+        id = "lavender_sky",
+        primaryLight = Color(0xFF5D5CE0),
+        primaryDark = Color(0xFFABA9FF),
+        secondaryLight = Color(0xFF3E92CC),
+        secondaryDark = Color(0xFF89CFF0),
+        stripeA = Color(0xFFEAE8FF),
+        stripeB = Color(0xFFE0F2FE)
+    ),
+    ROSE_QUARTZ(
+        id = "rose_quartz",
+        primaryLight = Color(0xFFC24D78),
+        primaryDark = Color(0xFFF49AB9),
+        secondaryLight = Color(0xFF6B7FD7),
+        secondaryDark = Color(0xFFA4B4F5),
+        stripeA = Color(0xFFFDE8EF),
+        stripeB = Color(0xFFEAEBFF)
+    )
+}
+
+enum class FluxWallpaperPreset(
+    val id: String,
+    val titleRu: String,
+    val titleEn: String,
+    val lightColors: List<Color>,
+    val darkColors: List<Color>
+) {
+    PASTEL_BREEZE(
+        id = "pastel_breeze",
+        titleRu = "Пастельный бриз",
+        titleEn = "Pastel Breeze",
+        lightColors = listOf(Color(0xFFF8FAFF), Color(0xFFEBF7F2), Color(0xFFF1ECFF)),
+        darkColors = listOf(Color(0xFF101318), Color(0xFF142228), Color(0xFF1A172B))
+    ),
+    MINT_CLOUD(
+        id = "mint_cloud",
+        titleRu = "Мятное облако",
+        titleEn = "Mint Cloud",
+        lightColors = listOf(Color(0xFFF2FBF7), Color(0xFFDCF5EA), Color(0xFFEBF4FF)),
+        darkColors = listOf(Color(0xFF0E1614), Color(0xFF132620), Color(0xFF121C29))
+    ),
+    LAVENDER_MIST(
+        id = "lavender_mist",
+        titleRu = "Лавандовый туман",
+        titleEn = "Lavender Mist",
+        lightColors = listOf(Color(0xFFF7F4FF), Color(0xFFECE6FF), Color(0xFFE4F0FF)),
+        darkColors = listOf(Color(0xFF12111D), Color(0xFF1D1A34), Color(0xFF121C2A))
+    ),
+    PEACH_BLOOM(
+        id = "peach_bloom",
+        titleRu = "Персиковый рассвет",
+        titleEn = "Peach Dawn",
+        lightColors = listOf(Color(0xFFFFF8F4), Color(0xFFFDECE2), Color(0xFFF9E9F2)),
+        darkColors = listOf(Color(0xFF191315), Color(0xFF281B1A), Color(0xFF211726))
+    ),
+    CLEAN_MINIMAL(
+        id = "clean_minimal",
+        titleRu = "Чистый минимал",
+        titleEn = "Clean Minimal",
+        lightColors = listOf(Color(0xFFFCFCFE), Color(0xFFF7F8FC), Color(0xFFFCFCFE)),
+        darkColors = listOf(Color(0xFF101318), Color(0xFF131720), Color(0xFF101318))
     )
 }

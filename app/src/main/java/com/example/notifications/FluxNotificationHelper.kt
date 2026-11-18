@@ -1,6 +1,7 @@
 package com.example.notifications
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -17,23 +18,74 @@ import com.example.R
 object FluxNotificationHelper {
 
     const val EXTRA_OPEN_CHAT_ID = "extra_open_chat_id"
+    const val BG_SYNC_NOTIFICATION_ID = 4001
     private const val CHANNEL_MESSAGES = "flux_messages_channel"
+    private const val CHANNEL_CALLS = "flux_calls_channel"
+    private const val CHANNEL_BACKGROUND_SYNC = "flux_bg_sync_channel"
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val mgr = context.getSystemService(NotificationManager::class.java) ?: return
             if (mgr.getNotificationChannel(CHANNEL_MESSAGES) == null) {
-                val channel = NotificationChannel(
-                    CHANNEL_MESSAGES,
-                    "Сообщения",
-                    NotificationManager.IMPORTANCE_HIGH
-                ).apply {
-                    description = "Уведомления о входящих сообщениях"
-                    enableVibration(true)
-                }
-                mgr.createNotificationChannel(channel)
+                mgr.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_MESSAGES,
+                        "Сообщения MAX",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        description = "Уведомления о входящих сообщениях"
+                        enableVibration(true)
+                    }
+                )
+            }
+            if (mgr.getNotificationChannel(CHANNEL_CALLS) == null) {
+                mgr.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_CALLS,
+                        "Входящие звонки MAX",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        description = "Уведомления о входящих звонках"
+                        enableVibration(true)
+                    }
+                )
+            }
+            if (mgr.getNotificationChannel(CHANNEL_BACKGROUND_SYNC) == null) {
+                mgr.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_BACKGROUND_SYNC,
+                        "Фоновое подключение MAX",
+                        NotificationManager.IMPORTANCE_MIN
+                    ).apply {
+                        description = "Поддержка фонового получения сообщений и звонков"
+                        setShowBadge(false)
+                    }
+                )
             }
         }
+    }
+
+    fun buildBackgroundSyncNotification(context: Context, statusText: String): Notification {
+        ensureChannels(context)
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            BG_SYNC_NOTIFICATION_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(context, CHANNEL_BACKGROUND_SYNC)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("flux • MAX")
+            .setContentText(statusText)
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setContentIntent(pi)
+            .build()
     }
 
     fun showIncomingMessage(
@@ -84,6 +136,40 @@ object FluxNotificationHelper {
 
         runCatching {
             NotificationManagerCompat.from(context).notify(requestCode, notification)
+        }
+    }
+
+    fun showIncomingCallNotification(context: Context, callerName: String, isVideo: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+        ensureChannels(context)
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            4002,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val title = if (isVideo) "Входящий видеозвонок MAX" else "Входящий звонок MAX"
+        val notification = NotificationCompat.Builder(context, CHANNEL_CALLS)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(title)
+            .setContentText(callerName.ifBlank { "Абонент MAX" })
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(4002, notification)
         }
     }
 

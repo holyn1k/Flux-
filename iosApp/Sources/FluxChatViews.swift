@@ -1,0 +1,705 @@
+import SwiftUI
+import UIKit
+import PhotosUI
+import AVFoundation
+import FluxShared
+
+enum FluxComposerMediaMode {
+    case voice
+    case videoNote
+}
+
+struct ChatDetailScreen: View {
+    @EnvironmentObject private var maxClient: FluxMaxClient
+    @AppStorage("flux_wallpaper_id") private var wallpaperId: String = "pastel_breeze"
+    @AppStorage("flux_bubble_radius") private var bubbleRadius: Double = 20
+    @AppStorage("flux_glass_header") private var glassHeader: Bool = true
+    @Environment(\.dismiss) private var dismiss
+
+    let chat: FluxChatItem
+    let strings: FluxStrings
+    let palette: FluxPalette
+
+    @State private var draftText = ""
+    @State private var replyingTo: FluxMessageItem? = nil
+    @State private var editingMessage: FluxMessageItem? = nil
+    @State private var showAttachSheet = false
+    @State private var showEmojiPopover = false
+    @State private var showVideoNoteSheet = false
+    @State private var showClearAlert = false
+    @State private var mediaMode: FluxComposerMediaMode = .voice
+
+    // Voice recorder state
+    @StateObject private var audioRecorder = FluxIosAudioRecorder()
+    @State private var isHoldingRecord = false
+    @State private var isLockedRecording = false
+    @State private var dragOffset = CGSize.zero
+
+    private var messages: [FluxMessageItem] {
+        maxClient.messagesByChat[chat.id] ?? []
+    }
+
+    var body: some View {
+        ZStack {
+            FluxWallpaperBackground(wallpaperId: wallpaperId, palette: palette)
+
+            VStack(spacing: 0) {
+                chatHeader
+                if let pinned = messages.last(where: { $0.isPinned }) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "pin.fill")
+                            .font(.caption)
+                            .foregroundStyle(palette.primary)
+                        Text(pinned.text.isEmpty ? (pinned.mediaLabel ?? strings.photoLabel) : pinned.text)
+                            .font(.caption)
+                            .lineLimit(1)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(.ultraThinMaterial)
+                }
+
+                messagesScrollArea
+
+                replyEditBanner
+
+                if audioRecorder.isRecording || isLockedRecording {
+                    lockedOrActiveRecordingBar
+                } else {
+                    composerBar
+                }
+            }
+        }
+        .navigationBarBackButtonHidden(true)
+        .onAppear {
+            Task { await maxClient.openChat(chat.id) }
+        }
+        .onDisappear {
+            audioRecorder.stopAndDiscard()
+            maxClient.closeChat(chat.id)
+        }
+        .sheet(isPresented: $showAttachSheet) {
+            ChatAttachmentSheet(chatId: chat.id, strings: strings, palette: palette) {
+                showAttachSheet = false
+                showVideoNoteSheet = true
+            }
+            .environmentObject(maxClient)
+            .presentationDetents([.medium])
+        }
+        .sheet(isPresented: $showEmojiPopover) {
+            EmojiQuickPickerSheet(strings: strings, palette: palette) { emoji in
+                draftText += emoji
+                showEmojiPopover = false
+            }
+            .presentationDetents([.height(260)])
+        }
+        .sheet(isPresented: $showVideoNoteSheet) {
+            VideoNotePickOrCaptureSheet(chatId: chat.id, strings: strings, palette: palette)
+                .environmentObject(maxClient)
+        }
+        .alert(strings.clearHistoryConfirm, isPresented: $showClearAlert) {
+            Button(strings.clearHistory, role: .destructive) {
+                maxClient.clearChatHistory(chatId: chat.id, forAll: false)
+            }
+            Button(strings.cancel, role: .cancel) {}
+        }
+    }
+
+    private var chatHeader: some View {
+        FluxTranslucentHeader(palette: palette, useGlass: glassHeader) {
+            HStack(spacing: 10) {
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.headline)
+                        .frame(width: 36, height: 36)
+                        .background(Color.primary.opacity(0.06), in: Circle())
+                }
+                Circle()
+                    .fill(palette.primary)
+                    .frame(width: 38, height: 38)
+                    .overlay(Text(chat.initials).font(.caption.bold()).foregroundStyle(.white))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(chat.title)
+                        .font(.headline)
+                        .lineLimit(1)
+                    Text(chat.typingText ?? (chat.isChannel ? strings.channels : (chat.isGroup ? strings.groups : (chat.isOnline ? strings.online : strings.connected))))
+                        .font(.caption2)
+                        .foregroundStyle(chat.typingText != nil || chat.isOnline ? palette.primary : .secondary)
+                }
+                Spacer()
+                if let uid = chat.peerUserId {
+                    Button {
+                        Task { await maxClient.startCall(userId: uid, peerName: chat.title, isVideo: false) }
+                    } label: {
+                        Image(systemName: "phone.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.primary)
+                            .frame(width: 36, height: 36)
+                            .background(Color.primary.opacity(0.06), in: Circle())
+                    }
+                    Button {
+                        Task { await maxClient.startCall(userId: uid, peerName: chat.title, isVideo: true) }
+                    } label: {
+                        Image(systemName: "video.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.primary)
+                            .frame(width: 36, height: 36)
+                            .background(Color.primary.opacity(0.06), in: Circle())
+                    }
+                }
+                Menu {
+                    Button(chat.isMuted ? strings.unmute : strings.mute) {
+                        maxClient.toggleMute(chatId: chat.id, muted: !chat.isMuted)
+                    }
+                    Button("\(strings.autoDeleteTimer): 24h") {
+                        maxClient.setChatAutoDelete(chatId: chat.id, ttlSeconds: 86_400)
+                    }
+                    Button(strings.clearHistory, role: .destructive) {
+                        showClearAlert = true
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.title3)
+                        .foregroundStyle(palette.primary)
+                        .frame(width: 34, height: 34)
+                }
+            }
+        }
+    }
+
+    private var messagesScrollArea: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 9) {
+                    ForEach(messages) { msg in
+                        MessageBubble(
+                            msg: msg,
+                            strings: strings,
+                            palette: palette,
+                            cornerRadius: bubbleRadius,
+                            onReaction: { emoji in
+                                maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: emoji)
+                            }
+                        )
+                        .id(msg.id)
+                        .contextMenu {
+                            Button {
+                                maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: "👍")
+                            } label: { Label("👍", systemImage: "hand.thumbsup") }
+                            Button {
+                                maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: "❤️")
+                            } label: { Label("❤️", systemImage: "heart") }
+                            Button {
+                                replyingTo = msg
+                                editingMessage = nil
+                            } label: { Label(strings.reply, systemImage: "arrowshape.turn.up.left") }
+                            Button {
+                                maxClient.pinMessage(chatId: chat.id, messageId: msg.id, pin: !msg.isPinned)
+                            } label: { Label(msg.isPinned ? strings.unpin : strings.pin, systemImage: "pin") }
+                            if msg.isOutgoing && !msg.text.isEmpty {
+                                Button {
+                                    editingMessage = msg
+                                    replyingTo = nil
+                                    draftText = msg.text
+                                } label: { Label(strings.edit, systemImage: "pencil") }
+                            }
+                            if !msg.text.isEmpty {
+                                Button { UIPasteboard.general.string = msg.text } label: { Label(strings.copy, systemImage: "doc.on.doc") }
+                            }
+                            Button(role: .destructive) {
+                                Task { await maxClient.deleteMessage(chatId: chat.id, messageId: msg.id, revoke: true) }
+                            } label: { Label(strings.delete, systemImage: "trash") }
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+            }
+            .onChange(of: messages.count) { _ in
+                if let last = messages.last {
+                    withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var replyEditBanner: some View {
+        if let rep = replyingTo {
+            HStack {
+                Label("\(strings.reply): \(rep.text.prefix(40))", systemImage: "arrowshape.turn.up.left")
+                    .font(.caption)
+                    .lineLimit(1)
+                Spacer()
+                Button { replyingTo = nil } label: { Image(systemName: "xmark.circle.fill") }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+            .background(.ultraThinMaterial)
+        } else if let edit = editingMessage {
+            HStack {
+                Label("\(strings.edit): \(edit.text.prefix(40))", systemImage: "pencil")
+                    .font(.caption)
+                    .lineLimit(1)
+                Spacer()
+                Button {
+                    editingMessage = nil
+                    draftText = ""
+                } label: { Image(systemName: "xmark.circle.fill") }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+            .background(.ultraThinMaterial)
+        }
+    }
+
+    private var lockedOrActiveRecordingBar: some View {
+        HStack(spacing: 12) {
+            Circle()
+                .fill(Color.red)
+                .frame(width: 10, height: 10)
+            Text(SharedFormatting.shared.formatDuration(seconds: Int32(audioRecorder.elapsedSeconds)))
+                .font(.headline)
+                .monospacedDigit()
+                .foregroundStyle(.red)
+            Text(isLockedRecording ? strings.recordingLockedLabel : strings.slideToCancelHint)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button(strings.cancel) {
+                isLockedRecording = false
+                isHoldingRecord = false
+                audioRecorder.stopAndDiscard()
+            }
+            .foregroundStyle(.red)
+            Button {
+                isLockedRecording = false
+                isHoldingRecord = false
+                if let data = audioRecorder.stopAndReadData() {
+                    Task {
+                        await maxClient.sendAttachment(
+                            chatId: chat.id,
+                            kind: "AUDIO",
+                            fileName: "voice_\(Int(Date().timeIntervalSince1970)).m4a",
+                            mimeType: "audio/mp4",
+                            data: data
+                        )
+                    }
+                }
+            } label: {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 32))
+                    .foregroundStyle(palette.primary)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial)
+    }
+
+    private var composerBar: some View {
+        HStack(spacing: 8) {
+            Button {
+                showAttachSheet = true
+            } label: {
+                Image(systemName: "paperclip")
+                    .font(.title3)
+                    .foregroundStyle(palette.primary)
+                    .frame(width: 36, height: 36)
+            }
+
+            Button {
+                showEmojiPopover = true
+            } label: {
+                Image(systemName: "face.smiling")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 34, height: 34)
+            }
+
+            TextField(strings.messagePlaceholder, text: $draftText, axis: .vertical)
+                .lineLimit(1...5)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 20))
+
+            if !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button {
+                    let text = draftText
+                    let replyId = replyingTo?.id ?? 0
+                    let editTarget = editingMessage
+                    draftText = ""
+                    replyingTo = nil
+                    editingMessage = nil
+                    Task {
+                        if let editTarget {
+                            await maxClient.editMessage(chatId: chat.id, messageId: editTarget.id, newText: text)
+                        } else {
+                            await maxClient.sendText(chatId: chat.id, text: text, replyToId: replyId)
+                        }
+                    }
+                } label: {
+                    Image(systemName: editingMessage != nil ? "checkmark.circle.fill" : "arrow.up.circle.fill")
+                        .font(.system(size: 34))
+                        .foregroundStyle(palette.primary)
+                }
+            } else {
+                morphingMicVideoButton
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(.ultraThinMaterial)
+    }
+
+    private var morphingMicVideoButton: some View {
+        let iconName = (mediaMode == .voice) ? "mic.fill" : "record.circle"
+        return ZStack {
+            Circle()
+                .fill(palette.primary.opacity(0.14))
+                .frame(width: 42, height: 42)
+            Image(systemName: iconName)
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(palette.primary)
+                .scaleEffect(isHoldingRecord ? 1.25 : 1.0)
+                .animation(.spring(response: 0.25, dampingFraction: 0.65), value: mediaMode)
+        }
+        .onTapGesture {
+            let generator = UIImpactFeedbackGenerator(style: .light)
+            generator.impactOccurred()
+            mediaMode = (mediaMode == .voice) ? .videoNote : .voice
+        }
+        .onLongPressGesture(minimumDuration: 0.22, maximumDistance: 80, pressing: { pressing in
+            if pressing && !isHoldingRecord {
+                if mediaMode == .videoNote {
+                    showVideoNoteSheet = true
+                } else {
+                    isHoldingRecord = true
+                    audioRecorder.start()
+                }
+            } else if !pressing && isHoldingRecord && !isLockedRecording {
+                isHoldingRecord = false
+                if let data = audioRecorder.stopAndReadData() {
+                    Task {
+                        await maxClient.sendAttachment(
+                            chatId: chat.id,
+                            kind: "AUDIO",
+                            fileName: "voice_\(Int(Date().timeIntervalSince1970)).m4a",
+                            mimeType: "audio/mp4",
+                            data: data
+                        )
+                    }
+                }
+            }
+        }, perform: {})
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 12)
+                .onChanged { value in
+                    guard isHoldingRecord else { return }
+                    dragOffset = value.translation
+                    if value.translation.height < -60 {
+                        isLockedRecording = true
+                        isHoldingRecord = false
+                    } else if value.translation.width < -90 {
+                        isHoldingRecord = false
+                        isLockedRecording = false
+                        audioRecorder.stopAndDiscard()
+                    }
+                }
+                .onEnded { _ in dragOffset = .zero }
+        )
+    }
+}
+
+private struct MessageBubble: View {
+    let msg: FluxMessageItem
+    let strings: FluxStrings
+    let palette: FluxPalette
+    let cornerRadius: Double
+    let onReaction: (String) -> Void
+
+    var body: some View {
+        HStack {
+            if msg.isOutgoing { Spacer(minLength: 48) }
+            VStack(alignment: .leading, spacing: 5) {
+                if !msg.isOutgoing && !msg.senderName.isEmpty {
+                    Text(msg.senderName)
+                        .font(.caption.bold())
+                        .foregroundStyle(palette.primary)
+                }
+                if let reply = msg.replySnippet {
+                    Text(reply)
+                        .font(.caption)
+                        .lineLimit(2)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                }
+                if let urlStr = msg.photoUrl, let url = URL(string: urlStr), urlStr.hasPrefix("http") {
+                    AsyncImage(url: url) { phase in
+                        if let img = phase.image {
+                            img.resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: 230, maxHeight: 260)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                        }
+                    }
+                } else if let mediaLabel = msg.mediaLabel, msg.text.isEmpty {
+                    Text(mediaLabel)
+                        .font(.subheadline)
+                        .italic()
+                }
+                if !msg.text.isEmpty {
+                    Text(msg.text)
+                        .font(.body)
+                }
+                if !msg.reactions.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(msg.reactions, id: \.self) { r in
+                            Button {
+                                onReaction(r.emoji)
+                            } label: {
+                                Text("\(r.emoji) \(r.count)")
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(r.isChosen ? Color.white.opacity(0.28) : Color.primary.opacity(0.08), in: Capsule())
+                            }
+                        }
+                    }
+                }
+                HStack(spacing: 4) {
+                    if msg.isPinned {
+                        Image(systemName: "pin.fill").font(.caption2)
+                    }
+                    if msg.isEdited {
+                        Text(strings.editedLabel).font(.caption2)
+                    }
+                    Text(formatUnixTime(msg.date))
+                        .font(.caption2)
+                    if msg.isOutgoing {
+                        Image(systemName: msg.isFailed ? "exclamationmark.circle" : (msg.isSending ? "clock" : (msg.isRead ? "checkmark.circle.fill" : "checkmark")))
+                            .font(.caption2)
+                    }
+                }
+                .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.80) : Color.secondary)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(
+                msg.isOutgoing
+                    ? AnyShapeStyle(LinearGradient(colors: [palette.primary, palette.secondary], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    : AnyShapeStyle(Color(.systemBackground)),
+                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            )
+            .shadow(color: Color.black.opacity(msg.isOutgoing ? 0.12 : 0.05), radius: 7, x: 0, y: 3)
+            .foregroundStyle(msg.isOutgoing ? Color.white : Color.primary)
+            if !msg.isOutgoing { Spacer(minLength: 48) }
+        }
+    }
+}
+
+private struct ChatAttachmentSheet: View {
+    @EnvironmentObject private var maxClient: FluxMaxClient
+    @Environment(\.dismiss) private var dismiss
+    let chatId: Int64
+    let strings: FluxStrings
+    let palette: FluxPalette
+    let onOpenVideoNote: () -> Void
+
+    @State private var pickedPhoto: PhotosPickerItem? = nil
+
+    var body: some View {
+        NavigationStack {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
+                PhotosPicker(selection: $pickedPhoto, matching: .any(of: [.images, .videos])) {
+                    attachTile(icon: "photo.on.rectangle.angled", title: strings.sendPhoto, color: palette.primary)
+                }
+                .onChange(of: pickedPhoto) { item in
+                    guard let item else { return }
+                    Task {
+                        if let data = try? await item.loadTransferable(type: Data.self) {
+                            await maxClient.sendPhoto(chatId: chatId, imageData: data)
+                        }
+                        pickedPhoto = nil
+                        dismiss()
+                    }
+                }
+
+                Button {
+                    onOpenVideoNote()
+                } label: {
+                    attachTile(icon: "record.circle", title: strings.sendVideoNote, color: Color.purple)
+                }
+            }
+            .padding(20)
+            .navigationTitle(strings.sendFile)
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    private func attachTile(icon: String, title: String, color: Color) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 28))
+                .foregroundStyle(.white)
+                .frame(width: 58, height: 58)
+                .background(color, in: Circle())
+            Text(title)
+                .font(.subheadline.bold())
+                .foregroundStyle(.primary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 16)
+        .fluxCard(cornerRadius: 18)
+    }
+}
+
+private struct EmojiQuickPickerSheet: View {
+    let strings: FluxStrings
+    let palette: FluxPalette
+    let onSelect: (String) -> Void
+    private let emojis = ["😀", "😂", "❤️", "🔥", "👍", "👏", "🎉", "😍", "🤔", "🙏", "😢", "👌", "✨", "🚀", "💯", "🥳"]
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Text(strings.emojiTab)
+                .font(.headline)
+                .padding(.top, 12)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 8), spacing: 12) {
+                ForEach(emojis, id: \.self) { emoji in
+                    Button {
+                        onSelect(emoji)
+                    } label: {
+                        Text(emoji).font(.title)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            Spacer()
+        }
+    }
+}
+
+private struct VideoNotePickOrCaptureSheet: View {
+    @EnvironmentObject private var maxClient: FluxMaxClient
+    @Environment(\.dismiss) private var dismiss
+    let chatId: Int64
+    let strings: FluxStrings
+    let palette: FluxPalette
+
+    @State private var pickedVideo: PhotosPickerItem? = nil
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 18) {
+                Image(systemName: "record.circle.fill")
+                    .font(.system(size: 68))
+                    .foregroundStyle(palette.primary)
+                Text(strings.sendVideoNote)
+                    .font(.title3.bold())
+                PhotosPicker(selection: $pickedVideo, matching: .videos) {
+                    Text(strings.sendVideo)
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(palette.primary, in: RoundedRectangle(cornerRadius: 16))
+                        .foregroundStyle(.white)
+                }
+                .onChange(of: pickedVideo) { item in
+                    guard let item else { return }
+                    Task {
+                        if let data = try? await item.loadTransferable(type: Data.self) {
+                            await maxClient.sendAttachment(
+                                chatId: chatId,
+                                kind: "VIDEO",
+                                fileName: "vnote_\(Int(Date().timeIntervalSince1970)).mp4",
+                                mimeType: "video/mp4",
+                                data: data,
+                                isVideoNote: true
+                            )
+                        }
+                        dismiss()
+                    }
+                }
+            }
+            .padding(24)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(strings.close) { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+@MainActor
+private final class FluxIosAudioRecorder: ObservableObject {
+    @Published var isRecording = false
+    @Published var elapsedSeconds = 0
+
+    private var recorder: AVAudioRecorder?
+    private var fileUrl: URL?
+    private var timer: Timer?
+
+    func start() {
+        AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
+            guard granted else { return }
+            DispatchQueue.main.async {
+                self?.beginCapture()
+            }
+        }
+    }
+
+    private func beginCapture() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playAndRecord, mode: .default)
+        try? session.setActive(true)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("voice_\(Int(Date().timeIntervalSince1970)).m4a")
+        let settings: [String: Any] = [
+            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+            AVSampleRateKey: 44100,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
+        ]
+        if let rec = try? AVAudioRecorder(url: url, settings: settings) {
+            rec.record()
+            recorder = rec
+            fileUrl = url
+            elapsedSeconds = 0
+            isRecording = true
+            timer?.invalidate()
+            timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    self?.elapsedSeconds += 1
+                }
+            }
+        }
+    }
+
+    func stopAndReadData() -> Data? {
+        timer?.invalidate()
+        timer = nil
+        recorder?.stop()
+        recorder = nil
+        isRecording = false
+        guard let url = fileUrl else { return nil }
+        return try? Data(contentsOf: url)
+    }
+
+    func stopAndDiscard() {
+        timer?.invalidate()
+        timer = nil
+        recorder?.stop()
+        recorder = nil
+        isRecording = false
+        if let url = fileUrl {
+            try? FileManager.default.removeItem(at: url)
+        }
+        fileUrl = nil
+    }
+}

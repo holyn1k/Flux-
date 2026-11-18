@@ -21,6 +21,6 @@ actual fun decodeUtf8Base64(encoded: String): String? {
         3 -> "$clean="
         else -> clean
     }
-    val data = NSData.create(base64EncodedString = padded, options = 0u) ?: return null
+    val data = NSData.create(base64EncodedString = padded, options = 0UL) ?: return null
     return NSString.create(data = data, encoding = NSUTF8StringEncoding)?.toString()
 }

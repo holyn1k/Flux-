@@ -55,7 +55,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.rememberAsyncImagePainter
+import androidx.compose.foundation.isSystemInDarkTheme
 import com.example.ui.theme.LocalFluxColors
+import com.example.ui.theme.LocalFluxVisualConfig
 import com.example.ui.theme.RubikFontFamily
 import java.io.File
 import kotlin.math.abs
@@ -151,6 +153,50 @@ fun FluxLogo(
 }
 
 /**
+ * Atmospheric customizable Flux chat & screen wallpaper driven by LocalFluxVisualConfig.
+ */
+@Composable
+fun FluxWallpaperBackground(modifier: Modifier = Modifier) {
+    val visualConfig = LocalFluxVisualConfig.current
+    val dark = isSystemInDarkTheme()
+    val colors = if (dark) visualConfig.wallpaper.darkColors else visualConfig.wallpaper.lightColors
+    val fluxColors = LocalFluxColors.current
+
+    Canvas(modifier = modifier.fillMaxSize()) {
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
+        drawRect(
+            brush = Brush.verticalGradient(colors = colors)
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    fluxColors.stripeMint.copy(alpha = if (dark) 0.14f else 0.28f),
+                    Color.Transparent
+                ),
+                center = Offset(w * 0.18f, h * 0.22f),
+                radius = w * 0.65f
+            ),
+            radius = w * 0.65f,
+            center = Offset(w * 0.18f, h * 0.22f)
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    fluxColors.stripeLavender.copy(alpha = if (dark) 0.15f else 0.30f),
+                    Color.Transparent
+                ),
+                center = Offset(w * 0.85f, h * 0.72f),
+                radius = w * 0.70f
+            ),
+            radius = w * 0.70f,
+            center = Offset(w * 0.85f, h * 0.72f)
+        )
+    }
+}
+
+/**
  * Translucent Flux Pastel diagonal-striped top banner so scrolled chats & messages peek softly beneath.
  */
 @Composable
@@ -160,8 +206,10 @@ fun FluxPastelBanner(
     content: @Composable () -> Unit
 ) {
     val fluxColors = LocalFluxColors.current
+    val visualConfig = LocalFluxVisualConfig.current
     val surfaceBackdrop = MaterialTheme.colorScheme.surface
     val dividerColor = MaterialTheme.colorScheme.outline
+    val glassEnabled = visualConfig.glassHeaderEnabled
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -171,39 +219,43 @@ fun FluxPastelBanner(
             val w = size.width
             val h = size.height
             if (w <= 0f || h <= 0f) return@Canvas
-            val a = alphaScale.coerceIn(0.15f, 0.85f)
             clipRect {
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        0.0f to surfaceBackdrop.copy(alpha = (0.72f * a + 0.14f).coerceIn(0.28f, 0.78f)),
-                        0.75f to surfaceBackdrop.copy(alpha = (0.58f * a + 0.10f).coerceIn(0.20f, 0.66f)),
-                        1.0f to surfaceBackdrop.copy(alpha = 0.10f)
-                    )
-                )
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            fluxColors.stripeMint.copy(alpha = (0.28f * a).coerceAtMost(0.40f)),
-                            fluxColors.stripeLavender.copy(alpha = (0.28f * a).coerceAtMost(0.40f))
+                if (!glassEnabled) {
+                    drawRect(color = surfaceBackdrop)
+                } else {
+                    val a = alphaScale.coerceIn(0.15f, 0.85f)
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.0f to surfaceBackdrop.copy(alpha = (0.72f * a + 0.14f).coerceIn(0.28f, 0.78f)),
+                            0.75f to surfaceBackdrop.copy(alpha = (0.58f * a + 0.10f).coerceIn(0.20f, 0.66f)),
+                            1.0f to surfaceBackdrop.copy(alpha = 0.10f)
                         )
                     )
-                )
-                val step = 30.dp.toPx()
-                val strokeW = step * 0.42f
-                val pad = strokeW * 1.5f
-                var x = -h - pad
-                var idx = 0
-                while (x < w + h + pad) {
-                    drawLine(
-                        color = if (idx % 2 == 0) fluxColors.stripeMint.copy(alpha = (0.22f * a).coerceAtMost(0.32f))
-                        else fluxColors.stripeLavender.copy(alpha = (0.22f * a).coerceAtMost(0.32f)),
-                        start = Offset(x, h + pad),
-                        end = Offset(x + h * 0.90f + pad, -pad),
-                        strokeWidth = strokeW,
-                        cap = StrokeCap.Butt
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                fluxColors.stripeMint.copy(alpha = (0.28f * a).coerceAtMost(0.40f)),
+                                fluxColors.stripeLavender.copy(alpha = (0.28f * a).coerceAtMost(0.40f))
+                            )
+                        )
                     )
-                    x += step
-                    idx++
+                    val step = 30.dp.toPx()
+                    val strokeW = step * 0.42f
+                    val pad = strokeW * 1.5f
+                    var x = -h - pad
+                    var idx = 0
+                    while (x < w + h + pad) {
+                        drawLine(
+                            color = if (idx % 2 == 0) fluxColors.stripeMint.copy(alpha = (0.22f * a).coerceAtMost(0.32f))
+                            else fluxColors.stripeLavender.copy(alpha = (0.22f * a).coerceAtMost(0.32f)),
+                            start = Offset(x, h + pad),
+                            end = Offset(x + h * 0.90f + pad, -pad),
+                            strokeWidth = strokeW,
+                            cap = StrokeCap.Butt
+                        )
+                        x += step
+                        idx++
+                    }
                 }
                 drawLine(
                     color = dividerColor.copy(alpha = 0.25f),

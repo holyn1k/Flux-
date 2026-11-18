@@ -29,24 +29,111 @@ import java.net.Proxy
 import java.net.ProxySelector
 import java.net.Socket
 import java.net.URI
+import java.security.KeyStore
+import java.security.SecureRandom
+import java.security.cert.CertificateException
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.zip.Inflater
 import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
+
+private object MaxFallbackDns : okhttp3.Dns {
+    override fun lookup(hostname: String): List<InetAddress> {
+        val system = runCatching { okhttp3.Dns.SYSTEM.lookup(hostname) }.getOrNull().orEmpty()
+        val extraIps = when (hostname.lowercase()) {
+            MaxEndpoints.TCP_HOST, MaxEndpoints.ALT_TCP_HOST -> MaxEndpoints.TCP_FALLBACK_IPS
+            "ws-api.oneme.ru" -> MaxEndpoints.WS_FALLBACK_IPS
+            else -> emptyList()
+        }
+        if (extraIps.isEmpty()) {
+            return system.ifEmpty { okhttp3.Dns.SYSTEM.lookup(hostname) }
+        }
+        val combined = LinkedHashMap<String, InetAddress>()
+        system.sortedBy { if (it is Inet4Address) 0 else 1 }.forEach { addr ->
+            addr.hostAddress?.let { combined[it] = addr }
+        }
+        extraIps.forEach { ip ->
+            runCatching { InetAddress.getByName(ip) }.getOrNull()?.let { addr ->
+                addr.hostAddress?.let { combined.putIfAbsent(it, addr) }
+            }
+        }
+        return combined.values.toList().ifEmpty { okhttp3.Dns.SYSTEM.lookup(hostname) }
+    }
+}
+
+internal object MaxTlsTrust {
+    val trustManager: X509TrustManager by lazy { buildCompositeTrustManager() }
+    val sslContext: SSLContext by lazy {
+        SSLContext.getInstance("TLS").apply {
+            init(null, arrayOf(trustManager), SecureRandom())
+        }
+    }
+    val socketFactory: SSLSocketFactory by lazy { sslContext.socketFactory }
+
+    private fun buildCompositeTrustManager(): X509TrustManager {
+        val defaultTmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+            init(null as KeyStore?)
+        }
+        val systemTm = defaultTmf.trustManagers.filterIsInstance<X509TrustManager>().first()
+
+        val customTm = runCatching {
+            val cf = CertificateFactory.getInstance("X.509")
+            val cert = cf.generateCertificate(MaxEndpoints.russianTrustedRootCaPem().byteInputStream())
+            val ks = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+                load(null, null)
+                setCertificateEntry("russian_trusted_root_ca_2022", cert)
+            }
+            TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+                init(ks)
+            }.trustManagers.filterIsInstance<X509TrustManager>().first()
+        }.getOrNull() ?: return systemTm
+
+        return object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                systemTm.checkClientTrusted(chain, authType)
+            }
+
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                try {
+                    systemTm.checkServerTrusted(chain, authType)
+                } catch (sysErr: CertificateException) {
+                    try {
+                        customTm.checkServerTrusted(chain, authType)
+                    } catch (_: CertificateException) {
+                        throw sysErr
+                    }
+                }
+            }
+
+            override fun getAcceptedIssuers(): Array<X509Certificate> =
+                systemTm.acceptedIssuers + customTm.acceptedIssuers
+        }
+    }
+}
 
 private object SharedOkHttp {
     val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
+        .dns(MaxFallbackDns)
+        .sslSocketFactory(MaxTlsTrust.socketFactory, MaxTlsTrust.trustManager)
+        .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .pingInterval(25, TimeUnit.SECONDS)
         .build()
 
     val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(MaxFallbackDns)
+        .sslSocketFactory(MaxTlsTrust.socketFactory, MaxTlsTrust.trustManager)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
@@ -126,6 +213,14 @@ actual class PlatformBinarySocket actual constructor() {
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeExecutor = Executors.newSingleThreadExecutor()
 
+    init {
+        if (MaxPacketCodec.platformBinaryFallbackDecoder == null) {
+            MaxPacketCodec.platformBinaryFallbackDecoder = { bytes, compFlag ->
+                decodeWithZlibFallback(bytes, compFlag)
+            }
+        }
+    }
+
     @Volatile
     private var currentSession: BinarySession? = null
 
@@ -201,7 +296,7 @@ actual class PlatformBinarySocket actual constructor() {
     }
 
     private fun openTlsSocket(host: String, port: Int): SSLSocket {
-        val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+        val factory = MaxTlsTrust.socketFactory
         val rawSocket = openTcpWithFallback(host, port)
         val ssl = (factory.createSocket(rawSocket, host, port, true) as SSLSocket).apply {
             tcpNoDelay = true
@@ -236,8 +331,8 @@ actual class PlatformBinarySocket actual constructor() {
                 runCatching {
                     val s = Socket()
                     s.tcpNoDelay = true
-                    s.soTimeout = 12_000
-                    s.connect(proxyAddr, 10_000)
+                    s.soTimeout = 10_000
+                    s.connect(proxyAddr, 8_000)
                     performHttpConnectTunnel(s, host, port)
                     return s
                 }.onFailure { lastError = it }
@@ -245,27 +340,42 @@ actual class PlatformBinarySocket actual constructor() {
                 runCatching {
                     val s = Socket(proxy)
                     s.tcpNoDelay = true
-                    s.soTimeout = 12_000
-                    s.connect(InetSocketAddress.createUnresolved(host, port), 10_000)
+                    s.soTimeout = 10_000
+                    s.connect(InetSocketAddress.createUnresolved(host, port), 8_000)
                     return s
                 }.onFailure { lastError = it }
             }
         }
 
-        val addresses = runCatching {
-            InetAddress.getAllByName(host).sortedBy { if (it is Inet4Address) 0 else 1 }
-        }.getOrElse { err ->
-            throw (lastError ?: err)
+        val candidates = LinkedHashMap<String, InetAddress>()
+        runCatching {
+            InetAddress.getAllByName(host)
+                .sortedBy { if (it is Inet4Address) 0 else 1 }
+                .forEach { addr -> addr.hostAddress?.let { candidates[it] = addr } }
+        }.onFailure { lastError = it }
+
+        if (host.equals(MaxEndpoints.TCP_HOST, ignoreCase = true) ||
+            host.equals(MaxEndpoints.ALT_TCP_HOST, ignoreCase = true)
+        ) {
+            MaxEndpoints.TCP_FALLBACK_IPS.forEach { ip ->
+                runCatching { InetAddress.getByName(ip) }.getOrNull()?.let { addr ->
+                    addr.hostAddress?.let { candidates.putIfAbsent(it, addr) }
+                }
+            }
         }
 
-        for (addr in addresses) {
+        if (candidates.isEmpty()) {
+            throw (lastError ?: IOException("DNS не вернул адреса для $host"))
+        }
+
+        for (addr in candidates.values) {
             var candidate: Socket? = null
             try {
                 candidate = Socket().apply {
                     tcpNoDelay = true
-                    soTimeout = 12_000
+                    soTimeout = 10_000
                 }
-                candidate.connect(InetSocketAddress(addr, port), 5_500)
+                candidate.connect(InetSocketAddress(addr, port), 4_500)
                 return candidate
             } catch (t: Throwable) {
                 runCatching { candidate?.close() }
@@ -274,6 +384,30 @@ actual class PlatformBinarySocket actual constructor() {
         }
 
         throw (lastError ?: IOException("Не удалось подключиться к $host:$port"))
+    }
+
+    private fun decodeWithZlibFallback(payloadBytes: ByteArray, compFlag: Int): kotlinx.serialization.json.JsonObject? {
+        if (compFlag == 0 || payloadBytes.isEmpty()) return null
+        return runCatching {
+            val inflater = Inflater()
+            try {
+                inflater.setInput(payloadBytes)
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(4096)
+                while (!inflater.finished()) {
+                    val count = inflater.inflate(buf)
+                    if (count == 0) {
+                        if (inflater.needsInput() || inflater.needsDictionary()) break
+                    } else {
+                        out.write(buf, 0, count)
+                    }
+                    if (out.size() > MaxPacketCodec.MAX_BINARY_PAYLOAD_BYTES) return@runCatching null
+                }
+                MaxMessagePackCodec.decodeObject(out.toByteArray())
+            } finally {
+                inflater.end()
+            }
+        }.getOrNull()
     }
 
     private fun performHttpConnectTunnel(socket: Socket, host: String, port: Int) {
@@ -408,6 +542,8 @@ actual fun platformDeviceProfile(): MaxDeviceProfile {
         appVersion = MaxEndpoints.MOBILE_APP_VERSION,
         buildNumber = MaxEndpoints.MOBILE_BUILD_NUMBER,
         screen = "xxhdpi 440dpi 1080x2400",
-        timezone = tz
+        timezone = tz,
+        pushDeviceType = "GCM",
+        arch = "arm64-v8a"
     )
 }

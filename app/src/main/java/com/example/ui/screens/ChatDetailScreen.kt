@@ -69,6 +69,7 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contacts
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
@@ -86,15 +87,19 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
@@ -104,6 +109,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -166,6 +172,7 @@ import com.example.ui.components.AudioTrackBubble
 import com.example.ui.components.ContactBubble
 import com.example.ui.components.FluxAvatar
 import com.example.ui.components.FluxPastelBanner
+import com.example.ui.components.FluxWallpaperBackground
 import com.example.ui.components.GifPickerBottomSheet
 import com.example.ui.components.GlobalAudioMiniPlayerBar
 import com.example.ui.components.InlineKeyboardMarkupView
@@ -177,6 +184,7 @@ import com.example.ui.components.StickerBubbleView
 import com.example.ui.components.TypingDotsIndicator
 import com.example.ui.components.VideoNoteBubble
 import com.example.ui.theme.LocalFluxColors
+import com.example.ui.theme.LocalFluxVisualConfig
 import com.google.android.gms.location.LocationServices
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -247,6 +255,8 @@ fun ChatDetailScreen(
     onRequestFileDownload: (Int) -> Unit,
     onToggleMute: (Long, Boolean) -> Unit,
     onOpenProfile: (Long) -> Unit,
+    onOpenSharedMedia: (Long) -> Unit = {},
+    onClearChatHistory: (Long, Boolean) -> Unit = { _, _ -> },
     onStartCall: (Long, Boolean) -> Unit,
     onSearchMessages: suspend (Long, String) -> List<MessageItemUi>
 ) {
@@ -269,12 +279,19 @@ fun ChatDetailScreen(
     var showAttachMenu by remember { mutableStateOf(false) }
     var showTopMenu by remember { mutableStateOf(false) }
     var showQuickRepliesMenu by remember { mutableStateOf(false) }
+    var showEmojiSheet by remember { mutableStateOf(false) }
     var showStickersSheet by remember { mutableStateOf(false) }
     var showGifSheet by remember { mutableStateOf(false) }
     var showPollDialog by remember { mutableStateOf(false) }
     var showVideoNoteRecorder by remember { mutableStateOf(false) }
     var showScheduleDialog by remember { mutableStateOf(false) }
     var showContactPicker by remember { mutableStateOf(false) }
+    var showAutoDeleteDialog by remember { mutableStateOf(false) }
+    var showClearHistoryDialog by remember { mutableStateOf(false) }
+    var isVideoNoteMode by remember { mutableStateOf(false) }
+    var isRecordingLocked by remember { mutableStateOf(false) }
+    var videoStopSignal by remember { mutableIntStateOf(0) }
+    var videoCancelSignal by remember { mutableIntStateOf(0) }
     var activeCommentsPost by remember { mutableStateOf<MessageItemUi?>(null) }
     var miniAppState by remember { mutableStateOf<Pair<String, String>?>(null) }
     var showInChatSearch by remember { mutableStateOf(false) }
@@ -375,7 +392,8 @@ fun ChatDetailScreen(
         if (pendingCall != null) {
             pendingCallRequest = null
             if (granted) onStartCall(pendingCall.first, pendingCall.second)
-        } else if (granted) {
+        } else if (granted && !isVideoNoteMode) {
+            isRecordingLocked = false
             startVoiceRecording()
         }
     }
@@ -545,181 +563,94 @@ fun ChatDetailScreen(
                     )
                 }
 
-                if (isRecording) {
-                    val recPulseTransition = rememberInfiniteTransition(label = "rec_pulse")
-                    val dotScale by recPulseTransition.animateFloat(
-                        initialValue = 0.8f,
-                        targetValue = 1.35f,
-                        animationSpec = infiniteRepeatable(tween(550), RepeatMode.Reverse),
-                        label = "rec_dot"
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(11.dp)
-                                    .scale(dotScale)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.error)
-                            )
-                            Text(
-                                text = MaxUiHelpers.formatDuration(recordSeconds),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.error
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (isRecording) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            RecordingBottomStrip(
+                                seconds = recordSeconds,
+                                isLocked = isRecordingLocked,
+                                isVideoMode = isVideoNoteMode,
+                                strings = strings,
+                                onCancel = {
+                                    if (isVideoNoteMode) {
+                                        videoCancelSignal++
+                                        isRecording = false
+                                        isRecordingLocked = false
+                                    } else {
+                                        isRecordingLocked = false
+                                        stopVoiceRecording(false)
+                                    }
+                                },
+                                onSend = {
+                                    if (isVideoNoteMode) {
+                                        videoStopSignal++
+                                    } else {
+                                        isRecordingLocked = false
+                                        stopVoiceRecording(true)
+                                    }
+                                }
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = { stopVoiceRecording(false) }) {
-                                Text(strings.cancel)
-                            }
-                            IconButton(
-                                onClick = { stopVoiceRecording(true) },
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Stop,
-                                    contentDescription = "Send voice",
-                                    tint = MaterialTheme.colorScheme.onPrimary
-                                )
-                            }
+                    } else {
+                        IconButton(
+                            onClick = { showAttachMenu = true },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("attach_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AttachFile,
+                                contentDescription = strings.sendFile,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Box {
-                            IconButton(
-                                onClick = { showAttachMenu = true },
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("attach_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AttachFile,
-                                    contentDescription = strings.sendFile,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showAttachMenu,
-                                onDismissRequest = { showAttachMenu = false }
-                            ) {
-                                DropdownMenuItem(
-                                    leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null) },
-                                    text = { Text(strings.sendPhoto) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        mediaPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                                        )
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    leadingIcon = { Icon(Icons.Rounded.Videocam, contentDescription = null) },
-                                    text = { Text(strings.sendVideoNote) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        showVideoNoteRecorder = true
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    leadingIcon = { Icon(Icons.Rounded.GifBox, contentDescription = null) },
-                                    text = { Text(strings.sendGif) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        showGifSheet = true
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    leadingIcon = { Icon(Icons.Rounded.MusicNote, contentDescription = null) },
-                                    text = { Text(strings.sendAudio) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        audioPickerLauncher.launch(arrayOf("audio/*"))
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    leadingIcon = { Icon(Icons.Rounded.LocationOn, contentDescription = null) },
-                                    text = { Text(strings.sendLocation) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        val fineOk = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                                        val coarseOk = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                                        if (fineOk || coarseOk) {
-                                            fetchAndSendCurrentLocation()
-                                        } else {
-                                            locationPermLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-                                        }
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    leadingIcon = { Icon(Icons.Rounded.Contacts, contentDescription = null) },
-                                    text = { Text(strings.sendContact) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        showContactPicker = true
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null) },
-                                    text = { Text(strings.sendFile) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        docPickerLauncher.launch(arrayOf("*/*"))
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    leadingIcon = { Icon(Icons.Rounded.EmojiEmotions, contentDescription = null) },
-                                    text = { Text(strings.sendSticker) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        showStickersSheet = true
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    leadingIcon = { Icon(Icons.Rounded.Poll, contentDescription = null) },
-                                    text = { Text(strings.createPoll) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        showPollDialog = true
-                                    }
-                                )
-                                if (quickReplies.isNotEmpty()) {
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Rounded.FlashOn, contentDescription = null) },
-                                        text = { Text(strings.fluxForBusiness) },
-                                        onClick = {
-                                            showAttachMenu = false
-                                            showQuickRepliesMenu = true
-                                        }
+
+                        IconButton(
+                            onClick = { showEmojiSheet = true },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("emoji_stickers_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.EmojiEmotions,
+                                contentDescription = strings.emojiTab,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        if (quickReplies.isNotEmpty()) {
+                            Box {
+                                IconButton(
+                                    onClick = { showQuickRepliesMenu = true },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("quick_replies_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.FlashOn,
+                                        contentDescription = strings.quickRepliesLabel,
+                                        tint = MaterialTheme.colorScheme.primary
                                     )
                                 }
-                            }
-                            DropdownMenu(
-                                expanded = showQuickRepliesMenu,
-                                onDismissRequest = { showQuickRepliesMenu = false }
-                            ) {
-                                quickReplies.forEach { template ->
-                                    DropdownMenuItem(
-                                        text = { Text(template, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                        onClick = {
-                                            showQuickRepliesMenu = false
-                                            inputField = TextFieldValue(template)
-                                        }
-                                    )
+                                DropdownMenu(
+                                    expanded = showQuickRepliesMenu,
+                                    onDismissRequest = { showQuickRepliesMenu = false }
+                                ) {
+                                    quickReplies.forEach { template ->
+                                        DropdownMenuItem(
+                                            text = { Text(template, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                            onClick = {
+                                                showQuickRepliesMenu = false
+                                                inputField = TextFieldValue(template)
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -738,71 +669,101 @@ fun ChatDetailScreen(
                                 .weight(1f)
                                 .testTag("message_input")
                         )
+                    }
 
-                        if (inputField.text.isNotBlank()) {
-                            IconButton(
-                                onClick = {
-                                    val msgToEdit = editingMessage
-                                    if (msgToEdit != null) {
-                                        onEditMessage(chatId, msgToEdit.id, inputField.text.trim())
-                                        editingMessage = null
-                                    } else if (pendingEntities.isNotEmpty() || selectedTopicId != null) {
-                                        onSendFormatted(
-                                            chatId,
-                                            inputField.text.trim(),
-                                            pendingEntities.toList(),
-                                            replyingTo?.id,
-                                            false,
-                                            null,
-                                            false,
-                                            selectedTopicId,
-                                            null
-                                        )
-                                        replyingTo = null
-                                    } else {
-                                        onSendText(chatId, inputField.text.trim(), replyingTo?.id)
-                                        replyingTo = null
-                                    }
-                                    inputField = TextFieldValue("")
-                                    pendingEntities.clear()
-                                },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary)
-                                    .testTag("send_message_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Send,
-                                    contentDescription = "Send",
-                                    tint = MaterialTheme.colorScheme.onPrimary
-                                )
-                            }
-                        } else {
-                            IconButton(
-                                onClick = {
+                    if (inputField.text.isNotBlank() && !isRecording) {
+                        IconButton(
+                            onClick = {
+                                val msgToEdit = editingMessage
+                                if (msgToEdit != null) {
+                                    onEditMessage(chatId, msgToEdit.id, inputField.text.trim())
+                                    editingMessage = null
+                                } else if (pendingEntities.isNotEmpty() || selectedTopicId != null) {
+                                    onSendFormatted(
+                                        chatId,
+                                        inputField.text.trim(),
+                                        pendingEntities.toList(),
+                                        replyingTo?.id,
+                                        false,
+                                        null,
+                                        false,
+                                        selectedTopicId,
+                                        null
+                                    )
+                                    replyingTo = null
+                                } else {
+                                    onSendText(chatId, inputField.text.trim(), replyingTo?.id)
+                                    replyingTo = null
+                                }
+                                inputField = TextFieldValue("")
+                                pendingEntities.clear()
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                                .testTag("send_message_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = "Send",
+                                tint = MaterialTheme.colorScheme.onPrimary
+                            )
+                        }
+                    } else if (!isRecordingLocked) {
+                        MorphingRecordActionButton(
+                            isVideoNoteMode = isVideoNoteMode,
+                            isRecording = isRecording,
+                            isRecordingLocked = isRecordingLocked,
+                            voiceContentDescription = strings.voiceLabel,
+                            videoNoteContentDescription = strings.sendVideoNote,
+                            onToggleMode = {
+                                if (!isRecording) {
+                                    isVideoNoteMode = !isVideoNoteMode
+                                }
+                            },
+                            onStartHoldRecord = {
+                                if (isVideoNoteMode) {
+                                    isRecordingLocked = false
+                                    videoStopSignal = 0
+                                    videoCancelSignal = 0
+                                    isRecording = true
+                                } else {
                                     val granted = ContextCompat.checkSelfPermission(
                                         context, Manifest.permission.RECORD_AUDIO
                                     ) == PackageManager.PERMISSION_GRANTED
                                     if (granted) {
+                                        isRecordingLocked = false
                                         startVoiceRecording()
                                     } else {
                                         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                     }
-                                },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.secondaryContainer)
-                                    .testTag("voice_record_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Mic,
-                                    contentDescription = strings.voiceLabel,
-                                    tint = MaterialTheme.colorScheme.onSecondaryContainer
-                                )
+                                }
+                            },
+                            onLockRecording = {
+                                if (isRecording) {
+                                    isRecordingLocked = true
+                                }
+                            },
+                            onCancelHoldRecord = {
+                                if (isVideoNoteMode) {
+                                    videoCancelSignal++
+                                    isRecording = false
+                                    isRecordingLocked = false
+                                } else {
+                                    isRecordingLocked = false
+                                    stopVoiceRecording(false)
+                                }
+                            },
+                            onStopAndSendHoldRecord = {
+                                if (isVideoNoteMode) {
+                                    videoStopSignal++
+                                } else {
+                                    isRecordingLocked = false
+                                    stopVoiceRecording(true)
+                                }
                             }
-                        }
+                        )
                     }
                 }
             }
@@ -811,18 +772,9 @@ fun ChatDetailScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            MaterialTheme.colorScheme.background,
-                            fluxColors.stripeMint.copy(alpha = 0.08f),
-                            fluxColors.stripeLavender.copy(alpha = 0.09f),
-                            MaterialTheme.colorScheme.background
-                        )
-                    )
-                )
                 .padding(bottom = innerPadding.calculateBottomPadding())
         ) {
+            FluxWallpaperBackground()
             Box(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
                     state = listState,
@@ -1102,6 +1054,22 @@ fun ChatDetailScreen(
                                     showInChatSearch = !showInChatSearch
                                 }
                             )
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Rounded.PhotoLibrary, contentDescription = null) },
+                                text = { Text(strings.sharedMediaTitle) },
+                                onClick = {
+                                    showTopMenu = false
+                                    onOpenSharedMedia(chatId)
+                                }
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Rounded.Timer, contentDescription = null) },
+                                text = { Text(strings.autoDeleteTimer) },
+                                onClick = {
+                                    showTopMenu = false
+                                    showAutoDeleteDialog = true
+                                }
+                            )
                             if (chat?.kind == ChatKind.PRIVATE && chat.peerUserId != null) {
                                 DropdownMenuItem(
                                     leadingIcon = { Icon(Icons.Rounded.Videocam, contentDescription = null) },
@@ -1121,6 +1089,14 @@ fun ChatDetailScreen(
                                     }
                                 )
                             }
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Rounded.DeleteSweep, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                text = { Text(strings.clearHistory, color = MaterialTheme.colorScheme.error) },
+                                onClick = {
+                                    showTopMenu = false
+                                    showClearHistoryDialog = true
+                                }
+                            )
                         }
                     }
                 }
@@ -1242,6 +1218,29 @@ fun ChatDetailScreen(
                 }
             }
         }
+            if (isRecording && isVideoNoteMode) {
+                Box(modifier = Modifier.fillMaxSize().zIndex(4f)) {
+                    InlineVideoNoteRecorderOverlay(
+                        strings = strings,
+                        isLocked = isRecordingLocked,
+                        stopSignal = videoStopSignal,
+                        cancelSignal = videoCancelSignal,
+                        onCancel = {
+                            isRecording = false
+                            isRecordingLocked = false
+                        },
+                        onFinished = { path, dur ->
+                            isRecording = false
+                            isRecordingLocked = false
+                            onSendVideoNoteFile(chatId, path, dur, selectedTopicId)
+                        },
+                        onRequestPermissionDismiss = {
+                            isRecording = false
+                            isRecordingLocked = false
+                        }
+                    )
+                }
+            }
         }
     }
 
@@ -1421,6 +1420,108 @@ fun ChatDetailScreen(
         )
     }
 
+    if (showAttachMenu) {
+        ChatAttachmentModalSheet(
+            strings = strings,
+            onDismiss = { showAttachMenu = false },
+            onPickMedia = {
+                mediaPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                )
+            },
+            onRecordVideoNote = { showVideoNoteRecorder = true },
+            onPickDocument = { docPickerLauncher.launch(arrayOf("*/*")) },
+            onPickAudio = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+            onPickLocation = {
+                val fineOk = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                val coarseOk = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                if (fineOk || coarseOk) {
+                    fetchAndSendCurrentLocation()
+                } else {
+                    locationPermLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                }
+            },
+            onPickContact = { showContactPicker = true },
+            onCreatePoll = { showPollDialog = true }
+        )
+    }
+
+    if (showEmojiSheet) {
+        EmojiStickersGifSheet(
+            strings = strings,
+            onDismiss = { showEmojiSheet = false },
+            onInsertEmoji = { emoji ->
+                val cur = inputField.text
+                inputField = TextFieldValue(cur + emoji)
+            },
+            onFetchStickerSets = onFetchStickerSets,
+            onSelectSticker = { st ->
+                showEmojiSheet = false
+                val path = st.localPath.orEmpty()
+                onSendSticker(chatId, path, st.width, st.height, st.emoji)
+            },
+            onFetchSavedGifs = onFetchSavedGifs,
+            onSearchGifs = { q -> onSearchGifs(chatId, q) },
+            onSelectGif = { gif ->
+                showEmojiSheet = false
+                onSendGif(chatId, gif)
+            }
+        )
+    }
+
+    if (showAutoDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { showAutoDeleteDialog = false },
+            title = { Text(strings.autoDeleteTimer) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        "Выкл." to 0,
+                        "24 часа" to 86400,
+                        "7 дней" to 604800,
+                        "30 дней" to 2592000
+                    ).forEach { (label, sec) ->
+                        OutlinedButton(
+                            onClick = {
+                                onSetAutoDeleteTime(chatId, sec)
+                                showAutoDeleteDialog = false
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(label)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showAutoDeleteDialog = false }) { Text(strings.cancel) }
+            }
+        )
+    }
+
+    if (showClearHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearHistoryDialog = false },
+            title = { Text(strings.clearHistory) },
+            text = { Text(strings.clearHistoryConfirm) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearHistoryDialog = false
+                        onClearChatHistory(chatId, false)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text(strings.delete)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearHistoryDialog = false }) { Text(strings.cancel) }
+            }
+        )
+    }
+
     if (showPollDialog) {
         CreatePollDialog(
             strings = strings,
@@ -1535,11 +1636,13 @@ private fun MessageBubbleRow(
             horizontalArrangement = if (message.isOutgoing) Arrangement.End else Arrangement.Start
         ) {
             Box {
+                val cornerDp = LocalFluxVisualConfig.current.bubbleCornerDp.coerceIn(10f, 26f)
+                val tailDp = (cornerDp * 0.3f).coerceAtLeast(4f)
                 val bubbleShape = RoundedCornerShape(
-                    topStart = 20.dp,
-                    topEnd = 20.dp,
-                    bottomStart = if (message.isOutgoing) 20.dp else 6.dp,
-                    bottomEnd = if (message.isOutgoing) 6.dp else 20.dp
+                    topStart = cornerDp.dp,
+                    topEnd = cornerDp.dp,
+                    bottomStart = if (message.isOutgoing) cornerDp.dp else tailDp.dp,
+                    bottomEnd = if (message.isOutgoing) tailDp.dp else cornerDp.dp
                 )
                 Surface(
                     shape = bubbleShape,

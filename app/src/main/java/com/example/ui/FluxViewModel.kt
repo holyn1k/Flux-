@@ -12,6 +12,7 @@ import com.example.data.AccountSlotUi
 import com.example.data.ActiveCallUi
 import com.example.data.AuthUiState
 import com.example.data.BlockedUserUi
+import com.example.data.CallRecordUi
 import com.example.data.ChatFilterTab
 import com.example.data.ChatFolderUi
 import com.example.data.ChatFullProfileUi
@@ -27,6 +28,7 @@ import com.example.data.MessageItemUi
 import com.example.data.PrivacyOption
 import com.example.data.ScopeNotificationUi
 import com.example.data.SessionItemUi
+import com.example.data.SharedMediaItemUi
 import com.example.data.StickerSetUi
 import com.example.data.StoryContentUi
 import com.example.data.StoryStatusUi
@@ -38,7 +40,9 @@ import com.example.data.toFullProfileUi
 import com.example.data.toUi
 import com.example.localization.AppLanguage
 import com.example.notifications.FluxNotificationHelper
+import com.example.notifications.MaxBackgroundService
 import com.example.ui.theme.FluxAccentPreset
+import com.example.ui.theme.FluxWallpaperPreset
 import com.example.ui.theme.ThemeMode
 import com.flux.shared.max.MaxChatKind
 import kotlinx.coroutines.Dispatchers
@@ -107,6 +111,10 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         .map { it?.toUi() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    val callHistory: StateFlow<List<CallRecordUi>> = max.callHistory
+        .map { list -> list.map { it.toUi() } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     private val _activeGroupCall = MutableStateFlow<GroupCallUi?>(null)
     val activeGroupCall: StateFlow<GroupCallUi?> = _activeGroupCall.asStateFlow()
 
@@ -165,6 +173,9 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                 _authBusy.value = false
                 if (max.authStage.value !is com.flux.shared.max.MaxAuthStage.Ready) {
                     _authError.value = msg
+                    if (max.authStage.value is com.flux.shared.max.MaxAuthStage.WaitQrCode) {
+                        _toastMessage.tryEmit(msg)
+                    }
                 } else {
                     _toastMessage.tryEmit(msg)
                 }
@@ -183,15 +194,30 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             max.incomingMessageAlerts.collect { msg ->
+                val curPrefs = prefsRepo.preferencesFlow.first()
+                // Background notifications when background service is active are handled by MaxBackgroundService
+                if (app.isUiInForeground || curPrefs.backgroundSyncEnabled) return@collect
                 val chat = max.chats.value.firstOrNull { it.id == msg.chatId }
                 if (chat != null && !chat.isMuted) {
+                    val isGroupOrChannel = chat.kind == MaxChatKind.GROUP || chat.kind == MaxChatKind.CHANNEL
+                    val showPreview = when (chat.kind) {
+                        MaxChatKind.CHANNEL -> !curPrefs.notifChannelMuted && curPrefs.notifChannelPreview
+                        MaxChatKind.GROUP -> !curPrefs.notifGroupMuted && curPrefs.notifGroupPreview
+                        else -> !curPrefs.notifPrivateMuted && curPrefs.notifPrivatePreview
+                    }
+                    val scopeEnabled = when (chat.kind) {
+                        MaxChatKind.CHANNEL -> !curPrefs.notifChannelMuted
+                        MaxChatKind.GROUP -> !curPrefs.notifGroupMuted
+                        else -> !curPrefs.notifPrivateMuted
+                    }
+                    if (!scopeEnabled) return@collect
                     FluxNotificationHelper.showIncomingMessage(
                         context = app,
                         chatId = msg.chatId,
                         chatTitle = chat.title,
                         senderName = msg.senderName,
-                        messageText = msg.text.ifBlank { "Новое вложение" },
-                        isGroupOrChannel = chat.kind == MaxChatKind.GROUP || chat.kind == MaxChatKind.CHANNEL
+                        messageText = if (showPreview) msg.text.ifBlank { "Новое вложение" } else "Новое сообщение",
+                        isGroupOrChannel = isGroupOrChannel
                     )
                 }
             }
@@ -376,7 +402,8 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun pinMessage(chatId: Long, messageId: Long) {
-        _toastMessage.tryEmit("Закрепление сообщений поддерживается в веб/серверной версии Макс")
+        val currentlyPinned = activeChatMessages.value[chatId]?.firstOrNull { it.id == messageId }?.isPinned == true
+        max.pinMessage(chatId, messageId, !currentlyPinned)
     }
 
     fun toggleReaction(chatId: Long, messageId: Long, emoji: String, currentlyChosen: Boolean) {
@@ -404,20 +431,35 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         max.deleteChat(chatId)
     }
 
+    fun clearChatHistory(chatId: Long, forAll: Boolean) {
+        max.clearChatHistory(chatId, forAll)
+    }
+
+    suspend fun fetchChatMedia(chatId: Long, attachType: String): List<SharedMediaItemUi> =
+        max.fetchChatMedia(chatId, attachType).map { it.toUi() }
+
+    suspend fun findUserByPhone(phone: String): UserProfileUi? =
+        max.findUserByPhone(phone)?.toUi()
+
+    suspend fun approveQrLogin(linkOrToken: String): String? =
+        max.approveQrLogin(linkOrToken)
+
+    fun clearCallHistory() {
+        max.clearCallHistory()
+    }
+
     suspend fun fetchContacts(): List<UserProfileUi> {
         max.fetchContacts()
         return max.contacts.value.map { it.toUi() }
     }
 
-    suspend fun openPrivateChat(userId: Long): Long? {
-        val existing = max.chats.value.firstOrNull { it.peerUserId == userId }
-        if (existing != null) return existing.id
-        return userId xor max.currentUser.value?.id.let { it ?: 0L }
-    }
+    suspend fun openPrivateChat(userId: Long): Long? =
+        max.openOrCreateDialog(userId)
 
     suspend fun openSavedMessages(): Long? {
         val myId = max.currentUser.value?.id ?: return null
         return max.chats.value.firstOrNull { it.kind == MaxChatKind.SAVED || it.peerUserId == myId }?.id
+            ?: max.openOrCreateDialog(myId)
     }
 
     suspend fun createGroup(title: String, userIds: List<Long>): Long? {
@@ -444,10 +486,14 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateProfilePhotoUri(uri: Uri) {
-        _toastMessage.tryEmit("Загрузка аватара профиля обновляется через настройки Макс")
+        viewModelScope.launch(Dispatchers.IO) {
+            val file = MaxUiHelpers.copyUriToTempFile(app, uri, "avatar") ?: return@launch
+            max.updateProfilePhotoBytes(file.name, "image/jpeg", file.readBytes())
+        }
     }
 
     fun logOut() {
+        MaxBackgroundService.stop(app)
         max.logout()
     }
 
@@ -458,23 +504,52 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
-    suspend fun fetchNotificationScopes(): Triple<ScopeNotificationUi, ScopeNotificationUi, ScopeNotificationUi> =
-        Triple(ScopeNotificationUi(false, true), ScopeNotificationUi(false, true), ScopeNotificationUi(false, true))
+    suspend fun fetchNotificationScopes(): Triple<ScopeNotificationUi, ScopeNotificationUi, ScopeNotificationUi> {
+        val p = prefsRepo.preferencesFlow.first()
+        return Triple(
+            ScopeNotificationUi(p.notifPrivateMuted, p.notifPrivatePreview),
+            ScopeNotificationUi(p.notifGroupMuted, p.notifGroupPreview),
+            ScopeNotificationUi(p.notifChannelMuted, p.notifChannelPreview)
+        )
+    }
 
     fun updateNotificationScope(scopeIndex: Int, muted: Boolean, showPreview: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setNotificationScope(scopeIndex, muted, showPreview)
+        }
         _toastMessage.tryEmit("Настройки уведомлений сохранены")
     }
 
-    suspend fun fetchPrivacySettings(): Triple<PrivacyOption, PrivacyOption, PrivacyOption> =
-        Triple(PrivacyOption.EVERYBODY, PrivacyOption.CONTACTS, PrivacyOption.EVERYBODY)
+    suspend fun fetchPrivacySettings(): Triple<PrivacyOption, PrivacyOption, PrivacyOption> {
+        val p = prefsRepo.preferencesFlow.first()
+        val entries = PrivacyOption.entries
+        return Triple(
+            entries.getOrElse(p.privacyLastSeen) { PrivacyOption.EVERYBODY },
+            entries.getOrElse(p.privacyPhone) { PrivacyOption.CONTACTS },
+            entries.getOrElse(p.privacyPhoto) { PrivacyOption.EVERYBODY }
+        )
+    }
 
     fun updatePrivacySetting(settingIndex: Int, option: PrivacyOption) {
+        viewModelScope.launch {
+            prefsRepo.setPrivacySetting(settingIndex, option.ordinal)
+        }
         _toastMessage.tryEmit("Настройки приватности сохранены")
     }
 
-    suspend fun fetchBlockedUsers(): List<BlockedUserUi> = emptyList()
+    suspend fun fetchBlockedUsers(): List<BlockedUserUi> =
+        max.blockedUsers().map {
+            BlockedUserUi(
+                userId = it.id,
+                fullName = it.fullName,
+                username = it.username,
+                avatarPath = it.avatarUrl
+            )
+        }
 
-    fun unblockUser(userId: Long) {}
+    fun unblockUser(userId: Long) {
+        max.setUserBlocked(userId, false)
+    }
 
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch { prefsRepo.setThemeMode(mode) }
@@ -482,6 +557,37 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setAccentPreset(preset: FluxAccentPreset) {
         viewModelScope.launch { prefsRepo.setAccentPreset(preset) }
+    }
+
+    fun setWallpaperPreset(preset: FluxWallpaperPreset) {
+        viewModelScope.launch { prefsRepo.setWallpaperPreset(preset) }
+    }
+
+    fun setBubbleCornerDp(cornerDp: Float) {
+        viewModelScope.launch { prefsRepo.setBubbleCornerDp(cornerDp) }
+    }
+
+    fun setCompactMode(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setCompactMode(enabled) }
+    }
+
+    fun setAnimationsEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setAnimationsEnabled(enabled) }
+    }
+
+    fun setGlassHeaderEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setGlassHeaderEnabled(enabled) }
+    }
+
+    fun setBackgroundSyncEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setBackgroundSyncEnabled(enabled)
+            if (enabled && max.authStage.value is com.flux.shared.max.MaxAuthStage.Ready) {
+                MaxBackgroundService.start(app)
+            } else {
+                MaxBackgroundService.stop(app)
+            }
+        }
     }
 
     fun setChatTextSize(sizeSp: Float) {
@@ -538,21 +644,24 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun fetchCommonGroups(userId: Long): List<ChatItemUi> = emptyList()
 
-    suspend fun fetchChatMembers(chatId: Long): List<ChatMemberUi> = emptyList()
+    suspend fun fetchChatMembers(chatId: Long): List<ChatMemberUi> =
+        max.fetchChatMembers(chatId).map { it.toUi() }
 
-    suspend fun addOrEditContact(userId: Long, firstName: String, lastName: String, phone: String): Result<Unit> =
-        Result.success(Unit)
+    suspend fun addOrEditContact(userId: Long, firstName: String, lastName: String, phone: String): Result<Unit> {
+        max.addOrUpdateContact(userId, firstName, lastName, phone)
+        return Result.success(Unit)
+    }
 
-    suspend fun setUserBlocked(userId: Long, blocked: Boolean): Result<Unit> =
-        Result.success(Unit)
+    suspend fun setUserBlocked(userId: Long, blocked: Boolean): Result<Unit> {
+        max.setUserBlocked(userId, blocked)
+        return Result.success(Unit)
+    }
 
     suspend fun setMyBirthdate(day: Int, month: Int, year: Int): Result<Unit> =
         Result.success(Unit)
 
     suspend fun searchChatMessages(chatId: Long, query: String): List<MessageItemUi> =
-        activeChatMessages.value[chatId].orEmpty().filter {
-            it.text.contains(query, ignoreCase = true)
-        }
+        max.searchChatMessagesRemote(chatId, query).map { it.toUi() }
 
     fun startCall(userId: Long, isVideo: Boolean = false) {
         val peer = max.userById(userId)
@@ -647,7 +756,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val f = File(path)
             if (f.exists()) {
-                max.sendAttachmentBytes(chatId, "VIDEO", f.name, "video/mp4", f.readBytes(), "")
+                max.sendAttachmentBytesExt(chatId, "VIDEO", f.name, "video/mp4", f.readBytes(), "", isVideoNote = true)
             }
         }
     }
@@ -686,7 +795,9 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun fetchForumTopicMessages(chatId: Long, topicId: Int): List<MessageItemUi> = emptyList()
     suspend fun fetchThreadComments(chatId: Long, messageId: Long): Pair<Long, List<MessageItemUi>>? = null
 
-    fun setChatAutoDeleteTime(chatId: Long, seconds: Int) {}
+    fun setChatAutoDeleteTime(chatId: Long, seconds: Int) {
+        max.setChatAutoDelete(chatId, seconds)
+    }
 
     suspend fun createChatFolder(
         title: String,

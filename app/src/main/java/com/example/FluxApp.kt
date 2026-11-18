@@ -11,6 +11,9 @@ class FluxApp : Application() {
     lateinit var maxEngine: MaxClientEngine
         private set
 
+    @Volatile
+    var isUiInForeground: Boolean = false
+
     override fun onCreate() {
         super.onCreate()
         AndroidSharedStorageHolder.init(this)
