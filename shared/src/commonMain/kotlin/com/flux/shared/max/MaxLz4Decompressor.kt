@@ -15,28 +15,28 @@ object MaxLz4Decompressor {
             return MaxMessagePackCodec.decodeObject(payloadBytes)
         }
 
-        // Strategy 1: 4-byte little-endian uncompressed size prefix (python lz4.block store_size=True)
+        // Strategy 1: raw LZ4 block starting at byte 0 (native MAX TCP binary format)
+        val outRaw = decompressRawBlock(
+            src = payloadBytes,
+            startOffset = 0,
+            initialCapacity = (payloadBytes.size * 4).coerceIn(64, MAX_DECOMPRESSED_BYTES)
+        )
+        if (outRaw != null) {
+            MaxMessagePackCodec.decodeObject(outRaw)?.let { return it }
+        }
+
+        // Strategy 2: 4-byte little-endian uncompressed size prefix (python lz4.block store_size=True)
         if (payloadBytes.size > 4) {
             val leSize = (payloadBytes[0].toInt() and 0xFF) or
                 ((payloadBytes[1].toInt() and 0xFF) shl 8) or
                 ((payloadBytes[2].toInt() and 0xFF) shl 16) or
                 ((payloadBytes[3].toInt() and 0xFF) shl 24)
             if (leSize in 1..MAX_DECOMPRESSED_BYTES) {
-                val out1 = decompressRawBlock(payloadBytes, startOffset = 4, initialCapacity = leSize)
-                if (out1 != null) {
-                    MaxMessagePackCodec.decodeObject(out1)?.let { return it }
+                val outPrefixed = decompressRawBlock(payloadBytes, startOffset = 4, initialCapacity = leSize)
+                if (outPrefixed != null) {
+                    MaxMessagePackCodec.decodeObject(outPrefixed)?.let { return it }
                 }
             }
-        }
-
-        // Strategy 2: raw LZ4 block starting at byte 0 (expected uncompressed size unknown)
-        val out2 = decompressRawBlock(
-            src = payloadBytes,
-            startOffset = 0,
-            initialCapacity = (payloadBytes.size * 4).coerceIn(64, MAX_DECOMPRESSED_BYTES)
-        )
-        if (out2 != null) {
-            MaxMessagePackCodec.decodeObject(out2)?.let { return it }
         }
 
         return null

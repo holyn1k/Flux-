@@ -89,11 +89,13 @@ class MaxClientEngine {
     private var seqCounter = 0
     private var started = false
     private var isSocketOpen = false
+    private var isConnecting = false
     private var handshakeCompleted = false
     private var activeSlotPrefix = "default"
     private var transportMode = TransportMode.TCP_BINARY
     private var connectionGeneration = 0
     private var pendingQrAuthOnOpen = false
+    private var lastConnectionError: String? = null
     private var pingJob: Job? = null
     private var qrPollJob: Job? = null
     private var reconnectJob: Job? = null
@@ -178,6 +180,7 @@ class MaxClientEngine {
         closeActiveSockets()
         val gen = connectionGeneration
         isSocketOpen = false
+        isConnecting = true
         handshakeCompleted = false
         _connectionStatus.value = if (reconnectAttempt == 0) {
             MaxConnectionStatus.CONNECTING
@@ -195,8 +198,10 @@ class MaxClientEngine {
                             scope.launch {
                                 if (gen != connectionGeneration) return@launch
                                 isSocketOpen = true
+                                isConnecting = false
+                                lastConnectionError = null
                                 reconnectAttempt = 0
-                                performHandshakeAndAutoLogin()
+                                performHandshakeAndAutoLogin(gen)
                             }
                         }
 
@@ -238,8 +243,10 @@ class MaxClientEngine {
                             scope.launch {
                                 if (gen != connectionGeneration) return@launch
                                 isSocketOpen = true
+                                isConnecting = false
+                                lastConnectionError = null
                                 reconnectAttempt = 0
-                                performHandshakeAndAutoLogin()
+                                performHandshakeAndAutoLogin(gen)
                             }
                         }
 
@@ -271,7 +278,9 @@ class MaxClientEngine {
 
     private fun handleDisconnect(reason: String) {
         isSocketOpen = false
+        isConnecting = false
         handshakeCompleted = false
+        lastConnectionError = reason
         pingJob?.cancel()
         failAllPending("Соединение разорвано: $reason")
         if (_authStage.value is MaxAuthStage.Loading &&
@@ -308,55 +317,76 @@ class MaxClientEngine {
         copy.forEach { it.complete(Result.failure(IllegalStateException(message))) }
     }
 
-    private suspend fun performHandshakeAndAutoLogin() {
-        val nativeProfile = platformDeviceProfile()
-        val activeProfile = when (transportMode) {
-            TransportMode.TCP_BINARY -> nativeProfile
-            TransportMode.WEBSOCKET_WEB -> MaxPacketCodec.webDeviceProfile(
-                locale = nativeProfile.locale,
-                timezone = nativeProfile.timezone
-            )
-        }
-        val helloPayload = MaxPacketCodec.buildClientHelloPayload(
-            deviceId = deviceId(),
-            profile = activeProfile
-        )
-        val helloRes = sendRequest(MaxOpcode.SESSION_INIT, helloPayload)
-        if (helloRes.isFailure) {
-            _connectionStatus.value = MaxConnectionStatus.RECONNECTING
-            if (pendingQrAuthOnOpen) {
-                pendingQrAuthOnOpen = false
-                _authStage.value = MaxAuthStage.WaitPhoneNumber
-                _errors.tryEmit("Не удалось подключиться к серверу QR MAX")
+    private suspend fun performHandshakeAndAutoLogin(expectedGen: Int) {
+        try {
+            val nativeProfile = platformDeviceProfile()
+            val activeProfile = when (transportMode) {
+                TransportMode.TCP_BINARY -> nativeProfile
+                TransportMode.WEBSOCKET_WEB -> MaxPacketCodec.webDeviceProfile(
+                    locale = nativeProfile.locale,
+                    timezone = nativeProfile.timezone
+                )
             }
-            return
-        }
-        handshakeCompleted = true
-        startHeartbeat()
-
-        if (pendingQrAuthOnOpen && transportMode == TransportMode.WEBSOCKET_WEB) {
-            pendingQrAuthOnOpen = false
-            requestQrCodeOnCurrentWebSocket()
-            return
-        }
-
-        val savedToken = storage.getString(slotKey(KEY_AUTH_TOKEN))
-        if (!savedToken.isNullOrBlank()) {
-            _connectionStatus.value = MaxConnectionStatus.SYNCING
-            val loginRes = performTokenLogin(savedToken)
-            if (loginRes.isFailure) {
-                val errMsg = loginRes.exceptionOrNull()?.message.orEmpty()
-                if (errMsg.contains("token", ignoreCase = true) || errMsg.contains("auth", ignoreCase = true)) {
-                    storage.remove(slotKey(KEY_AUTH_TOKEN))
+            val helloPayload = MaxPacketCodec.buildClientHelloPayload(
+                deviceId = deviceId(),
+                profile = activeProfile
+            )
+            val helloRes = sendRequest(MaxOpcode.SESSION_INIT, helloPayload)
+            if (expectedGen != connectionGeneration) return
+            if (helloRes.isFailure) {
+                val reason = helloRes.exceptionOrNull()?.message ?: "Handshake failed"
+                lastConnectionError = reason
+                closeActiveSockets()
+                isSocketOpen = false
+                isConnecting = false
+                handshakeCompleted = false
+                _connectionStatus.value = MaxConnectionStatus.RECONNECTING
+                if (pendingQrAuthOnOpen) {
+                    pendingQrAuthOnOpen = false
+                    _authStage.value = MaxAuthStage.WaitPhoneNumber
+                    _errors.tryEmit("Не удалось подключиться к серверу QR MAX: $reason")
+                } else if (_authStage.value is MaxAuthStage.Loading &&
+                    storage.getString(slotKey(KEY_AUTH_TOKEN)).isNullOrBlank()
+                ) {
                     _authStage.value = MaxAuthStage.WaitPhoneNumber
                 }
-                _errors.tryEmit(errMsg.ifBlank { "Не удалось обновить сессию MAX" })
+                scheduleReconnect()
+                return
             }
-        } else {
-            if (_authStage.value is MaxAuthStage.Loading) {
-                _authStage.value = MaxAuthStage.WaitPhoneNumber
+            handshakeCompleted = true
+            lastConnectionError = null
+            startHeartbeat()
+
+            if (pendingQrAuthOnOpen && transportMode == TransportMode.WEBSOCKET_WEB) {
+                pendingQrAuthOnOpen = false
+                requestQrCodeOnCurrentWebSocket()
+                return
             }
-            _connectionStatus.value = MaxConnectionStatus.READY
+
+            val savedToken = storage.getString(slotKey(KEY_AUTH_TOKEN))
+            if (!savedToken.isNullOrBlank()) {
+                _connectionStatus.value = MaxConnectionStatus.SYNCING
+                val loginRes = performTokenLogin(savedToken)
+                if (loginRes.isFailure) {
+                    val errMsg = loginRes.exceptionOrNull()?.message.orEmpty()
+                    if (errMsg.contains("token", ignoreCase = true) || errMsg.contains("auth", ignoreCase = true)) {
+                        storage.remove(slotKey(KEY_AUTH_TOKEN))
+                        _authStage.value = MaxAuthStage.WaitPhoneNumber
+                    }
+                    _errors.tryEmit(errMsg.ifBlank { "Не удалось обновить сессию MAX" })
+                }
+            } else {
+                if (_authStage.value is MaxAuthStage.Loading) {
+                    _authStage.value = MaxAuthStage.WaitPhoneNumber
+                }
+                _connectionStatus.value = MaxConnectionStatus.READY
+            }
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            if (expectedGen != connectionGeneration) return
+            val reason = t.message ?: t::class.simpleName ?: "Ошибка handshake MAX"
+            closeActiveSockets()
+            handleDisconnect(reason)
         }
     }
 
@@ -365,11 +395,16 @@ class MaxClientEngine {
         pingJob = scope.launch {
             while (isSocketOpen && handshakeCompleted) {
                 delay(25_000L)
-                if (isSocketOpen) {
-                    sendRequest(
+                if (isSocketOpen && handshakeCompleted) {
+                    val res = sendRequest(
                         MaxOpcode.PING,
                         buildJsonObject { put("interactive", JsonPrimitive(true)) }
                     )
+                    if (res.isFailure && isSocketOpen) {
+                        closeActiveSockets()
+                        handleDisconnect("ping timeout")
+                        break
+                    }
                 }
             }
         }
@@ -571,6 +606,42 @@ class MaxClientEngine {
 
     // --- Authentication Flows (Phone + SMS, QR Web Auth, 2FA, Registration) ---
 
+    fun retryConnectionNow() {
+        reconnectAttempt = 0
+        lastConnectionError = null
+        connectSocket()
+    }
+
+    private suspend fun ensureTcpHandshakeReady(maxWaitMs: Long = 16_000L): Boolean {
+        if (transportMode != TransportMode.TCP_BINARY) {
+            transportMode = TransportMode.TCP_BINARY
+            reconnectAttempt = 0
+            lastConnectionError = null
+            connectSocket()
+        } else if (!handshakeCompleted && !isConnecting && !isSocketOpen) {
+            reconnectAttempt = 0
+            lastConnectionError = null
+            connectSocket()
+        }
+
+        var waitedMs = 0L
+        var retriedAfterDrop = false
+        while (!handshakeCompleted && waitedMs < maxWaitMs) {
+            if (!isConnecting && !isSocketOpen) {
+                if (!retriedAfterDrop) {
+                    retriedAfterDrop = true
+                    reconnectAttempt = 0
+                    connectSocket()
+                } else {
+                    break
+                }
+            }
+            delay(120L)
+            waitedMs += 120L
+        }
+        return handshakeCompleted
+    }
+
     fun requestSmsCode(phoneNumber: String) {
         val cleanPhone = SharedFormatting.sanitizePhoneDigits(phoneNumber)
         if (cleanPhone.length < 7) {
@@ -580,28 +651,33 @@ class MaxClientEngine {
         qrPollJob?.cancel()
         pendingQrAuthOnOpen = false
         scope.launch {
-            if (transportMode != TransportMode.TCP_BINARY) {
-                transportMode = TransportMode.TCP_BINARY
-                reconnectAttempt = 0
-                connectSocket()
-            }
-            var waitMs = 0L
-            while (!handshakeCompleted && waitMs < 6_000L) {
-                delay(150L)
-                waitMs += 150L
-            }
-            if (!handshakeCompleted) {
-                _errors.tryEmit("Не удалось установить соединение с сервером MAX")
+            if (!ensureTcpHandshakeReady()) {
+                val detail = lastConnectionError?.takeIf { it.isNotBlank() }
+                _errors.tryEmit(
+                    if (detail != null) "Не удалось подключиться к серверу MAX ($detail)"
+                    else "Не удалось установить соединение с сервером MAX"
+                )
                 return@launch
             }
-            val res = sendRequest(
-                MaxOpcode.AUTH_REQUEST,
-                buildJsonObject {
-                    put("phone", JsonPrimitive(cleanPhone))
-                    put("type", JsonPrimitive("START_AUTH"))
-                    put("language", JsonPrimitive(platformDeviceProfile().locale))
+            val authPayload = buildJsonObject {
+                put("phone", JsonPrimitive(cleanPhone))
+                put("type", JsonPrimitive("START_AUTH"))
+                put("language", JsonPrimitive(platformDeviceProfile().locale))
+            }
+            var res = sendRequest(MaxOpcode.AUTH_REQUEST, authPayload)
+            val firstErr = res.exceptionOrNull()?.message.orEmpty()
+            if (res.isFailure && (
+                    firstErr.contains("разорвано", ignoreCase = true) ||
+                        firstErr.contains("отправки", ignoreCase = true) ||
+                        firstErr.contains("Нет подключения", ignoreCase = true)
+                    )
+            ) {
+                handshakeCompleted = false
+                isSocketOpen = false
+                if (ensureTcpHandshakeReady(12_000L)) {
+                    res = sendRequest(MaxOpcode.AUTH_REQUEST, authPayload)
                 }
-            )
+            }
             res.onSuccess { p ->
                 val verifyToken = p.str("token").orEmpty()
                 if (verifyToken.isBlank()) {

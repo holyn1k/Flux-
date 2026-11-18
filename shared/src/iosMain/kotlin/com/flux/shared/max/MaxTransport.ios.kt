@@ -240,6 +240,10 @@ actual class PlatformBinarySocket actual constructor() {
                         payload = payloadObj
                     )
                 )
+            } else if (!isClosedByClient) {
+                rxBuffer = ByteArray(0)
+                listener.onFailure("Failed to decode MAX frame (opcode=${header.opcode})")
+                return
             }
         }
     }

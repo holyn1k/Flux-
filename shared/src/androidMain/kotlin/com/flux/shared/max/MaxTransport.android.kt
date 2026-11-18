@@ -17,15 +17,24 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.EOFException
+import java.io.IOException
 import java.io.OutputStream
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.Socket
+import java.net.URI
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
@@ -89,57 +98,63 @@ actual class PlatformWebSocket actual constructor() {
 }
 
 actual class PlatformBinarySocket actual constructor() {
+    private class BinarySession(
+        val listener: MaxBinarySocketListener
+    ) {
+        @Volatile
+        var closedByClient: Boolean = false
+
+        @Volatile
+        var sslSocket: SSLSocket? = null
+
+        @Volatile
+        var outputStream: OutputStream? = null
+
+        var readerJob: Job? = null
+
+        fun closeQuietly() {
+            closedByClient = true
+            readerJob?.cancel()
+            readerJob = null
+            runCatching { outputStream?.close() }
+            runCatching { sslSocket?.close() }
+            outputStream = null
+            sslSocket = null
+        }
+    }
+
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeExecutor = Executors.newSingleThreadExecutor()
 
     @Volatile
-    private var sslSocket: SSLSocket? = null
-
-    @Volatile
-    private var outputStream: OutputStream? = null
-
-    @Volatile
-    private var closedByClient = false
-
-    @Volatile
-    private var activeListener: MaxBinarySocketListener? = null
-
-    private var readerJob: Job? = null
+    private var currentSession: BinarySession? = null
 
     actual fun connect(host: String, port: Int, listener: MaxBinarySocketListener) {
         close()
-        closedByClient = false
-        activeListener = listener
+        val session = BinarySession(listener)
+        currentSession = session
 
-        readerJob = ioScope.launch {
+        session.readerJob = ioScope.launch {
             var socket: SSLSocket? = null
             try {
-                val factory = SSLSocketFactory.getDefault()
-                socket = (factory.createSocket() as SSLSocket).apply {
-                    tcpNoDelay = true
-                    soTimeout = 15_000
-                }
-                socket.connect(InetSocketAddress(host, port), 15_000)
-                socket.startHandshake()
-                socket.soTimeout = 0
-
-                if (closedByClient) {
+                socket = openTlsSocket(host, port)
+                if (session.closedByClient || currentSession !== session) {
                     runCatching { socket.close() }
                     return@launch
                 }
 
-                sslSocket = socket
-                outputStream = socket.outputStream
+                session.sslSocket = socket
+                session.outputStream = socket.outputStream
                 listener.onOpen()
 
                 val dis = DataInputStream(BufferedInputStream(socket.inputStream, 16 * 1024))
                 val headerBuf = ByteArray(MaxPacketCodec.BINARY_HEADER_SIZE)
 
-                while (!closedByClient && !socket.isClosed) {
+                while (!session.closedByClient && currentSession === session && !socket.isClosed) {
                     dis.readFully(headerBuf)
                     val header = MaxPacketCodec.decodeBinaryHeader(headerBuf)
                     if (header == null) {
-                        if (!closedByClient) {
+                        if (!session.closedByClient && currentSession === session) {
                             listener.onFailure("Некорректный заголовок пакета MAX")
                         }
                         break
@@ -159,40 +174,146 @@ actual class PlatformBinarySocket actual constructor() {
                                 payload = payloadObj
                             )
                         )
+                    } else if (!session.closedByClient && currentSession === session) {
+                        listener.onFailure("Ошибка декодирования пакета MAX (opcode=${header.opcode}, comp=${header.compFlag})")
+                        break
                     }
                 }
-                if (!closedByClient) {
+                if (!session.closedByClient && currentSession === session) {
                     listener.onClosed("EOF")
                 }
-            } catch (eof: EOFException) {
-                if (!closedByClient) {
+            } catch (_: EOFException) {
+                if (!session.closedByClient && currentSession === session) {
                     listener.onClosed("EOF")
                 }
             } catch (t: Throwable) {
-                if (!closedByClient) {
+                if (!session.closedByClient && currentSession === session) {
                     listener.onFailure(t.message ?: t::class.simpleName ?: "TLS TCP error")
                 }
             } finally {
                 runCatching { socket?.close() }
-                if (sslSocket === socket) {
-                    sslSocket = null
-                    outputStream = null
+                if (session.sslSocket === socket) {
+                    session.sslSocket = null
+                    session.outputStream = null
                 }
             }
         }
     }
 
+    private fun openTlsSocket(host: String, port: Int): SSLSocket {
+        val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+        val rawSocket = openTcpWithFallback(host, port)
+        val ssl = (factory.createSocket(rawSocket, host, port, true) as SSLSocket).apply {
+            tcpNoDelay = true
+            soTimeout = 15_000
+            runCatching {
+                val params = sslParameters
+                params.serverNames = listOf(SNIHostName(host))
+                params.endpointIdentificationAlgorithm = "HTTPS"
+                sslParameters = params
+            }
+        }
+        try {
+            ssl.startHandshake()
+            ssl.soTimeout = 0
+            return ssl
+        } catch (t: Throwable) {
+            runCatching { ssl.close() }
+            runCatching { rawSocket.close() }
+            throw t
+        }
+    }
+
+    private fun openTcpWithFallback(host: String, port: Int): Socket {
+        var lastError: Throwable? = null
+        val proxies = runCatching {
+            ProxySelector.getDefault()?.select(URI("https://$host:$port")).orEmpty()
+        }.getOrDefault(emptyList())
+
+        for (proxy in proxies) {
+            if (proxy.type() == Proxy.Type.HTTP) {
+                val proxyAddr = proxy.address() as? InetSocketAddress ?: continue
+                runCatching {
+                    val s = Socket()
+                    s.tcpNoDelay = true
+                    s.soTimeout = 12_000
+                    s.connect(proxyAddr, 10_000)
+                    performHttpConnectTunnel(s, host, port)
+                    return s
+                }.onFailure { lastError = it }
+            } else if (proxy.type() == Proxy.Type.SOCKS) {
+                runCatching {
+                    val s = Socket(proxy)
+                    s.tcpNoDelay = true
+                    s.soTimeout = 12_000
+                    s.connect(InetSocketAddress.createUnresolved(host, port), 10_000)
+                    return s
+                }.onFailure { lastError = it }
+            }
+        }
+
+        val addresses = runCatching {
+            InetAddress.getAllByName(host).sortedBy { if (it is Inet4Address) 0 else 1 }
+        }.getOrElse { err ->
+            throw (lastError ?: err)
+        }
+
+        for (addr in addresses) {
+            var candidate: Socket? = null
+            try {
+                candidate = Socket().apply {
+                    tcpNoDelay = true
+                    soTimeout = 12_000
+                }
+                candidate.connect(InetSocketAddress(addr, port), 5_500)
+                return candidate
+            } catch (t: Throwable) {
+                runCatching { candidate?.close() }
+                lastError = t
+            }
+        }
+
+        throw (lastError ?: IOException("Не удалось подключиться к $host:$port"))
+    }
+
+    private fun performHttpConnectTunnel(socket: Socket, host: String, port: Int) {
+        val req = "CONNECT $host:$port HTTP/1.1\r\nHost: $host:$port\r\n\r\n".toByteArray(Charsets.US_ASCII)
+        socket.outputStream.write(req)
+        socket.outputStream.flush()
+        val input = socket.inputStream
+        val headerBytes = ByteArrayOutputStream()
+        var matched = 0
+        while (headerBytes.size() < 8192) {
+            val b = input.read()
+            if (b == -1) throw EOFException("Proxy closed during CONNECT")
+            headerBytes.write(b)
+            matched = when {
+                (matched == 0 || matched == 2) && b == '\r'.code -> matched + 1
+                (matched == 1 || matched == 3) && b == '\n'.code -> matched + 1
+                b == '\r'.code -> 1
+                else -> 0
+            }
+            if (matched == 4) break
+        }
+        val statusLine = headerBytes.toString(Charsets.US_ASCII.name()).lineSequence().firstOrNull().orEmpty()
+        if (!statusLine.contains(" 200")) {
+            throw IOException("HTTP CONNECT proxy error: $statusLine")
+        }
+    }
+
     actual fun sendFrame(frameBytes: ByteArray): Boolean {
-        val out = outputStream ?: return false
-        if (closedByClient || sslSocket?.isClosed == true) return false
+        val session = currentSession ?: return false
+        val out = session.outputStream ?: return false
+        if (session.closedByClient || session.sslSocket?.isClosed == true) return false
         return runCatching {
             writeExecutor.execute {
+                if (session.closedByClient || currentSession !== session) return@execute
                 try {
                     out.write(frameBytes)
                     out.flush()
                 } catch (t: Throwable) {
-                    if (!closedByClient) {
-                        activeListener?.onFailure(t.message ?: "Ошибка записи TCP")
+                    if (!session.closedByClient && currentSession === session) {
+                        session.listener.onFailure(t.message ?: "Ошибка записи TCP")
                     }
                 }
             }
@@ -201,14 +322,9 @@ actual class PlatformBinarySocket actual constructor() {
     }
 
     actual fun close() {
-        closedByClient = true
-        activeListener = null
-        readerJob?.cancel()
-        readerJob = null
-        runCatching { outputStream?.close() }
-        runCatching { sslSocket?.close() }
-        outputStream = null
-        sslSocket = null
+        val prev = currentSession
+        currentSession = null
+        prev?.closeQuietly()
     }
 }
 
@@ -267,12 +383,21 @@ actual fun platformRandomUuid(): String = UUID.randomUUID().toString()
 actual fun platformEpochMillis(): Long = System.currentTimeMillis()
 
 actual fun platformDeviceProfile(): MaxDeviceProfile {
-    val lang = Locale.getDefault().language.ifBlank { "ru" }
-    val androidVer = Build.VERSION.RELEASE?.ifBlank { "15" } ?: "15"
-    val model = listOf(Build.MANUFACTURER, Build.MODEL)
+    val lang = runCatching { Locale.getDefault()?.language }.getOrNull()
+        ?.takeIf { it.isNotBlank() } ?: "ru"
+    val androidVer = runCatching { Build.VERSION.RELEASE }.getOrNull()
+        ?.takeIf { it.isNotBlank() } ?: "15"
+    val model = listOfNotNull(
+        runCatching { Build.MANUFACTURER }.getOrNull(),
+        runCatching { Build.MODEL }.getOrNull()
+    )
+        .map { it.trim() }
         .filter { it.isNotBlank() }
+        .distinct()
         .joinToString(" ")
         .ifBlank { "Pixel 8" }
+    val tz = runCatching { TimeZone.getDefault()?.id }.getOrNull()
+        ?.takeIf { it.isNotBlank() } ?: "Europe/Moscow"
     return MaxDeviceProfile(
         deviceType = "ANDROID",
         locale = lang,
@@ -283,6 +408,6 @@ actual fun platformDeviceProfile(): MaxDeviceProfile {
         appVersion = MaxEndpoints.MOBILE_APP_VERSION,
         buildNumber = MaxEndpoints.MOBILE_BUILD_NUMBER,
         screen = "xxhdpi 440dpi 1080x2400",
-        timezone = TimeZone.getDefault().id.ifBlank { "Europe/Moscow" }
+        timezone = tz
     )
 }
