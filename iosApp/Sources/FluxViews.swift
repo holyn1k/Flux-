@@ -1364,7 +1364,7 @@ private struct SettingsScreen: View {
                 }
                 .padding(12)
                 .background(
-                    FluxWallpaperBackground(wallpaperId: wallpaperId, palette: palette)
+                    FluxWallpaperBackground(wallpaperId: wallpaperId, palette: palette, ignoreSafeArea: false)
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 )
                 .padding(.vertical, 4)

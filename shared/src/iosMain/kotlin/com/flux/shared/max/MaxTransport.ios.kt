@@ -46,7 +46,7 @@ import kotlin.coroutines.resume
 
 private var iosVpnBypassEnabled: Boolean = true
 
-@OptIn(ExperimentalForeignApi::class)
+@OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
 private fun ByteArray.toNSData(): NSData {
     if (isEmpty()) return NSData()
     return usePinned { pinned ->
@@ -204,9 +204,9 @@ actual class PlatformBinarySocket actual constructor() {
 
     private fun readLoop(sTask: NSURLSessionStreamTask, listener: MaxBinarySocketListener) {
         sTask.readDataOfMinLength(
-            minBytes = 1UL,
-            maxBytes = 65536UL,
-            timeout = 0.0
+            1UL,
+            65536UL,
+            0.0
         ) { data: NSData?, atEOF: Boolean, error: NSError? ->
             if (isClosedByClient || streamTask !== sTask) return@readDataOfMinLength
             if (error != null) {

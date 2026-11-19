@@ -25,5 +25,7 @@ dependencyResolutionManagement {
 
 rootProject.name = "flux"
 
-include(":app")
+if (providers.gradleProperty("skipAndroidApp").orNull != "true") {
+  include(":app")
+}
 include(":shared")

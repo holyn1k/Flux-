@@ -127,6 +127,7 @@ struct FluxPalette {
 struct FluxWallpaperBackground: View {
     let wallpaperId: String
     let palette: FluxPalette
+    var ignoreSafeArea: Bool = true
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -134,38 +135,43 @@ struct FluxWallpaperBackground: View {
         let presets = SharedThemeTokens.shared.wallpapers
         let wp = presets.first(where: { $0.id == wallpaperId }) ?? presets.first!
 
-        if palette.isCustom, let top = palette.wallpaperTop, let bottom = palette.wallpaperBottom {
-            LinearGradient(
-                colors: isDark
-                    ? [Color(.systemGroupedBackground), top.opacity(0.26), bottom.opacity(0.22)]
-                    : [top, top.opacity(0.86), bottom],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
-        } else if isDark {
-            LinearGradient(
-                colors: [
-                    Color(.systemGroupedBackground),
-                    palette.primary.opacity(0.14),
-                    palette.secondary.opacity(0.10),
-                    Color(.systemGroupedBackground)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
+        let gradient: LinearGradient = {
+            if palette.isCustom, let top = palette.wallpaperTop, let bottom = palette.wallpaperBottom {
+                return LinearGradient(
+                    colors: isDark
+                        ? [Color(.systemGroupedBackground), top.opacity(0.26), bottom.opacity(0.22)]
+                        : [top, top.opacity(0.86), bottom],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            } else if isDark {
+                return LinearGradient(
+                    colors: [
+                        Color(.systemGroupedBackground),
+                        palette.primary.opacity(0.14),
+                        palette.secondary.opacity(0.10),
+                        Color(.systemGroupedBackground)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            } else {
+                return LinearGradient(
+                    colors: [
+                        Color(argbHex: wp.topHex),
+                        Color(argbHex: wp.midHex),
+                        Color(argbHex: wp.bottomHex)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            }
+        }()
+
+        if ignoreSafeArea {
+            gradient.ignoresSafeArea()
         } else {
-            LinearGradient(
-                colors: [
-                    Color(argbHex: wp.topHex),
-                    Color(argbHex: wp.midHex),
-                    Color(argbHex: wp.bottomHex)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
+            gradient
         }
     }
 }

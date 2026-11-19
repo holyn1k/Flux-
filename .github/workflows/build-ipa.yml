@@ -38,7 +38,7 @@ jobs:
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
           echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "$GITHUB_ENV"
-          SDKMANAGER="$(ls -d "${SDK_DIR}"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1)"
+          SDKMANAGER="$(command -v sdkmanager 2>/dev/null || ls -d "${SDK_DIR}"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1)"
           if [ -z "$SDKMANAGER" ] && [ -x "${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager" ]; then
             SDKMANAGER="${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager"
           fi
@@ -46,18 +46,6 @@ jobs:
             echo "Using sdkmanager: $SDKMANAGER"
             yes | "$SDKMANAGER" --sdk_root="${SDK_DIR}" --licenses >/dev/null 2>&1 || true
             "$SDKMANAGER" --sdk_root="${SDK_DIR}" "platform-tools" "platforms;android-36" "build-tools;36.0.0" || true
-            "$SDKMANAGER" --sdk_root="${SDK_DIR}" "platforms;android-36.1" "build-tools;36.1.0" || true
-          fi
-
-      - name: Prepare .env placeholder for Gradle configuration
-        shell: bash
-        run: |
-          if [ ! -f .env ]; then
-            if [ -f .env.example ]; then
-              cp .env.example .env
-            else
-              touch .env
-            fi
           fi
 
       - name: Set up Gradle
@@ -66,7 +54,7 @@ jobs:
           gradle-version: "9.3.1"
 
       - name: Build KMP FluxShared.xcframework
-        run: gradle :shared:assembleFluxSharedReleaseXCFramework --no-daemon --no-configuration-cache --stacktrace -Dorg.gradle.jvmargs="-Xmx5g -XX:MaxMetaspaceSize=1g"
+        run: gradle :shared:assembleFluxSharedReleaseXCFramework -PskipAndroidApp=true --no-daemon --no-configuration-cache --stacktrace -Dorg.gradle.jvmargs="-Xmx5g -XX:MaxMetaspaceSize=1g"
 
       - name: Verify XCFramework & iOS Assets
         run: |
@@ -96,7 +84,6 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            CODE_SIGN_STYLE="" \
             DEVELOPMENT_TEAM="" 2>&1 | tee build/xcodebuild.log; then
             echo "=== XCODEBUILD DIAGNOSTICS ==="
             grep -nE "error:|fatal error:|Undefined symbol|ld: |failed to emit" build/xcodebuild.log | tail -n 100 || true

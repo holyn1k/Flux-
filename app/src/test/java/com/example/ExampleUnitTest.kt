@@ -67,7 +67,7 @@ class ExampleUnitTest {
             )
         ).toUi()
         assertEquals(1, botMsg.inlineButtons.size)
-        assertEquals("WEB_APP", botMsg.inlineButtons.first().first().type)
+        assertEquals(com.example.data.InlineButtonTypeKind.WEB_APP, botMsg.inlineButtons.first().first().kind)
 
         val sessionUi = com.flux.shared.max.MaxSession(
             id = 5L,
@@ -78,7 +78,7 @@ class ExampleUnitTest {
             lastActiveSec = 1730000000L,
             isCurrent = true
         ).toUi()
-        assertEquals("10.0.0.1", sessionUi.ip)
+        assertEquals("10.0.0.1", sessionUi.ipAddress)
         assertTrue(sessionUi.isCurrent)
 
         val strings = stringsFor(AppLanguage.RU)

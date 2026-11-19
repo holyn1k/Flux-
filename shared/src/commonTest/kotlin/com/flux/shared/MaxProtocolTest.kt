@@ -345,7 +345,7 @@ class MaxProtocolTest {
                 })
             })
         }
-        val parsedMsg = MaxMappers.parseMessage(botMsgJson, chatId = 55L, myUserId = 10L, usersById = mapOf(777L to parsedUser))
+        val parsedMsg = MaxMappers.parseMessage(botMsgJson, fallbackChatId = 55L, myUserId = 10L, usersById = mapOf(777L to parsedUser))
         assertNotNull(parsedMsg)
         assertEquals(1, parsedMsg.inlineButtons.size)
         assertEquals("WEB_APP", parsedMsg.inlineButtons.first().first().type)

@@ -403,11 +403,24 @@ object MaxMappers {
                             val row = rowArr.mapNotNull { btnEl ->
                                 val bObj = btnEl.asObjOrNull() ?: return@mapNotNull null
                                 val text = bObj.str("text") ?: return@mapNotNull null
+                                val rawType = bObj.str("type")?.uppercase() ?: "CALLBACK"
+                                val resolvedUrl = bObj.str("url")
+                                    ?: bObj.str("webAppUrl")
+                                    ?: bObj.str("appUrl")
+                                    ?: bObj.obj("webApp")?.str("url")
+                                    ?: ""
+                                val normalizedType = when {
+                                    rawType in setOf("WEB_APP", "WEBAPP", "OPEN_APP", "MINI_APP", "APP") -> "WEB_APP"
+                                    rawType in setOf("URL", "LINK") -> "URL"
+                                    bObj.str("webAppUrl") != null || bObj.obj("webApp") != null -> "WEB_APP"
+                                    resolvedUrl.isNotBlank() && bObj.str("payload").isNullOrBlank() -> "URL"
+                                    else -> rawType
+                                }
                                 MaxInlineButton(
                                     text = text,
-                                    type = bObj.str("type") ?: "CALLBACK",
+                                    type = normalizedType,
                                     payload = bObj.str("payload").orEmpty(),
-                                    url = bObj.str("url").orEmpty()
+                                    url = resolvedUrl
                                 )
                             }
                             if (row.isNotEmpty()) buttonRows.add(row)
