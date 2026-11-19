@@ -1221,7 +1221,9 @@ fun NotificationsSettingsScreen(
     onFetchScopes: suspend () -> Triple<ScopeNotificationUi, ScopeNotificationUi, ScopeNotificationUi>,
     onUpdateScope: (Int, Boolean, Boolean) -> Unit,
     backgroundSyncEnabled: Boolean = true,
-    onToggleBackgroundSync: (Boolean) -> Unit = {}
+    onToggleBackgroundSync: (Boolean) -> Unit = {},
+    showBackgroundNotification: Boolean = true,
+    onToggleShowBackgroundNotification: (Boolean) -> Unit = {}
 ) {
     var priv by remember { mutableStateOf(ScopeNotificationUi(false, true)) }
     var grp by remember { mutableStateOf(ScopeNotificationUi(false, true)) }
@@ -1254,23 +1256,50 @@ fun NotificationsSettingsScreen(
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                            Text(strings.backgroundSyncLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(strings.backgroundSyncDesc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Text(strings.backgroundSyncLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(strings.backgroundSyncDesc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(
+                                checked = backgroundSyncEnabled,
+                                onCheckedChange = onToggleBackgroundSync,
+                                modifier = Modifier.testTag("background_sync_switch")
+                            )
                         }
-                        Switch(
-                            checked = backgroundSyncEnabled,
-                            onCheckedChange = onToggleBackgroundSync,
-                            modifier = Modifier.testTag("background_sync_switch")
-                        )
+                        if (backgroundSyncEnabled) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.30f))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                    Text(
+                                        text = "Показывать плашку в шторке",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "Если скрыть, постоянное уведомление исчезнет, а периодическая фоновая синхронизация продолжит работать.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = showBackgroundNotification,
+                                    onCheckedChange = onToggleShowBackgroundNotification,
+                                    modifier = Modifier.testTag("show_bg_notif_switch")
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -1301,7 +1330,7 @@ private fun NotificationScopeCard(
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
@@ -1333,15 +1362,22 @@ private fun NotificationScopeCard(
 @Composable
 fun PrivacySettingsScreen(
     strings: FluxStrings,
+    prefs: UserAppPreferences = UserAppPreferences(),
     onBack: () -> Unit,
     onFetchPrivacy: suspend () -> Triple<PrivacyOption, PrivacyOption, PrivacyOption>,
     onUpdatePrivacy: (Int, PrivacyOption) -> Unit,
+    onUpdatePrivacyToggle: (String, Boolean) -> Unit = { _, _ -> },
+    onAutoLockMinutesChange: (Int) -> Unit = {},
     onFetchBlocked: suspend () -> List<BlockedUserUi>,
     onUnblock: (Long) -> Unit
 ) {
-    var lastSeen by remember { mutableStateOf(PrivacyOption.EVERYBODY) }
-    var phone by remember { mutableStateOf(PrivacyOption.CONTACTS) }
-    var photo by remember { mutableStateOf(PrivacyOption.EVERYBODY) }
+    val entries = PrivacyOption.entries
+    var lastSeen by remember { mutableStateOf(entries.getOrElse(prefs.privacyLastSeen) { PrivacyOption.EVERYBODY }) }
+    var phone by remember { mutableStateOf(entries.getOrElse(prefs.privacyPhone) { PrivacyOption.CONTACTS }) }
+    var photo by remember { mutableStateOf(entries.getOrElse(prefs.privacyPhoto) { PrivacyOption.EVERYBODY }) }
+    var calls by remember { mutableStateOf(entries.getOrElse(prefs.privacyCalls) { PrivacyOption.EVERYBODY }) }
+    var groups by remember { mutableStateOf(entries.getOrElse(prefs.privacyGroups) { PrivacyOption.CONTACTS }) }
+    var forwards by remember { mutableStateOf(entries.getOrElse(prefs.privacyForwards) { PrivacyOption.EVERYBODY }) }
     var blocked by remember { mutableStateOf<List<BlockedUserUi>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
 
@@ -1366,30 +1402,161 @@ fun PrivacySettingsScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                item {
-                    PrivacyOptionSelector("Последняя активность", lastSeen, strings) { opt ->
+                item(key = "section_visibility") {
+                    Text(
+                        text = "Кто видит мои данные",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                item(key = "priv_last_seen") {
+                    PrivacyOptionSelector("Последняя активность и онлайн", lastSeen, strings) { opt ->
                         lastSeen = opt
                         onUpdatePrivacy(0, opt)
                     }
                 }
-                item {
+                item(key = "priv_phone") {
                     PrivacyOptionSelector("Номер телефона", phone, strings) { opt ->
                         phone = opt
                         onUpdatePrivacy(1, opt)
                     }
                 }
-                item {
+                item(key = "priv_photo") {
                     PrivacyOptionSelector("Фотография профиля", photo, strings) { opt ->
                         photo = opt
                         onUpdatePrivacy(2, opt)
                     }
                 }
-                item {
-                    Spacer(modifier = Modifier.height(6.dp))
+                item(key = "priv_calls") {
+                    PrivacyOptionSelector("Кто может мне звонить", calls, strings) { opt ->
+                        calls = opt
+                        onUpdatePrivacy(3, opt)
+                    }
+                }
+                item(key = "priv_groups") {
+                    PrivacyOptionSelector("Кто может приглашать в группы", groups, strings) { opt ->
+                        groups = opt
+                        onUpdatePrivacy(4, opt)
+                    }
+                }
+                item(key = "priv_forwards") {
+                    PrivacyOptionSelector("Ссылка при пересылке сообщений", forwards, strings) { opt ->
+                        forwards = opt
+                        onUpdatePrivacy(5, opt)
+                    }
+                }
+
+                item(key = "section_stealth") {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Невидимка и защита",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                item(key = "priv_toggles_card") {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                            PrivacyToggleRow(
+                                title = "Поиск по номеру телефона",
+                                subtitle = "Разрешить находить ваш профиль MAX по номеру",
+                                checked = prefs.privacyFindByPhone,
+                                testTag = "privacy_find_by_phone_switch",
+                                onCheckedChange = { onUpdatePrivacyToggle("find_by_phone", it) }
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                            PrivacyToggleRow(
+                                title = "Скрыть «печатает…»",
+                                subtitle = "Собеседники не увидят индикатор набора текста",
+                                checked = prefs.privacyHideTyping,
+                                testTag = "privacy_hide_typing_switch",
+                                onCheckedChange = { onUpdatePrivacyToggle("hide_typing", it) }
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                            PrivacyToggleRow(
+                                title = "Режим невидимки (чтение)",
+                                subtitle = "Не отправлять отметки о прочтении сообщений",
+                                checked = prefs.privacyGhostRead,
+                                testTag = "privacy_ghost_read_switch",
+                                onCheckedChange = { onUpdatePrivacyToggle("ghost_read", it) }
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                            PrivacyToggleRow(
+                                title = "Запретить скриншоты и запись",
+                                subtitle = "Скрывает экран flux на снимках и в списке недавних",
+                                checked = prefs.privacyBlockScreenshots,
+                                testTag = "privacy_block_screenshots_switch",
+                                onCheckedChange = { onUpdatePrivacyToggle("block_screenshots", it) }
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                            PrivacyToggleRow(
+                                title = "Скрывать текст на экране блокировки",
+                                subtitle = "На заблокированном экране показывать «Новое сообщение»",
+                                checked = prefs.privacyLockScreenHidePreview,
+                                testTag = "privacy_lock_hide_preview_switch",
+                                onCheckedChange = { onUpdatePrivacyToggle("lock_hide_preview", it) }
+                            )
+                        }
+                    }
+                }
+
+                item(key = "priv_autolock") {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text(
+                                text = "Автоблокировка код-паролем",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = if (prefs.passcodeEnabled) {
+                                    "Блокировать приложение после сворачивания"
+                                } else {
+                                    "Включите код-пароль в разделе «Безопасность»"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(0 to "Выкл", 1 to "1 мин", 5 to "5 мин", 15 to "15 мин").forEach { (mins, lbl) ->
+                                    val selected = prefs.autoLockMinutes == mins
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { onAutoLockMinutesChange(mins) }
+                                            .testTag("autolock_option_$mins")
+                                    ) {
+                                        Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                            Text(lbl, style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item(key = "section_blocked") {
+                    Spacer(modifier = Modifier.height(4.dp))
                     Text(strings.blockedUsers, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 }
                 if (blocked.isEmpty()) {
-                    item {
+                    item(key = "blocked_empty") {
                         Text(
                             text = "Нет заблокированных пользователей",
                             style = MaterialTheme.typography.bodyMedium,
@@ -1398,27 +1565,63 @@ fun PrivacySettingsScreen(
                     }
                 } else {
                     items(blocked, key = { it.userId }) { b ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                FluxAvatar(title = b.fullName, localPath = b.avatarPath, size = 38.dp)
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(b.fullName, style = MaterialTheme.typography.bodyLarge)
-                            }
-                            TextButton(onClick = {
-                                onUnblock(b.userId)
-                                blocked = blocked.filterNot { it.userId == b.userId }
-                            }) {
-                                Text(strings.unblock)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    FluxAvatar(title = b.fullName, localPath = b.avatarPath, size = 38.dp)
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(b.fullName, style = MaterialTheme.typography.bodyLarge)
+                                }
+                                TextButton(onClick = {
+                                    onUnblock(b.userId)
+                                    blocked = blocked.filterNot { it.userId == b.userId }
+                                }) {
+                                    Text(strings.unblock)
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PrivacyToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    testTag: String,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(testTag)
+        )
     }
 }
 
@@ -1431,7 +1634,8 @@ private fun PrivacyOptionSelector(
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Text(label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)

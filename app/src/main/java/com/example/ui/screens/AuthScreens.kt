@@ -312,39 +312,6 @@ fun PhoneAuthScreen(
                                 color = MaterialTheme.colorScheme.error
                             )
                         }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            FilterChip(
-                                selected = vpnBypassEnabled,
-                                onClick = { onToggleVpnBypass(!vpnBypassEnabled) },
-                                label = {
-                                    Text(
-                                        text = if (vpnBypassEnabled) "${strings.vpnBypassTitle}: ВКЛ" else "${strings.vpnBypassTitle}: ВЫКЛ",
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Shield,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                modifier = Modifier.testTag("auth_vpn_bypass_chip")
-                            )
-                            if (networkRouteLabel.isNotBlank()) {
-                                Text(
-                                    text = networkRouteLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
                     }
                 }
 

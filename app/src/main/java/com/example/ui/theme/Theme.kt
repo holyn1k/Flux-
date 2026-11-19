@@ -163,20 +163,20 @@ fun FluxTheme(
             onTertiary = FluxLightOnTertiary,
             tertiaryContainer = if (isExpressive) Color(0xFFFFE1F4) else FluxLightTertiaryContainer,
             onTertiaryContainer = FluxLightOnTertiaryContainer,
-            background = if (isExpressive) Color(0xFFF7F5FF) else FluxLightBackground,
+            background = if (isExpressive) Color(0xFFECE9FA) else FluxLightBackground,
             onBackground = FluxLightOnBackground,
             surface = FluxLightSurface,
             onSurface = FluxLightOnSurface,
-            surfaceVariant = if (isExpressive) Color(0xFFEEEBFA) else FluxLightSurfaceVariant,
+            surfaceVariant = if (isExpressive) Color(0xFFE1DCF6) else FluxLightSurfaceVariant,
             onSurfaceVariant = FluxLightOnSurfaceVariant,
-            outline = if (isExpressive) Color(0xFFDAD5EC) else FluxLightOutline
+            outline = if (isExpressive) Color(0xFFC2B9E4) else FluxLightOutline
         )
     }
 
     val defaultOutBubble = if (darkTheme) {
         if (isExpressive) Color(0xFF2B2752) else Color(0xFF1F3854)
     } else {
-        if (isExpressive) Color(0xFFE7E2FF) else Color(0xFFD9ECFF)
+        if (isExpressive) Color(0xFFE2DBFF) else Color(0xFFD3E9FF)
     }
     val defaultInBubble = if (darkTheme) {
         if (isExpressive) Color(0xFF1F1E2F) else Color(0xFF1E232D)
@@ -193,8 +193,8 @@ fun FluxTheme(
     } else defaultInBubble
 
     val extendedColors = FluxExtendedColors(
-        stripeMint = if (darkTheme) accentPreset.stripeA.copy(alpha = 0.20f) else accentPreset.stripeA,
-        stripeLavender = if (darkTheme) accentPreset.stripeB.copy(alpha = 0.20f) else accentPreset.stripeB,
+        stripeMint = if (darkTheme) accentPreset.stripeA.copy(alpha = 0.28f) else accentPreset.stripeA,
+        stripeLavender = if (darkTheme) accentPreset.stripeB.copy(alpha = 0.28f) else accentPreset.stripeB,
         stripeSky = if (darkTheme) FluxDarkSky else FluxSky,
         outgoingBubble = outBubble,
         outgoingBubbleText = contrastingTextFor(outBubble),

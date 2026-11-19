@@ -37,7 +37,11 @@ class MaxSyncWorker(
                 app.maxEngine.setVpnBypassEnabled(prefs?.vpnBypassEnabled ?: true)
                 app.maxEngine.syncNowOnce()
             }
-            MaxBackgroundService.start(applicationContext)
+            if (prefs?.showBackgroundNotification != false) {
+                MaxBackgroundService.start(applicationContext)
+            } else {
+                MaxBackgroundService.stop(applicationContext)
+            }
             Result.success()
         }.getOrElse {
             Result.retry()

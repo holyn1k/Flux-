@@ -115,14 +115,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var lifecycleResumeTick = mutableStateOf(0)
+    private var lifecycleBackgroundTick = mutableStateOf(0)
+
     override fun onStart() {
         super.onStart()
         (applicationContext as? FluxApp)?.isUiInForeground = true
+        lifecycleResumeTick.value++
     }
 
     override fun onStop() {
         super.onStop()
         (applicationContext as? FluxApp)?.isUiInForeground = false
+        lifecycleBackgroundTick.value++
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -206,12 +211,34 @@ fun FluxRootApp(
         }
     }
 
-    LaunchedEffect(authState, prefs.backgroundSyncEnabled) {
-        if (authState is AuthUiState.Ready && prefs.backgroundSyncEnabled) {
+    LaunchedEffect(authState, prefs.backgroundSyncEnabled, prefs.showBackgroundNotification) {
+        if (authState is AuthUiState.Ready && prefs.backgroundSyncEnabled && prefs.showBackgroundNotification) {
             MaxBackgroundService.start(context)
         } else {
             MaxBackgroundService.stop(context)
         }
+    }
+
+    LaunchedEffect(prefs.privacyBlockScreenshots) {
+        val activity = context as? ComponentActivity ?: return@LaunchedEffect
+        if (prefs.privacyBlockScreenshots) {
+            activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
+                androidx.lifecycle.Lifecycle.Event.ON_START -> viewModel.onAppResumed()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(authState, prefs.acceptedTerms) {
@@ -768,14 +795,19 @@ fun FluxRootApp(
                             onFetchScopes = { viewModel.fetchNotificationScopes() },
                             onUpdateScope = { idx, muted, preview -> viewModel.updateNotificationScope(idx, muted, preview) },
                             backgroundSyncEnabled = prefs.backgroundSyncEnabled,
-                            onToggleBackgroundSync = { viewModel.setBackgroundSyncEnabled(it) }
+                            onToggleBackgroundSync = { viewModel.setBackgroundSyncEnabled(it) },
+                            showBackgroundNotification = prefs.showBackgroundNotification,
+                            onToggleShowBackgroundNotification = { viewModel.setShowBackgroundNotification(it) }
                         )
 
                         SettingsSection.PRIVACY -> PrivacySettingsScreen(
                             strings = strings,
+                            prefs = prefs,
                             onBack = onBack,
                             onFetchPrivacy = { viewModel.fetchPrivacySettings() },
                             onUpdatePrivacy = { idx, opt -> viewModel.updatePrivacySetting(idx, opt) },
+                            onUpdatePrivacyToggle = { key, enabled -> viewModel.updatePrivacyToggle(key, enabled) },
+                            onAutoLockMinutesChange = { mins -> viewModel.setAutoLockMinutes(mins) },
                             onFetchBlocked = { viewModel.fetchBlockedUsers() },
                             onUnblock = { uid -> viewModel.unblockUser(uid) }
                         )

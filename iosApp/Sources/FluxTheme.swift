@@ -186,15 +186,15 @@ struct FluxStripeBackground: View {
             ZStack {
                 LinearGradient(
                     colors: isDark
-                        ? [palette.stripeA.opacity(0.24), palette.stripeB.opacity(0.20)]
-                        : [Color.white, palette.primary.opacity(0.10), palette.secondary.opacity(0.12)],
+                        ? [Color(red: 0.13, green: 0.11, blue: 0.22), palette.stripeA.opacity(0.28)]
+                        : [Color(red: 0.91, green: 0.89, blue: 1.0), Color(red: 0.84, green: 0.78, blue: 1.0).opacity(0.62)],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
 
                 Canvas { context, size in
-                    let step: CGFloat = 32
-                    let bandWidth: CGFloat = 10
+                    let step: CGFloat = 28
+                    let bandWidth: CGFloat = 11
                     var x = -size.height
                     var idx = 0
                     while x < size.width + size.height {
@@ -202,8 +202,8 @@ struct FluxStripeBackground: View {
                         path.move(to: CGPoint(x: x, y: size.height + 8))
                         path.addLine(to: CGPoint(x: x + size.height * 0.9, y: -8))
                         let color = (idx % 2 == 0)
-                            ? palette.stripeA.opacity(isDark ? 0.22 : 0.28)
-                            : palette.stripeB.opacity(isDark ? 0.22 : 0.22)
+                            ? Color(red: 0.48, green: 0.36, blue: 0.90).opacity(isDark ? 0.34 : 0.32)
+                            : Color(red: 0.67, green: 0.57, blue: 1.0).opacity(isDark ? 0.22 : 0.24)
                         context.stroke(path, with: .color(color), lineWidth: bandWidth)
                         x += step
                         idx += 1

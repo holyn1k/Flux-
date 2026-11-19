@@ -5,40 +5,7 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.suspendCancellableCoroutine
-import platform.Foundation.NSData
-import platform.Foundation.NSDate
-import platform.Foundation.NSError
-import platform.Foundation.NSLocale
-import platform.Foundation.NSMutableData
-import platform.Foundation.NSMutableURLRequest
-import platform.Foundation.NSOperationQueue
-import platform.Foundation.NSString
-import platform.Foundation.NSTimeZone
-import platform.Foundation.NSURL
-import platform.Foundation.NSURLRequest
-import platform.Foundation.NSURLResponse
-import platform.Foundation.NSURLSession
-import platform.Foundation.NSURLSessionConfiguration
-import platform.Foundation.NSURLSessionDataTask
-import platform.Foundation.NSURLSessionStreamTask
-import platform.Foundation.NSURLSessionWebSocketDelegateProtocol
-import platform.Foundation.NSURLSessionWebSocketMessage
-import platform.Foundation.NSURLSessionWebSocketMessageTypeData
-import platform.Foundation.NSURLSessionWebSocketMessageTypeString
-import platform.Foundation.NSURLSessionWebSocketTask
-import platform.Foundation.NSUTF8StringEncoding
-import platform.Foundation.NSUUID
-import platform.Foundation.NSUserDefaults
-import platform.Foundation.appendData
-import platform.Foundation.create
-import platform.Foundation.currentLocale
-import platform.Foundation.dataTaskWithRequest
-import platform.Foundation.languageCode
-import platform.Foundation.localTimeZone
-import platform.Foundation.setHTTPBody
-import platform.Foundation.setHTTPMethod
-import platform.Foundation.setValue
-import platform.Foundation.timeIntervalSince1970
+import platform.Foundation.*
 import platform.UIKit.UIDevice
 import platform.darwin.NSObject
 import platform.posix.memcpy
@@ -243,7 +210,8 @@ actual class PlatformBinarySocket actual constructor() {
                 rxBuffer.copyOfRange(totalLen, rxBuffer.size)
             }
             val payloadObj = MaxPacketCodec.decodeBinaryPayload(payloadBytes, header.compFlag)
-            if (payloadObj != null) {
+                ?: kotlinx.serialization.json.JsonObject(emptyMap())
+            if (!isClosedByClient) {
                 listener.onFrame(
                     MaxFrame(
                         ver = header.ver,
@@ -253,10 +221,6 @@ actual class PlatformBinarySocket actual constructor() {
                         payload = payloadObj
                     )
                 )
-            } else if (!isClosedByClient) {
-                rxBuffer = ByteArray(0)
-                listener.onFailure("Failed to decode MAX frame (opcode=${header.opcode})")
-                return
             }
         }
     }
@@ -264,7 +228,7 @@ actual class PlatformBinarySocket actual constructor() {
     actual fun sendFrame(frameBytes: ByteArray): Boolean {
         val sTask = streamTask ?: return false
         if (isClosedByClient) return false
-        sTask.writeData(frameBytes.toNSData(), timeout = 30.0) { err: NSError? ->
+        sTask.writeData(frameBytes.toNSData(), 30.0) { err: NSError? ->
             if (err != null && !isClosedByClient && streamTask === sTask) {
                 activeListener?.onFailure(err.localizedDescription)
             }

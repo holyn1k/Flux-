@@ -374,7 +374,8 @@ actual class PlatformBinarySocket actual constructor() {
                         dis.readFully(payloadBuf)
                     }
                     val payloadObj = MaxPacketCodec.decodeBinaryPayload(payloadBuf, header.compFlag)
-                    if (payloadObj != null) {
+                        ?: kotlinx.serialization.json.JsonObject(emptyMap())
+                    if (!session.closedByClient && currentSession === session) {
                         listener.onFrame(
                             MaxFrame(
                                 ver = header.ver,
@@ -384,9 +385,6 @@ actual class PlatformBinarySocket actual constructor() {
                                 payload = payloadObj
                             )
                         )
-                    } else if (!session.closedByClient && currentSession === session) {
-                        listener.onFailure("Ошибка декодирования пакета MAX (opcode=${header.opcode}, comp=${header.compFlag})")
-                        break
                     }
                 }
                 if (!session.closedByClient && currentSession === session) {

@@ -612,7 +612,7 @@ final class FluxMaxClient: ObservableObject {
 
     func approveQrLogin(_ linkOrToken: String) async -> String? {
         await withCheckedContinuation { cont in
-            engine.approveQrLoginAsync(qrLinkOrTrackId: linkOrToken) { err in
+            engine.approveQrLoginAsync(qrLinkOrToken: linkOrToken) { err in
                 cont.resume(returning: err)
             }
         }

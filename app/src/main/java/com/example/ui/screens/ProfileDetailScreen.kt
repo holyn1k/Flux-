@@ -158,12 +158,20 @@ fun ProfileDetailScreen(
         loading = true
         val cp = onFetchChatProfile(chatId)
         chatProfile = cp
-        val uid = cp?.peerUserId
-        if (uid != null && uid > 0L) {
-            userProfile = onFetchUserProfile(uid)
-            commonGroups = onFetchCommonGroups(uid)
-        } else if (cp != null && (cp.kind == ChatKind.GROUP || cp.kind == ChatKind.SUPERGROUP)) {
+        val isGroupLike = cp != null && (
+            cp.kind == ChatKind.GROUP ||
+            cp.kind == ChatKind.SUPERGROUP ||
+            cp.kind == ChatKind.CHANNEL
+        )
+        if (isGroupLike) {
+            userProfile = null
             members = onFetchChatMembers(chatId)
+        } else {
+            val uid = cp?.peerUserId
+            if (uid != null && uid > 0L) {
+                userProfile = onFetchUserProfile(uid)
+                commonGroups = onFetchCommonGroups(uid)
+            }
         }
         loading = false
     }
@@ -541,43 +549,77 @@ fun ProfileDetailScreen(
                         }
                     }
                 }
-            } else if (members.isNotEmpty()) {
+            } else if (cp != null && (cp.kind == ChatKind.GROUP || cp.kind == ChatKind.SUPERGROUP || members.isNotEmpty())) {
                 item {
-                    Text(
-                        text = "${strings.members} (${members.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                items(members, key = { it.userId }) { m ->
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                scope.launch {
-                                    val cid = onCreatePrivateChat(m.userId)
-                                    if (cid != null) onOpenChat(cid)
-                                }
-                            }
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        FluxAvatar(title = m.displayName, localPath = m.avatarPath, size = 42.dp, isOnline = m.isOnline)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(m.displayName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = "${strings.members} (${members.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        TextButton(
+                            onClick = { scope.launch { reload() } },
+                            modifier = Modifier.testTag("profile_refresh_members_button")
+                        ) {
+                            Text("Обновить")
                         }
-                        if (m.roleLabel.isNotBlank()) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer
-                            ) {
-                                Text(
-                                    text = m.roleLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
+                    }
+                }
+                if (loading && members.isEmpty()) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                        }
+                    }
+                } else if (members.isEmpty()) {
+                    item {
+                        Text(
+                            text = "Список участников пока не загружен. Нажмите «Обновить».",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+                    }
+                } else {
+                    items(members, key = { it.userId }) { m ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    scope.launch {
+                                        val cid = onCreatePrivateChat(m.userId)
+                                        if (cid != null) onOpenChat(cid)
+                                    }
+                                }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FluxAvatar(title = m.displayName, localPath = m.avatarPath, size = 42.dp, isOnline = m.isOnline)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(m.displayName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                            }
+                            if (m.roleLabel.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer
+                                ) {
+                                    Text(
+                                        text = m.roleLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
                             }
                         }
                     }

@@ -3,37 +3,42 @@ package com.example.ui.theme
 import androidx.compose.ui.graphics.Color
 
 // Luminous Pastel & Expressive Signature Accents
-val FluxMint = Color(0xFFE4F6EE)
-val FluxLavender = Color(0xFFEDE8FC)
-val FluxSky = Color(0xFFE3F2FD)
+val FluxMint = Color(0xFFC3ECD9)
+val FluxLavender = Color(0xFFD5C4FF)
+val FluxSky = Color(0xFFCDE6FF)
+val FluxRailPurpleLight = Color(0xFF7B5CE6)
+val FluxRailLavenderLight = Color(0xFFAB92FF)
+val FluxRailBaseLight = Color(0xFFE9E2FF)
+val FluxRailBaseDark = Color(0xFF211C38)
+val FluxRailPurpleDark = Color(0xFF9F84FF)
 
 val FluxDarkMint = Color(0xFF1F382F)
 val FluxDarkLavender = Color(0xFF2B2542)
 val FluxDarkSky = Color(0xFF1E3245)
 
-// Light Theme — Crisp Luminous Air
+// Light Theme — Crisp Luminous Air with Clear Surface Depth
 val FluxLightPrimary = Color(0xFF1A73E8)
 val FluxLightOnPrimary = Color(0xFFFFFFFF)
-val FluxLightPrimaryContainer = Color(0xFFDCEBFF)
+val FluxLightPrimaryContainer = Color(0xFFD6E7FF)
 val FluxLightOnPrimaryContainer = Color(0xFF0A2B5C)
 
 val FluxLightSecondary = Color(0xFF00897B)
 val FluxLightOnSecondary = Color(0xFFFFFFFF)
-val FluxLightSecondaryContainer = Color(0xFFD6F4EE)
+val FluxLightSecondaryContainer = Color(0xFFCCF0E8)
 val FluxLightOnSecondaryContainer = Color(0xFF063831)
 
-val FluxLightTertiary = Color(0xFF6750A4)
+val FluxLightTertiary = Color(0xFF6B4CE6)
 val FluxLightOnTertiary = Color(0xFFFFFFFF)
-val FluxLightTertiaryContainer = Color(0xFFECE4FF)
-val FluxLightOnTertiaryContainer = Color(0xFF231156)
+val FluxLightTertiaryContainer = Color(0xFFE5DBFF)
+val FluxLightOnTertiaryContainer = Color(0xFF241060)
 
-val FluxLightBackground = Color(0xFFF6F8FC)
-val FluxLightOnBackground = Color(0xFF121722)
+val FluxLightBackground = Color(0xFFEBEEF7)
+val FluxLightOnBackground = Color(0xFF111624)
 val FluxLightSurface = Color(0xFFFFFFFF)
-val FluxLightOnSurface = Color(0xFF121722)
-val FluxLightSurfaceVariant = Color(0xFFEEF3FB)
-val FluxLightOnSurfaceVariant = Color(0xFF536075)
-val FluxLightOutline = Color(0xFFDCE4F0)
+val FluxLightOnSurface = Color(0xFF111624)
+val FluxLightSurfaceVariant = Color(0xFFE0E5F5)
+val FluxLightOnSurfaceVariant = Color(0xFF47546B)
+val FluxLightOutline = Color(0xFFBCC5DF)
 
 // Dark Theme — Deep Slate Aurora
 val FluxDarkPrimary = Color(0xFF83C7E8)
@@ -80,8 +85,8 @@ enum class FluxAccentPreset(
         primaryDark = FluxDarkPrimary,
         secondaryLight = FluxLightSecondary,
         secondaryDark = FluxDarkSecondary,
-        stripeA = Color(0xFFEAF3FF),
-        stripeB = Color(0xFFEBF7F3)
+        stripeA = Color(0xFFCEBEFF),
+        stripeB = Color(0xFFBBE7D8)
     ),
     M3_EXPRESSIVE(
         id = "m3_expressive",
@@ -89,8 +94,8 @@ enum class FluxAccentPreset(
         primaryDark = Color(0xFFC5B8FF),
         secondaryLight = Color(0xFF00897B),
         secondaryDark = Color(0xFF6FF7DE),
-        stripeA = Color(0xFFEDE7FF),
-        stripeB = Color(0xFFE0F7F4)
+        stripeA = Color(0xFFC9B4FF),
+        stripeB = Color(0xFFB3E8E2)
     ),
     OCEAN_BREEZE(
         id = "meadow_mint",
@@ -98,8 +103,8 @@ enum class FluxAccentPreset(
         primaryDark = Color(0xFF82E2AE),
         secondaryLight = Color(0xFF2FA37C),
         secondaryDark = Color(0xFF9AE6B4),
-        stripeA = Color(0xFFE3F9EE),
-        stripeB = Color(0xFFF0FBF4)
+        stripeA = Color(0xFFB9EBD4),
+        stripeB = Color(0xFFCDBEFF)
     ),
     LAVENDER_DREAM(
         id = "sunset_peach",
@@ -107,8 +112,8 @@ enum class FluxAccentPreset(
         primaryDark = Color(0xFFF3A683),
         secondaryLight = Color(0xFF8E5BB4),
         secondaryDark = Color(0xFFD4A5D9),
-        stripeA = Color(0xFFFFEFE6),
-        stripeB = Color(0xFFF8ECF6)
+        stripeA = Color(0xFFF8CFB8),
+        stripeB = Color(0xFFD8B8F2)
     ),
     LAVENDER_SKY(
         id = "lavender_sky",
@@ -116,8 +121,8 @@ enum class FluxAccentPreset(
         primaryDark = Color(0xFFABA9FF),
         secondaryLight = Color(0xFF2889D4),
         secondaryDark = Color(0xFF89CFF0),
-        stripeA = Color(0xFFEEEBFF),
-        stripeB = Color(0xFFE6F4FF)
+        stripeA = Color(0xFFC7C2FF),
+        stripeB = Color(0xFFB7DCFF)
     ),
     ROSE_QUARTZ(
         id = "rose_quartz",
@@ -125,8 +130,8 @@ enum class FluxAccentPreset(
         primaryDark = Color(0xFFF49AB9),
         secondaryLight = Color(0xFF6074D8),
         secondaryDark = Color(0xFFA4B4F5),
-        stripeA = Color(0xFFFFECF2),
-        stripeB = Color(0xFFEEF0FF)
+        stripeA = Color(0xFFF7BDD3),
+        stripeB = Color(0xFFC8CEFF)
     )
 }
 

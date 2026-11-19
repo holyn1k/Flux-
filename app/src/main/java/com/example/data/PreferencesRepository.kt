@@ -38,6 +38,7 @@ data class UserAppPreferences(
     val animationSpeed: AnimationSpeedMode = AnimationSpeedMode.SLOW_SMOOTH,
     val glassHeaderEnabled: Boolean = true,
     val backgroundSyncEnabled: Boolean = true,
+    val showBackgroundNotification: Boolean = true,
     val vpnBypassEnabled: Boolean = true,
     val material3Expressive: Boolean = false,
     val customColorsEnabled: Boolean = false,
@@ -50,6 +51,7 @@ data class UserAppPreferences(
     val language: AppLanguage = AppLanguage.RU,
     val passcodeEnabled: Boolean = false,
     val passcodePin: String = "",
+    val autoLockMinutes: Int = 0,
     val quickReplies: List<String> = emptyList(),
     val activeAccountId: String = "default",
     val accounts: List<AccountSlotUi> = listOf(AccountSlotUi("default", "max_default", "Основной аккаунт", "")),
@@ -61,7 +63,15 @@ data class UserAppPreferences(
     val notifChannelPreview: Boolean = true,
     val privacyLastSeen: Int = 0,
     val privacyPhone: Int = 1,
-    val privacyPhoto: Int = 0
+    val privacyPhoto: Int = 0,
+    val privacyCalls: Int = 0,
+    val privacyGroups: Int = 1,
+    val privacyForwards: Int = 0,
+    val privacyFindByPhone: Boolean = true,
+    val privacyHideTyping: Boolean = false,
+    val privacyGhostRead: Boolean = false,
+    val privacyBlockScreenshots: Boolean = false,
+    val privacyLockScreenHidePreview: Boolean = false
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -76,6 +86,7 @@ class PreferencesRepository(private val context: Context) {
         val ANIMATION_SPEED = stringPreferencesKey("animation_speed")
         val GLASS_HEADER_ENABLED = booleanPreferencesKey("glass_header_enabled")
         val BACKGROUND_SYNC_ENABLED = booleanPreferencesKey("background_sync_enabled")
+        val SHOW_BG_NOTIFICATION = booleanPreferencesKey("show_bg_notification")
         val VPN_BYPASS_ENABLED = booleanPreferencesKey("vpn_bypass_enabled")
         val MATERIAL3_EXPRESSIVE = booleanPreferencesKey("material3_expressive")
         val CUSTOM_COLORS_ENABLED = booleanPreferencesKey("custom_colors_enabled")
@@ -88,6 +99,7 @@ class PreferencesRepository(private val context: Context) {
         val LANGUAGE = stringPreferencesKey("language")
         val PASSCODE_ENABLED = booleanPreferencesKey("passcode_enabled")
         val PASSCODE_PIN = stringPreferencesKey("passcode_pin")
+        val AUTO_LOCK_MINUTES = intPreferencesKey("auto_lock_minutes")
         val QUICK_REPLIES = stringPreferencesKey("quick_replies")
         val ACTIVE_ACCOUNT_ID = stringPreferencesKey("active_account_id")
         val ACCOUNTS_DATA = stringPreferencesKey("accounts_data")
@@ -100,6 +112,14 @@ class PreferencesRepository(private val context: Context) {
         val PRIVACY_LAST_SEEN = intPreferencesKey("privacy_last_seen")
         val PRIVACY_PHONE = intPreferencesKey("privacy_phone")
         val PRIVACY_PHOTO = intPreferencesKey("privacy_photo")
+        val PRIVACY_CALLS = intPreferencesKey("privacy_calls")
+        val PRIVACY_GROUPS = intPreferencesKey("privacy_groups")
+        val PRIVACY_FORWARDS = intPreferencesKey("privacy_forwards")
+        val PRIVACY_FIND_BY_PHONE = booleanPreferencesKey("privacy_find_by_phone")
+        val PRIVACY_HIDE_TYPING = booleanPreferencesKey("privacy_hide_typing")
+        val PRIVACY_GHOST_READ = booleanPreferencesKey("privacy_ghost_read")
+        val PRIVACY_BLOCK_SCREENSHOTS = booleanPreferencesKey("privacy_block_screenshots")
+        val PRIVACY_LOCK_HIDE_PREVIEW = booleanPreferencesKey("privacy_lock_hide_preview")
     }
 
     private fun parseAccounts(raw: String?): List<AccountSlotUi> {
@@ -174,6 +194,7 @@ class PreferencesRepository(private val context: Context) {
             animationSpeed = animSpeed,
             glassHeaderEnabled = prefs[Keys.GLASS_HEADER_ENABLED] ?: true,
             backgroundSyncEnabled = prefs[Keys.BACKGROUND_SYNC_ENABLED] ?: true,
+            showBackgroundNotification = prefs[Keys.SHOW_BG_NOTIFICATION] ?: true,
             vpnBypassEnabled = prefs[Keys.VPN_BYPASS_ENABLED] ?: true,
             material3Expressive = prefs[Keys.MATERIAL3_EXPRESSIVE] ?: false,
             customColorsEnabled = prefs[Keys.CUSTOM_COLORS_ENABLED] ?: false,
@@ -186,6 +207,7 @@ class PreferencesRepository(private val context: Context) {
             language = lang,
             passcodeEnabled = prefs[Keys.PASSCODE_ENABLED] ?: false,
             passcodePin = prefs[Keys.PASSCODE_PIN] ?: "",
+            autoLockMinutes = prefs[Keys.AUTO_LOCK_MINUTES] ?: 0,
             quickReplies = quickReplies,
             activeAccountId = activeAcc,
             accounts = accounts,
@@ -197,7 +219,15 @@ class PreferencesRepository(private val context: Context) {
             notifChannelPreview = prefs[Keys.NOTIF_CH_PREVIEW] ?: true,
             privacyLastSeen = prefs[Keys.PRIVACY_LAST_SEEN] ?: 0,
             privacyPhone = prefs[Keys.PRIVACY_PHONE] ?: 1,
-            privacyPhoto = prefs[Keys.PRIVACY_PHOTO] ?: 0
+            privacyPhoto = prefs[Keys.PRIVACY_PHOTO] ?: 0,
+            privacyCalls = prefs[Keys.PRIVACY_CALLS] ?: 0,
+            privacyGroups = prefs[Keys.PRIVACY_GROUPS] ?: 1,
+            privacyForwards = prefs[Keys.PRIVACY_FORWARDS] ?: 0,
+            privacyFindByPhone = prefs[Keys.PRIVACY_FIND_BY_PHONE] ?: true,
+            privacyHideTyping = prefs[Keys.PRIVACY_HIDE_TYPING] ?: false,
+            privacyGhostRead = prefs[Keys.PRIVACY_GHOST_READ] ?: false,
+            privacyBlockScreenshots = prefs[Keys.PRIVACY_BLOCK_SCREENSHOTS] ?: false,
+            privacyLockScreenHidePreview = prefs[Keys.PRIVACY_LOCK_HIDE_PREVIEW] ?: false
         )
     }
 
@@ -242,6 +272,10 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setBackgroundSyncEnabled(enabled: Boolean) {
         context.fluxDataStore.edit { it[Keys.BACKGROUND_SYNC_ENABLED] = enabled }
+    }
+
+    suspend fun setShowBackgroundNotification(show: Boolean) {
+        context.fluxDataStore.edit { it[Keys.SHOW_BG_NOTIFICATION] = show }
     }
 
     suspend fun setVpnBypassEnabled(enabled: Boolean) {
@@ -304,9 +338,28 @@ class PreferencesRepository(private val context: Context) {
             when (index) {
                 0 -> it[Keys.PRIVACY_LAST_SEEN] = optionOrdinal
                 1 -> it[Keys.PRIVACY_PHONE] = optionOrdinal
-                else -> it[Keys.PRIVACY_PHOTO] = optionOrdinal
+                2 -> it[Keys.PRIVACY_PHOTO] = optionOrdinal
+                3 -> it[Keys.PRIVACY_CALLS] = optionOrdinal
+                4 -> it[Keys.PRIVACY_GROUPS] = optionOrdinal
+                else -> it[Keys.PRIVACY_FORWARDS] = optionOrdinal
             }
         }
+    }
+
+    suspend fun setPrivacyToggle(key: String, enabled: Boolean) {
+        context.fluxDataStore.edit {
+            when (key) {
+                "find_by_phone" -> it[Keys.PRIVACY_FIND_BY_PHONE] = enabled
+                "hide_typing" -> it[Keys.PRIVACY_HIDE_TYPING] = enabled
+                "ghost_read" -> it[Keys.PRIVACY_GHOST_READ] = enabled
+                "block_screenshots" -> it[Keys.PRIVACY_BLOCK_SCREENSHOTS] = enabled
+                "lock_hide_preview" -> it[Keys.PRIVACY_LOCK_HIDE_PREVIEW] = enabled
+            }
+        }
+    }
+
+    suspend fun setAutoLockMinutes(minutes: Int) {
+        context.fluxDataStore.edit { it[Keys.AUTO_LOCK_MINUTES] = minutes.coerceAtLeast(0) }
     }
 
     suspend fun setChatTextSize(sizeSp: Float) {

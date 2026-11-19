@@ -88,6 +88,7 @@ class MaxClientEngine {
     val incomingMessageAlerts: SharedFlow<MaxMessage> = _incomingMessageAlerts.asSharedFlow()
 
     private val usersById = LinkedHashMap<Long, MaxUser>()
+    private val chatParticipantIds = LinkedHashMap<Long, List<Long>>()
     private val pendingResponses = LinkedHashMap<Int, CompletableDeferred<Result<JsonObject>>>()
 
     private var seqCounter = 0
@@ -110,12 +111,58 @@ class MaxClientEngine {
     private var qrPollJob: Job? = null
     private var reconnectJob: Job? = null
     private var reconnectAttempt = 0
+    private var consecutiveHandshakeFailures = 0
+    private var lastFrameReceivedMs = 0L
+    private var vpnBypassEnabledState: Boolean? = null
+    private var privacyHideTyping: Boolean = false
+    private var privacyGhostRead: Boolean = false
     private var openChatId: Long? = null
 
     fun setVpnBypassEnabled(enabled: Boolean) {
+        val prev = vpnBypassEnabledState
+        vpnBypassEnabledState = enabled
         platformSetVpnBypassEnabled(enabled)
-        if (started && (!isSocketOpen || !handshakeCompleted)) {
+        if (prev != null && prev != enabled && started && (!isSocketOpen || !handshakeCompleted)) {
             retryConnectionNow()
+        }
+    }
+
+    fun setPrivacyFlags(hideTyping: Boolean, ghostRead: Boolean) {
+        privacyHideTyping = hideTyping
+        privacyGhostRead = ghostRead
+    }
+
+    fun updateServerPrivacy(
+        lastSeenMode: Int,
+        phoneMode: Int,
+        callsMode: Int,
+        groupsMode: Int,
+        findByPhone: Boolean
+    ) {
+        if (!isSocketOpen || !handshakeCompleted) return
+        val mapMode: (Int) -> String = { m ->
+            when (m) {
+                1 -> "CONTACTS"
+                2 -> "NOBODY"
+                else -> "ALL"
+            }
+        }
+        scope.launch {
+            runCatching {
+                sendRequest(
+                    MaxOpcode.CONFIG,
+                    buildJsonObject {
+                        put("settings", buildJsonObject {
+                            put("user", buildJsonObject {
+                                put("HIDDEN", JsonPrimitive(lastSeenMode == 2))
+                                put("INCOMING_CALL", JsonPrimitive(mapMode(callsMode)))
+                                put("CHATS_INVITE", JsonPrimitive(mapMode(groupsMode)))
+                                put("SEARCH_BY_PHONE", JsonPrimitive(if (findByPhone) mapMode(phoneMode) else "NOBODY"))
+                            })
+                        })
+                    }
+                )
+            }
         }
     }
 
@@ -451,6 +498,7 @@ class MaxClientEngine {
 
     private fun handleDisconnect(reason: String) {
         val wasHandshaked = handshakeCompleted
+        val wasAuthenticated = _authStage.value is MaxAuthStage.Ready
         val transient = isTransientSocketDrop(reason)
         isSocketOpen = false
         isConnecting = false
@@ -461,8 +509,18 @@ class MaxClientEngine {
             if (transient) "Соединение с MAX переподключается"
             else "Соединение разорвано: $reason"
         )
-        if ((!wasHandshaked || transient) && !pendingQrAuthOnOpen) {
-            advanceConnectionStrategy()
+        if (!wasHandshaked) {
+            consecutiveHandshakeFailures++
+            if (!pendingQrAuthOnOpen) {
+                advanceConnectionStrategy()
+            }
+        } else {
+            // Keep the proven working transport/host after an authenticated session drop;
+            // only rotate strategy if we actually fail to reconnect twice in a row.
+            consecutiveHandshakeFailures = 0
+            if (!wasAuthenticated && !pendingQrAuthOnOpen && reconnectAttempt >= 2) {
+                advanceConnectionStrategy()
+            }
         }
         if (_authStage.value is MaxAuthStage.Loading &&
             !pendingQrAuthOnOpen &&
@@ -471,7 +529,7 @@ class MaxClientEngine {
             _authStage.value = MaxAuthStage.WaitPhoneNumber
         }
         _connectionStatus.value = MaxConnectionStatus.RECONNECTING
-        scheduleReconnect(fastRetry = (!wasHandshaked || transient) && strategyIndex != 0)
+        scheduleReconnect(fastRetry = !wasHandshaked && strategyIndex != 0)
     }
 
     private fun scheduleReconnect(fastRetry: Boolean = false) {
@@ -560,6 +618,8 @@ class MaxClientEngine {
             callsSeed = helloRes.getOrNull()?.longOrNull("callsSeed")
             handshakeCompleted = true
             reconnectAttempt = 0
+            consecutiveHandshakeFailures = 0
+            lastFrameReceivedMs = platformEpochMillis()
             lastConnectionError = null
             startHeartbeat()
 
@@ -600,17 +660,24 @@ class MaxClientEngine {
     private fun startHeartbeat() {
         pingJob?.cancel()
         pingJob = scope.launch {
+            var failedPings = 0
             while (isSocketOpen && handshakeCompleted) {
-                delay(25_000L)
+                delay(28_000L)
                 if (isSocketOpen && handshakeCompleted) {
                     val res = sendRequest(
                         MaxOpcode.PING,
                         buildJsonObject { put("interactive", JsonPrimitive(true)) }
                     )
-                    if (res.isFailure && isSocketOpen) {
-                        closeActiveSockets()
-                        handleDisconnect("ping timeout")
-                        break
+                    if (res.isSuccess) {
+                        failedPings = 0
+                    } else if (isSocketOpen) {
+                        failedPings++
+                        val idleMs = platformEpochMillis() - lastFrameReceivedMs
+                        if (failedPings >= 2 && idleMs > 45_000L) {
+                            closeActiveSockets()
+                            handleDisconnect("ping timeout")
+                            break
+                        }
                     }
                 }
             }
@@ -740,6 +807,7 @@ class MaxClientEngine {
     }
 
     private fun handleIncomingMaxFrame(frame: MaxFrame) {
+        lastFrameReceivedMs = platformEpochMillis()
         if (frame.cmd == MaxCmd.RESPONSE || frame.cmd == MaxCmd.ERROR) {
             val waiter = pendingResponses.remove(frame.seq)
             if (waiter != null) {
@@ -766,6 +834,10 @@ class MaxClientEngine {
     private fun handleServerPush(opcode: Int, payload: JsonObject) {
         val myId = _currentUser.value?.id ?: 0L
         when (opcode) {
+            MaxOpcode.RECONNECT -> {
+                closeActiveSockets()
+                handleDisconnect("server reconnect")
+            }
             MaxOpcode.NOTIF_MESSAGE -> {
                 val chatId = payload.longOrNull("chatId") ?: return
                 val msgObj = payload.obj("message") ?: return
@@ -1464,27 +1536,40 @@ class MaxClientEngine {
                 val configEnabled = login2Flags.boolOrNull("configEnabled") ?: false
                 if (needProfile || contactEnabled || configEnabled) {
                     val savedHash = storage.getString(slotKey(KEY_CONFIG_HASH)) ?: MaxEndpoints.DEFAULT_CONFIG_HASH
-                    sendRequest(
-                        MaxOpcode.LOGIN2,
-                        buildJsonObject {
-                            put("needProfile", JsonPrimitive(needProfile))
-                            put("contactsSync", JsonPrimitive(if (contactEnabled) 0 else -1))
-                            put("configHash", JsonPrimitive(savedHash))
+                    runCatching {
+                        sendRequest(
+                            MaxOpcode.LOGIN2,
+                            buildJsonObject {
+                                put("needProfile", JsonPrimitive(needProfile))
+                                put("contactsSync", JsonPrimitive(if (contactEnabled) 0 else -1))
+                                put("configHash", JsonPrimitive(savedHash))
+                            }
+                        ).onSuccess { l2 ->
+                            l2.obj("config")?.str("hash")?.takeIf { it.isNotBlank() }?.let {
+                                storage.putString(slotKey(KEY_CONFIG_HASH), it)
+                            }
+                            applyLoginOrSyncPayload(l2)
                         }
-                    ).onSuccess { l2 ->
-                        l2.obj("config")?.str("hash")?.takeIf { it.isNotBlank() }?.let {
-                            storage.putString(slotKey(KEY_CONFIG_HASH), it)
-                        }
-                        applyLoginOrSyncPayload(l2)
                     }
                 }
             }
 
             _authStage.value = MaxAuthStage.Ready
             _connectionStatus.value = MaxConnectionStatus.READY
-            fetchFolders()
-            fetchContacts()
-            fetchStories()
+            scope.launch {
+                hydrateMissingChatPeers()
+            }
+            if (_folders.value.isEmpty()) {
+                fetchFolders()
+            }
+        }
+    }
+
+    private fun recordChatParticipants(chatObj: JsonObject) {
+        val cid = chatObj.longOrNull("id") ?: return
+        val ids = chatObj.obj("participants")?.keys?.mapNotNull { it.toLongOrNull() }.orEmpty()
+        if (ids.isNotEmpty()) {
+            chatParticipantIds[cid] = ids
         }
     }
 
@@ -1508,13 +1593,106 @@ class MaxClientEngine {
         _contacts.value = usersById.values.filter { it.id != myId && it.isContact }
 
         val parsedChats = payload.arr("chats")?.mapNotNull { el ->
-            el.asObjOrNull()?.let { MaxMappers.parseChat(it, myId, usersById) }
+            el.asObjOrNull()?.let { cObj ->
+                recordChatParticipants(cObj)
+                MaxMappers.parseChat(cObj, myId, usersById)
+            }
         }.orEmpty()
 
         if (parsedChats.isNotEmpty()) {
             _chats.value = sortChats(parsedChats)
         }
         saveCachedSnapshot()
+    }
+
+    private fun applyHydratedUsersToChats() {
+        val myId = _currentUser.value?.id ?: 0L
+        _contacts.value = usersById.values.filter { it.id != myId && it.isContact }
+        var changed = false
+        val updated = _chats.value.map { chat ->
+            val peerId = chat.peerUserId
+            val peer = peerId?.let { usersById[it] }
+            if (peer != null) {
+                val needsTitle = chat.title.isBlank() ||
+                    chat.title.startsWith("Чат #") ||
+                    chat.title == "Чат MAX"
+                val newTitle = if (needsTitle) peer.fullName else chat.title
+                val newAvatar = chat.avatarUrl ?: peer.avatarUrl
+                val newKind = if (chat.kind == MaxChatKind.DIALOG && peer.isBot) MaxChatKind.BOT else chat.kind
+                if (newTitle != chat.title ||
+                    newAvatar != chat.avatarUrl ||
+                    newKind != chat.kind ||
+                    peer.isOnline != chat.isOnline ||
+                    peer.isVerified != chat.isVerified
+                ) {
+                    changed = true
+                    chat.copy(
+                        title = newTitle,
+                        avatarUrl = newAvatar,
+                        kind = newKind,
+                        isOnline = peer.isOnline,
+                        isVerified = peer.isVerified
+                    )
+                } else {
+                    chat
+                }
+            } else {
+                chat
+            }
+        }
+        if (changed) {
+            _chats.value = sortChats(updated)
+            saveCachedSnapshot()
+        }
+    }
+
+    suspend fun hydrateUsersByIds(userIds: Collection<Long>): Int {
+        val uniqueIds = userIds.filter { it > 0L }.distinct()
+        if (uniqueIds.isEmpty() || !isSocketOpen || !handshakeCompleted) return 0
+        var resolvedCount = 0
+        for (chunk in uniqueIds.chunked(50)) {
+            if (!isSocketOpen || !handshakeCompleted) break
+            val reqPayload = buildJsonObject {
+                put("contactIds", buildJsonArray { chunk.forEach { add(JsonPrimitive(it)) } })
+            }
+            var res = sendRequest(MaxOpcode.CONTACT_INFO_BATCH, reqPayload)
+            if (res.isFailure) {
+                res = sendRequest(MaxOpcode.CONTACT_INFO, reqPayload)
+            }
+            val body = res.getOrNull() ?: continue
+            val contactsArr = body.arr("contacts") ?: body.arr("users")
+            contactsArr?.forEach { el ->
+                el.asObjOrNull()?.let { cObj ->
+                    val existing = usersById[cObj.longOrNull("id") ?: -1L]
+                    MaxMappers.parseUser(cObj, existing)?.let { u ->
+                        usersById[u.id] = u
+                        resolvedCount++
+                    }
+                }
+            }
+        }
+        if (resolvedCount > 0) {
+            applyHydratedUsersToChats()
+        }
+        return resolvedCount
+    }
+
+    suspend fun hydrateMissingChatPeers(extraUserIds: Collection<Long> = emptyList()) {
+        val myId = _currentUser.value?.id ?: 0L
+        val needed = LinkedHashSet<Long>()
+        for (chat in _chats.value) {
+            val peerId = chat.peerUserId
+            if (peerId != null && peerId > 0L && peerId != myId) {
+                val cached = usersById[peerId]
+                if (cached == null || chat.title.startsWith("Чат #") || chat.title.isBlank()) {
+                    needed.add(peerId)
+                }
+            }
+        }
+        extraUserIds.filter { it > 0L && usersById[it] == null }.forEach { needed.add(it) }
+        if (needed.isNotEmpty()) {
+            hydrateUsersByIds(needed)
+        }
     }
 
     fun logout() {
@@ -1524,6 +1702,7 @@ class MaxClientEngine {
             storage.remove(slotKey(KEY_AUTH_TRANSPORT))
             storage.remove(slotKey(KEY_SNAPSHOT))
             usersById.clear()
+            chatParticipantIds.clear()
             _currentUser.value = null
             _chats.value = emptyList()
             _messagesByChat.value = emptyMap()
@@ -1562,12 +1741,21 @@ class MaxClientEngine {
         )
         res.onSuccess { p ->
             val myId = _currentUser.value?.id ?: 0L
+            p.arr("contacts")?.forEach { el ->
+                el.asObjOrNull()?.let { uObj ->
+                    MaxMappers.parseUser(uObj, usersById[uObj.longOrNull("id") ?: -1L])?.let { usersById[it.id] = it }
+                }
+            }
             val parsed = p.arr("chats")?.mapNotNull { el ->
-                el.asObjOrNull()?.let { MaxMappers.parseChat(it, myId, usersById) }
+                el.asObjOrNull()?.let { cObj ->
+                    recordChatParticipants(cObj)
+                    MaxMappers.parseChat(cObj, myId, usersById)
+                }
             }.orEmpty()
             if (parsed.isNotEmpty()) {
                 _chats.value = sortChats(parsed)
                 saveCachedSnapshot()
+                scope.launch { hydrateMissingChatPeers() }
             }
         }
     }
@@ -1902,6 +2090,7 @@ class MaxClientEngine {
     }
 
     fun sendTyping(chatId: Long) {
+        if (privacyHideTyping) return
         scope.launch {
             sendRequest(
                 MaxOpcode.MSG_TYPING,
@@ -1914,6 +2103,12 @@ class MaxClientEngine {
     }
 
     fun markChatRead(chatId: Long) {
+        if (privacyGhostRead) {
+            _chats.value = _chats.value.map {
+                if (it.id == chatId) it.copy(unreadCount = 0) else it
+            }
+            return
+        }
         val lastId = _messagesByChat.value[chatId].orEmpty().lastOrNull()?.id ?: 0L
         scope.launch {
             sendRequest(
@@ -2041,17 +2236,11 @@ class MaxClientEngine {
 
     fun fetchContacts() {
         scope.launch {
-            sendRequest(
-                MaxOpcode.GET_CONTACTS,
-                buildJsonObject { put("count", JsonPrimitive(100)) }
-            ).onSuccess { p ->
-                val myId = _currentUser.value?.id ?: 0L
-                val parsed = p.arr("contacts")?.mapNotNull { el ->
-                    el.asObjOrNull()?.let { MaxMappers.parseUser(it) }
-                }.orEmpty()
-                parsed.forEach { usersById[it.id] = it }
-                _contacts.value = parsed.filter { it.id != myId }
-            }
+            hydrateMissingChatPeers()
+            val myId = _currentUser.value?.id ?: 0L
+            val allKnown = usersById.values.filter { it.id != myId }
+            val onlyContacts = allKnown.filter { it.isContact }
+            _contacts.value = if (onlyContacts.isNotEmpty()) onlyContacts else allKnown
         }
     }
 
@@ -2077,15 +2266,17 @@ class MaxClientEngine {
 
     fun fetchFolders() {
         scope.launch {
-            sendRequest(
-                MaxOpcode.FOLDERS_GET,
-                buildJsonObject { put("folderSync", JsonPrimitive(0)) }
-            ).onSuccess { p ->
-                val list = p.arr("folders")?.mapNotNull { el ->
-                    el.asObjOrNull()?.let { MaxMappers.parseFolder(it) }
-                }.orEmpty()
-                _folders.value = list
-                saveCachedSnapshot()
+            runCatching {
+                sendRequest(
+                    MaxOpcode.FOLDERS_GET,
+                    buildJsonObject { put("folderSync", JsonPrimitive(0)) }
+                ).onSuccess { p ->
+                    val list = p.arr("folders")?.mapNotNull { el ->
+                        el.asObjOrNull()?.let { MaxMappers.parseFolder(it) }
+                    }.orEmpty()
+                    _folders.value = list
+                    saveCachedSnapshot()
+                }
             }
         }
     }
@@ -2107,14 +2298,8 @@ class MaxClientEngine {
     }
 
     fun fetchStories() {
-        scope.launch {
-            sendRequest(MaxOpcode.STORIES_FEED, buildJsonObject { }).onSuccess { p ->
-                val list = (p.arr("stories") ?: p.arr("items"))?.mapNotNull { el ->
-                    el.asObjOrNull()?.let { MaxMappers.parseStory(it, usersById) }
-                }.orEmpty()
-                _stories.value = list
-            }
-        }
+        // MAX protocol does not support opcode 201 on active mobile/web gateways;
+        // avoid sending unsupported opcodes that cause the server to drop the socket.
     }
 
     suspend fun fetchSessions(): List<MaxSession> {
@@ -2477,35 +2662,77 @@ class MaxClientEngine {
             MaxOpcode.CHAT_MEMBERS,
             buildJsonObject {
                 put("chatId", JsonPrimitive(chatId))
+                put("type", JsonPrimitive("MEMBER"))
                 put("marker", JsonPrimitive(0))
                 put("count", JsonPrimitive(100))
             }
         )
-        val payload = res.getOrNull() ?: return emptyList()
-        val parsed = payload.arr("members")?.mapNotNull { el ->
+        val payload = res.getOrNull()
+        payload?.arr("contacts")?.forEach { el ->
+            el.asObjOrNull()?.let { uObj ->
+                MaxMappers.parseUser(uObj, usersById[uObj.longOrNull("id") ?: -1L])?.let { usersById[it.id] = it }
+            }
+        }
+        val parsed = payload?.arr("members")?.mapNotNull { el ->
             val obj = el.asObjOrNull() ?: return@mapNotNull null
             val contactObj = obj.obj("contact") ?: obj
-            val user = MaxMappers.parseUser(contactObj) ?: return@mapNotNull null
+            val user = MaxMappers.parseUser(contactObj, usersById[contactObj.longOrNull("id") ?: -1L])
+                ?: obj.longOrNull("userId")?.let { usersById[it] }
+                ?: obj.longOrNull("id")?.let { usersById[it] }
+                ?: return@mapNotNull null
             usersById[user.id] = user
             val typeStr = obj.str("type")?.uppercase() ?: obj.str("role")?.uppercase() ?: "MEMBER"
             val admin = typeStr == "OWNER" || typeStr == "ADMIN" || (obj.intOrNull("permissions") ?: 0) > 0
             MaxChatMember(user = user, role = typeStr, isAdmin = admin)
         }.orEmpty()
-        if (parsed.isNotEmpty()) return parsed
+        if (parsed.isNotEmpty()) {
+            return parsed.sortedByDescending { it.isAdmin }
+        }
 
-        // Fallback to participants returned in CHAT_INFO
+        // Fallback to participants returned in CHAT_INFO + cached participant IDs + CONTACT_INFO hydration
         val infoRes = sendRequest(
             MaxOpcode.CHAT_INFO,
             buildJsonObject { put("chatIds", buildJsonArray { add(JsonPrimitive(chatId)) }) }
-        ).getOrNull() ?: return emptyList()
-        infoRes.arr("contacts")?.forEach { el ->
+        ).getOrNull()
+        infoRes?.arr("contacts")?.forEach { el ->
             el.asObjOrNull()?.let { uObj ->
-                MaxMappers.parseUser(uObj)?.let { usersById[it.id] = it }
+                MaxMappers.parseUser(uObj, usersById[uObj.longOrNull("id") ?: -1L])?.let { usersById[it.id] = it }
             }
         }
-        val chatObj = infoRes.arr("chats")?.firstOrNull()?.asObjOrNull()
-        val participantIds = chatObj?.obj("participants")?.keys?.mapNotNull { it.toLongOrNull() }.orEmpty()
-        return participantIds.mapNotNull { uid -> usersById[uid]?.let { MaxChatMember(user = it) } }
+        val chatObj = infoRes?.arr("chats")?.firstOrNull()?.asObjOrNull()
+        if (chatObj != null) {
+            recordChatParticipants(chatObj)
+        }
+        val ownerId = chatObj?.longOrNull("owner") ?: 0L
+        val adminIds = buildSet {
+            if (ownerId > 0L) add(ownerId)
+            chatObj?.obj("admins")?.keys?.mapNotNull { it.toLongOrNull() }?.let { addAll(it) }
+            chatObj?.arr("admins")?.mapNotNull {
+                runCatching { it.jsonPrimitive.longOrNull }.getOrNull()
+            }?.let { addAll(it) }
+        }
+        val participantIds = LinkedHashSet<Long>().apply {
+            chatObj?.obj("participants")?.keys?.mapNotNull { it.toLongOrNull() }?.let { addAll(it) }
+            chatParticipantIds[chatId]?.let { addAll(it) }
+            addAll(adminIds)
+        }.toList()
+
+        if (participantIds.isEmpty()) return emptyList()
+
+        val missingIds = participantIds.filter { usersById[it] == null }
+        if (missingIds.isNotEmpty()) {
+            hydrateUsersByIds(missingIds)
+        }
+
+        return participantIds.map { uid ->
+            val user = usersById[uid] ?: MaxUser(id = uid, firstName = "Участник #$uid")
+            val role = when {
+                uid == ownerId && ownerId > 0L -> "OWNER"
+                uid in adminIds -> "ADMIN"
+                else -> "MEMBER"
+            }
+            MaxChatMember(user = user, role = role, isAdmin = role != "MEMBER")
+        }.sortedByDescending { it.isAdmin }
     }
 
     fun loadChatMembers(chatId: Long, completion: (List<MaxChatMember>) -> Unit) {

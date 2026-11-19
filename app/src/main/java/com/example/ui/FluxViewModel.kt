@@ -163,6 +163,8 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
 
     private var searchJob: Job? = null
 
+    private var backgroundedAtMs: Long = 0L
+
     init {
         viewModelScope.launch {
             val initial = prefsRepo.preferencesFlow.first()
@@ -170,6 +172,10 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                 _isPasscodeLocked.value = true
             }
             max.setVpnBypassEnabled(initial.vpnBypassEnabled)
+            max.setPrivacyFlags(
+                hideTyping = initial.privacyHideTyping,
+                ghostRead = initial.privacyGhostRead
+            )
             max.start(initial.activeAccountId)
         }
         viewModelScope.launch {
@@ -199,8 +205,8 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             max.incomingMessageAlerts.collect { msg ->
                 val curPrefs = prefsRepo.preferencesFlow.first()
-                // Background notifications when background service is active are handled by MaxBackgroundService
-                if (app.isUiInForeground || curPrefs.backgroundSyncEnabled) return@collect
+                // When foreground service banner is active, MaxBackgroundService posts notifications
+                if (app.isUiInForeground || (curPrefs.backgroundSyncEnabled && curPrefs.showBackgroundNotification)) return@collect
                 val chat = max.chats.value.firstOrNull { it.id == msg.chatId }
                 if (chat != null && !chat.isMuted) {
                     val isGroupOrChannel = chat.kind == MaxChatKind.GROUP || chat.kind == MaxChatKind.CHANNEL
@@ -221,7 +227,8 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                         chatTitle = chat.title,
                         senderName = msg.senderName,
                         messageText = if (showPreview) msg.text.ifBlank { "Новое вложение" } else "Новое сообщение",
-                        isGroupOrChannel = isGroupOrChannel
+                        isGroupOrChannel = isGroupOrChannel,
+                        hideLockScreenPreview = curPrefs.privacyLockScreenHidePreview
                     )
                 }
             }
@@ -571,8 +578,56 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     fun updatePrivacySetting(settingIndex: Int, option: PrivacyOption) {
         viewModelScope.launch {
             prefsRepo.setPrivacySetting(settingIndex, option.ordinal)
+            val p = prefsRepo.preferencesFlow.first()
+            max.updateServerPrivacy(
+                lastSeenMode = p.privacyLastSeen,
+                phoneMode = p.privacyPhone,
+                callsMode = p.privacyCalls,
+                groupsMode = p.privacyGroups,
+                findByPhone = p.privacyFindByPhone
+            )
         }
         _toastMessage.tryEmit("Настройки приватности сохранены")
+    }
+
+    fun updatePrivacyToggle(key: String, enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setPrivacyToggle(key, enabled)
+            val p = prefsRepo.preferencesFlow.first()
+            max.setPrivacyFlags(
+                hideTyping = p.privacyHideTyping,
+                ghostRead = p.privacyGhostRead
+            )
+            if (key == "find_by_phone") {
+                max.updateServerPrivacy(
+                    lastSeenMode = p.privacyLastSeen,
+                    phoneMode = p.privacyPhone,
+                    callsMode = p.privacyCalls,
+                    groupsMode = p.privacyGroups,
+                    findByPhone = p.privacyFindByPhone
+                )
+            }
+        }
+    }
+
+    fun setAutoLockMinutes(minutes: Int) {
+        viewModelScope.launch { prefsRepo.setAutoLockMinutes(minutes) }
+    }
+
+    fun onAppBackgrounded() {
+        backgroundedAtMs = System.currentTimeMillis()
+    }
+
+    fun onAppResumed() {
+        val p = preferences.value
+        val mins = p.autoLockMinutes
+        if (p.passcodeEnabled && p.passcodePin.isNotBlank() && mins > 0 && backgroundedAtMs > 0L) {
+            val elapsedMs = System.currentTimeMillis() - backgroundedAtMs
+            if (elapsedMs >= mins * 60_000L) {
+                _isPasscodeLocked.value = true
+            }
+        }
+        backgroundedAtMs = 0L
     }
 
     suspend fun fetchBlockedUsers(): List<BlockedUserUi> =
@@ -647,13 +702,28 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     fun setBackgroundSyncEnabled(enabled: Boolean) {
         viewModelScope.launch {
             prefsRepo.setBackgroundSyncEnabled(enabled)
+            val showBanner = prefsRepo.preferencesFlow.first().showBackgroundNotification
             if (enabled) {
                 MaxSyncWorker.schedule(app)
-                if (max.authStage.value is com.flux.shared.max.MaxAuthStage.Ready) {
+                if (showBanner && max.authStage.value is com.flux.shared.max.MaxAuthStage.Ready) {
                     MaxBackgroundService.start(app)
+                } else {
+                    MaxBackgroundService.stop(app)
                 }
             } else {
                 MaxSyncWorker.cancel(app)
+                MaxBackgroundService.stop(app)
+            }
+        }
+    }
+
+    fun setShowBackgroundNotification(show: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setShowBackgroundNotification(show)
+            val bgEnabled = prefsRepo.preferencesFlow.first().backgroundSyncEnabled
+            if (show && bgEnabled && max.authStage.value is com.flux.shared.max.MaxAuthStage.Ready) {
+                MaxBackgroundService.start(app)
+            } else {
                 MaxBackgroundService.stop(app)
             }
         }
@@ -695,8 +765,12 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         max.toggleArchiveChat(chatId, archive)
     }
 
-    suspend fun fetchUserFullProfile(userId: Long): UserFullProfileUi? =
-        max.userById(userId)?.toFullProfileUi()
+    suspend fun fetchUserFullProfile(userId: Long): UserFullProfileUi? {
+        if (max.userById(userId) == null) {
+            max.hydrateUsersByIds(listOf(userId))
+        }
+        return max.userById(userId)?.toFullProfileUi()
+    }
 
     suspend fun fetchChatFullProfile(chatId: Long): ChatFullProfileUi? {
         val c = max.chats.value.firstOrNull { it.id == chatId } ?: return null

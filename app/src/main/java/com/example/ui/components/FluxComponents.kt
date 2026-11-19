@@ -322,20 +322,20 @@ fun FluxPastelBanner(
                 if (!glassEnabled) {
                     drawRect(color = surfaceBackdrop)
                 } else if (!dark) {
-                    val a = alphaScale.coerceIn(0.25f, 0.92f)
+                    val a = alphaScale.coerceIn(0.32f, 0.96f)
                     drawRect(
                         brush = Brush.verticalGradient(
-                            0.0f to surfaceBackdrop.copy(alpha = (0.94f).coerceAtLeast(a)),
-                            0.82f to surfaceBackdrop.copy(alpha = 0.88f),
-                            1.0f to surfaceBackdrop.copy(alpha = 0.76f)
+                            0.0f to surfaceBackdrop.copy(alpha = (0.96f).coerceAtLeast(a)),
+                            0.85f to surfaceBackdrop.copy(alpha = 0.92f),
+                            1.0f to surfaceBackdrop.copy(alpha = 0.86f)
                         )
                     )
                     drawRect(
                         brush = Brush.horizontalGradient(
                             colors = listOf(
-                                fluxColors.stripeMint.copy(alpha = if (visualConfig.material3Expressive) 0.42f else 0.28f),
-                                primaryTint.copy(alpha = 0.04f),
-                                fluxColors.stripeLavender.copy(alpha = if (visualConfig.material3Expressive) 0.42f else 0.26f)
+                                fluxColors.stripeMint.copy(alpha = if (visualConfig.material3Expressive) 0.45f else 0.30f),
+                                primaryTint.copy(alpha = 0.06f),
+                                fluxColors.stripeLavender.copy(alpha = if (visualConfig.material3Expressive) 0.45f else 0.30f)
                             )
                         )
                     )
@@ -351,17 +351,17 @@ fun FluxPastelBanner(
                     drawRect(
                         brush = Brush.horizontalGradient(
                             colors = listOf(
-                                fluxColors.stripeMint.copy(alpha = 0.22f),
-                                fluxColors.stripeLavender.copy(alpha = 0.22f)
+                                fluxColors.stripeMint.copy(alpha = 0.24f),
+                                fluxColors.stripeLavender.copy(alpha = 0.24f)
                             )
                         )
                     )
                 }
                 drawLine(
-                    color = dividerColor.copy(alpha = if (dark) 0.30f else 0.55f),
-                    start = Offset(0f, h - 0.6.dp.toPx()),
-                    end = Offset(w, h - 0.6.dp.toPx()),
-                    strokeWidth = 0.75.dp.toPx()
+                    color = dividerColor.copy(alpha = if (dark) 0.34f else 0.72f),
+                    start = Offset(0f, h - 0.8.dp.toPx()),
+                    end = Offset(w, h - 0.8.dp.toPx()),
+                    strokeWidth = 1.dp.toPx()
                 )
             }
         }
@@ -370,7 +370,8 @@ fun FluxPastelBanner(
 }
 
 /**
- * Signature vertical edge-rail navigation bar ("Настройки" / "Чаты").
+ * Signature vertical edge-rail navigation bar ("Настройки" / "Чаты")
+ * with unmistakably visible purple diagonal stripes in both Light and Dark themes.
  */
 @Composable
 fun FluxEdgeRail(
@@ -380,8 +381,12 @@ fun FluxEdgeRail(
     testTag: String,
     modifier: Modifier = Modifier
 ) {
-    val fluxColors = LocalFluxColors.current
-    val borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.45f
+    val railBase = if (dark) com.example.ui.theme.FluxRailBaseDark else com.example.ui.theme.FluxRailBaseLight
+    val stripePrimary = if (dark) com.example.ui.theme.FluxRailPurpleDark else com.example.ui.theme.FluxRailPurpleLight
+    val stripeSecondary = if (dark) Color(0xFF6B53CC) else com.example.ui.theme.FluxRailLavenderLight
+    val accentBorder = if (dark) stripePrimary.copy(alpha = 0.55f) else stripePrimary.copy(alpha = 0.65f)
+    val labelColor = if (dark) Color(0xFFE6DCFF) else Color(0xFF3E228F)
 
     Box(
         modifier = modifier
@@ -400,21 +405,24 @@ fun FluxEdgeRail(
                 drawRect(
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            fluxColors.stripeMint.copy(alpha = 0.44f),
-                            fluxColors.stripeLavender.copy(alpha = 0.44f),
-                            fluxColors.stripeMint.copy(alpha = 0.44f)
+                            railBase,
+                            stripeSecondary.copy(alpha = if (dark) 0.26f else 0.36f),
+                            railBase
                         )
                     )
                 )
-                val step = 28.dp.toPx()
-                val strokeW = step * 0.44f
+                val step = 26.dp.toPx()
+                val strokeW = step * 0.42f
                 val pad = strokeW * 1.5f
                 var y = -w - pad
                 var idx = 0
                 while (y < h + w + pad) {
                     drawLine(
-                        color = if (idx % 2 == 0) fluxColors.stripeMint.copy(alpha = 0.52f)
-                        else fluxColors.stripeLavender.copy(alpha = 0.52f),
+                        color = if (idx % 2 == 0) {
+                            stripePrimary.copy(alpha = if (dark) 0.34f else 0.36f)
+                        } else {
+                            stripeSecondary.copy(alpha = if (dark) 0.22f else 0.26f)
+                        },
                         start = Offset(-pad, y - pad * 0.5f),
                         end = Offset(w + pad, y + w * 0.85f + pad * 0.5f),
                         strokeWidth = strokeW,
@@ -423,12 +431,12 @@ fun FluxEdgeRail(
                     y += step
                     idx++
                 }
-                val lineX = if (isLeftEdge) w - 0.8.dp.toPx() else 0.8.dp.toPx()
+                val lineX = if (isLeftEdge) w - 1.dp.toPx() else 1.dp.toPx()
                 drawLine(
-                    color = borderColor,
+                    color = accentBorder,
                     start = Offset(lineX, 0f),
                     end = Offset(lineX, h),
-                    strokeWidth = 1.dp.toPx()
+                    strokeWidth = 1.6.dp.toPx()
                 )
             }
         }
@@ -444,8 +452,8 @@ fun FluxEdgeRail(
             Text(
                 text = label,
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Bold,
+                color = labelColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

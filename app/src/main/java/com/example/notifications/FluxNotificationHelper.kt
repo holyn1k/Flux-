@@ -76,6 +76,15 @@ object FluxNotificationHelper {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val hideIntent = Intent(context, MaxBackgroundService::class.java).apply {
+            action = MaxBackgroundService.ACTION_HIDE_BANNER
+        }
+        val hidePi = PendingIntent.getService(
+            context,
+            BG_SYNC_NOTIFICATION_ID + 1,
+            hideIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         return NotificationCompat.Builder(context, CHANNEL_BACKGROUND_SYNC)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle("flux • MAX")
@@ -85,6 +94,7 @@ object FluxNotificationHelper {
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(pi)
+            .addAction(0, "Скрыть", hidePi)
             .build()
     }
 
@@ -94,7 +104,8 @@ object FluxNotificationHelper {
         chatTitle: String,
         senderName: String,
         messageText: String,
-        isGroupOrChannel: Boolean
+        isGroupOrChannel: Boolean,
+        hideLockScreenPreview: Boolean = false
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -124,7 +135,7 @@ object FluxNotificationHelper {
             messageText
         }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+        val builder = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(chatTitle.ifBlank { "flux" })
             .setContentText(body.ifBlank { "Новое сообщение" })
@@ -132,10 +143,20 @@ object FluxNotificationHelper {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-            .build()
+
+        if (hideLockScreenPreview) {
+            val publicVersion = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                .setContentTitle("flux")
+                .setContentText("Новое сообщение")
+                .build()
+            builder
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setPublicVersion(publicVersion)
+        }
 
         runCatching {
-            NotificationManagerCompat.from(context).notify(requestCode, notification)
+            NotificationManagerCompat.from(context).notify(requestCode, builder.build())
         }
     }
 

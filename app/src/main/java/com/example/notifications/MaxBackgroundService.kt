@@ -49,6 +49,15 @@ class MaxBackgroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_HIDE_BANNER) {
+            serviceScope.launch {
+                val app = application as? FluxApp
+                runCatching { app?.preferencesRepository?.setShowBackgroundNotification(false) }
+                ServiceCompat.stopForeground(this@MaxBackgroundService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+            return START_NOT_STICKY
+        }
         return START_STICKY
     }
 
@@ -60,6 +69,11 @@ class MaxBackgroundService : Service() {
         collectJob = serviceScope.launch {
             launch {
                 val prefs = runCatching { app.preferencesRepository.preferencesFlow.first() }.getOrNull()
+                if (prefs?.showBackgroundNotification == false || prefs?.backgroundSyncEnabled == false) {
+                    ServiceCompat.stopForeground(this@MaxBackgroundService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    return@launch
+                }
                 engine.setVpnBypassEnabled(prefs?.vpnBypassEnabled ?: true)
                 engine.start(prefs?.activeAccountId ?: "default")
                 if (prefs?.backgroundSyncEnabled != false) {
@@ -112,7 +126,8 @@ class MaxBackgroundService : Service() {
                         chatTitle = chat?.title ?: msg.senderName,
                         senderName = msg.senderName,
                         messageText = previewText,
-                        isGroupOrChannel = isGroupOrChannel
+                        isGroupOrChannel = isGroupOrChannel,
+                        hideLockScreenPreview = prefs?.privacyLockScreenHidePreview ?: false
                     )
                 }
             }
@@ -140,6 +155,8 @@ class MaxBackgroundService : Service() {
     }
 
     companion object {
+        const val ACTION_HIDE_BANNER = "ru.flux.app.ACTION_HIDE_BG_BANNER"
+
         fun start(context: Context) {
             runCatching {
                 val intent = Intent(context, MaxBackgroundService::class.java)

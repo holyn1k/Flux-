@@ -194,6 +194,7 @@ object MaxOpcode {
     const val AUTH_CONFIRM = 23
     const val AUTH_CONFIRM_TRACK = 23
 
+    const val CONTACT_INFO_BATCH = 32
     const val GET_CONTACTS = 32
     const val CONTACT_INFO = 33
     const val CONTACT_UPDATE = 34

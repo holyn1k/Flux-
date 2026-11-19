@@ -27,12 +27,15 @@ object MaxMessagePackCodec {
     }
 
     fun decodeObject(bytes: ByteArray): JsonObject? {
-        if (bytes.isEmpty()) return null
+        if (bytes.isEmpty()) return JsonObject(emptyMap())
         return runCatching {
             val reader = ByteBufferReader(bytes)
             val el = readElement(reader)
-            if (reader.remaining() != 0) return null
-            el as? JsonObject
+            when (el) {
+                is JsonObject -> el
+                is JsonNull -> JsonObject(emptyMap())
+                else -> null
+            }
         }.getOrNull()
     }
 
