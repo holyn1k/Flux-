@@ -60,7 +60,11 @@ class MaxBackgroundService : Service() {
         collectJob = serviceScope.launch {
             launch {
                 val prefs = runCatching { app.preferencesRepository.preferencesFlow.first() }.getOrNull()
+                engine.setVpnBypassEnabled(prefs?.vpnBypassEnabled ?: true)
                 engine.start(prefs?.activeAccountId ?: "default")
+                if (prefs?.backgroundSyncEnabled != false) {
+                    MaxSyncWorker.schedule(this@MaxBackgroundService)
+                }
             }
 
             launch {

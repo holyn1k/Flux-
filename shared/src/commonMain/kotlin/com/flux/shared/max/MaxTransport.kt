@@ -47,3 +47,9 @@ expect fun platformRandomUuid(): String
 expect fun platformEpochMillis(): Long
 
 expect fun platformDeviceProfile(): MaxDeviceProfile
+
+expect fun platformSetVpnBypassEnabled(enabled: Boolean)
+
+expect fun platformIsVpnActive(): Boolean
+
+expect fun platformNetworkRouteLabel(): String

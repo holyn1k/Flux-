@@ -11,6 +11,63 @@ extension Color {
         let b = Double(u & 0xFF) / 255.0
         self.init(.sRGB, red: r, green: g, blue: b, opacity: a)
     }
+
+    init?(hexString: String) {
+        let clean = hexString.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "#", with: "")
+        guard let value = UInt64(clean, radix: 16) else { return nil }
+        if clean.count == 6 {
+            let r = Double((value >> 16) & 0xFF) / 255.0
+            let g = Double((value >> 8) & 0xFF) / 255.0
+            let b = Double(value & 0xFF) / 255.0
+            self.init(.sRGB, red: r, green: g, blue: b, opacity: 1.0)
+        } else if clean.count == 8 {
+            let a = Double((value >> 24) & 0xFF) / 255.0
+            let r = Double((value >> 16) & 0xFF) / 255.0
+            let g = Double((value >> 8) & 0xFF) / 255.0
+            let b = Double(value & 0xFF) / 255.0
+            self.init(.sRGB, red: r, green: g, blue: b, opacity: a)
+        } else {
+            return nil
+        }
+    }
+
+    func toHexString() -> String {
+        let ui = UIColor(self)
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+        let ri = Int(round(max(0, min(1, r)) * 255))
+        let gi = Int(round(max(0, min(1, g)) * 255))
+        let bi = Int(round(max(0, min(1, b)) * 255))
+        return String(format: "#%02X%02X%02X", ri, gi, bi)
+    }
+}
+
+enum FluxMotion {
+    static func flow(speed: String = UserDefaults.standard.string(forKey: "flux_anim_speed") ?? "slow") -> Animation? {
+        switch speed {
+        case "off":
+            return nil
+        case "medium":
+            return .easeInOut(duration: 0.34)
+        default:
+            return .easeInOut(duration: 0.68)
+        }
+    }
+
+    static func spring(speed: String = UserDefaults.standard.string(forKey: "flux_anim_speed") ?? "slow") -> Animation? {
+        switch speed {
+        case "off":
+            return nil
+        case "medium":
+            return .spring(response: 0.36, dampingFraction: 0.82)
+        default:
+            return .spring(response: 0.72, dampingFraction: 0.84)
+        }
+    }
 }
 
 struct FluxPalette {
@@ -19,16 +76,50 @@ struct FluxPalette {
     let secondary: Color
     let stripeA: Color
     let stripeB: Color
+    let outgoingBubble: Color
+    let incomingBubble: Color
+    let wallpaperTop: Color?
+    let wallpaperBottom: Color?
+    let isExpressive: Bool
+    let isCustom: Bool
 
-    static func fromShared(presetId: String, dark: Bool) -> FluxPalette {
+    static func fromShared(
+        presetId: String,
+        dark: Bool,
+        customEnabled: Bool = false,
+        customPrimaryHex: String = "#3B82F6",
+        customOutgoingHex: String = "#2563EB",
+        customIncomingHex: String = "#FFFFFF",
+        customWallTopHex: String = "#F4F8FF",
+        customWallBottomHex: String = "#E4EEFF",
+        m3Expressive: Bool = false
+    ) -> FluxPalette {
         let presets = SharedThemeTokens.shared.presets
         let match = presets.first(where: { $0.id == presetId }) ?? presets.first!
+        let basePrimary = Color(argbHex: dark ? match.primaryDarkHex : match.primaryLightHex)
+        let baseSecondary = Color(argbHex: dark ? match.secondaryDarkHex : match.secondaryLightHex)
+
+        let resolvedPrimary = customEnabled ? (Color(hexString: customPrimaryHex) ?? basePrimary) : basePrimary
+        let resolvedOutgoing = customEnabled ? (Color(hexString: customOutgoingHex) ?? resolvedPrimary) : resolvedPrimary
+        let resolvedIncoming = customEnabled
+            ? (Color(hexString: customIncomingHex) ?? (dark ? Color(.secondarySystemBackground) : Color(.systemBackground)))
+            : (dark ? Color(.secondarySystemBackground) : Color(.systemBackground))
+
+        let resolvedWallTop = customEnabled ? Color(hexString: customWallTopHex) : nil
+        let resolvedWallBottom = customEnabled ? Color(hexString: customWallBottomHex) : nil
+
         return FluxPalette(
             id: match.id,
-            primary: Color(argbHex: dark ? match.primaryDarkHex : match.primaryLightHex),
-            secondary: Color(argbHex: dark ? match.secondaryDarkHex : match.secondaryLightHex),
-            stripeA: Color(argbHex: match.stripeAHex),
-            stripeB: Color(argbHex: match.stripeBHex)
+            primary: resolvedPrimary,
+            secondary: customEnabled ? resolvedPrimary.opacity(0.82) : baseSecondary,
+            stripeA: customEnabled ? resolvedPrimary.opacity(0.24) : Color(argbHex: match.stripeAHex),
+            stripeB: customEnabled ? resolvedOutgoing.opacity(0.18) : Color(argbHex: match.stripeBHex),
+            outgoingBubble: resolvedOutgoing,
+            incomingBubble: resolvedIncoming,
+            wallpaperTop: resolvedWallTop,
+            wallpaperBottom: resolvedWallBottom,
+            isExpressive: m3Expressive,
+            isCustom: customEnabled
         )
     }
 }
@@ -42,7 +133,17 @@ struct FluxWallpaperBackground: View {
         let isDark = colorScheme == .dark
         let presets = SharedThemeTokens.shared.wallpapers
         let wp = presets.first(where: { $0.id == wallpaperId }) ?? presets.first!
-        if isDark {
+
+        if palette.isCustom, let top = palette.wallpaperTop, let bottom = palette.wallpaperBottom {
+            LinearGradient(
+                colors: isDark
+                    ? [Color(.systemGroupedBackground), top.opacity(0.26), bottom.opacity(0.22)]
+                    : [top, top.opacity(0.86), bottom],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .ignoresSafeArea()
+        } else if isDark {
             LinearGradient(
                 colors: [
                     Color(.systemGroupedBackground),
@@ -78,17 +179,16 @@ struct FluxStripeBackground: View {
         GeometryReader { geo in
             ZStack {
                 LinearGradient(
-                    colors: [
-                        palette.stripeA.opacity(isDark ? 0.22 : 0.76),
-                        palette.stripeB.opacity(isDark ? 0.22 : 0.76)
-                    ],
+                    colors: isDark
+                        ? [palette.stripeA.opacity(0.24), palette.stripeB.opacity(0.20)]
+                        : [Color.white, palette.primary.opacity(0.10), palette.secondary.opacity(0.12)],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
 
                 Canvas { context, size in
-                    let step: CGFloat = 28
-                    let bandWidth: CGFloat = 12
+                    let step: CGFloat = 32
+                    let bandWidth: CGFloat = 10
                     var x = -size.height
                     var idx = 0
                     while x < size.width + size.height {
@@ -96,8 +196,8 @@ struct FluxStripeBackground: View {
                         path.move(to: CGPoint(x: x, y: size.height + 8))
                         path.addLine(to: CGPoint(x: x + size.height * 0.9, y: -8))
                         let color = (idx % 2 == 0)
-                            ? palette.stripeA.opacity(isDark ? 0.24 : 0.65)
-                            : palette.stripeB.opacity(isDark ? 0.24 : 0.65)
+                            ? palette.stripeA.opacity(isDark ? 0.22 : 0.28)
+                            : palette.stripeB.opacity(isDark ? 0.22 : 0.22)
                         context.stroke(path, with: .color(color), lineWidth: bandWidth)
                         x += step
                         idx += 1
@@ -128,17 +228,29 @@ struct FluxTranslucentHeader<Content: View>: View {
             ZStack {
                 if useGlass {
                     Rectangle().fill(.ultraThinMaterial)
-                    FluxStripeBackground(palette: palette)
-                        .opacity(isDark ? 0.20 : 0.34)
+                    if isDark {
+                        LinearGradient(
+                            colors: [palette.primary.opacity(0.14), palette.secondary.opacity(0.08)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    } else {
+                        // Luminous crisp light frosted glass header
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.86), palette.primary.opacity(0.06)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
                 } else {
-                    Rectangle().fill(Color(.systemBackground))
+                    Rectangle().fill(isDark ? Color(.systemBackground) : Color.white)
                 }
             }
         )
         .overlay(
             Rectangle()
                 .frame(height: 0.6)
-                .foregroundStyle(Color.primary.opacity(0.08)),
+                .foregroundStyle(isDark ? Color.white.opacity(0.08) : palette.primary.opacity(0.12)),
             alignment: .bottom
         )
     }
@@ -146,20 +258,42 @@ struct FluxTranslucentHeader<Content: View>: View {
 
 struct FluxCardModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage("flux_m3_expressive") private var m3Expressive: Bool = false
     var cornerRadius: CGFloat = 18
 
     func body(content: Content) -> some View {
         let isDark = colorScheme == .dark
+        let radius = m3Expressive ? max(cornerRadius, 26) : cornerRadius
         content
             .background(
-                isDark ? Color(.secondarySystemBackground) : Color(.systemBackground),
-                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                isDark ? Color(.secondarySystemBackground) : Color.white,
+                in: RoundedRectangle(cornerRadius: radius, style: .continuous)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(isDark ? 0.12 : 0.08), lineWidth: 0.8)
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(
+                        isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06),
+                        lineWidth: 0.8
+                    )
             )
-            .shadow(color: Color.black.opacity(isDark ? 0.16 : 0.04), radius: 8, x: 0, y: 3)
+            .shadow(
+                color: Color.black.opacity(isDark ? 0.18 : 0.05),
+                radius: m3Expressive ? 14 : 9,
+                x: 0,
+                y: m3Expressive ? 6 : 3
+            )
+    }
+}
+
+struct FluxVerifiedBadgeView: View {
+    var size: CGFloat = 14
+    var tint: Color = Color(red: 0.12, green: 0.56, blue: 0.98)
+
+    var body: some View {
+        Image(systemName: "checkmark.seal.fill")
+            .font(.system(size: size, weight: .semibold))
+            .foregroundStyle(tint)
+            .accessibilityLabel("Подтвержденный аккаунт MAX")
     }
 }
 

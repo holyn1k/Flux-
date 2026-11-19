@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import PhotosUI
 import AVFoundation
+import WebKit
 import FluxShared
 
 enum FluxComposerMediaMode {
@@ -9,12 +10,20 @@ enum FluxComposerMediaMode {
     case videoNote
 }
 
+struct FluxBotMiniAppLaunch: Identifiable {
+    let id = UUID()
+    let title: String
+    let urlString: String
+}
+
 struct ChatDetailScreen: View {
     @EnvironmentObject private var maxClient: FluxMaxClient
     @AppStorage("flux_wallpaper_id") private var wallpaperId: String = "pastel_breeze"
     @AppStorage("flux_bubble_radius") private var bubbleRadius: Double = 20
     @AppStorage("flux_glass_header") private var glassHeader: Bool = true
+    @AppStorage("flux_anim_speed") private var animSpeed: String = "slow"
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
 
     let chat: FluxChatItem
     let strings: FluxStrings
@@ -28,6 +37,7 @@ struct ChatDetailScreen: View {
     @State private var showVideoNoteSheet = false
     @State private var showClearAlert = false
     @State private var mediaMode: FluxComposerMediaMode = .voice
+    @State private var activeBotMiniApp: FluxBotMiniAppLaunch? = nil
 
     // Voice recorder state
     @StateObject private var audioRecorder = FluxIosAudioRecorder()
@@ -58,6 +68,7 @@ struct ChatDetailScreen: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 7)
                     .background(.ultraThinMaterial)
+                    .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
                 messagesScrollArea
@@ -66,10 +77,15 @@ struct ChatDetailScreen: View {
 
                 if audioRecorder.isRecording || isLockedRecording {
                     lockedOrActiveRecordingBar
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 } else {
                     composerBar
+                        .transition(.opacity)
                 }
             }
+            .animation(FluxMotion.flow(speed: animSpeed), value: audioRecorder.isRecording)
+            .animation(FluxMotion.flow(speed: animSpeed), value: replyingTo?.id)
+            .animation(FluxMotion.flow(speed: animSpeed), value: editingMessage?.id)
         }
         .navigationBarBackButtonHidden(true)
         .onAppear {
@@ -98,11 +114,40 @@ struct ChatDetailScreen: View {
             VideoNotePickOrCaptureSheet(chatId: chat.id, strings: strings, palette: palette)
                 .environmentObject(maxClient)
         }
+        .sheet(item: $activeBotMiniApp) { launch in
+            FluxMiniAppWebViewSheet(title: launch.title, urlString: launch.urlString, palette: palette)
+        }
         .alert(strings.clearHistoryConfirm, isPresented: $showClearAlert) {
             Button(strings.clearHistory, role: .destructive) {
                 maxClient.clearChatHistory(chatId: chat.id, forAll: false)
             }
             Button(strings.cancel, role: .cancel) {}
+        }
+    }
+
+    private func handleBotButtonTap(message: FluxMessageItem, button: FluxInlineButtonItem) {
+        // Strictly bots only!
+        guard chat.isBot else { return }
+        let kind = button.kind.uppercased()
+        if kind == "WEB_APP" || kind == "OPEN_APP" || kind == "MINI_APP" {
+            let botUid = chat.peerUserId ?? chat.id
+            let targetUrl = maxClient.buildBotMiniAppUrl(
+                botUserId: botUid,
+                chatId: chat.id,
+                rawUrl: button.url.isEmpty ? button.payload : button.url
+            )
+            activeBotMiniApp = FluxBotMiniAppLaunch(title: button.text.isEmpty ? chat.title : button.text, urlString: targetUrl)
+        } else if kind == "URL" || kind == "LINK" || !button.url.isEmpty {
+            let raw = button.url.isEmpty ? button.payload : button.url
+            let lower = raw.lowercased()
+            if lower.contains("max.ru") || lower.hasPrefix("max://") || lower.hasPrefix("flux://") {
+                Task { await maxClient.handleDeepLink(url: raw) }
+            } else if let url = URL(string: raw) {
+                openURL(url)
+            }
+        } else {
+            let payload = button.payload.isEmpty ? button.text : button.payload
+            maxClient.sendBotCallback(chatId: chat.id, messageId: message.id, payload: payload)
         }
     }
 
@@ -122,15 +167,28 @@ struct ChatDetailScreen: View {
                     .frame(width: 38, height: 38)
                     .overlay(Text(chat.initials).font(.caption.bold()).foregroundStyle(.white))
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(chat.title)
-                        .font(.headline)
-                        .lineLimit(1)
-                    Text(chat.typingText ?? (chat.isChannel ? strings.channels : (chat.isGroup ? strings.groups : (chat.isOnline ? strings.online : strings.connected))))
+                    HStack(spacing: 4) {
+                        Text(chat.title)
+                            .font(.headline)
+                            .lineLimit(1)
+                        if chat.isVerified {
+                            FluxVerifiedBadgeView(size: 14)
+                        }
+                        if chat.isBot {
+                            Text("BOT")
+                                .font(.system(size: 9, weight: .bold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(palette.primary.opacity(0.16), in: Capsule())
+                                .foregroundStyle(palette.primary)
+                        }
+                    }
+                    Text(chat.typingText ?? (chat.isBot ? "Бот MAX" : (chat.isChannel ? strings.channels : (chat.isGroup ? strings.groups : (chat.isOnline ? strings.online : strings.connected)))))
                         .font(.caption2)
                         .foregroundStyle(chat.typingText != nil || chat.isOnline ? palette.primary : .secondary)
                 }
                 Spacer()
-                if let uid = chat.peerUserId {
+                if let uid = chat.peerUserId, !chat.isBot {
                     Button {
                         Task { await maxClient.startCall(userId: uid, peerName: chat.title, isVideo: false) }
                     } label: {
@@ -177,14 +235,19 @@ struct ChatDetailScreen: View {
                     ForEach(messages) { msg in
                         MessageBubble(
                             msg: msg,
+                            isBotChat: chat.isBot,
                             strings: strings,
                             palette: palette,
                             cornerRadius: bubbleRadius,
                             onReaction: { emoji in
                                 maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: emoji)
+                            },
+                            onBotButtonTap: { button in
+                                handleBotButtonTap(message: msg, button: button)
                             }
                         )
                         .id(msg.id)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
                         .contextMenu {
                             Button {
                                 maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: "👍")
@@ -217,10 +280,13 @@ struct ChatDetailScreen: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
+                .animation(FluxMotion.flow(speed: animSpeed), value: messages.count)
             }
             .onChange(of: messages.count) { _ in
                 if let last = messages.last {
-                    withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                    withAnimation(FluxMotion.flow(speed: animSpeed)) {
+                        proxy.scrollTo(last.id, anchor: .bottom)
+                    }
                 }
             }
         }
@@ -239,6 +305,7 @@ struct ChatDetailScreen: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 6)
             .background(.ultraThinMaterial)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
         } else if let edit = editingMessage {
             HStack {
                 Label("\(strings.edit): \(edit.text.prefix(40))", systemImage: "pencil")
@@ -253,6 +320,7 @@ struct ChatDetailScreen: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 6)
             .background(.ultraThinMaterial)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
 
@@ -346,13 +414,16 @@ struct ChatDetailScreen: View {
                         .font(.system(size: 34))
                         .foregroundStyle(palette.primary)
                 }
+                .transition(.scale.combined(with: .opacity))
             } else {
                 morphingMicVideoButton
+                    .transition(.scale.combined(with: .opacity))
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(.ultraThinMaterial)
+        .animation(FluxMotion.spring(speed: animSpeed), value: draftText.isEmpty)
     }
 
     private var morphingMicVideoButton: some View {
@@ -364,13 +435,16 @@ struct ChatDetailScreen: View {
             Image(systemName: iconName)
                 .font(.system(size: 19, weight: .semibold))
                 .foregroundStyle(palette.primary)
-                .scaleEffect(isHoldingRecord ? 1.25 : 1.0)
-                .animation(.spring(response: 0.25, dampingFraction: 0.65), value: mediaMode)
+                .scaleEffect(isHoldingRecord ? 1.24 : 1.0)
+                .animation(FluxMotion.spring(speed: animSpeed), value: mediaMode)
+                .animation(FluxMotion.spring(speed: animSpeed), value: isHoldingRecord)
         }
         .onTapGesture {
             let generator = UIImpactFeedbackGenerator(style: .light)
             generator.impactOccurred()
-            mediaMode = (mediaMode == .voice) ? .videoNote : .voice
+            withAnimation(FluxMotion.spring(speed: animSpeed)) {
+                mediaMode = (mediaMode == .voice) ? .videoNote : .voice
+            }
         }
         .onLongPressGesture(minimumDuration: 0.22, maximumDistance: 80, pressing: { pressing in
             if pressing && !isHoldingRecord {
@@ -416,89 +490,171 @@ struct ChatDetailScreen: View {
 
 private struct MessageBubble: View {
     let msg: FluxMessageItem
+    let isBotChat: Bool
     let strings: FluxStrings
     let palette: FluxPalette
     let cornerRadius: Double
     let onReaction: (String) -> Void
+    let onBotButtonTap: (FluxInlineButtonItem) -> Void
 
     var body: some View {
         HStack {
             if msg.isOutgoing { Spacer(minLength: 48) }
-            VStack(alignment: .leading, spacing: 5) {
-                if !msg.isOutgoing && !msg.senderName.isEmpty {
-                    Text(msg.senderName)
-                        .font(.caption.bold())
-                        .foregroundStyle(palette.primary)
-                }
-                if let reply = msg.replySnippet {
-                    Text(reply)
-                        .font(.caption)
-                        .lineLimit(2)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-                }
-                if let urlStr = msg.photoUrl, let url = URL(string: urlStr), urlStr.hasPrefix("http") {
-                    AsyncImage(url: url) { phase in
-                        if let img = phase.image {
-                            img.resizable()
-                                .scaledToFit()
-                                .frame(maxWidth: 230, maxHeight: 260)
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
-                        }
+            VStack(alignment: msg.isOutgoing ? .trailing : .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 5) {
+                    if !msg.isOutgoing && !msg.senderName.isEmpty {
+                        Text(msg.senderName)
+                            .font(.caption.bold())
+                            .foregroundStyle(palette.primary)
                     }
-                } else if let mediaLabel = msg.mediaLabel, msg.text.isEmpty {
-                    Text(mediaLabel)
-                        .font(.subheadline)
-                        .italic()
-                }
-                if !msg.text.isEmpty {
-                    Text(msg.text)
-                        .font(.body)
-                }
-                if !msg.reactions.isEmpty {
-                    HStack(spacing: 6) {
-                        ForEach(msg.reactions, id: \.self) { r in
-                            Button {
-                                onReaction(r.emoji)
-                            } label: {
-                                Text("\(r.emoji) \(r.count)")
-                                    .font(.caption2.bold())
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(r.isChosen ? Color.white.opacity(0.28) : Color.primary.opacity(0.08), in: Capsule())
+                    if let reply = msg.replySnippet {
+                        Text(reply)
+                            .font(.caption)
+                            .lineLimit(2)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    if let urlStr = msg.photoUrl, let url = URL(string: urlStr), urlStr.hasPrefix("http") {
+                        AsyncImage(url: url) { phase in
+                            if let img = phase.image {
+                                img.resizable()
+                                    .scaledToFit()
+                                    .frame(maxWidth: 230, maxHeight: 260)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                            }
+                        }
+                    } else if let mediaLabel = msg.mediaLabel, msg.text.isEmpty {
+                        Text(mediaLabel)
+                            .font(.subheadline)
+                            .italic()
+                    }
+                    if !msg.text.isEmpty {
+                        Text(msg.text)
+                            .font(.body)
+                    }
+                    if !msg.reactions.isEmpty {
+                        HStack(spacing: 6) {
+                            ForEach(msg.reactions, id: \.self) { r in
+                                Button {
+                                    onReaction(r.emoji)
+                                } label: {
+                                    Text("\(r.emoji) \(r.count)")
+                                        .font(.caption2.bold())
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(r.isChosen ? Color.white.opacity(0.28) : Color.primary.opacity(0.08), in: Capsule())
+                                }
                             }
                         }
                     }
-                }
-                HStack(spacing: 4) {
-                    if msg.isPinned {
-                        Image(systemName: "pin.fill").font(.caption2)
-                    }
-                    if msg.isEdited {
-                        Text(strings.editedLabel).font(.caption2)
-                    }
-                    Text(formatUnixTime(msg.date))
-                        .font(.caption2)
-                    if msg.isOutgoing {
-                        Image(systemName: msg.isFailed ? "exclamationmark.circle" : (msg.isSending ? "clock" : (msg.isRead ? "checkmark.circle.fill" : "checkmark")))
+                    HStack(spacing: 4) {
+                        if msg.isPinned {
+                            Image(systemName: "pin.fill").font(.caption2)
+                        }
+                        if msg.isEdited {
+                            Text(strings.editedLabel).font(.caption2)
+                        }
+                        Text(formatUnixTime(msg.date))
                             .font(.caption2)
+                        if msg.isOutgoing {
+                            Image(systemName: msg.isFailed ? "exclamationmark.circle" : (msg.isSending ? "clock" : (msg.isRead ? "checkmark.circle.fill" : "checkmark")))
+                                .font(.caption2)
+                        }
+                    }
+                    .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.80) : Color.secondary)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(
+                    msg.isOutgoing
+                        ? AnyShapeStyle(LinearGradient(colors: [palette.outgoingBubble, palette.secondary], startPoint: .topLeading, endPoint: .bottomTrailing))
+                        : AnyShapeStyle(palette.incomingBubble),
+                    in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                )
+                .shadow(color: Color.black.opacity(msg.isOutgoing ? 0.12 : 0.05), radius: 7, x: 0, y: 3)
+                .foregroundStyle(msg.isOutgoing ? Color.white : Color.primary)
+
+                // Bot inline buttons & Mini App launchers — STRICTLY ONLY inside bot chats!
+                if isBotChat && !msg.inlineButtons.isEmpty {
+                    VStack(spacing: 6) {
+                        ForEach(Array(msg.inlineButtons.enumerated()), id: \.offset) { _, row in
+                            HStack(spacing: 6) {
+                                ForEach(row) { btn in
+                                    Button {
+                                        onBotButtonTap(btn)
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            if btn.kind.uppercased() == "WEB_APP" || btn.kind.uppercased() == "OPEN_APP" {
+                                                Image(systemName: "app.badge.fill")
+                                                    .font(.caption2)
+                                            } else if btn.kind.uppercased() == "URL" || btn.kind.uppercased() == "LINK" {
+                                                Image(systemName: "arrow.up.right.square")
+                                                    .font(.caption2)
+                                            }
+                                            Text(btn.text)
+                                                .font(.caption.bold())
+                                                .lineLimit(1)
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 9)
+                                        .background(palette.primary.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .strokeBorder(palette.primary.opacity(0.32), lineWidth: 0.8)
+                                        )
+                                        .foregroundStyle(palette.primary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: 280)
+                }
+            }
+            if !msg.isOutgoing { Spacer(minLength: 48) }
+        }
+    }
+}
+
+private struct FluxMiniAppWebView: UIViewRepresentable {
+    let urlString: String
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.allowsBackForwardNavigationGestures = true
+        if let url = URL(string: urlString) {
+            webView.load(URLRequest(url: url))
+        }
+        return webView
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+}
+
+private struct FluxMiniAppWebViewSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let title: String
+    let urlString: String
+    let palette: FluxPalette
+
+    var body: some View {
+        NavigationStack {
+            FluxMiniAppWebView(urlString: urlString)
+                .ignoresSafeArea(edges: .bottom)
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button("Закрыть") { dismiss() }
+                            .foregroundStyle(palette.primary)
                     }
                 }
-                .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.80) : Color.secondary)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(
-                msg.isOutgoing
-                    ? AnyShapeStyle(LinearGradient(colors: [palette.primary, palette.secondary], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    : AnyShapeStyle(Color(.systemBackground)),
-                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            )
-            .shadow(color: Color.black.opacity(msg.isOutgoing ? 0.12 : 0.05), radius: 7, x: 0, y: 3)
-            .foregroundStyle(msg.isOutgoing ? Color.white : Color.primary)
-            if !msg.isOutgoing { Spacer(minLength: 48) }
         }
     }
 }
@@ -629,7 +785,7 @@ private struct VideoNotePickOrCaptureSheet: View {
             }
             .padding(24)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button(strings.close) { dismiss() }
                 }
             }

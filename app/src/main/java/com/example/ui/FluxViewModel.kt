@@ -41,10 +41,13 @@ import com.example.data.toUi
 import com.example.localization.AppLanguage
 import com.example.notifications.FluxNotificationHelper
 import com.example.notifications.MaxBackgroundService
+import com.example.notifications.MaxSyncWorker
+import com.example.ui.theme.AnimationSpeedMode
 import com.example.ui.theme.FluxAccentPreset
 import com.example.ui.theme.FluxWallpaperPreset
 import com.example.ui.theme.ThemeMode
 import com.flux.shared.max.MaxChatKind
+import com.flux.shared.max.MaxResolvedLink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -166,6 +169,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             if (initial.passcodeEnabled && initial.passcodePin.isNotBlank()) {
                 _isPasscodeLocked.value = true
             }
+            max.setVpnBypassEnabled(initial.vpnBypassEnabled)
             max.start(initial.activeAccountId)
         }
         viewModelScope.launch {
@@ -494,6 +498,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
 
     fun logOut() {
         MaxBackgroundService.stop(app)
+        MaxSyncWorker.cancel(app)
         max.logout()
     }
 
@@ -502,6 +507,39 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun terminateSession(sessionId: Long): Boolean {
         max.closeSession(sessionId)
         return true
+    }
+
+    suspend fun terminateAllOtherSessions(): Boolean {
+        val ok = max.closeAllOtherSessions()
+        _toastMessage.tryEmit(if (ok) "Остальные сессии завершены" else "Часть сессий не удалось завершить")
+        return ok
+    }
+
+    fun isVpnActive(): Boolean = max.isVpnActive()
+
+    fun networkRouteLabel(): String = max.networkRouteLabel()
+
+    fun retryConnection() {
+        max.retryConnectionNow()
+    }
+
+    suspend fun handleIncomingDeepLink(rawUrl: String): MaxResolvedLink? =
+        max.resolveMaxDeepLink(rawUrl)
+
+    suspend fun importPhoneContacts(phones: List<String>): Int {
+        var added = 0
+        for (phone in phones.distinct().take(25)) {
+            val found = runCatching { max.findUserByPhone(phone) }.getOrNull() ?: continue
+            max.addOrUpdateContact(found.id, found.firstName, found.lastName, found.phone)
+            added++
+        }
+        if (added > 0) {
+            max.fetchContacts()
+            _toastMessage.tryEmit("Найдено и добавлено контактов MAX: $added")
+        } else {
+            _toastMessage.tryEmit("Новых контактов MAX из телефонной книги не найдено")
+        }
+        return added
     }
 
     suspend fun fetchNotificationScopes(): Triple<ScopeNotificationUi, ScopeNotificationUi, ScopeNotificationUi> {
@@ -575,16 +613,47 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefsRepo.setAnimationsEnabled(enabled) }
     }
 
+    fun setAnimationSpeed(speed: AnimationSpeedMode) {
+        viewModelScope.launch { prefsRepo.setAnimationSpeed(speed) }
+    }
+
     fun setGlassHeaderEnabled(enabled: Boolean) {
         viewModelScope.launch { prefsRepo.setGlassHeaderEnabled(enabled) }
+    }
+
+    fun setMaterial3Expressive(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setMaterial3Expressive(enabled) }
+    }
+
+    fun setCustomColorsEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setCustomColorsEnabled(enabled) }
+    }
+
+    fun setCustomColorHex(slot: String, hex: Long) {
+        viewModelScope.launch { prefsRepo.setCustomColorHex(slot, hex) }
+    }
+
+    fun resetCustomColors() {
+        viewModelScope.launch { prefsRepo.resetCustomColors() }
+    }
+
+    fun setVpnBypassEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setVpnBypassEnabled(enabled)
+            max.setVpnBypassEnabled(enabled)
+        }
     }
 
     fun setBackgroundSyncEnabled(enabled: Boolean) {
         viewModelScope.launch {
             prefsRepo.setBackgroundSyncEnabled(enabled)
-            if (enabled && max.authStage.value is com.flux.shared.max.MaxAuthStage.Ready) {
-                MaxBackgroundService.start(app)
+            if (enabled) {
+                MaxSyncWorker.schedule(app)
+                if (max.authStage.value is com.flux.shared.max.MaxAuthStage.Ready) {
+                    MaxBackgroundService.start(app)
+                }
             } else {
+                MaxSyncWorker.cancel(app)
                 MaxBackgroundService.stop(app)
             }
         }
@@ -638,7 +707,8 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             peerUserId = c.peerUserId,
             memberCount = c.memberCount,
             isMuted = c.isMuted,
-            avatarLocalPath = c.avatarUrl
+            avatarLocalPath = c.avatarUrl,
+            isVerified = c.isVerified
         )
     }
 
@@ -810,8 +880,19 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         return Result.success(Unit)
     }
 
-    fun triggerInlineCallback(chatId: Long, messageId: Long, data: ByteArray) {}
-    suspend fun openMiniApp(chatId: Long, botUserId: Long, url: String): String? = url
+    fun triggerInlineCallback(chatId: Long, messageId: Long, data: ByteArray) {
+        val chat = max.chats.value.firstOrNull { it.id == chatId }
+        if (chat != null && chat.kind != MaxChatKind.BOT) return
+        max.sendBotCallback(chatId, messageId, data.decodeToString())
+    }
+
+    suspend fun openMiniApp(chatId: Long, botUserId: Long, url: String): String? {
+        val chat = max.chats.value.firstOrNull { it.id == chatId }
+        if (chat != null && chat.kind != MaxChatKind.BOT) return null
+        val targetBotId = if (botUserId != 0L) botUserId else (chat?.peerUserId ?: chatId)
+        return max.buildBotMiniAppUrl(targetBotId, chatId, url)
+    }
+
     fun translateMessage(chatId: Long, messageId: Long) {}
 
     fun playAudioTrack(path: String, title: String, performer: String) {

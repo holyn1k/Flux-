@@ -292,6 +292,7 @@ data class UserProfileUi(
     val isContact: Boolean = false,
     val isBlocked: Boolean = false,
     val isBot: Boolean = false,
+    val isVerified: Boolean = false,
     val birthdate: BirthdateUi? = null
 ) {
     val userId: Long get() = id
@@ -313,6 +314,7 @@ data class UserFullProfileUi(
     val isContact: Boolean = false,
     val isBlocked: Boolean = false,
     val isBot: Boolean = false,
+    val isVerified: Boolean = false,
     val birthdate: BirthdateUi? = null
 ) {
     val fullName: String
@@ -340,7 +342,8 @@ data class ChatFullProfileUi(
     val isMuted: Boolean = false,
     val members: List<ChatMemberUi> = emptyList(),
     val avatarLocalPath: String? = null,
-    val canEditInfo: Boolean = false
+    val canEditInfo: Boolean = false,
+    val isVerified: Boolean = false
 )
 
 data class SharedMediaItemUi(
@@ -584,7 +587,8 @@ fun MaxChat.toUi(): ChatItemUi = ChatItemUi(
     lastMessageIsRead = isLastRead,
     typingIndicatorText = typingText,
     isBot = (kind == MaxChatKind.BOT),
-    memberCount = memberCount
+    memberCount = memberCount,
+    isVerified = isVerified
 )
 
 fun MaxAttachment.toUi(): MessageMediaUi = when (this) {
@@ -691,9 +695,17 @@ fun MaxMessage.toUi(): MessageItemUi = MessageItemUi(
     isPinned = isPinned,
     inlineButtons = inlineButtons.map { row ->
         row.map { btn ->
+            val btnType = btn.type.uppercase()
+            val mappedKind = when {
+                btnType == "WEB_APP" || btnType == "OPEN_APP" || btnType == "APP" || btnType == "MINI_APP" ->
+                    InlineButtonTypeKind.WEB_APP
+                btn.url.isNotBlank() && (btnType == "LINK" || btnType == "URL" || btnType.isBlank()) ->
+                    InlineButtonTypeKind.URL
+                else -> InlineButtonTypeKind.CALLBACK
+            }
             InlineButtonUi(
                 text = btn.text,
-                kind = if (btn.url.isNotBlank()) InlineButtonTypeKind.URL else InlineButtonTypeKind.CALLBACK,
+                kind = mappedKind,
                 callbackData = btn.payload.toByteArray(),
                 url = btn.url
             )
@@ -720,6 +732,7 @@ fun MaxUser.toUi(): UserProfileUi = UserProfileUi(
     isContact = isContact,
     isBlocked = isBlocked,
     isBot = isBot,
+    isVerified = isVerified,
     birthdate = if (birthDay > 0 && birthMonth > 0) BirthdateUi(birthDay, birthMonth, birthYear) else null
 )
 
@@ -740,6 +753,7 @@ fun MaxUser.toFullProfileUi(): UserFullProfileUi = UserFullProfileUi(
     isContact = isContact,
     isBlocked = isBlocked,
     isBot = isBot,
+    isVerified = isVerified,
     birthdate = if (birthDay > 0 && birthMonth > 0) BirthdateUi(birthDay, birthMonth, birthYear) else null
 )
 
@@ -773,7 +787,7 @@ fun MaxSession.toUi(): SessionItemUi = SessionItemUi(
     platform = info,
     applicationName = clientName,
     country = location,
-    ipAddress = "",
+    ipAddress = ip,
     isCurrent = isCurrent,
     lastActiveDate = lastActiveSec.toInt()
 )

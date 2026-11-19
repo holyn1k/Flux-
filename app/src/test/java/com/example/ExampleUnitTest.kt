@@ -41,10 +41,45 @@ class ExampleUnitTest {
             id = 42L,
             title = "Новости MAX",
             kind = MaxChatKind.CHANNEL,
-            unreadCount = 3
+            unreadCount = 3,
+            isVerified = true
         ).toUi()
         assertEquals(com.example.data.ChatKind.CHANNEL, channel.kind)
         assertEquals(3, channel.unreadCount)
+        assertTrue(channel.isVerified)
+
+        val botMsg = com.flux.shared.max.MaxMessage(
+            id = 100L,
+            chatId = 42L,
+            senderId = 7L,
+            senderName = "Bot",
+            isOutgoing = false,
+            text = "Меню",
+            timestampSec = 1730000000L,
+            inlineButtons = listOf(
+                listOf(
+                    com.flux.shared.max.MaxInlineButton(
+                        text = "Mini App",
+                        type = "WEB_APP",
+                        url = "https://example.com/app"
+                    )
+                )
+            )
+        ).toUi()
+        assertEquals(1, botMsg.inlineButtons.size)
+        assertEquals("WEB_APP", botMsg.inlineButtons.first().first().type)
+
+        val sessionUi = com.flux.shared.max.MaxSession(
+            id = 5L,
+            clientName = "flux Android",
+            info = "Android 15",
+            location = "Moscow",
+            ip = "10.0.0.1",
+            lastActiveSec = 1730000000L,
+            isCurrent = true
+        ).toUi()
+        assertEquals("10.0.0.1", sessionUi.ip)
+        assertTrue(sessionUi.isCurrent)
 
         val strings = stringsFor(AppLanguage.RU)
         assertEquals(strings.online, MaxUiHelpers.formatLastSeen(0, UserStatusUi.ONLINE, strings))

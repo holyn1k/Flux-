@@ -41,11 +41,13 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -93,8 +95,10 @@ import com.example.data.CountryCatalog
 import com.example.data.CountryItem
 import com.example.localization.AppLanguage
 import com.example.localization.FluxStrings
+import com.example.ui.components.FluxFlowEntrance
 import com.example.ui.components.FluxLogo
 import com.example.ui.components.FluxSearchBar
+import com.example.ui.theme.LocalFluxVisualConfig
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.delay
@@ -108,7 +112,10 @@ fun PhoneAuthScreen(
     error: String?,
     onSubmitPhone: (String) -> Unit,
     onRequestQrLogin: () -> Unit,
-    onClearError: () -> Unit
+    onClearError: () -> Unit,
+    vpnBypassEnabled: Boolean = true,
+    networkRouteLabel: String = "",
+    onToggleVpnBypass: (Boolean) -> Unit = {}
 ) {
     var selectedCountry by remember { mutableStateOf(CountryCatalog.defaultRussia) }
     var phoneDigits by remember { mutableStateOf("") }
@@ -305,6 +312,39 @@ fun PhoneAuthScreen(
                                 color = MaterialTheme.colorScheme.error
                             )
                         }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            FilterChip(
+                                selected = vpnBypassEnabled,
+                                onClick = { onToggleVpnBypass(!vpnBypassEnabled) },
+                                label = {
+                                    Text(
+                                        text = if (vpnBypassEnabled) "${strings.vpnBypassTitle}: ВКЛ" else "${strings.vpnBypassTitle}: ВЫКЛ",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Shield,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                modifier = Modifier.testTag("auth_vpn_bypass_chip")
+                            )
+                            if (networkRouteLabel.isNotBlank()) {
+                                Text(
+                                    text = networkRouteLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -445,14 +485,15 @@ fun CodeAuthScreen(
                 .imePadding(),
             contentAlignment = Alignment.Center
         ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
-                modifier = Modifier
-                    .widthIn(max = 440.dp)
-                    .padding(20.dp)
-            ) {
+            FluxFlowEntrance(delayMs = 80, offsetYDp = 28f) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .widthIn(max = 440.dp)
+                        .padding(20.dp)
+                ) {
                 Column(
                     modifier = Modifier
                         .verticalScroll(rememberScrollState())
@@ -586,6 +627,7 @@ fun CodeAuthScreen(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -656,6 +698,7 @@ private fun SegmentedOtpInput(
                         val char = code.getOrNull(idx)?.toString().orEmpty()
                         val isActive = idx == activeIndex && code.length < length
                         val isFilled = char.isNotEmpty()
+                        val visual = LocalFluxVisualConfig.current
                         val borderColor by animateColorAsState(
                             targetValue = when {
                                 hasError -> MaterialTheme.colorScheme.error
@@ -663,6 +706,9 @@ private fun SegmentedOtpInput(
                                 isFilled -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
                                 else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
                             },
+                            animationSpec = androidx.compose.animation.core.tween(
+                                durationMillis = (visual.animationDurationMillis * 0.65f).toInt()
+                            ),
                             label = "otp_border_$idx"
                         )
                         val boxBg by animateColorAsState(
@@ -671,11 +717,17 @@ private fun SegmentedOtpInput(
                                 isFilled -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
                                 else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
                             },
+                            animationSpec = androidx.compose.animation.core.tween(
+                                durationMillis = (visual.animationDurationMillis * 0.65f).toInt()
+                            ),
                             label = "otp_bg_$idx"
                         )
                         val cellScale by animateFloatAsState(
-                            targetValue = if (isActive) 1.06f else 1f,
-                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                            targetValue = if (isActive) 1.07f else 1f,
+                            animationSpec = spring(
+                                dampingRatio = visual.springDamping,
+                                stiffness = visual.springStiffness
+                            ),
                             label = "otp_scale_$idx"
                         )
                         Surface(
@@ -738,14 +790,15 @@ fun QrAuthScreen(
                 .safeDrawingPadding(),
             contentAlignment = Alignment.Center
         ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
-                modifier = Modifier
-                    .widthIn(max = 440.dp)
-                    .padding(20.dp)
-            ) {
+            FluxFlowEntrance(delayMs = 80, offsetYDp = 28f) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .widthIn(max = 440.dp)
+                        .padding(20.dp)
+                ) {
                 Column(
                     modifier = Modifier
                         .verticalScroll(rememberScrollState())
@@ -842,6 +895,7 @@ fun QrAuthScreen(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -866,14 +920,15 @@ fun PasswordAuthScreen(
                 .imePadding(),
             contentAlignment = Alignment.Center
         ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
-                modifier = Modifier
-                    .widthIn(max = 440.dp)
-                    .padding(20.dp)
-            ) {
+            FluxFlowEntrance(delayMs = 80, offsetYDp = 28f) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .widthIn(max = 440.dp)
+                        .padding(20.dp)
+                ) {
                 Column(
                     modifier = Modifier.padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -970,6 +1025,7 @@ fun PasswordAuthScreen(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -993,14 +1049,15 @@ fun RegistrationAuthScreen(
                 .imePadding(),
             contentAlignment = Alignment.Center
         ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
-                modifier = Modifier
-                    .widthIn(max = 440.dp)
-                    .padding(20.dp)
-            ) {
+            FluxFlowEntrance(delayMs = 80, offsetYDp = 28f) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .widthIn(max = 440.dp)
+                        .padding(20.dp)
+                ) {
                 Column(
                     modifier = Modifier.padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -1076,6 +1133,7 @@ fun RegistrationAuthScreen(
                         Text(strings.continueAction)
                     }
                 }
+            }
             }
         }
     }

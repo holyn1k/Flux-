@@ -44,6 +44,8 @@ import platform.darwin.NSObject
 import platform.posix.memcpy
 import kotlin.coroutines.resume
 
+private var iosVpnBypassEnabled: Boolean = true
+
 @OptIn(ExperimentalForeignApi::class)
 private fun ByteArray.toNSData(): NSData {
     if (isEmpty()) return NSData()
@@ -64,6 +66,17 @@ private fun NSData.toByteArray(): ByteArray {
     return result
 }
 
+private fun makeIosSessionConfig(): NSURLSessionConfiguration =
+    NSURLSessionConfiguration.defaultSessionConfiguration.apply {
+        allowsExpensiveNetworkAccess = true
+        allowsConstrainedNetworkAccess = true
+        waitsForConnectivity = true
+        if (iosVpnBypassEnabled) {
+            connectionProxyDictionary = emptyMap<Any?, Any>()
+        }
+    }
+
+@OptIn(BetaInteropApi::class)
 actual class PlatformWebSocket actual constructor() {
     private var session: NSURLSession? = null
     private var task: NSURLSessionWebSocketTask? = null
@@ -106,7 +119,7 @@ actual class PlatformWebSocket actual constructor() {
             }
         }
 
-        val config = NSURLSessionConfiguration.defaultSessionConfiguration
+        val config = makeIosSessionConfig()
         val nsSession = NSURLSession.sessionWithConfiguration(
             configuration = config,
             delegate = delegate,
@@ -174,7 +187,7 @@ actual class PlatformBinarySocket actual constructor() {
         activeListener = listener
         rxBuffer = ByteArray(0)
 
-        val config = NSURLSessionConfiguration.defaultSessionConfiguration
+        val config = makeIosSessionConfig()
         val nsSession = NSURLSession.sessionWithConfiguration(
             configuration = config,
             delegate = null,
@@ -352,11 +365,17 @@ actual fun platformRandomUuid(): String = NSUUID().UUIDString.lowercase()
 
 actual fun platformEpochMillis(): Long = (NSDate().timeIntervalSince1970 * 1000.0).toLong()
 
+actual fun platformSetVpnBypassEnabled(enabled: Boolean) {
+    iosVpnBypassEnabled = enabled
+}
+
+actual fun platformIsVpnActive(): Boolean = false
+
+actual fun platformNetworkRouteLabel(): String =
+    if (iosVpnBypassEnabled) "Прямой маршрут MAX (без прокси)" else "Системный маршрут iOS"
+
 actual fun platformDeviceProfile(): MaxDeviceProfile {
-    val lang = NSLocale.currentLocale.localeIdentifier
-        .substringBefore("_")
-        .substringBefore("-")
-        .ifBlank { "ru" }
+    val lang = (NSLocale.currentLocale.languageCode ?: "ru").ifBlank { "ru" }
     val dev = UIDevice.currentDevice
     val osVer = "${dev.systemName} ${dev.systemVersion}"
     return MaxDeviceProfile(

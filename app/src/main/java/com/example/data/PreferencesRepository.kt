@@ -7,9 +7,11 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.localization.AppLanguage
+import com.example.ui.theme.AnimationSpeedMode
 import com.example.ui.theme.FluxAccentPreset
 import com.example.ui.theme.FluxWallpaperPreset
 import com.example.ui.theme.ThemeMode
@@ -33,8 +35,17 @@ data class UserAppPreferences(
     val bubbleCornerDp: Float = 20f,
     val compactMode: Boolean = false,
     val animationsEnabled: Boolean = true,
+    val animationSpeed: AnimationSpeedMode = AnimationSpeedMode.SLOW_SMOOTH,
     val glassHeaderEnabled: Boolean = true,
     val backgroundSyncEnabled: Boolean = true,
+    val vpnBypassEnabled: Boolean = true,
+    val material3Expressive: Boolean = false,
+    val customColorsEnabled: Boolean = false,
+    val customPrimaryHex: Long = 0xFF1A73E8,
+    val customOutgoingBubbleHex: Long = 0xFFD9ECFF,
+    val customIncomingBubbleHex: Long = 0xFFFFFFFF,
+    val customWallpaperTopHex: Long = 0xFFF8FBFF,
+    val customWallpaperBottomHex: Long = 0xFFEEF5FF,
     val chatTextSizeSp: Float = 15f,
     val language: AppLanguage = AppLanguage.RU,
     val passcodeEnabled: Boolean = false,
@@ -62,8 +73,17 @@ class PreferencesRepository(private val context: Context) {
         val BUBBLE_CORNER_DP = floatPreferencesKey("bubble_corner_dp")
         val COMPACT_MODE = booleanPreferencesKey("compact_mode")
         val ANIMATIONS_ENABLED = booleanPreferencesKey("animations_enabled")
+        val ANIMATION_SPEED = stringPreferencesKey("animation_speed")
         val GLASS_HEADER_ENABLED = booleanPreferencesKey("glass_header_enabled")
         val BACKGROUND_SYNC_ENABLED = booleanPreferencesKey("background_sync_enabled")
+        val VPN_BYPASS_ENABLED = booleanPreferencesKey("vpn_bypass_enabled")
+        val MATERIAL3_EXPRESSIVE = booleanPreferencesKey("material3_expressive")
+        val CUSTOM_COLORS_ENABLED = booleanPreferencesKey("custom_colors_enabled")
+        val CUSTOM_PRIMARY_HEX = longPreferencesKey("custom_primary_hex")
+        val CUSTOM_OUTGOING_HEX = longPreferencesKey("custom_outgoing_hex")
+        val CUSTOM_INCOMING_HEX = longPreferencesKey("custom_incoming_hex")
+        val CUSTOM_WALLPAPER_TOP_HEX = longPreferencesKey("custom_wallpaper_top_hex")
+        val CUSTOM_WALLPAPER_BOTTOM_HEX = longPreferencesKey("custom_wallpaper_bottom_hex")
         val CHAT_TEXT_SIZE = floatPreferencesKey("chat_text_size")
         val LANGUAGE = stringPreferencesKey("language")
         val PASSCODE_ENABLED = booleanPreferencesKey("passcode_enabled")
@@ -139,6 +159,10 @@ class PreferencesRepository(private val context: Context) {
             accounts.any { it.id == id }
         } ?: accounts.first().id
 
+        val animSpeed = prefs[Keys.ANIMATION_SPEED]?.let { id ->
+            AnimationSpeedMode.entries.firstOrNull { it.id == id }
+        } ?: AnimationSpeedMode.SLOW_SMOOTH
+
         UserAppPreferences(
             acceptedTerms = prefs[Keys.ACCEPTED_TERMS] ?: false,
             themeMode = theme,
@@ -147,8 +171,17 @@ class PreferencesRepository(private val context: Context) {
             bubbleCornerDp = prefs[Keys.BUBBLE_CORNER_DP] ?: 20f,
             compactMode = prefs[Keys.COMPACT_MODE] ?: false,
             animationsEnabled = prefs[Keys.ANIMATIONS_ENABLED] ?: true,
+            animationSpeed = animSpeed,
             glassHeaderEnabled = prefs[Keys.GLASS_HEADER_ENABLED] ?: true,
             backgroundSyncEnabled = prefs[Keys.BACKGROUND_SYNC_ENABLED] ?: true,
+            vpnBypassEnabled = prefs[Keys.VPN_BYPASS_ENABLED] ?: true,
+            material3Expressive = prefs[Keys.MATERIAL3_EXPRESSIVE] ?: false,
+            customColorsEnabled = prefs[Keys.CUSTOM_COLORS_ENABLED] ?: false,
+            customPrimaryHex = prefs[Keys.CUSTOM_PRIMARY_HEX] ?: 0xFF1A73E8,
+            customOutgoingBubbleHex = prefs[Keys.CUSTOM_OUTGOING_HEX] ?: 0xFFD9ECFF,
+            customIncomingBubbleHex = prefs[Keys.CUSTOM_INCOMING_HEX] ?: 0xFFFFFFFF,
+            customWallpaperTopHex = prefs[Keys.CUSTOM_WALLPAPER_TOP_HEX] ?: 0xFFF8FBFF,
+            customWallpaperBottomHex = prefs[Keys.CUSTOM_WALLPAPER_BOTTOM_HEX] ?: 0xFFEEF5FF,
             chatTextSizeSp = prefs[Keys.CHAT_TEXT_SIZE] ?: 15f,
             language = lang,
             passcodeEnabled = prefs[Keys.PASSCODE_ENABLED] ?: false,
@@ -196,12 +229,55 @@ class PreferencesRepository(private val context: Context) {
         context.fluxDataStore.edit { it[Keys.ANIMATIONS_ENABLED] = enabled }
     }
 
+    suspend fun setAnimationSpeed(speed: AnimationSpeedMode) {
+        context.fluxDataStore.edit {
+            it[Keys.ANIMATION_SPEED] = speed.id
+            it[Keys.ANIMATIONS_ENABLED] = (speed != AnimationSpeedMode.OFF)
+        }
+    }
+
     suspend fun setGlassHeaderEnabled(enabled: Boolean) {
         context.fluxDataStore.edit { it[Keys.GLASS_HEADER_ENABLED] = enabled }
     }
 
     suspend fun setBackgroundSyncEnabled(enabled: Boolean) {
         context.fluxDataStore.edit { it[Keys.BACKGROUND_SYNC_ENABLED] = enabled }
+    }
+
+    suspend fun setVpnBypassEnabled(enabled: Boolean) {
+        context.fluxDataStore.edit { it[Keys.VPN_BYPASS_ENABLED] = enabled }
+    }
+
+    suspend fun setMaterial3Expressive(enabled: Boolean) {
+        context.fluxDataStore.edit { it[Keys.MATERIAL3_EXPRESSIVE] = enabled }
+    }
+
+    suspend fun setCustomColorsEnabled(enabled: Boolean) {
+        context.fluxDataStore.edit { it[Keys.CUSTOM_COLORS_ENABLED] = enabled }
+    }
+
+    suspend fun setCustomColorHex(slot: String, hex: Long) {
+        context.fluxDataStore.edit {
+            it[Keys.CUSTOM_COLORS_ENABLED] = true
+            when (slot) {
+                "primary" -> it[Keys.CUSTOM_PRIMARY_HEX] = hex
+                "outgoing" -> it[Keys.CUSTOM_OUTGOING_HEX] = hex
+                "incoming" -> it[Keys.CUSTOM_INCOMING_HEX] = hex
+                "wallpaper_top" -> it[Keys.CUSTOM_WALLPAPER_TOP_HEX] = hex
+                "wallpaper_bottom" -> it[Keys.CUSTOM_WALLPAPER_BOTTOM_HEX] = hex
+            }
+        }
+    }
+
+    suspend fun resetCustomColors() {
+        context.fluxDataStore.edit {
+            it[Keys.CUSTOM_COLORS_ENABLED] = false
+            it[Keys.CUSTOM_PRIMARY_HEX] = 0xFF1A73E8
+            it[Keys.CUSTOM_OUTGOING_HEX] = 0xFFD9ECFF
+            it[Keys.CUSTOM_INCOMING_HEX] = 0xFFFFFFFF
+            it[Keys.CUSTOM_WALLPAPER_TOP_HEX] = 0xFFF8FBFF
+            it[Keys.CUSTOM_WALLPAPER_BOTTOM_HEX] = 0xFFEEF5FF
+        }
     }
 
     suspend fun setNotificationScope(scopeIndex: Int, muted: Boolean, preview: Boolean) {

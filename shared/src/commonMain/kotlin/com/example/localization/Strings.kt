@@ -225,7 +225,25 @@ data class FluxStrings(
     val slideToCancelHint: String,
     val slideUpToLockHint: String,
     val recordingLockedLabel: String,
-    val quickRepliesLabel: String
+    val quickRepliesLabel: String,
+    val vpnBypassTitle: String,
+    val vpnBypassDesc: String,
+    val terminateAllOthers: String,
+    val refreshSessions: String,
+    val currentDeviceBadge: String,
+    val verifiedBadgeLabel: String,
+    val material3ExpressiveLabel: String,
+    val material3ExpressiveDesc: String,
+    val animationSpeedLabel: String,
+    val animationSlowSmooth: String,
+    val animationMedium: String,
+    val animationOff: String,
+    val customColorsTitle: String,
+    val customColorsDesc: String,
+    val resetColorsAction: String,
+    val scanQrCameraAction: String,
+    val importContactsAction: String,
+    val directLinksTitle: String
 )
 
 fun stringsFor(lang: AppLanguage): FluxStrings = when (lang) {
@@ -449,7 +467,25 @@ fun stringsFor(lang: AppLanguage): FluxStrings = when (lang) {
         slideToCancelHint = "← Смахните для отмены",
         slideUpToLockHint = "↑ Вверх — закрепить",
         recordingLockedLabel = "Запись закреплена",
-        quickRepliesLabel = "Быстрые ответы"
+        quickRepliesLabel = "Быстрые ответы",
+        vpnBypassTitle = "Обход VPN для MAX",
+        vpnBypassDesc = "Направлять трафик MAX напрямую в обход VPN, чтобы подключение не блокировалось",
+        terminateAllOthers = "Завершить все остальные",
+        refreshSessions = "Обновить список",
+        currentDeviceBadge = "Текущее устройство",
+        verifiedBadgeLabel = "Официальный аккаунт MAX",
+        material3ExpressiveLabel = "Стиль Material 3 Expressive",
+        material3ExpressiveDesc = "Выразительные формы, объёмные карточки и плавная весенняя физика",
+        animationSpeedLabel = "Плавность анимаций",
+        animationSlowSmooth = "Медленные и плавные",
+        animationMedium = "Обычные",
+        animationOff = "Выключены",
+        customColorsTitle = "Свои цвета оформления",
+        customColorsDesc = "Тонкая настройка акцента, пузырей и градиента обоев",
+        resetColorsAction = "Сбросить цвета",
+        scanQrCameraAction = "Сканировать камерой",
+        importContactsAction = "Контакты телефона",
+        directLinksTitle = "Прямые ссылки max.ru"
     )
 
     AppLanguage.EN -> FluxStrings(
@@ -672,6 +708,24 @@ fun stringsFor(lang: AppLanguage): FluxStrings = when (lang) {
         slideToCancelHint = "← Slide to cancel",
         slideUpToLockHint = "↑ Slide up to lock",
         recordingLockedLabel = "Recording locked",
-        quickRepliesLabel = "Quick Replies"
+        quickRepliesLabel = "Quick Replies",
+        vpnBypassTitle = "VPN Bypass for MAX",
+        vpnBypassDesc = "Route MAX traffic directly around active VPN so connection stays open",
+        terminateAllOthers = "Terminate all others",
+        refreshSessions = "Refresh devices",
+        currentDeviceBadge = "Current device",
+        verifiedBadgeLabel = "Verified MAX account",
+        material3ExpressiveLabel = "Material 3 Expressive",
+        material3ExpressiveDesc = "Expressive dynamic shapes, bold tonal cards, and springy motion",
+        animationSpeedLabel = "Animation pacing",
+        animationSlowSmooth = "Slow & Flowing",
+        animationMedium = "Balanced",
+        animationOff = "Off",
+        customColorsTitle = "Custom Color Studio",
+        customColorsDesc = "Customize accent, message bubbles, and wallpaper gradient",
+        resetColorsAction = "Reset colors",
+        scanQrCameraAction = "Scan with Camera",
+        importContactsAction = "Phone Contacts",
+        directLinksTitle = "Direct max.ru Links"
     )
 }

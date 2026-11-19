@@ -9,6 +9,14 @@ struct FluxRootView: View {
     @AppStorage("flux_theme_mode") private var themeMode: String = "system"
     @AppStorage("flux_palette_id") private var paletteId: String = "flux_pastel"
     @AppStorage("flux_accepted_terms") private var acceptedTerms: Bool = false
+    @AppStorage("flux_m3_expressive") private var m3Expressive: Bool = false
+    @AppStorage("flux_anim_speed") private var animSpeed: String = "slow"
+    @AppStorage("flux_custom_colors_enabled") private var customColorsEnabled: Bool = false
+    @AppStorage("flux_custom_primary_hex") private var customPrimaryHex: String = "#3B82F6"
+    @AppStorage("flux_custom_outgoing_hex") private var customOutgoingHex: String = "#2563EB"
+    @AppStorage("flux_custom_incoming_hex") private var customIncomingHex: String = "#FFFFFF"
+    @AppStorage("flux_custom_wall_top_hex") private var customWallTopHex: String = "#F4F8FF"
+    @AppStorage("flux_custom_wall_bottom_hex") private var customWallBottomHex: String = "#E4EEFF"
 
     @Environment(\.colorScheme) private var systemScheme
 
@@ -26,30 +34,47 @@ struct FluxRootView: View {
     }
 
     private var palette: FluxPalette {
-        FluxPalette.fromShared(presetId: paletteId, dark: effectiveDark)
+        FluxPalette.fromShared(
+            presetId: paletteId,
+            dark: effectiveDark,
+            customEnabled: customColorsEnabled,
+            customPrimaryHex: customPrimaryHex,
+            customOutgoingHex: customOutgoingHex,
+            customIncomingHex: customIncomingHex,
+            customWallTopHex: customWallTopHex,
+            customWallBottomHex: customWallBottomHex,
+            m3Expressive: m3Expressive
+        )
     }
 
     var body: some View {
         ZStack {
             Group {
                 if !acceptedTerms {
-                    WelcomeScreen(strings: strings, palette: palette) {
-                        acceptedTerms = true
+                    WelcomeScreen(strings: strings, palette: palette, animSpeed: animSpeed) {
+                        withAnimation(FluxMotion.flow(speed: animSpeed)) {
+                            acceptedTerms = true
+                        }
                     }
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 } else if maxClient.authStage != .ready {
-                    AuthFlowScreen(strings: strings, palette: palette)
+                    AuthFlowScreen(strings: strings, palette: palette, animSpeed: animSpeed)
+                        .transition(.opacity.combined(with: .move(edge: .trailing)))
                 } else {
-                    MainShellScreen(strings: strings, palette: palette)
+                    MainShellScreen(strings: strings, palette: palette, animSpeed: animSpeed)
+                        .transition(.opacity.combined(with: .scale(scale: 0.98)))
                 }
             }
+            .animation(FluxMotion.flow(speed: animSpeed), value: acceptedTerms)
+            .animation(FluxMotion.flow(speed: animSpeed), value: maxClient.authStage)
 
             if let call = maxClient.activeCall {
                 FluxCallOverlayView(call: call, strings: strings, palette: palette)
-                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
                     .zIndex(50)
             }
         }
-        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: maxClient.activeCall?.id)
+        .animation(FluxMotion.spring(speed: animSpeed), value: maxClient.activeCall?.id)
         .preferredColorScheme(themeMode == "dark" ? .dark : (themeMode == "light" ? .light : nil))
         .onAppear {
             maxClient.start()
@@ -62,7 +87,10 @@ struct FluxRootView: View {
 private struct WelcomeScreen: View {
     let strings: FluxStrings
     let palette: FluxPalette
+    let animSpeed: String
     let onAccept: () -> Void
+
+    @State private var appeared = false
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -77,8 +105,12 @@ private struct WelcomeScreen: View {
                             Image(systemName: "bubble.left.and.text.bubble.right.fill")
                                 .font(.system(size: 62))
                                 .foregroundStyle(palette.primary)
+                                .scaleEffect(appeared ? 1.0 : 0.84)
+                                .opacity(appeared ? 1.0 : 0.0)
                             Text(strings.appName)
                                 .font(.system(size: 40, weight: .bold, design: .rounded))
+                                .offset(y: appeared ? 0 : 12)
+                                .opacity(appeared ? 1.0 : 0.0)
                             Spacer().frame(height: 18)
                         }
                     )
@@ -99,9 +131,11 @@ private struct WelcomeScreen: View {
                         .foregroundStyle(palette.primary)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 7)
-                        .background(palette.stripeA.opacity(0.65), in: Capsule())
+                        .background(palette.primary.opacity(0.12), in: Capsule())
                 }
                 .padding(.top, 26)
+                .offset(y: appeared ? 0 : 18)
+                .opacity(appeared ? 1.0 : 0.0)
 
                 Spacer()
             }
@@ -111,12 +145,19 @@ private struct WelcomeScreen: View {
                     .font(.headline)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 16)
-                    .background(palette.primary, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .background(palette.primary, in: RoundedRectangle(cornerRadius: palette.isExpressive ? 26 : 20, style: .continuous))
                     .foregroundStyle(.white)
                     .shadow(color: palette.primary.opacity(0.28), radius: 12, x: 0, y: 6)
             }
             .padding(.horizontal, 24)
             .padding(.bottom, 32)
+            .scaleEffect(appeared ? 1.0 : 0.94)
+            .opacity(appeared ? 1.0 : 0.0)
+        }
+        .onAppear {
+            withAnimation(FluxMotion.flow(speed: animSpeed)) {
+                appeared = true
+            }
         }
     }
 }
@@ -127,6 +168,7 @@ private struct SegmentedOtpInput: View {
     @Binding var code: String
     let length: Int
     let palette: FluxPalette
+    let animSpeed: String
     let onComplete: (String) -> Void
 
     @FocusState private var isOtpFocused: Bool
@@ -139,7 +181,6 @@ private struct SegmentedOtpInput: View {
         let count = max(4, min(length, 8))
         let chars = Array(sanitizedDigits)
         ZStack {
-            // Single hidden persistent capturing TextField so focus NEVER leaves on digit entry
             TextField("", text: $code)
                 .keyboardType(.numberPad)
                 .textContentType(.oneTimeCode)
@@ -162,12 +203,12 @@ private struct SegmentedOtpInput: View {
                     let isActive = isOtpFocused && (index == min(chars.count, count - 1))
                     let digitStr = isFilled ? String(chars[index]) : ""
 
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(isFilled ? palette.primary.opacity(0.10) : Color(.secondarySystemBackground))
+                    RoundedRectangle(cornerRadius: palette.isExpressive ? 18 : 14, style: .continuous)
+                        .fill(isFilled ? palette.primary.opacity(0.11) : Color(.secondarySystemBackground))
                         .frame(height: 54)
                         .frame(maxWidth: .infinity)
                         .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            RoundedRectangle(cornerRadius: palette.isExpressive ? 18 : 14, style: .continuous)
                                 .strokeBorder(
                                     isActive ? palette.primary : (isFilled ? palette.primary.opacity(0.55) : Color.primary.opacity(0.12)),
                                     lineWidth: isActive ? 2.0 : 1.2
@@ -178,8 +219,8 @@ private struct SegmentedOtpInput: View {
                                 .font(.title2.bold())
                                 .monospacedDigit()
                                 .foregroundStyle(.primary)
-                                .scaleEffect(isFilled ? 1.0 : 0.7)
-                                .animation(.spring(response: 0.22, dampingFraction: 0.72), value: isFilled)
+                                .scaleEffect(isFilled ? 1.0 : 0.72)
+                                .animation(FluxMotion.spring(speed: animSpeed), value: isFilled)
                         )
                 }
             }
@@ -202,6 +243,7 @@ private struct AuthFlowScreen: View {
     @EnvironmentObject private var maxClient: FluxMaxClient
     let strings: FluxStrings
     let palette: FluxPalette
+    let animSpeed: String
 
     @State private var phoneInput = ""
     @State private var codeInput = ""
@@ -215,7 +257,7 @@ private struct AuthFlowScreen: View {
                 VStack(spacing: 20) {
                     FluxStripeBackground(palette: palette)
                         .frame(height: 136)
-                        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: palette.isExpressive ? 30 : 26, style: .continuous))
                         .overlay(
                             HStack {
                                 VStack(alignment: .leading, spacing: 5) {
@@ -242,6 +284,7 @@ private struct AuthFlowScreen: View {
                     authCardContent
                         .padding(20)
                         .fluxCard(cornerRadius: 22)
+                        .animation(FluxMotion.flow(speed: animSpeed), value: maxClient.authStage)
                 }
                 .padding(18)
             }
@@ -331,7 +374,7 @@ private struct AuthFlowScreen: View {
                 Text("\(strings.codeSentTo) \(phone)")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                SegmentedOtpInput(code: $codeInput, length: codeLength, palette: palette) { completed in
+                SegmentedOtpInput(code: $codeInput, length: codeLength, palette: palette, animSpeed: animSpeed) { completed in
                     maxClient.submitCode(completed)
                 }
                 Button {
@@ -442,42 +485,79 @@ private struct MainShellScreen: View {
     @EnvironmentObject private var maxClient: FluxMaxClient
     let strings: FluxStrings
     let palette: FluxPalette
+    let animSpeed: String
 
     @State private var currentTab = 0
     @State private var navPath: [FluxChatItem] = []
 
     var body: some View {
         NavigationStack(path: $navPath) {
-            TabView(selection: $currentTab) {
-                ChatsTabView(strings: strings, palette: palette)
-                    .tabItem {
-                        Label(strings.chatsAndCommunities, systemImage: "bubble.left.and.bubble.right.fill")
-                    }
-                    .tag(0)
+            ZStack(alignment: .top) {
+                TabView(selection: $currentTab) {
+                    ChatsTabView(strings: strings, palette: palette, animSpeed: animSpeed)
+                        .tabItem {
+                            Label(strings.chatsAndCommunities, systemImage: "bubble.left.and.bubble.right.fill")
+                        }
+                        .tag(0)
 
-                CallsHistoryTabView(strings: strings, palette: palette)
-                    .tabItem {
-                        Label(strings.callsHistoryTitle, systemImage: "phone.fill")
-                    }
-                    .tag(1)
+                    CallsHistoryTabView(strings: strings, palette: palette)
+                        .tabItem {
+                            Label(strings.callsHistoryTitle, systemImage: "phone.fill")
+                        }
+                        .tag(1)
 
-                DiscoveryQrTabView(strings: strings, palette: palette) { chat in
-                    navPath.append(chat)
+                    DiscoveryQrTabView(strings: strings, palette: palette) { chat in
+                        navPath.append(chat)
+                    }
+                    .tabItem {
+                        Label(strings.discoveryTitle, systemImage: "qrcode.viewfinder")
+                    }
+                    .tag(2)
+
+                    SettingsScreen(strings: strings, palette: palette)
+                        .tabItem {
+                            Label(strings.settings, systemImage: "gearshape.fill")
+                        }
+                        .tag(3)
                 }
-                .tabItem {
-                    Label(strings.discoveryTitle, systemImage: "qrcode.viewfinder")
-                }
-                .tag(2)
+                .tint(palette.primary)
 
-                SettingsScreen(strings: strings, palette: palette)
-                    .tabItem {
-                        Label(strings.settings, systemImage: "gearshape.fill")
+                if let banner = maxClient.pendingDeepLinkBanner {
+                    HStack(spacing: 10) {
+                        Image(systemName: "link.circle.fill")
+                            .foregroundStyle(palette.primary)
+                        Text(banner)
+                            .font(.caption.bold())
+                            .lineLimit(2)
+                        Spacer()
+                        Button {
+                            withAnimation(FluxMotion.flow(speed: animSpeed)) {
+                                maxClient.pendingDeepLinkBanner = nil
+                            }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption.bold())
+                        }
                     }
-                    .tag(3)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .fluxCard(cornerRadius: 16)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
             }
-            .tint(palette.primary)
+            .animation(FluxMotion.flow(speed: animSpeed), value: maxClient.pendingDeepLinkBanner)
             .navigationDestination(for: FluxChatItem.self) { chat in
                 ChatDetailScreen(chat: chat, strings: strings, palette: palette)
+            }
+            .onChange(of: maxClient.pendingDeepLinkChat) { target in
+                guard let target else { return }
+                currentTab = 0
+                if navPath.last?.id != target.id {
+                    navPath.append(target)
+                }
+                maxClient.pendingDeepLinkChat = nil
             }
         }
     }
@@ -489,6 +569,7 @@ private struct ChatsTabView: View {
     @AppStorage("flux_glass_header") private var glassHeader: Bool = true
     let strings: FluxStrings
     let palette: FluxPalette
+    let animSpeed: String
 
     @State private var selectedFilter = 0
     @State private var searchQuery = ""
@@ -526,7 +607,7 @@ private struct ChatsTabView: View {
                         }
                         Spacer()
                         Button {
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) { isSearching.toggle() }
+                            withAnimation(FluxMotion.spring(speed: animSpeed)) { isSearching.toggle() }
                             if !isSearching { searchQuery = "" }
                         } label: {
                             Image(systemName: isSearching ? "xmark" : "magnifyingglass")
@@ -547,8 +628,9 @@ private struct ChatsTabView: View {
                         TextField(strings.searchContacts, text: $searchQuery)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
-                            .background(Color(.systemBackground).opacity(0.9), in: RoundedRectangle(cornerRadius: 12))
+                            .background(Color(.systemBackground).opacity(0.95), in: RoundedRectangle(cornerRadius: 12))
                             .padding(.top, 8)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
                             .onChange(of: searchQuery) { newValue in
                                 Task { await maxClient.searchChats(newValue) }
                             }
@@ -589,6 +671,7 @@ private struct ChatsTabView: View {
                                         .fluxCard(cornerRadius: compactMode ? 14 : 18)
                                 }
                                 .buttonStyle(.plain)
+                                .transition(.opacity.combined(with: .move(edge: .bottom)))
                                 .contextMenu {
                                     Button {
                                         maxClient.togglePin(chatId: chat.id, pinned: !chat.isPinned)
@@ -605,6 +688,7 @@ private struct ChatsTabView: View {
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
+                        .animation(FluxMotion.flow(speed: animSpeed), value: visibleChats.count)
                     }
                     .refreshable {
                         await maxClient.loadMainChats()
@@ -653,7 +737,7 @@ private struct ChatRowView: View {
                 Circle()
                     .fill(
                         LinearGradient(
-                            colors: [palette.primary.opacity(0.9), palette.secondary.opacity(0.9)],
+                            colors: [palette.primary.opacity(0.92), palette.secondary.opacity(0.88)],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
@@ -673,7 +757,7 @@ private struct ChatRowView: View {
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     if chat.isPinned {
                         Image(systemName: "pin.fill")
                             .font(.caption2)
@@ -682,6 +766,17 @@ private struct ChatRowView: View {
                     Text(chat.title)
                         .font(.subheadline.bold())
                         .lineLimit(1)
+                    if chat.isVerified {
+                        FluxVerifiedBadgeView(size: 13)
+                    }
+                    if chat.isBot {
+                        Text("BOT")
+                            .font(.system(size: 9, weight: .bold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(palette.primary.opacity(0.14), in: Capsule())
+                            .foregroundStyle(palette.primary)
+                    }
                     Spacer()
                     if chat.isLastOutgoing {
                         Image(systemName: chat.isLastRead ? "checkmark.circle.fill" : "checkmark")
@@ -741,8 +836,8 @@ private struct CallsHistoryTabView: View {
             if maxClient.callHistory.isEmpty {
                 VStack(spacing: 12) {
                     Spacer()
-                    Image(systemName: "phone.badge.waveform")
-                        .font(.system(size: 46))
+                    Image(systemName: "phone.fill")
+                        .font(.system(size: 44))
                         .foregroundStyle(palette.primary.opacity(0.75))
                     Text(strings.noCallsYet)
                         .font(.headline)
@@ -797,6 +892,7 @@ private struct DiscoveryQrTabView: View {
     @State private var lookupDone = false
     @State private var qrApproveInput = ""
     @State private var qrApproveStatus: String? = nil
+    @State private var directLinkInput = ""
 
     var body: some View {
         ScrollView {
@@ -825,10 +921,43 @@ private struct DiscoveryQrTabView: View {
                             .padding(10)
                             .background(Color.white, in: RoundedRectangle(cornerRadius: 18))
                     }
-                    Text(maxClient.me.fullName)
-                        .font(.subheadline.bold())
+                    HStack(spacing: 5) {
+                        Text(maxClient.me.fullName)
+                            .font(.subheadline.bold())
+                        if maxClient.me.isVerified {
+                            FluxVerifiedBadgeView(size: 14)
+                        }
+                    }
                 }
                 .frame(maxWidth: .infinity)
+                .padding(18)
+                .fluxCard(cornerRadius: 20)
+                .padding(.horizontal, 16)
+
+                // Direct max.ru link opener
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Прямая ссылка MAX (max.ru)")
+                        .font(.headline)
+                    HStack {
+                        TextField("https://max.ru/...", text: $directLinkInput)
+                            .autocapitalization(.none)
+                            .disableAutocorrection(true)
+                            .padding(12)
+                            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+                        Button {
+                            Task {
+                                await maxClient.handleDeepLink(url: directLinkInput)
+                                directLinkInput = ""
+                            }
+                        } label: {
+                            Image(systemName: "arrow.right")
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                                .padding(12)
+                                .background(palette.primary, in: Circle())
+                        }
+                    }
+                }
                 .padding(18)
                 .fluxCard(cornerRadius: 20)
                 .padding(.horizontal, 16)
@@ -857,8 +986,13 @@ private struct DiscoveryQrTabView: View {
                     }
                     if let user = foundUser {
                         HStack {
-                            Text(user.fullName)
-                                .font(.subheadline.bold())
+                            HStack(spacing: 5) {
+                                Text(user.fullName)
+                                    .font(.subheadline.bold())
+                                if user.isVerified {
+                                    FluxVerifiedBadgeView(size: 13)
+                                }
+                            }
                             Spacer()
                             Button(strings.writeMessage) {
                                 Task {
@@ -881,6 +1015,7 @@ private struct DiscoveryQrTabView: View {
                                             avatarUrl: user.avatarUrl,
                                             peerUserId: user.id,
                                             isOnline: user.isOnline,
+                                            isVerified: user.isVerified,
                                             memberCount: 2
                                         )
                                         onOpenChat(chat)
@@ -937,7 +1072,7 @@ private struct DiscoveryQrTabView: View {
     }
 }
 
-// MARK: - Settings Screen (Expanded Appearance Studio)
+// MARK: - Settings Screen (Appearance Studio + VPN Bypass + Active Devices)
 
 private struct SettingsScreen: View {
     @EnvironmentObject private var maxClient: FluxMaxClient
@@ -948,7 +1083,14 @@ private struct SettingsScreen: View {
     @AppStorage("flux_bubble_radius") private var bubbleRadius: Double = 20
     @AppStorage("flux_compact_mode") private var compactMode: Bool = false
     @AppStorage("flux_glass_header") private var glassHeader: Bool = true
-    @AppStorage("flux_animations_enabled") private var animationsEnabled: Bool = true
+    @AppStorage("flux_m3_expressive") private var m3Expressive: Bool = false
+    @AppStorage("flux_anim_speed") private var animSpeed: String = "slow"
+    @AppStorage("flux_custom_colors_enabled") private var customColorsEnabled: Bool = false
+    @AppStorage("flux_custom_primary_hex") private var customPrimaryHex: String = "#3B82F6"
+    @AppStorage("flux_custom_outgoing_hex") private var customOutgoingHex: String = "#2563EB"
+    @AppStorage("flux_custom_incoming_hex") private var customIncomingHex: String = "#FFFFFF"
+    @AppStorage("flux_custom_wall_top_hex") private var customWallTopHex: String = "#F4F8FF"
+    @AppStorage("flux_custom_wall_bottom_hex") private var customWallBottomHex: String = "#E4EEFF"
 
     let strings: FluxStrings
     let palette: FluxPalette
@@ -957,9 +1099,18 @@ private struct SettingsScreen: View {
     @State private var firstName = ""
     @State private var lastName = ""
     @State private var bio = ""
+    @State private var isLoadingSessions = false
+
+    private func colorBinding(for storage: Binding<String>, fallback: Color) -> Binding<Color> {
+        Binding<Color>(
+            get: { Color(hexString: storage.wrappedValue) ?? fallback },
+            set: { storage.wrappedValue = $0.toHexString() }
+        )
+    }
 
     var body: some View {
         List {
+            // Profile
             Section {
                 HStack(spacing: 14) {
                     Circle()
@@ -971,8 +1122,13 @@ private struct SettingsScreen: View {
                                 .foregroundStyle(.white)
                         )
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(maxClient.me.fullName)
-                            .font(.headline)
+                        HStack(spacing: 5) {
+                            Text(maxClient.me.fullName)
+                                .font(.headline)
+                            if maxClient.me.isVerified {
+                                FluxVerifiedBadgeView(size: 14)
+                            }
+                        }
                         if !maxClient.me.username.isEmpty {
                             Text("@\(maxClient.me.username)")
                                 .font(.subheadline)
@@ -996,11 +1152,135 @@ private struct SettingsScreen: View {
                 .padding(.vertical, 4)
             }
 
+            // VPN Bypass & Network Route
+            Section("Сеть и обход VPN") {
+                Toggle(isOn: Binding(
+                    get: { maxClient.vpnBypassEnabled },
+                    set: { maxClient.setVpnBypassEnabled($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Обход VPN для MAX")
+                            .font(.subheadline.weight(.semibold))
+                        Text("Прямой маршрут подключения без разрывов EOF")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(palette.primary)
+
+                HStack {
+                    Label("Текущий маршрут", systemImage: maxClient.vpnActiveDetected ? "shield.lefthalf.filled" : "network")
+                        .font(.caption)
+                    Spacer()
+                    Text(maxClient.networkRouteText)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(palette.primary)
+                }
+            }
+
+            // Active Devices / MAX Sessions
+            Section {
+                HStack {
+                    Text("Активные устройства MAX")
+                        .font(.subheadline.bold())
+                    Spacer()
+                    Button {
+                        Task {
+                            isLoadingSessions = true
+                            await maxClient.loadSessions()
+                            isLoadingSessions = false
+                        }
+                    } label: {
+                        if isLoadingSessions {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label("Обновить", systemImage: "arrow.clockwise")
+                                .font(.caption.bold())
+                        }
+                    }
+                }
+
+                if maxClient.sessions.isEmpty {
+                    Text("Нет данных об устройствах — нажмите «Обновить»")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(maxClient.sessions) { session in
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: session.isCurrent ? "iphone.radiowaves.left.and.right" : "desktopcomputer")
+                                .foregroundStyle(session.isCurrent ? palette.primary : .secondary)
+                                .frame(width: 24, height: 24)
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(session.clientName)
+                                        .font(.subheadline.bold())
+                                    if session.isCurrent {
+                                        Text("Текущее")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(palette.primary.opacity(0.16), in: Capsule())
+                                            .foregroundStyle(palette.primary)
+                                    }
+                                }
+                                if !session.info.isEmpty {
+                                    Text(session.info)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                let meta = [session.location, session.ip].filter { !$0.isEmpty }.joined(separator: " • ")
+                                if !meta.isEmpty {
+                                    Text(meta)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            if !session.isCurrent {
+                                Button(role: .destructive) {
+                                    maxClient.closeSession(id: session.id)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(.red.opacity(0.85))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+
+                    if maxClient.sessions.contains(where: { !$0.isCurrent }) {
+                        Button(role: .destructive) {
+                            Task {
+                                isLoadingSessions = true
+                                await maxClient.closeAllOtherSessions()
+                                isLoadingSessions = false
+                            }
+                        } label: {
+                            Label("Завершить все остальные сеансы", systemImage: "hand.raised.slash.fill")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                    }
+                }
+            } header: {
+                Text("Сеансы и безопасность")
+            }
+
+            // Appearance & M3E & Custom Color Studio
             Section(strings.appearance) {
                 Picker(strings.themeMode, selection: $themeMode) {
                     Text(strings.themeLight).tag("light")
                     Text(strings.themeSystem).tag("system")
                     Text(strings.themeDark).tag("dark")
+                }
+
+                Toggle("Material 3 Expressive", isOn: $m3Expressive)
+                    .tint(palette.primary)
+
+                Picker("Анимации интерфейса", selection: $animSpeed) {
+                    Text("Медленные и плавные").tag("slow")
+                    Text("Обычные").tag("medium")
+                    Text("Выключены").tag("off")
                 }
 
                 Picker(strings.accentColor, selection: $paletteId) {
@@ -1024,28 +1304,73 @@ private struct SettingsScreen: View {
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
-                    Slider(value: $bubbleRadius, in: 10...26, step: 1)
+                    Slider(value: $bubbleRadius, in: 10...28, step: 1)
                         .tint(palette.primary)
                 }
 
-                // Live Preview Bubble
-                HStack {
-                    Spacer()
-                    Text("flux • MAX ✨")
-                        .font(.subheadline)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .background(
-                            LinearGradient(colors: [palette.primary, palette.secondary], startPoint: .topLeading, endPoint: .bottomTrailing),
-                            in: RoundedRectangle(cornerRadius: bubbleRadius, style: .continuous)
-                        )
+                // Custom Color Studio
+                Toggle("Студия своих цветов", isOn: $customColorsEnabled)
+                    .tint(palette.primary)
+
+                if customColorsEnabled {
+                    ColorPicker("Основной акцент", selection: colorBinding(for: $customPrimaryHex, fallback: .blue), supportsOpacity: false)
+                    ColorPicker("Исходящий пузырь", selection: colorBinding(for: $customOutgoingHex, fallback: .blue), supportsOpacity: false)
+                    ColorPicker("Входящий пузырь", selection: colorBinding(for: $customIncomingHex, fallback: .white), supportsOpacity: false)
+                    ColorPicker("Фон чата (верх)", selection: colorBinding(for: $customWallTopHex, fallback: Color(.systemGroupedBackground)), supportsOpacity: false)
+                    ColorPicker("Фон чата (низ)", selection: colorBinding(for: $customWallBottomHex, fallback: Color(.secondarySystemGroupedBackground)), supportsOpacity: false)
+
+                    Button("Сбросить свои цвета") {
+                        customPrimaryHex = "#3B82F6"
+                        customOutgoingHex = "#2563EB"
+                        customIncomingHex = "#FFFFFF"
+                        customWallTopHex = "#F4F8FF"
+                        customWallBottomHex = "#E4EEFF"
+                        customColorsEnabled = false
+                    }
+                    .font(.caption.bold())
+                    .foregroundStyle(.red)
                 }
+
+                // Live Preview Bubbles on Wallpaper
+                VStack(spacing: 8) {
+                    HStack {
+                        Text("Привет! Светлая тема просто космос")
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(
+                                palette.incomingBubble,
+                                in: RoundedRectangle(cornerRadius: bubbleRadius, style: .continuous)
+                            )
+                        Spacer()
+                    }
+                    HStack {
+                        Spacer()
+                        Text("flux • MAX ✨")
+                            .font(.subheadline)
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(
+                                LinearGradient(
+                                    colors: [palette.outgoingBubble, palette.secondary],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                in: RoundedRectangle(cornerRadius: bubbleRadius, style: .continuous)
+                            )
+                    }
+                }
+                .padding(12)
+                .background(
+                    FluxWallpaperBackground(wallpaperId: wallpaperId, palette: palette)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                )
                 .padding(.vertical, 4)
 
                 Toggle(strings.compactModeLabel, isOn: $compactMode)
                 Toggle(strings.glassHeaderLabel, isOn: $glassHeader)
-                Toggle(strings.animationsEnabledLabel, isOn: $animationsEnabled)
 
                 Picker(strings.appLanguageLabel, selection: $langCode) {
                     Text("Русский").tag("ru")
@@ -1054,6 +1379,13 @@ private struct SettingsScreen: View {
             }
 
             Section(strings.aboutApp) {
+                HStack {
+                    Text("Идентификатор")
+                    Spacer()
+                    Text("ru.flux.app")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
                 HStack {
                     Text("Платформа")
                     Spacer()
@@ -1077,6 +1409,12 @@ private struct SettingsScreen: View {
             }
         }
         .navigationTitle(strings.settings)
+        .onAppear {
+            maxClient.refreshNetworkRouteInfo()
+            if maxClient.sessions.isEmpty {
+                Task { await maxClient.loadSessions() }
+            }
+        }
         .sheet(isPresented: $showProfileEdit) {
             NavigationStack {
                 Form {
@@ -1086,10 +1424,10 @@ private struct SettingsScreen: View {
                 }
                 .navigationTitle(strings.profile)
                 .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
+                    ToolbarItem(placement: .navigationBarLeading) {
                         Button(strings.cancel) { showProfileEdit = false }
                     }
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItem(placement: .navigationBarTrailing) {
                         Button(strings.save) {
                             maxClient.updateProfile(firstName: firstName, lastName: lastName, bio: bio)
                             showProfileEdit = false

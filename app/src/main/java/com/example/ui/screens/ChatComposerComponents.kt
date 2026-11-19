@@ -17,9 +17,11 @@ import androidx.camera.video.VideoCapture
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -122,6 +124,7 @@ import com.example.data.MaxUiHelpers
 import com.example.data.StickerItemUi
 import com.example.data.StickerSetUi
 import com.example.localization.FluxStrings
+import com.example.ui.theme.LocalFluxVisualConfig
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -429,7 +432,16 @@ fun MorphingRecordActionButton(
     val curOnStopAndSend by rememberUpdatedState(onStopAndSendHoldRecord)
     val curIsLocked by rememberUpdatedState(isRecordingLocked)
 
-    val recScale = if (isRecording && !isRecordingLocked) 1.24f else 1f
+    val visual = LocalFluxVisualConfig.current
+    val animMs = visual.animationDurationMillis.coerceAtLeast(1)
+    val recScale by animateFloatAsState(
+        targetValue = if (isRecording && !isRecordingLocked) 1.24f else 1f,
+        animationSpec = spring(
+            dampingRatio = visual.springDamping,
+            stiffness = visual.springStiffness
+        ),
+        label = "rec_scale"
+    )
 
     Box(
         modifier = Modifier
@@ -495,8 +507,16 @@ fun MorphingRecordActionButton(
         AnimatedContent(
             targetState = isVideoNoteMode,
             transitionSpec = {
-                (scaleIn(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(150)))
-                    .togetherWith(scaleOut(tween(120)) + fadeOut(tween(120)))
+                (scaleIn(
+                    spring(
+                        dampingRatio = visual.springDamping,
+                        stiffness = visual.springStiffness
+                    )
+                ) + fadeIn(tween((animMs * 0.75f).toInt().coerceAtLeast(1), easing = FastOutSlowInEasing)))
+                    .togetherWith(
+                        scaleOut(tween((animMs * 0.55f).toInt().coerceAtLeast(1), easing = FastOutSlowInEasing)) +
+                            fadeOut(tween((animMs * 0.55f).toInt().coerceAtLeast(1), easing = FastOutSlowInEasing))
+                    )
             },
             label = "morph_voice_videonote"
         ) { videoMode ->
@@ -521,9 +541,9 @@ fun RecordingBottomStrip(
 ) {
     val recPulse = rememberInfiniteTransition(label = "rec_pulse")
     val dotScale by recPulse.animateFloat(
-        initialValue = 0.8f,
-        targetValue = 1.35f,
-        animationSpec = infiniteRepeatable(tween(550), RepeatMode.Reverse),
+        initialValue = 0.82f,
+        targetValue = 1.32f,
+        animationSpec = infiniteRepeatable(tween(780, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "rec_dot"
     )
     Row(

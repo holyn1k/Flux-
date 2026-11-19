@@ -53,6 +53,8 @@ import com.example.data.UserProfileUi
 import com.example.localization.FluxStrings
 import com.example.ui.components.FluxAvatar
 import com.example.ui.components.FluxEdgeRail
+import com.example.ui.components.FluxFlowEntrance
+import com.example.ui.components.FluxVerifiedBadge
 import com.example.ui.theme.LocalFluxColors
 import com.example.ui.theme.RubikFontFamily
 
@@ -112,6 +114,7 @@ fun SettingsScreen(
                 modifier = Modifier.padding(horizontal = 4.dp)
             )
 
+            FluxFlowEntrance(delayMs = 40, offsetYDp = 22f) {
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -139,13 +142,25 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.width(12.dp))
 
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = displayName,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = displayName,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (currentUser?.isVerified == true) {
+                                FluxVerifiedBadge(
+                                    size = 16.dp,
+                                    contentDescription = strings.verifiedBadgeLabel
+                                )
+                            }
+                        }
                         val subtitle = buildString {
                             currentUser?.phoneNumber?.takeIf { it.isNotBlank() }?.let { append(it) }
                             currentUser?.username?.takeIf { it.isNotBlank() }?.let {
@@ -171,6 +186,7 @@ fun SettingsScreen(
                     )
                 }
             }
+            }
 
             if (accounts.size > 1) {
                 Row(
@@ -193,6 +209,7 @@ fun SettingsScreen(
                 }
             }
 
+            FluxFlowEntrance(delayMs = 110, offsetYDp = 24f) {
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -265,8 +282,10 @@ fun SettingsScreen(
                     )
                 }
             }
+            }
 
             // "flux: Папки и ответы" Highlight Card
+            FluxFlowEntrance(delayMs = 180, offsetYDp = 24f) {
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -295,7 +314,9 @@ fun SettingsScreen(
                     )
                 }
             }
+            }
 
+            FluxFlowEntrance(delayMs = 240, offsetYDp = 24f) {
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -336,6 +357,7 @@ fun SettingsScreen(
                         testTag = "settings_invite"
                     )
                 }
+            }
             }
 
             Spacer(modifier = Modifier.height(16.dp))

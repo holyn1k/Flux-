@@ -1,5 +1,9 @@
 package com.flux.shared.max
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import com.flux.shared.AndroidSharedStorageHolder
 import kotlinx.coroutines.CoroutineScope
@@ -47,19 +51,89 @@ import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
-private object MaxFallbackDns : okhttp3.Dns {
-    override fun lookup(hostname: String): List<InetAddress> {
-        val system = runCatching { okhttp3.Dns.SYSTEM.lookup(hostname) }.getOrNull().orEmpty()
+/**
+ * Routes MAX sockets directly over a physical non-VPN network (Wi-Fi / Cellular / Ethernet)
+ * whenever VPN bypass is enabled, preventing MAX from dropping/blocking sessions with EOF
+ * while a device VPN is active.
+ */
+internal object MaxNetworkRouter {
+    @Volatile
+    var vpnBypassEnabled: Boolean = true
+
+    private fun connectivityManager(): ConnectivityManager? = runCatching {
+        AndroidSharedStorageHolder.appContext?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    }.getOrNull()
+
+    fun isVpnActive(): Boolean {
+        val cm = connectivityManager() ?: return false
+        return runCatching {
+            val active = cm.activeNetwork
+            val activeCaps = active?.let { cm.getNetworkCapabilities(it) }
+            if (activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return@runCatching true
+            @Suppress("DEPRECATION")
+            cm.allNetworks.any { net ->
+                cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            }
+        }.getOrDefault(false)
+    }
+
+    fun findDirectNonVpnNetwork(): Network? {
+        if (!vpnBypassEnabled) return null
+        val cm = connectivityManager() ?: return null
+        return runCatching {
+            @Suppress("DEPRECATION")
+            val candidates = cm.allNetworks.mapNotNull { net ->
+                val caps = cm.getNetworkCapabilities(net) ?: return@mapNotNull null
+                val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                val notVpn = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                if (!hasInternet || !notVpn) return@mapNotNull null
+                val priority = when {
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 0
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 1
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 2
+                    else -> 3
+                }
+                val validatedBonus = if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 0 else 10
+                Triple(priority + validatedBonus, net, caps)
+            }.sortedBy { it.first }
+            candidates.firstOrNull()?.second
+        }.getOrNull()
+    }
+
+    fun routeLabel(): String {
+        val vpnOn = isVpnActive()
+        val cm = connectivityManager()
+        val directNet = findDirectNonVpnNetwork()
+        return when {
+            vpnOn && vpnBypassEnabled && directNet != null -> {
+                val caps = cm?.getNetworkCapabilities(directNet)
+                val medium = when {
+                    caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "Wi-Fi"
+                    caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "Мобильная сеть"
+                    caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "Ethernet"
+                    else -> "Прямой канал"
+                }
+                "VPN активен • Обход через $medium"
+            }
+            vpnOn && vpnBypassEnabled -> "VPN активен • Прямой шлюз (fallback)"
+            vpnOn -> "VPN активен • Обход выключен"
+            else -> "Прямое соединение MAX"
+        }
+    }
+
+    fun resolveHost(hostname: String, network: Network?): List<InetAddress> {
+        val resolved = runCatching {
+            if (network != null) network.getAllByName(hostname).toList()
+            else InetAddress.getAllByName(hostname).toList()
+        }.getOrNull().orEmpty()
         val extraIps = when (hostname.lowercase()) {
             MaxEndpoints.TCP_HOST, MaxEndpoints.ALT_TCP_HOST -> MaxEndpoints.TCP_FALLBACK_IPS
             "ws-api.oneme.ru" -> MaxEndpoints.WS_FALLBACK_IPS
             else -> emptyList()
         }
-        if (extraIps.isEmpty()) {
-            return system.ifEmpty { okhttp3.Dns.SYSTEM.lookup(hostname) }
-        }
         val combined = LinkedHashMap<String, InetAddress>()
-        system.sortedBy { if (it is Inet4Address) 0 else 1 }.forEach { addr ->
+        resolved.sortedBy { if (it is Inet4Address) 0 else 1 }.forEach { addr ->
             addr.hostAddress?.let { combined[it] = addr }
         }
         extraIps.forEach { ip ->
@@ -67,7 +141,14 @@ private object MaxFallbackDns : okhttp3.Dns {
                 addr.hostAddress?.let { combined.putIfAbsent(it, addr) }
             }
         }
-        return combined.values.toList().ifEmpty { okhttp3.Dns.SYSTEM.lookup(hostname) }
+        return combined.values.toList()
+    }
+}
+
+private class MaxNetworkBoundDns(private val boundNetwork: Network?) : okhttp3.Dns {
+    override fun lookup(hostname: String): List<InetAddress> {
+        val list = MaxNetworkRouter.resolveHost(hostname, boundNetwork)
+        return list.ifEmpty { okhttp3.Dns.SYSTEM.lookup(hostname) }
     }
 }
 
@@ -122,22 +203,56 @@ internal object MaxTlsTrust {
 }
 
 private object SharedOkHttp {
-    val client: OkHttpClient = OkHttpClient.Builder()
-        .dns(MaxFallbackDns)
+    private val defaultWsClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(MaxNetworkBoundDns(null))
         .sslSocketFactory(MaxTlsTrust.socketFactory, MaxTlsTrust.trustManager)
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
-        .pingInterval(25, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
-    val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .dns(MaxFallbackDns)
+    private val defaultHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(MaxNetworkBoundDns(null))
         .sslSocketFactory(MaxTlsTrust.socketFactory, MaxTlsTrust.trustManager)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
+
+    fun wsClientForCurrentRoute(): OkHttpClient {
+        val directNet = if (MaxNetworkRouter.vpnBypassEnabled && MaxNetworkRouter.isVpnActive()) {
+            MaxNetworkRouter.findDirectNonVpnNetwork()
+        } else {
+            null
+        }
+        if (directNet == null) return defaultWsClient
+        return runCatching {
+            defaultWsClient.newBuilder()
+                .socketFactory(directNet.socketFactory)
+                .dns(MaxNetworkBoundDns(directNet))
+                .proxy(Proxy.NO_PROXY)
+                .build()
+        }.getOrDefault(defaultWsClient)
+    }
+
+    fun httpClientForCurrentRoute(): OkHttpClient {
+        val directNet = if (MaxNetworkRouter.vpnBypassEnabled && MaxNetworkRouter.isVpnActive()) {
+            MaxNetworkRouter.findDirectNonVpnNetwork()
+        } else {
+            null
+        }
+        if (directNet == null) return defaultHttpClient
+        return runCatching {
+            defaultHttpClient.newBuilder()
+                .socketFactory(directNet.socketFactory)
+                .dns(MaxNetworkBoundDns(directNet))
+                .proxy(Proxy.NO_PROXY)
+                .build()
+        }.getOrDefault(defaultHttpClient)
+    }
 }
 
 actual class PlatformWebSocket actual constructor() {
@@ -151,7 +266,7 @@ actual class PlatformWebSocket actual constructor() {
             .header("User-Agent", userAgent)
             .build()
 
-        webSocket = SharedOkHttp.client.newWebSocket(request, object : WebSocketListener() {
+        webSocket = SharedOkHttp.wsClientForCurrentRoute().newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 listener.onOpen()
             }
@@ -300,6 +415,7 @@ actual class PlatformBinarySocket actual constructor() {
         val rawSocket = openTcpWithFallback(host, port)
         val ssl = (factory.createSocket(rawSocket, host, port, true) as SSLSocket).apply {
             tcpNoDelay = true
+            keepAlive = true
             soTimeout = 15_000
             runCatching {
                 val params = sslParameters
@@ -321,6 +437,51 @@ actual class PlatformBinarySocket actual constructor() {
 
     private fun openTcpWithFallback(host: String, port: Int): Socket {
         var lastError: Throwable? = null
+
+        // 1. If VPN Bypass is enabled and a physical non-VPN network exists, connect directly via it first!
+        val directNonVpnNetwork = if (MaxNetworkRouter.vpnBypassEnabled) {
+            MaxNetworkRouter.findDirectNonVpnNetwork()
+        } else {
+            null
+        }
+        if (directNonVpnNetwork != null) {
+            val directAddrs = MaxNetworkRouter.resolveHost(host, directNonVpnNetwork)
+            for (addr in directAddrs) {
+                var candidate: Socket? = null
+                try {
+                    candidate = directNonVpnNetwork.socketFactory.createSocket().apply {
+                        tcpNoDelay = true
+                        keepAlive = true
+                        soTimeout = 10_000
+                    }
+                    candidate.connect(InetSocketAddress(addr, port), 4_500)
+                    return candidate
+                } catch (t: Throwable) {
+                    runCatching { candidate?.close() }
+                    lastError = t
+                }
+            }
+        }
+
+        // 2. Try direct default-route sockets BEFORE system proxies (avoids broken local VPN/HTTP proxies causing EOF)
+        val defaultAddrs = MaxNetworkRouter.resolveHost(host, null)
+        for (addr in defaultAddrs) {
+            var candidate: Socket? = null
+            try {
+                candidate = Socket(Proxy.NO_PROXY).apply {
+                    tcpNoDelay = true
+                    keepAlive = true
+                    soTimeout = 10_000
+                }
+                candidate.connect(InetSocketAddress(addr, port), 4_500)
+                return candidate
+            } catch (t: Throwable) {
+                runCatching { candidate?.close() }
+                lastError = t
+            }
+        }
+
+        // 3. System proxy fallback (only when VPN bypass is disabled or direct sockets were blocked)
         val proxies = runCatching {
             ProxySelector.getDefault()?.select(URI("https://$host:$port")).orEmpty()
         }.getOrDefault(emptyList())
@@ -331,6 +492,7 @@ actual class PlatformBinarySocket actual constructor() {
                 runCatching {
                     val s = Socket()
                     s.tcpNoDelay = true
+                    s.keepAlive = true
                     s.soTimeout = 10_000
                     s.connect(proxyAddr, 8_000)
                     performHttpConnectTunnel(s, host, port)
@@ -340,46 +502,11 @@ actual class PlatformBinarySocket actual constructor() {
                 runCatching {
                     val s = Socket(proxy)
                     s.tcpNoDelay = true
+                    s.keepAlive = true
                     s.soTimeout = 10_000
                     s.connect(InetSocketAddress.createUnresolved(host, port), 8_000)
                     return s
                 }.onFailure { lastError = it }
-            }
-        }
-
-        val candidates = LinkedHashMap<String, InetAddress>()
-        runCatching {
-            InetAddress.getAllByName(host)
-                .sortedBy { if (it is Inet4Address) 0 else 1 }
-                .forEach { addr -> addr.hostAddress?.let { candidates[it] = addr } }
-        }.onFailure { lastError = it }
-
-        if (host.equals(MaxEndpoints.TCP_HOST, ignoreCase = true) ||
-            host.equals(MaxEndpoints.ALT_TCP_HOST, ignoreCase = true)
-        ) {
-            MaxEndpoints.TCP_FALLBACK_IPS.forEach { ip ->
-                runCatching { InetAddress.getByName(ip) }.getOrNull()?.let { addr ->
-                    addr.hostAddress?.let { candidates.putIfAbsent(it, addr) }
-                }
-            }
-        }
-
-        if (candidates.isEmpty()) {
-            throw (lastError ?: IOException("DNS не вернул адреса для $host"))
-        }
-
-        for (addr in candidates.values) {
-            var candidate: Socket? = null
-            try {
-                candidate = Socket().apply {
-                    tcpNoDelay = true
-                    soTimeout = 10_000
-                }
-                candidate.connect(InetSocketAddress(addr, port), 4_500)
-                return candidate
-            } catch (t: Throwable) {
-                runCatching { candidate?.close() }
-                lastError = t
             }
         }
 
@@ -493,7 +620,7 @@ actual suspend fun platformHttpUpload(
             .post(body)
             .build()
 
-        SharedOkHttp.httpClient.newCall(request).execute().use { resp ->
+        SharedOkHttp.httpClientForCurrentRoute().newCall(request).execute().use { resp ->
             if (!resp.isSuccessful) null else resp.body?.string()
         }
     }.getOrNull()
@@ -506,7 +633,7 @@ actual suspend fun platformHttpDownload(url: String): ByteArray? = withContext(D
             .header("User-Agent", MaxEndpoints.DEFAULT_MOBILE_USER_AGENT)
             .get()
             .build()
-        SharedOkHttp.httpClient.newCall(request).execute().use { resp ->
+        SharedOkHttp.httpClientForCurrentRoute().newCall(request).execute().use { resp ->
             if (!resp.isSuccessful) null else resp.body?.bytes()
         }
     }.getOrNull()
@@ -515,6 +642,14 @@ actual suspend fun platformHttpDownload(url: String): ByteArray? = withContext(D
 actual fun platformRandomUuid(): String = UUID.randomUUID().toString()
 
 actual fun platformEpochMillis(): Long = System.currentTimeMillis()
+
+actual fun platformSetVpnBypassEnabled(enabled: Boolean) {
+    MaxNetworkRouter.vpnBypassEnabled = enabled
+}
+
+actual fun platformIsVpnActive(): Boolean = MaxNetworkRouter.isVpnActive()
+
+actual fun platformNetworkRouteLabel(): String = MaxNetworkRouter.routeLabel()
 
 actual fun platformDeviceProfile(): MaxDeviceProfile {
     val lang = runCatching { Locale.getDefault()?.language }.getOrNull()

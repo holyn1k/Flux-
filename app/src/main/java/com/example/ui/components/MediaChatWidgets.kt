@@ -43,6 +43,8 @@ import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Widgets
+import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -105,6 +107,16 @@ import java.io.File
 import java.io.FileInputStream
 import java.util.zip.GZIPInputStream
 
+private fun isFluxInAppMaxLink(url: String): Boolean {
+    val lower = url.lowercase()
+    return lower.contains("://max.ru/") ||
+        lower.contains("://web.max.ru/") ||
+        lower.startsWith("max://") ||
+        lower.startsWith("flux://") ||
+        lower == "https://max.ru" ||
+        lower == "http://max.ru"
+}
+
 @Composable
 fun RichFormattedMessageText(
     text: String,
@@ -113,6 +125,7 @@ fun RichFormattedMessageText(
     color: Color,
     linkColor: Color,
     strings: FluxStrings,
+    onOpenInAppLink: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -133,12 +146,12 @@ fun RichFormattedMessageText(
                     TextEntityKind.UNDERLINE -> addStyle(SpanStyle(textDecoration = TextDecoration.Underline), start, end)
                     TextEntityKind.CODE -> addStyle(
                         SpanStyle(fontFamily = FontFamily.Monospace, background = color.copy(alpha = 0.12f)),
-                        start, end
+                        start, end,
                     )
                     TextEntityKind.SPOILER -> if (!spoilerRevealed) {
                         addStyle(
                             SpanStyle(color = Color.Transparent, background = color.copy(alpha = 0.35f)),
-                            start, end
+                            start, end,
                         )
                         addStringAnnotation("SPOILER", "1", start, end)
                     } else {
@@ -146,13 +159,32 @@ fun RichFormattedMessageText(
                     }
                     TextEntityKind.URL -> {
                         val targetUrl = e.url.ifBlank { text.substring(start, end) }
-                        val finalUrl = if (targetUrl.startsWith("http")) targetUrl else "https://$targetUrl"
+                        val finalUrl = if (targetUrl.startsWith("http") || targetUrl.startsWith("max://") || targetUrl.startsWith("flux://")) {
+                            targetUrl
+                        } else {
+                            "https://$targetUrl"
+                        }
                         addStyle(
                             SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
-                            start, end
+                            start, end,
                         )
                         addStringAnnotation("URL", finalUrl, start, end)
                     }
+                }
+            }
+            // Auto-link raw https://max.ru/... / max://... links even if server sent no URL entities
+            val urlRegex = Regex("""(https?://[^\s]+|max://[^\s]+|flux://[^\s]+)""", RegexOption.IGNORE_CASE)
+            urlRegex.findAll(text).forEach { match ->
+                val start = match.range.first
+                val end = match.range.last + 1
+                val url = match.value.trimEnd('.', ',', ')', ']', ';')
+                val clippedEnd = (start + url.length).coerceAtMost(end)
+                if (clippedEnd > start) {
+                    addStyle(
+                        SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
+                        start, clippedEnd
+                    )
+                    addStringAnnotation("URL", url, start, clippedEnd)
                 }
             }
         }
@@ -171,8 +203,13 @@ fun RichFormattedMessageText(
             }
             val urlAnn = annotated.getStringAnnotations("URL", offset, offset).firstOrNull()
             if (urlAnn != null) {
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(urlAnn.item)))
+                val target = urlAnn.item
+                if (onOpenInAppLink != null && isFluxInAppMaxLink(target)) {
+                    onOpenInAppLink(target)
+                } else {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+                    }
                 }
             }
         }
@@ -553,12 +590,12 @@ fun InlineKeyboardMarkupView(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         rows.forEach { row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 row.forEach { btn ->
                     OutlinedButton(
@@ -566,24 +603,31 @@ fun InlineKeyboardMarkupView(
                             when (btn.kind) {
                                 InlineButtonTypeKind.CALLBACK -> onCallbackClick(btn.callbackData)
                                 InlineButtonTypeKind.URL -> {
-                                    onUrlClick(btn.url)
-                                    runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(btn.url)))
+                                    if (isFluxInAppMaxLink(btn.url)) {
+                                        onUrlClick(btn.url)
+                                    } else {
+                                        onUrlClick(btn.url)
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(btn.url)))
+                                        }
                                     }
                                 }
                                 InlineButtonTypeKind.WEB_APP -> onWebAppClick(btn)
                             }
                         },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 38.dp)
+                            .heightIn(min = 40.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            if (btn.kind == InlineButtonTypeKind.WEB_APP) {
+                                Icon(Icons.Rounded.Widgets, contentDescription = null, modifier = Modifier.size(14.dp))
+                            }
                             Text(
                                 text = btn.text,
                                 style = MaterialTheme.typography.labelMedium,

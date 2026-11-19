@@ -12,12 +12,15 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import android.net.Uri
 import androidx.compose.animation.AnimatedContentTransitionScope
-import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.pager.HorizontalPager
@@ -94,16 +97,20 @@ const val ROUTE_SHARED_MEDIA = "shared_media/{chatId}"
 
 class MainActivity : ComponentActivity() {
     private var openChatIdState = mutableStateOf<Long?>(null)
+    private var deepLinkUrlState = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handleNotificationIntent(intent)
+        handleIncomingIntent(intent)
         setContent {
             val pendingOpenChatId by openChatIdState
+            val pendingDeepLink by deepLinkUrlState
             FluxRootApp(
                 pendingOpenChatId = pendingOpenChatId,
-                onConsumedOpenChatId = { openChatIdState.value = null }
+                onConsumedOpenChatId = { openChatIdState.value = null },
+                pendingDeepLink = pendingDeepLink,
+                onConsumedDeepLink = { deepLinkUrlState.value = null }
             )
         }
     }
@@ -121,14 +128,20 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleNotificationIntent(intent)
+        handleIncomingIntent(intent)
     }
 
-    private fun handleNotificationIntent(intent: Intent?) {
+    private fun handleIncomingIntent(intent: Intent?) {
         val cid = intent?.getLongExtra(FluxNotificationHelper.EXTRA_OPEN_CHAT_ID, 0L) ?: 0L
         if (cid != 0L) {
             openChatIdState.value = cid
             intent?.removeExtra(FluxNotificationHelper.EXTRA_OPEN_CHAT_ID)
+        }
+        if (intent?.action == Intent.ACTION_VIEW) {
+            val dataUrl = intent.dataString
+            if (!dataUrl.isNullOrBlank()) {
+                deepLinkUrlState.value = dataUrl
+            }
         }
     }
 }
@@ -137,7 +150,9 @@ class MainActivity : ComponentActivity() {
 fun FluxRootApp(
     viewModel: FluxViewModel = viewModel(),
     pendingOpenChatId: Long? = null,
-    onConsumedOpenChatId: () -> Unit = {}
+    onConsumedOpenChatId: () -> Unit = {},
+    pendingDeepLink: String? = null,
+    onConsumedDeepLink: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -242,23 +257,81 @@ fun FluxRootApp(
         }
     }
 
+    val openLinkInFlux: (String) -> Unit = remember(navController, context) {
+        { rawUrl ->
+            scope.launch {
+                val resolved = viewModel.handleIncomingDeepLink(rawUrl)
+                when {
+                    resolved?.kind == "CHAT" && resolved.chatId != null -> {
+                        navController.navigate("chat/${resolved.chatId}") { launchSingleTop = true }
+                    }
+                    resolved?.kind == "QR" -> {
+                        val err = viewModel.approveQrLogin(resolved.url.ifBlank { rawUrl })
+                        Toast.makeText(
+                            context,
+                            err ?: strings.qrApprovedSuccess,
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    else -> {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl)))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(pendingDeepLink, authState) {
+        val link = pendingDeepLink
+        if (!link.isNullOrBlank() && authState is AuthUiState.Ready) {
+            onConsumedDeepLink()
+            openLinkInFlux(link)
+        }
+    }
+
+    val visualConfig = FluxVisualConfig(
+        wallpaper = prefs.wallpaperPreset,
+        bubbleCornerDp = prefs.bubbleCornerDp,
+        compactMode = prefs.compactMode,
+        animationsEnabled = prefs.animationsEnabled,
+        glassHeaderEnabled = prefs.glassHeaderEnabled,
+        animationSpeed = prefs.animationSpeed,
+        material3Expressive = prefs.material3Expressive,
+        customColorsEnabled = prefs.customColorsEnabled,
+        customPrimaryHex = prefs.customPrimaryHex,
+        customOutgoingBubbleHex = prefs.customOutgoingBubbleHex,
+        customIncomingBubbleHex = prefs.customIncomingBubbleHex,
+        customWallpaperTopHex = prefs.customWallpaperTopHex,
+        customWallpaperBottomHex = prefs.customWallpaperBottomHex
+    )
+    val navAnimMs = visualConfig.animationDurationMillis
+    val navExitMs = (navAnimMs * 0.85f).toInt()
+
     FluxTheme(
         themeMode = prefs.themeMode,
         accentPreset = prefs.accentPreset,
-        visualConfig = FluxVisualConfig(
-            wallpaper = prefs.wallpaperPreset,
-            bubbleCornerDp = prefs.bubbleCornerDp,
-            compactMode = prefs.compactMode,
-            animationsEnabled = prefs.animationsEnabled,
-            glassHeaderEnabled = prefs.glassHeaderEnabled
-        )
+        visualConfig = visualConfig
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             NavHost(
                 navController = navController,
                 startDestination = ROUTE_LOADING,
-                enterTransition = { fadeIn(animationSpec = tween(260)) },
-                exitTransition = { fadeOut(animationSpec = tween(200)) }
+                enterTransition = {
+                    fadeIn(animationSpec = tween(navAnimMs, easing = FastOutSlowInEasing)) +
+                        scaleIn(
+                            initialScale = 0.96f,
+                            animationSpec = tween(navAnimMs, easing = FastOutSlowInEasing)
+                        )
+                },
+                exitTransition = {
+                    fadeOut(animationSpec = tween(navExitMs, easing = FastOutSlowInEasing)) +
+                        scaleOut(
+                            targetScale = 1.02f,
+                            animationSpec = tween(navExitMs, easing = FastOutSlowInEasing)
+                        )
+                }
             ) {
                 composable(ROUTE_LOADING) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -282,7 +355,10 @@ fun FluxRootApp(
                         error = authError,
                         onSubmitPhone = { viewModel.submitPhoneNumber(it) },
                         onRequestQrLogin = { viewModel.requestQrLogin() },
-                        onClearError = { viewModel.clearAuthError() }
+                        onClearError = { viewModel.clearAuthError() },
+                        vpnBypassEnabled = prefs.vpnBypassEnabled,
+                        networkRouteLabel = viewModel.networkRouteLabel(),
+                        onToggleVpnBypass = { viewModel.setVpnBypassEnabled(it) }
                     )
                 }
 
@@ -343,7 +419,7 @@ fun FluxRootApp(
                         scope.launch {
                             pagerState.animateScrollToPage(
                                 0,
-                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                animationSpec = tween(navAnimMs.coerceAtLeast(1), easing = FastOutSlowInEasing)
                             )
                         }
                     }
@@ -385,7 +461,7 @@ fun FluxRootApp(
                                     scope.launch {
                                         pagerState.animateScrollToPage(
                                             1,
-                                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                            animationSpec = tween(navAnimMs.coerceAtLeast(1), easing = FastOutSlowInEasing)
                                         )
                                     }
                                 },
@@ -398,6 +474,7 @@ fun FluxRootApp(
                                 onLeaveOrDelete = { id -> viewModel.leaveOrDeleteChat(id) },
                                 onLoadMoreChats = { viewModel.loadMoreChats() },
                                 onFetchContacts = { viewModel.fetchContacts() },
+                                onImportPhoneContacts = { phones -> viewModel.importPhoneContacts(phones) },
                                 onCreatePrivateChat = { uid -> viewModel.openPrivateChat(uid) },
                                 onOpenSavedMessages = { viewModel.openSavedMessages() },
                                 onCreateGroup = { title, ids -> viewModel.createGroup(title, ids) },
@@ -415,7 +492,7 @@ fun FluxRootApp(
                                     scope.launch {
                                         pagerState.animateScrollToPage(
                                             0,
-                                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                            animationSpec = tween(navAnimMs.coerceAtLeast(1), easing = FastOutSlowInEasing)
                                         )
                                     }
                                 },
@@ -447,26 +524,26 @@ fun FluxRootApp(
                     enterTransition = {
                         slideIntoContainer(
                             AnimatedContentTransitionScope.SlideDirection.Left,
-                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                        ) + fadeIn(animationSpec = tween(220))
+                            animationSpec = tween(navAnimMs, easing = FastOutSlowInEasing)
+                        ) + fadeIn(animationSpec = tween(navAnimMs, easing = FastOutSlowInEasing))
                     },
                     exitTransition = {
                         slideOutOfContainer(
                             AnimatedContentTransitionScope.SlideDirection.Right,
-                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                        ) + fadeOut(animationSpec = tween(180))
+                            animationSpec = tween(navExitMs, easing = FastOutSlowInEasing)
+                        ) + fadeOut(animationSpec = tween(navExitMs, easing = FastOutSlowInEasing))
                     },
                     popEnterTransition = {
                         slideIntoContainer(
                             AnimatedContentTransitionScope.SlideDirection.Right,
-                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                        ) + fadeIn(animationSpec = tween(220))
+                            animationSpec = tween(navAnimMs, easing = FastOutSlowInEasing)
+                        ) + fadeIn(animationSpec = tween(navAnimMs, easing = FastOutSlowInEasing))
                     },
                     popExitTransition = {
                         slideOutOfContainer(
                             AnimatedContentTransitionScope.SlideDirection.Right,
-                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                        ) + fadeOut(animationSpec = tween(180))
+                            animationSpec = tween(navExitMs, easing = FastOutSlowInEasing)
+                        ) + fadeOut(animationSpec = tween(navExitMs, easing = FastOutSlowInEasing))
                     }
                 ) { backStackEntry ->
                     val chatId = backStackEntry.arguments?.getLong("chatId") ?: 0L
@@ -554,7 +631,8 @@ fun FluxRootApp(
                         onOpenSharedMedia = { cid -> navController.navigate("shared_media/$cid") },
                         onClearChatHistory = { cid, forAll -> viewModel.clearChatHistory(cid, forAll) },
                         onStartCall = { uid, isVideo -> viewModel.startCall(uid, isVideo) },
-                        onSearchMessages = { cid, q -> viewModel.searchChatMessages(cid, q) }
+                        onSearchMessages = { cid, q -> viewModel.searchChatMessages(cid, q) },
+                        onOpenInAppLink = openLinkInFlux
                     )
                 }
 
@@ -564,14 +642,14 @@ fun FluxRootApp(
                     enterTransition = {
                         slideIntoContainer(
                             AnimatedContentTransitionScope.SlideDirection.Left,
-                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                        ) + fadeIn(animationSpec = tween(200))
+                            animationSpec = tween(navAnimMs, easing = FastOutSlowInEasing)
+                        ) + fadeIn(animationSpec = tween(navAnimMs, easing = FastOutSlowInEasing))
                     },
                     exitTransition = {
                         slideOutOfContainer(
                             AnimatedContentTransitionScope.SlideDirection.Right,
-                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                        ) + fadeOut(animationSpec = tween(180))
+                            animationSpec = tween(navExitMs, easing = FastOutSlowInEasing)
+                        ) + fadeOut(animationSpec = tween(navExitMs, easing = FastOutSlowInEasing))
                     }
                 ) { backStackEntry ->
                     val chatId = backStackEntry.arguments?.getLong("chatId") ?: 0L
@@ -605,26 +683,26 @@ fun FluxRootApp(
                     enterTransition = {
                         slideIntoContainer(
                             AnimatedContentTransitionScope.SlideDirection.Left,
-                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                        ) + fadeIn(animationSpec = tween(200))
+                            animationSpec = tween(navAnimMs, easing = FastOutSlowInEasing)
+                        ) + fadeIn(animationSpec = tween(navAnimMs, easing = FastOutSlowInEasing))
                     },
                     exitTransition = {
                         slideOutOfContainer(
                             AnimatedContentTransitionScope.SlideDirection.Right,
-                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                        ) + fadeOut(animationSpec = tween(180))
+                            animationSpec = tween(navExitMs, easing = FastOutSlowInEasing)
+                        ) + fadeOut(animationSpec = tween(navExitMs, easing = FastOutSlowInEasing))
                     },
                     popEnterTransition = {
                         slideIntoContainer(
                             AnimatedContentTransitionScope.SlideDirection.Right,
-                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                        ) + fadeIn(animationSpec = tween(200))
+                            animationSpec = tween(navAnimMs, easing = FastOutSlowInEasing)
+                        ) + fadeIn(animationSpec = tween(navAnimMs, easing = FastOutSlowInEasing))
                     },
                     popExitTransition = {
                         slideOutOfContainer(
                             AnimatedContentTransitionScope.SlideDirection.Right,
-                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                        ) + fadeOut(animationSpec = tween(180))
+                            animationSpec = tween(navExitMs, easing = FastOutSlowInEasing)
+                        ) + fadeOut(animationSpec = tween(navExitMs, easing = FastOutSlowInEasing))
                     }
                 ) { backStackEntry ->
                     val name = backStackEntry.arguments?.getString("section") ?: SettingsSection.ABOUT.name
@@ -658,7 +736,11 @@ fun FluxRootApp(
                             onBack = onBack,
                             onSetPasscode = { enabled, pin -> viewModel.setPasscode(enabled, pin) },
                             onFetchSessions = { viewModel.fetchSessions() },
-                            onTerminateSession = { sid -> viewModel.terminateSession(sid) }
+                            onTerminateSession = { sid -> viewModel.terminateSession(sid) },
+                            onTerminateAllOtherSessions = { viewModel.terminateAllOtherSessions() },
+                            isVpnActive = viewModel.isVpnActive(),
+                            networkRouteLabel = viewModel.networkRouteLabel(),
+                            onToggleVpnBypass = { viewModel.setVpnBypassEnabled(it) }
                         )
 
                         SettingsSection.APPEARANCE -> AppearanceSettingsScreen(
@@ -672,7 +754,12 @@ fun FluxRootApp(
                             onBubbleCornerChange = { viewModel.setBubbleCornerDp(it) },
                             onCompactModeChange = { viewModel.setCompactMode(it) },
                             onAnimationsChange = { viewModel.setAnimationsEnabled(it) },
-                            onGlassHeaderChange = { viewModel.setGlassHeaderEnabled(it) }
+                            onGlassHeaderChange = { viewModel.setGlassHeaderEnabled(it) },
+                            onAnimationSpeedChange = { viewModel.setAnimationSpeed(it) },
+                            onMaterial3ExpressiveChange = { viewModel.setMaterial3Expressive(it) },
+                            onCustomColorsEnabledChange = { viewModel.setCustomColorsEnabled(it) },
+                            onCustomColorHexChange = { slot, hex -> viewModel.setCustomColorHex(slot, hex) },
+                            onResetCustomColors = { viewModel.resetCustomColors() }
                         )
 
                         SettingsSection.NOTIFICATIONS -> NotificationsSettingsScreen(

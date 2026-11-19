@@ -22,67 +22,79 @@ object SharedThemeTokens {
     val presets: List<SharedAccentPalette> = listOf(
         SharedAccentPalette(
             id = "flux_pastel",
-            titleRu = "Пастель flux",
-            titleEn = "flux Pastel",
-            primaryLightHex = 0xFF3A86C8,
-            secondaryLightHex = 0xFF4D9A7C,
+            titleRu = "Небесный flux",
+            titleEn = "flux Sky",
+            primaryLightHex = 0xFF1A73E8,
+            secondaryLightHex = 0xFF009688,
             primaryDarkHex = 0xFF83C7E8,
             secondaryDarkHex = 0xFF88D0AF,
-            stripeAHex = 0xFFD9F3E6,
-            stripeBHex = 0xFFE8E2FA
+            stripeAHex = 0xFFEAF3FF,
+            stripeBHex = 0xFFEBF7F3
+        ),
+        SharedAccentPalette(
+            id = "m3_expressive",
+            titleRu = "Material 3 Expressive",
+            titleEn = "Material 3 Expressive",
+            primaryLightHex = 0xFF5B4BDB,
+            secondaryLightHex = 0xFF00897B,
+            primaryDarkHex = 0xFFC5B8FF,
+            secondaryDarkHex = 0xFF6FF7DE,
+            stripeAHex = 0xFFEDE7FF,
+            stripeBHex = 0xFFE0F7F4
         ),
         SharedAccentPalette(
             id = "meadow_mint",
             titleRu = "Мятное утро",
             titleEn = "Morning Mint",
-            primaryLightHex = 0xFF2F855A,
-            secondaryLightHex = 0xFF38A169,
+            primaryLightHex = 0xFF1E8E68,
+            secondaryLightHex = 0xFF2FA37C,
             primaryDarkHex = 0xFF82E2AE,
             secondaryDarkHex = 0xFF9AE6B4,
-            stripeAHex = 0xFFD9F7E6,
-            stripeBHex = 0xFFECF9EB
+            stripeAHex = 0xFFE3F9EE,
+            stripeBHex = 0xFFF0FBF4
         ),
         SharedAccentPalette(
             id = "sunset_peach",
             titleRu = "Мягкий персик",
             titleEn = "Soft Peach",
-            primaryLightHex = 0xFFC06745,
-            secondaryLightHex = 0xFF8D62A6,
+            primaryLightHex = 0xFFD2623D,
+            secondaryLightHex = 0xFF8E5BB4,
             primaryDarkHex = 0xFFF3A683,
             secondaryDarkHex = 0xFFD4A5D9,
-            stripeAHex = 0xFFFCE9DF,
-            stripeBHex = 0xFFF5E5F2
+            stripeAHex = 0xFFFFEFE6,
+            stripeBHex = 0xFFF8ECF6
         ),
         SharedAccentPalette(
             id = "lavender_sky",
             titleRu = "Лавандовое небо",
             titleEn = "Lavender Sky",
-            primaryLightHex = 0xFF5D5CE0,
-            secondaryLightHex = 0xFF3E92CC,
+            primaryLightHex = 0xFF5A58E8,
+            secondaryLightHex = 0xFF2889D4,
             primaryDarkHex = 0xFFABA9FF,
             secondaryDarkHex = 0xFF89CFF0,
-            stripeAHex = 0xFFEAE8FF,
-            stripeBHex = 0xFFE0F2FE
+            stripeAHex = 0xFFEEEBFF,
+            stripeBHex = 0xFFE6F4FF
         ),
         SharedAccentPalette(
             id = "rose_quartz",
             titleRu = "Розовый кварц",
             titleEn = "Rose Quartz",
-            primaryLightHex = 0xFFC24D78,
-            secondaryLightHex = 0xFF6B7FD7,
+            primaryLightHex = 0xFFD0467A,
+            secondaryLightHex = 0xFF6074D8,
             primaryDarkHex = 0xFFF49AB9,
             secondaryDarkHex = 0xFFA4B4F5,
-            stripeAHex = 0xFFFDE8EF,
-            stripeBHex = 0xFFEAEBFF
+            stripeAHex = 0xFFFFECF2,
+            stripeBHex = 0xFFEEF0FF
         )
     )
 
     val wallpapers: List<SharedWallpaperPreset> = listOf(
-        SharedWallpaperPreset("pastel_breeze", "Пастельный бриз", "Pastel Breeze", 0xFFF8FAFF, 0xFFEBF7F2, 0xFFF1ECFF),
-        SharedWallpaperPreset("mint_cloud", "Мятное облако", "Mint Cloud", 0xFFF2FBF7, 0xFFDCF5EA, 0xFFEBF4FF),
-        SharedWallpaperPreset("lavender_mist", "Лавандовый туман", "Lavender Mist", 0xFFF7F4FF, 0xFFECE6FF, 0xFFE4F0FF),
-        SharedWallpaperPreset("peach_bloom", "Персиковый рассвет", "Peach Dawn", 0xFFFFF8F4, 0xFFFDECE2, 0xFFF9E9F2),
-        SharedWallpaperPreset("clean_minimal", "Чистый минимал", "Clean Minimal", 0xFFFBFBFD, 0xFFF6F7FB, 0xFFF2F4F8)
+        SharedWallpaperPreset("pastel_breeze", "Светлый бриз", "Airy Breeze", 0xFFF8FBFF, 0xFFF1F7FF, 0xFFF4F8FC),
+        SharedWallpaperPreset("expressive_aurora", "Сияние M3E", "M3E Aurora", 0xFFF6F2FF, 0xFFEDF6FF, 0xFFEEFBF6),
+        SharedWallpaperPreset("mint_cloud", "Мятное облако", "Mint Cloud", 0xFFF3FCF8, 0xFFE6F8F0, 0xFFF0F7FF),
+        SharedWallpaperPreset("lavender_mist", "Лавандовый туман", "Lavender Mist", 0xFFF8F5FF, 0xFFF0EBFF, 0xFFEAF3FF),
+        SharedWallpaperPreset("peach_bloom", "Персиковый рассвет", "Peach Dawn", 0xFFFFF9F5, 0xFFFDF0E8, 0xFFFBF0F6),
+        SharedWallpaperPreset("clean_minimal", "Чистый белый", "Pure Light", 0xFFFFFFFF, 0xFFFAFBFD, 0xFFF5F7FA)
     )
 }
 

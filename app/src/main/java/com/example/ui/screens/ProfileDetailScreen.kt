@@ -90,7 +90,9 @@ import com.example.data.UserFullProfileUi
 import com.example.data.UserStatusUi
 import com.example.localization.FluxStrings
 import com.example.ui.components.FluxAvatar
+import com.example.ui.components.FluxFlowEntrance
 import com.example.ui.components.FluxPastelBanner
+import com.example.ui.components.FluxVerifiedBadge
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -190,14 +192,26 @@ fun ProfileDetailScreen(
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                     }
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = chatProfile?.title ?: strings.profile,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = chatProfile?.title ?: strings.profile,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (chatProfile?.isVerified == true || userProfile?.isVerified == true) {
+                            FluxVerifiedBadge(
+                                size = 18.dp,
+                                contentDescription = strings.verifiedBadgeLabel
+                            )
+                        }
+                    }
                     if (userProfile != null && userProfile?.isBot == false) {
                         IconButton(
                             onClick = { showContactDialog = true },
@@ -240,89 +254,104 @@ fun ProfileDetailScreen(
         ) {
             // Hero avatar + title + status
             item {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    val isUserOnline = up?.status == UserStatusUi.ONLINE
-                    FluxAvatar(
-                        title = cp?.title ?: strings.profile,
-                        localPath = cp?.avatarLocalPath,
-                        size = 92.dp,
-                        isOnline = isUserOnline,
-                        isSavedMessages = cp?.kind == ChatKind.SAVED_MESSAGES,
-                        modifier = Modifier.clickable(enabled = !cp?.avatarLocalPath.isNullOrBlank()) {
-                            showAvatarPreview = true
-                        }
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = cp?.title.orEmpty(),
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    val sub = when {
-                        up != null -> MaxUiHelpers.formatLastSeen(up.lastSeenSeconds, up.status, strings)
-                        cp?.kind == ChatKind.CHANNEL -> "${cp.memberCount} ${strings.subscribers}"
-                        cp != null -> "${cp.memberCount} ${strings.members}"
-                        else -> ""
-                    }
-                    if (sub.isNotBlank()) {
-                        Text(
-                            text = sub,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (isUserOnline) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant
+                FluxFlowEntrance(delayMs = 30, offsetYDp = 22f) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        val isUserOnline = up?.status == UserStatusUi.ONLINE
+                        FluxAvatar(
+                            title = cp?.title ?: strings.profile,
+                            localPath = cp?.avatarLocalPath,
+                            size = 92.dp,
+                            isOnline = isUserOnline,
+                            isSavedMessages = cp?.kind == ChatKind.SAVED_MESSAGES,
+                            modifier = Modifier.clickable(enabled = !cp?.avatarLocalPath.isNullOrBlank()) {
+                                showAvatarPreview = true
+                            }
                         )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = cp?.title.orEmpty(),
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
+                            )
+                            if (cp?.isVerified == true || up?.isVerified == true) {
+                                FluxVerifiedBadge(
+                                    size = 20.dp,
+                                    contentDescription = strings.verifiedBadgeLabel
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        val sub = when {
+                            up != null -> MaxUiHelpers.formatLastSeen(up.lastSeenSeconds, up.status, strings)
+                            cp?.kind == ChatKind.CHANNEL -> "${cp.memberCount} ${strings.subscribers}"
+                            cp != null -> "${cp.memberCount} ${strings.members}"
+                            else -> ""
+                        }
+                        if (sub.isNotBlank()) {
+                            Text(
+                                text = sub,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (isUserOnline) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
 
             // Primary Action Pills Row
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ProfileActionPill(
-                        icon = Icons.AutoMirrored.Rounded.Chat,
-                        label = strings.writeMessage,
-                        onClick = { onOpenChat(chatId) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (up != null && !up.isBot) {
+                FluxFlowEntrance(delayMs = 110, offsetYDp = 20f) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         ProfileActionPill(
-                            icon = Icons.Rounded.Call,
-                            label = strings.callAction,
-                            onClick = { startCallWithPermission(up.userId, false) },
+                            icon = Icons.AutoMirrored.Rounded.Chat,
+                            label = strings.writeMessage,
+                            onClick = { onOpenChat(chatId) },
                             modifier = Modifier.weight(1f)
                         )
+                        if (up != null && !up.isBot) {
+                            ProfileActionPill(
+                                icon = Icons.Rounded.Call,
+                                label = strings.callAction,
+                                onClick = { startCallWithPermission(up.userId, false) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            ProfileActionPill(
+                                icon = Icons.Rounded.Videocam,
+                                label = strings.videoCallAction,
+                                onClick = { startCallWithPermission(up.userId, true) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        val muted = cp?.isMuted == true
                         ProfileActionPill(
-                            icon = Icons.Rounded.Videocam,
-                            label = strings.videoCallAction,
-                            onClick = { startCallWithPermission(up.userId, true) },
+                            icon = if (muted) Icons.Rounded.NotificationsActive else Icons.AutoMirrored.Rounded.VolumeOff,
+                            label = if (muted) strings.unmute else strings.mute,
+                            onClick = {
+                                onToggleMute(chatId, !muted)
+                                chatProfile = cp?.copy(isMuted = !muted)
+                            },
                             modifier = Modifier.weight(1f)
                         )
-                    }
-                    val muted = cp?.isMuted == true
-                    ProfileActionPill(
-                        icon = if (muted) Icons.Rounded.NotificationsActive else Icons.AutoMirrored.Rounded.VolumeOff,
-                        label = if (muted) strings.unmute else strings.mute,
-                        onClick = {
-                            onToggleMute(chatId, !muted)
-                            chatProfile = cp?.copy(isMuted = !muted)
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (cp != null && (cp.kind == ChatKind.GROUP || cp.kind == ChatKind.SUPERGROUP || cp.kind == ChatKind.CHANNEL)) {
-                        ProfileActionPill(
-                            icon = Icons.Rounded.GraphicEq,
-                            label = strings.voiceChatLabel,
-                            onClick = { onStartOrJoinVoiceChat(chatId, cp.title) },
-                            modifier = Modifier.weight(1f)
-                        )
+                        if (cp != null && (cp.kind == ChatKind.GROUP || cp.kind == ChatKind.SUPERGROUP || cp.kind == ChatKind.CHANNEL)) {
+                            ProfileActionPill(
+                                icon = Icons.Rounded.GraphicEq,
+                                label = strings.voiceChatLabel,
+                                onClick = { onStartOrJoinVoiceChat(chatId, cp.title) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }

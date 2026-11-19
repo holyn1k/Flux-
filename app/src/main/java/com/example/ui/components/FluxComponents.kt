@@ -1,6 +1,9 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -25,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -32,6 +36,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +53,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -55,10 +62,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.rememberAsyncImagePainter
-import androidx.compose.foundation.isSystemInDarkTheme
 import com.example.ui.theme.LocalFluxColors
 import com.example.ui.theme.LocalFluxVisualConfig
 import com.example.ui.theme.RubikFontFamily
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.abs
 
@@ -153,13 +161,102 @@ fun FluxLogo(
 }
 
 /**
+ * Official MAX verified account checkmark badge.
+ */
+@Composable
+fun FluxVerifiedBadge(
+    size: Dp = 16.dp,
+    contentDescription: String = "Официальный аккаунт MAX",
+    modifier: Modifier = Modifier
+) {
+    val fluxColors = LocalFluxColors.current
+    Icon(
+        imageVector = Icons.Rounded.Verified,
+        contentDescription = contentDescription,
+        tint = fluxColors.verifiedBadge,
+        modifier = modifier.size(size)
+    )
+}
+
+/**
+ * Slow, smooth, flowing entrance animation driven by LocalFluxVisualConfig.
+ */
+@Composable
+fun FluxFlowEntrance(
+    delayMs: Int = 0,
+    offsetYDp: Float = 26f,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val visual = LocalFluxVisualConfig.current
+    val duration = visual.animationDurationMillis
+    if (duration <= 0) {
+        Box(modifier = modifier) { content() }
+        return
+    }
+    val alpha = remember { Animatable(0f) }
+    val slideY = remember { Animatable(offsetYDp) }
+    val scale = remember { Animatable(0.965f) }
+
+    LaunchedEffect(Unit) {
+        if (delayMs > 0) delay(delayMs.toLong())
+        launch {
+            alpha.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = duration, easing = FastOutSlowInEasing)
+            )
+        }
+        launch {
+            slideY.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = (duration * 1.08f).toInt(), easing = FastOutSlowInEasing)
+            )
+        }
+        launch {
+            scale.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = duration, easing = FastOutSlowInEasing)
+            )
+        }
+    }
+
+    Box(
+        modifier = modifier.graphicsLayer {
+            this.alpha = alpha.value
+            this.translationY = slideY.value * density
+            this.scaleX = scale.value
+            this.scaleY = scale.value
+        }
+    ) {
+        content()
+    }
+}
+
+/**
  * Atmospheric customizable Flux chat & screen wallpaper driven by LocalFluxVisualConfig.
  */
 @Composable
 fun FluxWallpaperBackground(modifier: Modifier = Modifier) {
     val visualConfig = LocalFluxVisualConfig.current
-    val dark = isSystemInDarkTheme()
-    val colors = if (dark) visualConfig.wallpaper.darkColors else visualConfig.wallpaper.lightColors
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.45f
+    val colors = if (visualConfig.customColorsEnabled &&
+        visualConfig.customWallpaperTopHex != null &&
+        visualConfig.customWallpaperBottomHex != null
+    ) {
+        val top = Color(visualConfig.customWallpaperTopHex.toInt())
+        val bottom = Color(visualConfig.customWallpaperBottomHex.toInt())
+        val mid = Color(
+            red = (top.red + bottom.red) / 2f,
+            green = (top.green + bottom.green) / 2f,
+            blue = (top.blue + bottom.blue) / 2f,
+            alpha = 1f
+        )
+        listOf(top, mid, bottom)
+    } else if (dark) {
+        visualConfig.wallpaper.darkColors
+    } else {
+        visualConfig.wallpaper.lightColors
+    }
     val fluxColors = LocalFluxColors.current
 
     Canvas(modifier = modifier.fillMaxSize()) {
@@ -172,32 +269,32 @@ fun FluxWallpaperBackground(modifier: Modifier = Modifier) {
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    fluxColors.stripeMint.copy(alpha = if (dark) 0.14f else 0.28f),
+                    fluxColors.stripeMint.copy(alpha = if (dark) 0.14f else 0.24f),
                     Color.Transparent
                 ),
-                center = Offset(w * 0.18f, h * 0.22f),
-                radius = w * 0.65f
+                center = Offset(w * 0.16f, h * 0.18f),
+                radius = w * 0.72f
             ),
-            radius = w * 0.65f,
-            center = Offset(w * 0.18f, h * 0.22f)
+            radius = w * 0.72f,
+            center = Offset(w * 0.16f, h * 0.18f)
         )
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    fluxColors.stripeLavender.copy(alpha = if (dark) 0.15f else 0.30f),
+                    fluxColors.stripeLavender.copy(alpha = if (dark) 0.15f else 0.24f),
                     Color.Transparent
                 ),
-                center = Offset(w * 0.85f, h * 0.72f),
-                radius = w * 0.70f
+                center = Offset(w * 0.86f, h * 0.76f),
+                radius = w * 0.75f
             ),
-            radius = w * 0.70f,
-            center = Offset(w * 0.85f, h * 0.72f)
+            radius = w * 0.75f,
+            center = Offset(w * 0.86f, h * 0.76f)
         )
     }
 }
 
 /**
- * Translucent Flux Pastel diagonal-striped top banner so scrolled chats & messages peek softly beneath.
+ * Clean luminous frosted top banner (crisp glass in Light Mode, subtle atmospheric tint in Dark Mode).
  */
 @Composable
 fun FluxPastelBanner(
@@ -208,7 +305,9 @@ fun FluxPastelBanner(
     val fluxColors = LocalFluxColors.current
     val visualConfig = LocalFluxVisualConfig.current
     val surfaceBackdrop = MaterialTheme.colorScheme.surface
+    val primaryTint = MaterialTheme.colorScheme.primary
     val dividerColor = MaterialTheme.colorScheme.outline
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.45f
     val glassEnabled = visualConfig.glassHeaderEnabled
     Box(
         modifier = modifier
@@ -222,45 +321,46 @@ fun FluxPastelBanner(
             clipRect {
                 if (!glassEnabled) {
                     drawRect(color = surfaceBackdrop)
-                } else {
-                    val a = alphaScale.coerceIn(0.15f, 0.85f)
+                } else if (!dark) {
+                    val a = alphaScale.coerceIn(0.25f, 0.92f)
                     drawRect(
                         brush = Brush.verticalGradient(
-                            0.0f to surfaceBackdrop.copy(alpha = (0.72f * a + 0.14f).coerceIn(0.28f, 0.78f)),
-                            0.75f to surfaceBackdrop.copy(alpha = (0.58f * a + 0.10f).coerceIn(0.20f, 0.66f)),
-                            1.0f to surfaceBackdrop.copy(alpha = 0.10f)
+                            0.0f to surfaceBackdrop.copy(alpha = (0.94f).coerceAtLeast(a)),
+                            0.82f to surfaceBackdrop.copy(alpha = 0.88f),
+                            1.0f to surfaceBackdrop.copy(alpha = 0.76f)
                         )
                     )
                     drawRect(
                         brush = Brush.horizontalGradient(
                             colors = listOf(
-                                fluxColors.stripeMint.copy(alpha = (0.28f * a).coerceAtMost(0.40f)),
-                                fluxColors.stripeLavender.copy(alpha = (0.28f * a).coerceAtMost(0.40f))
+                                fluxColors.stripeMint.copy(alpha = if (visualConfig.material3Expressive) 0.42f else 0.28f),
+                                primaryTint.copy(alpha = 0.04f),
+                                fluxColors.stripeLavender.copy(alpha = if (visualConfig.material3Expressive) 0.42f else 0.26f)
                             )
                         )
                     )
-                    val step = 30.dp.toPx()
-                    val strokeW = step * 0.42f
-                    val pad = strokeW * 1.5f
-                    var x = -h - pad
-                    var idx = 0
-                    while (x < w + h + pad) {
-                        drawLine(
-                            color = if (idx % 2 == 0) fluxColors.stripeMint.copy(alpha = (0.22f * a).coerceAtMost(0.32f))
-                            else fluxColors.stripeLavender.copy(alpha = (0.22f * a).coerceAtMost(0.32f)),
-                            start = Offset(x, h + pad),
-                            end = Offset(x + h * 0.90f + pad, -pad),
-                            strokeWidth = strokeW,
-                            cap = StrokeCap.Butt
+                } else {
+                    val a = alphaScale.coerceIn(0.18f, 0.88f)
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.0f to surfaceBackdrop.copy(alpha = (0.86f * a + 0.14f).coerceIn(0.55f, 0.92f)),
+                            0.80f to surfaceBackdrop.copy(alpha = (0.72f * a + 0.12f).coerceIn(0.45f, 0.84f)),
+                            1.0f to surfaceBackdrop.copy(alpha = 0.30f)
                         )
-                        x += step
-                        idx++
-                    }
+                    )
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                fluxColors.stripeMint.copy(alpha = 0.22f),
+                                fluxColors.stripeLavender.copy(alpha = 0.22f)
+                            )
+                        )
+                    )
                 }
                 drawLine(
-                    color = dividerColor.copy(alpha = 0.25f),
-                    start = Offset(0f, h - 0.5.dp.toPx()),
-                    end = Offset(w, h - 0.5.dp.toPx()),
+                    color = dividerColor.copy(alpha = if (dark) 0.30f else 0.55f),
+                    start = Offset(0f, h - 0.6.dp.toPx()),
+                    end = Offset(w, h - 0.6.dp.toPx()),
                     strokeWidth = 0.75.dp.toPx()
                 )
             }

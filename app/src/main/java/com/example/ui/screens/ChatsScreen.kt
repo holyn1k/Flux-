@@ -114,10 +114,18 @@ import com.example.data.StoryStatusUi
 import com.example.data.UserProfileUi
 import com.example.localization.FluxStrings
 import com.example.ui.PlayingAudioUi
+import android.Manifest
+import android.content.pm.PackageManager
+import android.provider.ContactsContract
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.material.icons.rounded.ContactPhone
+import androidx.core.content.ContextCompat
 import com.example.ui.components.FluxAvatar
 import com.example.ui.components.FluxEdgeRail
+import com.example.ui.components.FluxFlowEntrance
 import com.example.ui.components.FluxPastelBanner
 import com.example.ui.components.FluxSearchBar
+import com.example.ui.components.FluxVerifiedBadge
 import com.example.ui.components.FluxWallpaperBackground
 import com.example.ui.components.GlobalAudioMiniPlayerBar
 import com.example.ui.components.TypingDotsIndicator
@@ -167,6 +175,7 @@ fun ChatsScreen(
     onLeaveOrDelete: (Long) -> Unit,
     onLoadMoreChats: () -> Unit,
     onFetchContacts: suspend () -> List<UserProfileUi>,
+    onImportPhoneContacts: suspend (List<String>) -> Int = { 0 },
     onCreatePrivateChat: suspend (Long) -> Long?,
     onOpenSavedMessages: suspend () -> Long?,
     onCreateGroup: suspend (String, List<Long>) -> Long?,
@@ -175,6 +184,8 @@ fun ChatsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val visual = LocalFluxVisualConfig.current
+    val animMs = visual.animationDurationMillis.coerceAtLeast(1)
     var showNewChatSheet by remember { mutableStateOf(false) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var activeStory by remember { mutableStateOf<StoryStatusUi?>(null) }
@@ -254,6 +265,7 @@ fun ChatsScreen(
                         .testTag("chats_list")
                 ) {
                     item(key = "statuses_header") {
+                        FluxFlowEntrance(delayMs = 40, offsetYDp = 16f) {
                         Column(modifier = Modifier.fillMaxWidth()) {
 
             // Statuses / Stories row ("Статусы:") matching Sketch 1 + "+ Моя история"
@@ -419,6 +431,7 @@ fun ChatsScreen(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                         }
+                        }
                     }
 
                     if (displayedChats.isEmpty()) {
@@ -461,9 +474,12 @@ fun ChatsScreen(
                                 chat = chat,
                                 strings = strings,
                                 modifier = Modifier.animateItem(
-                                    fadeInSpec = tween(220),
-                                    fadeOutSpec = tween(180),
-                                    placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                    fadeInSpec = tween(animMs, easing = FastOutSlowInEasing),
+                                    fadeOutSpec = tween((animMs * 0.72f).toInt().coerceAtLeast(1), easing = FastOutSlowInEasing),
+                                    placementSpec = spring(
+                                        dampingRatio = visual.springDamping,
+                                        stiffness = visual.springStiffness
+                                    )
                                 ),
                                 onClick = { onOpenChat(chat.id) },
                                 onPinToggle = { onTogglePin(chat.id, !chat.isPinned) },
@@ -649,6 +665,7 @@ fun ChatsScreen(
             strings = strings,
             onDismiss = { showNewChatSheet = false },
             onFetchContacts = onFetchContacts,
+            onImportPhoneContacts = onImportPhoneContacts,
             onOpenUserChat = { uid ->
                 scope.launch {
                     val cid = onCreatePrivateChat(uid)
@@ -749,14 +766,19 @@ private fun ChatFilterTabItem(
     testTag: String,
     modifier: Modifier = Modifier
 ) {
+    val visual = LocalFluxVisualConfig.current
+    val animMs = visual.animationDurationMillis.coerceAtLeast(1)
     val bgColor by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f) else Color.Transparent,
-        animationSpec = tween(220),
+        animationSpec = tween(animMs, easing = FastOutSlowInEasing),
         label = "tab_bg"
     )
     val indicatorWidth by animateDpAsState(
         targetValue = if (selected) 30.dp else 0.dp,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        animationSpec = spring(
+            dampingRatio = visual.springDamping,
+            stiffness = visual.springStiffness
+        ),
         label = "tab_indicator"
     )
 
@@ -883,8 +905,16 @@ private fun ChatRowItem(
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
+                            if (chat.isVerified) {
+                                FluxVerifiedBadge(
+                                    size = 16.dp,
+                                    contentDescription = strings.verifiedBadgeLabel,
+                                    modifier = Modifier.padding(start = 4.dp)
+                                )
+                            }
                             if (chat.isMuted) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.VolumeOff,
@@ -963,10 +993,16 @@ private fun ChatRowItem(
                                     modifier = Modifier.size(14.dp)
                                 )
                             }
+                            val visual = LocalFluxVisualConfig.current
                             AnimatedVisibility(
                                 visible = chat.unreadCount > 0,
-                                enter = scaleIn(spring(stiffness = Spring.StiffnessMedium)),
-                                exit = scaleOut()
+                                enter = scaleIn(
+                                    spring(
+                                        dampingRatio = visual.springDamping,
+                                        stiffness = visual.springStiffness
+                                    )
+                                ),
+                                exit = scaleOut(tween((visual.animationDurationMillis * 0.7f).toInt().coerceAtLeast(1)))
                             ) {
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
@@ -1039,17 +1075,60 @@ private fun NewChatBottomSheet(
     strings: FluxStrings,
     onDismiss: () -> Unit,
     onFetchContacts: suspend () -> List<UserProfileUi>,
+    onImportPhoneContacts: suspend (List<String>) -> Int,
     onOpenUserChat: (Long) -> Unit,
     onOpenSavedMessages: () -> Unit,
     onCreateGroup: (String, List<Long>) -> Unit,
     onCreateChannel: (String, String) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var contacts by remember { mutableStateOf<List<UserProfileUi>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var importingContacts by remember { mutableStateOf(false) }
+    var importStatusMessage by remember { mutableStateOf<String?>(null) }
     var mode by remember { mutableStateOf(0) } // 0 = Contacts, 1 = New Group, 2 = New Channel
     var titleInput by remember { mutableStateOf("") }
     var descInput by remember { mutableStateOf("") }
     val selectedMembers = remember { mutableStateListOf<Long>() }
+
+    fun runPhoneContactsImport() {
+        scope.launch {
+            importingContacts = true
+            importStatusMessage = null
+            val phones = withContext(Dispatchers.IO) {
+                val collected = linkedSetOf<String>()
+                runCatching {
+                    context.contentResolver.query(
+                        ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                        arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                        while (cursor.moveToNext() && collected.size < 180) {
+                            if (numIdx >= 0) {
+                                val raw = cursor.getString(numIdx).orEmpty().trim()
+                                if (raw.length >= 7) collected.add(raw)
+                            }
+                        }
+                    }
+                }
+                collected.toList()
+            }
+            val synced = onImportPhoneContacts(phones)
+            contacts = onFetchContacts()
+            importingContacts = false
+            importStatusMessage = if (synced > 0) "+$synced" else "${contacts.size}"
+        }
+    }
+
+    val contactsPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) runPhoneContactsImport()
+    }
 
     LaunchedEffect(Unit) {
         contacts = onFetchContacts()
@@ -1118,20 +1197,62 @@ private fun NewChatBottomSheet(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { mode = 2 },
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.tertiaryContainer
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { mode = 2 },
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer
                     ) {
-                        Icon(Icons.Rounded.Campaign, contentDescription = null)
-                        Text(strings.newChannel, style = MaterialTheme.typography.labelLarge)
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Campaign, contentDescription = null)
+                            Text(strings.newChannel, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                        }
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(enabled = !importingContacts) {
+                                val granted = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.READ_CONTACTS
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (granted) {
+                                    runPhoneContactsImport()
+                                } else {
+                                    contactsPermLauncher.launch(Manifest.permission.READ_CONTACTS)
+                                }
+                            }
+                            .testTag("import_phone_contacts_button"),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (importingContacts) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Rounded.ContactPhone, contentDescription = strings.importContactsAction)
+                            }
+                            Text(
+                                text = importStatusMessage?.let { "${strings.importContactsAction} ($it)" }
+                                    ?: strings.importContactsAction,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 
@@ -1157,7 +1278,15 @@ private fun NewChatBottomSheet(
                                 FluxAvatar(title = fullName, localPath = contact.avatarLocalPath, size = 42.dp)
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column {
-                                    Text(fullName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(fullName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                        if (contact.isVerified) {
+                                            FluxVerifiedBadge(size = 15.dp, contentDescription = strings.verifiedBadgeLabel)
+                                        }
+                                    }
                                     if (contact.username.isNotBlank()) {
                                         Text(contact.username, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }

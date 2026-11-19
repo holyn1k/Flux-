@@ -1,5 +1,6 @@
 package com.flux.shared
 
+import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
 import platform.Foundation.NSData
 import platform.Foundation.NSString
@@ -9,7 +10,7 @@ import platform.UIKit.UIDevice
 
 actual fun platformLabel(): String = "${UIDevice.currentDevice.systemName} ${UIDevice.currentDevice.systemVersion}"
 
-@OptIn(ExperimentalForeignApi::class)
+@OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
 actual fun decodeUtf8Base64(encoded: String): String? {
     val clean = encoded.trim()
         .filterNot { it.isWhitespace() }

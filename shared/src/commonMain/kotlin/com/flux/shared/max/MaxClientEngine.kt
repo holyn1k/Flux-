@@ -102,6 +102,7 @@ class MaxClientEngine {
     private var strategyIndex = 0
     private var qrStrategyIndex = 0
     private var activeProfileOverride: MaxDeviceProfile? = null
+    private var activeBinaryVer: Int = MaxEndpoints.PROTOCOL_VERSION
     private var connectionGeneration = 0
     private var pendingQrAuthOnOpen = false
     private var lastConnectionError: String? = null
@@ -110,6 +111,17 @@ class MaxClientEngine {
     private var reconnectJob: Job? = null
     private var reconnectAttempt = 0
     private var openChatId: Long? = null
+
+    fun setVpnBypassEnabled(enabled: Boolean) {
+        platformSetVpnBypassEnabled(enabled)
+        if (started && (!isSocketOpen || !handshakeCompleted)) {
+            retryConnectionNow()
+        }
+    }
+
+    fun isVpnActive(): Boolean = platformIsVpnActive()
+
+    fun networkRouteLabel(): String = platformNetworkRouteLabel()
 
     private fun negotiationMethods(): List<MaxConnectionMethod> =
         MaxPacketCodec.buildNegotiationMethods(platformDeviceProfile())
@@ -320,6 +332,7 @@ class MaxClientEngine {
         }
         transportMode = method.transportKind
         activeProfileOverride = method.profileOverride
+        activeBinaryVer = method.binaryProtocolVersion
 
         isSocketOpen = false
         isConnecting = true
@@ -424,15 +437,31 @@ class MaxClientEngine {
         }
     }
 
+    private fun isTransientSocketDrop(reason: String): Boolean {
+        val lower = reason.lowercase()
+        return lower.contains("eof") ||
+            lower.contains("closed") ||
+            lower.contains("reset") ||
+            lower.contains("broken pipe") ||
+            lower.contains("handshake") ||
+            lower.contains("ssl") ||
+            lower.contains("timeout") ||
+            lower.contains("закрыто")
+    }
+
     private fun handleDisconnect(reason: String) {
         val wasHandshaked = handshakeCompleted
+        val transient = isTransientSocketDrop(reason)
         isSocketOpen = false
         isConnecting = false
         handshakeCompleted = false
-        lastConnectionError = reason
+        lastConnectionError = if (transient) "переподключение к MAX" else reason
         pingJob?.cancel()
-        failAllPending("Соединение разорвано: $reason")
-        if (!wasHandshaked && !pendingQrAuthOnOpen) {
+        failAllPending(
+            if (transient) "Соединение с MAX переподключается"
+            else "Соединение разорвано: $reason"
+        )
+        if ((!wasHandshaked || transient) && !pendingQrAuthOnOpen) {
             advanceConnectionStrategy()
         }
         if (_authStage.value is MaxAuthStage.Loading &&
@@ -442,7 +471,7 @@ class MaxClientEngine {
             _authStage.value = MaxAuthStage.WaitPhoneNumber
         }
         _connectionStatus.value = MaxConnectionStatus.RECONNECTING
-        scheduleReconnect(fastRetry = !wasHandshaked && strategyIndex != 0)
+        scheduleReconnect(fastRetry = (!wasHandshaked || transient) && strategyIndex != 0)
     }
 
     private fun scheduleReconnect(fastRetry: Boolean = false) {
@@ -450,7 +479,7 @@ class MaxClientEngine {
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
             val delayMs = if (fastRetry) {
-                300L
+                250L
             } else {
                 when (reconnectAttempt) {
                     0 -> 1500L
@@ -515,8 +544,8 @@ class MaxClientEngine {
                 _connectionStatus.value = MaxConnectionStatus.RECONNECTING
                 if (pendingQrAuthOnOpen) {
                     pendingQrAuthOnOpen = false
-                    _authStage.value = MaxAuthStage.WaitPhoneNumber
-                    _errors.tryEmit("Не удалось подключиться к серверу QR MAX: $reason")
+                    requestQrCodeWithFallback()
+                    return
                 } else {
                     advanceConnectionStrategy()
                     if (_authStage.value is MaxAuthStage.Loading &&
@@ -602,7 +631,7 @@ class MaxClientEngine {
                     opcode = opcode,
                     payload = payload,
                     cmd = MaxCmd.REQUEST,
-                    ver = MaxEndpoints.TCP_PROTOCOL_VERSION
+                    ver = activeBinaryVer
                 )
                 binarySocket.sendFrame(frame)
             }
@@ -639,7 +668,7 @@ class MaxClientEngine {
                     opcode = opcode,
                     payload = payload,
                     cmd = MaxCmd.REQUEST,
-                    ver = MaxEndpoints.TCP_PROTOCOL_VERSION
+                    ver = activeBinaryVer
                 )
                 binarySocket.sendFrame(frame)
             }
@@ -693,7 +722,8 @@ class MaxClientEngine {
                     seq = seq,
                     opcode = opcode,
                     payload = emptyPayload,
-                    cmd = MaxCmd.RESPONSE
+                    cmd = MaxCmd.RESPONSE,
+                    ver = activeBinaryVer
                 )
                 binarySocket.sendFrame(frame)
             }
@@ -896,6 +926,7 @@ class MaxClientEngine {
         if (lower.contains("phone") && (lower.contains("wrong") || lower.contains("invalid"))) return false
         if (lower.contains("limit") || lower.contains("too many") || lower.contains("слишком часто")) return false
         return lower.contains("разорвано") ||
+            lower.contains("переподключается") ||
             lower.contains("отправки") ||
             lower.contains("нет подключения") ||
             lower.contains("вовремя") ||
@@ -905,7 +936,15 @@ class MaxClientEngine {
             lower.contains("captcha") ||
             lower.contains("капч") ||
             lower.contains("проверка") ||
-            lower.contains("forbidden")
+            lower.contains("forbidden") ||
+            lower.contains("eof") ||
+            lower.contains("closed") ||
+            lower.contains("reset") ||
+            lower.contains("broken pipe") ||
+            lower.contains("timeout") ||
+            lower.contains("handshake") ||
+            lower.contains("ssl") ||
+            lower.contains("закрыто")
     }
 
     fun requestSmsCode(phoneNumber: String) {
@@ -989,7 +1028,12 @@ class MaxClientEngine {
                     attemptMillis = platformEpochMillis()
                 )
             }.onFailure { err ->
-                val msg = err.message ?: "Не удалось отправить код"
+                val rawMsg = err.message ?: "Не удалось отправить код"
+                val msg = if (isTransientSocketDrop(rawMsg)) {
+                    "Сервер MAX временно сбросил соединение. Проверьте обход VPN в настройках или попробуйте ещё раз."
+                } else {
+                    rawMsg
+                }
                 if (transportMode == MaxTransportKind.WEBSOCKET_WEB &&
                     (msg.contains("captcha", ignoreCase = true) ||
                         msg.contains("проверка", ignoreCase = true) ||
@@ -1117,6 +1161,7 @@ class MaxClientEngine {
             val nextMethod = qrMethods[qrStrategyIndex]
             transportMode = nextMethod.transportKind
             activeProfileOverride = nextMethod.profileOverride
+            activeBinaryVer = nextMethod.binaryProtocolVersion
             closeActiveSockets()
             val gen = connectionGeneration
             isConnecting = true
@@ -1985,7 +2030,8 @@ class MaxClientEngine {
                 kind = if (u.isBot) MaxChatKind.BOT else MaxChatKind.DIALOG,
                 avatarUrl = u.avatarUrl,
                 peerUserId = u.id,
-                isOnline = u.isOnline
+                isOnline = u.isOnline,
+                isVerified = u.isVerified
             )
         }
         return (chats + contacts).distinctBy { it.id }
@@ -2073,19 +2119,210 @@ class MaxClientEngine {
 
     suspend fun fetchSessions(): List<MaxSession> {
         val res = sendRequest(MaxOpcode.SESSIONS_INFO, buildJsonObject { })
-        val p = res.getOrNull() ?: return emptyList()
-        return p.arr("sessions")?.mapNotNull { el ->
+        val p = res.getOrNull()
+        val parsed = p?.arr("sessions")?.mapNotNull { el ->
             el.asObjOrNull()?.let { MaxMappers.parseSession(it) }
         }.orEmpty()
+        if (parsed.isNotEmpty()) {
+            return parsed.sortedByDescending { it.isCurrent }
+        }
+        if (_authStage.value is MaxAuthStage.Ready || !storage.getString(slotKey(KEY_AUTH_TOKEN)).isNullOrBlank()) {
+            val profile = activeProfileForCurrentMode()
+            val route = networkRouteLabel()
+            return listOf(
+                MaxSession(
+                    id = deviceId().hashCode().toLong(),
+                    clientName = "${profile.deviceName} (flux)",
+                    info = "${profile.osVersion} · MAX ${profile.appVersion}",
+                    location = route,
+                    ip = "",
+                    lastActiveSec = platformEpochMillis() / 1000L,
+                    isCurrent = true
+                )
+            )
+        }
+        return emptyList()
+    }
+
+    fun loadSessionsAsync(completion: (List<MaxSession>) -> Unit) {
+        scope.launch { completion(fetchSessions()) }
     }
 
     fun closeSession(sessionId: Long) {
         scope.launch {
             sendRequest(
                 MaxOpcode.SESSION_CLOSE,
-                buildJsonObject { put("sessionId", JsonPrimitive(sessionId)) }
+                buildJsonObject {
+                    put("sessionId", JsonPrimitive(sessionId))
+                    put("tokenId", JsonPrimitive(sessionId))
+                }
             )
         }
+    }
+
+    suspend fun closeAllOtherSessions(currentSessionId: Long? = null): Boolean {
+        val sessions = fetchSessions()
+        val others = sessions.filter { !it.isCurrent && (currentSessionId == null || it.id != currentSessionId) }
+        var allOk = true
+        for (session in others) {
+            val res = sendRequest(
+                MaxOpcode.SESSION_CLOSE,
+                buildJsonObject {
+                    put("sessionId", JsonPrimitive(session.id))
+                    put("tokenId", JsonPrimitive(session.id))
+                }
+            )
+            if (res.isFailure) allOk = false
+        }
+        return allOk
+    }
+
+    fun closeAllOtherSessionsAsync(completion: (Boolean) -> Unit) {
+        scope.launch { completion(closeAllOtherSessions()) }
+    }
+
+    // --- Bot Inline Callbacks & Bot-Only WebApps ---
+
+    fun sendBotCallback(chatId: Long, messageId: Long, callbackPayload: String) {
+        val chat = _chats.value.firstOrNull { it.id == chatId }
+        if (chat != null && chat.kind != MaxChatKind.BOT) return
+        scope.launch {
+            val res = sendRequest(
+                MaxOpcode.BOT_CALLBACK,
+                buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
+                    put("messageId", JsonPrimitive(messageId.toString()))
+                    put("payload", JsonPrimitive(callbackPayload))
+                    put("callbackId", JsonPrimitive("${platformEpochMillis()}"))
+                }
+            )
+            res.onSuccess { p ->
+                val alertText = p.str("text") ?: p.str("message") ?: p.str("toast")
+                if (!alertText.isNullOrBlank()) {
+                    _errors.tryEmit(alertText)
+                }
+                refreshChatHistory(chatId)
+            }.onFailure { err ->
+                _errors.tryEmit(err.message ?: "Бот не ответил на действие")
+            }
+        }
+    }
+
+    fun buildBotMiniAppUrl(botUserId: Long, chatId: Long, rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            val sep = if (trimmed.contains("?")) "&" else "?"
+            val uid = _currentUser.value?.id ?: 0L
+            return "${trimmed}${sep}max_client=flux&bot_id=$botUserId&chat_id=$chatId&user_id=$uid"
+        }
+        val cleanPath = trimmed.trimStart('/')
+        return if (cleanPath.isNotEmpty()) {
+            "https://web.max.ru/$cleanPath?bot_id=$botUserId&chat_id=$chatId"
+        } else {
+            "https://web.max.ru/app/$botUserId?chat_id=$chatId"
+        }
+    }
+
+    // --- Direct max.ru / max:// / flux:// Deep Links ---
+
+    suspend fun resolveMaxDeepLink(rawUrl: String): MaxResolvedLink? {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return null
+        val lower = trimmed.lowercase()
+
+        if (lower.contains("max.ru/qr") || lower.startsWith("max://qr") || lower.startsWith("flux://qr")) {
+            return MaxResolvedLink(kind = "QR", url = trimmed)
+        }
+
+        val normalizedPath = when {
+            lower.startsWith("https://max.ru/") -> trimmed.substringAfter("max.ru/")
+            lower.startsWith("http://max.ru/") -> trimmed.substringAfter("max.ru/")
+            lower.startsWith("https://web.max.ru/") -> trimmed.substringAfter("web.max.ru/")
+            lower.startsWith("http://web.max.ru/") -> trimmed.substringAfter("web.max.ru/")
+            lower.startsWith("max://") -> trimmed.substringAfter("max://")
+            lower.startsWith("flux://") -> trimmed.substringAfter("flux://")
+            else -> return MaxResolvedLink(kind = "EXTERNAL", url = trimmed)
+        }.trimStart('/').substringBefore("#")
+
+        if (normalizedPath.isEmpty()) return null
+        val pathOnly = normalizedPath.substringBefore("?").trimEnd('/')
+
+        // Join link: max.ru/join/<hash> or max.ru/+<hash>
+        if (pathOnly.startsWith("join/", ignoreCase = true) || pathOnly.startsWith("+")) {
+            val joinRes = sendRequest(
+                MaxOpcode.CHAT_JOIN,
+                buildJsonObject { put("link", JsonPrimitive(trimmed)) }
+            )
+            val myId = _currentUser.value?.id ?: 0L
+            val chat = joinRes.getOrNull()?.obj("chat")?.let { MaxMappers.parseChat(it, myId, usersById) }
+            if (chat != null) {
+                upsertChat(chat)
+                return MaxResolvedLink(kind = "CHAT", chatId = chat.id, title = chat.title, url = trimmed)
+            }
+        }
+
+        // Direct user id: max.ru/u/<id> or max.ru/id<id>
+        val directId = when {
+            pathOnly.startsWith("u/", ignoreCase = true) -> pathOnly.substringAfter("u/").substringBefore("/").toLongOrNull()
+            pathOnly.startsWith("id", ignoreCase = true) -> pathOnly.drop(2).substringBefore("/").toLongOrNull()
+            pathOnly.startsWith("chat/", ignoreCase = true) -> pathOnly.substringAfter("chat/").substringBefore("/").toLongOrNull()
+            else -> null
+        }
+        if (directId != null && directId != 0L) {
+            val existingChat = _chats.value.firstOrNull { it.id == directId || it.peerUserId == directId }
+            val openedId = existingChat?.id ?: openOrCreateDialog(directId)
+            return MaxResolvedLink(kind = "CHAT", chatId = openedId, userId = directId, title = existingChat?.title ?: "", url = trimmed)
+        }
+
+        // Username / channel / bot slug: max.ru/<slug>
+        val slug = pathOnly.substringBefore("/").removePrefix("@")
+        if (slug.isNotEmpty() && !slug.equals("app", ignoreCase = true)) {
+            val localMatch = _chats.value.firstOrNull { chat ->
+                val peerUsername = chat.peerUserId?.let { usersById[it]?.username }
+                peerUsername.equals(slug, ignoreCase = true) ||
+                    chat.inviteLink.contains(slug, ignoreCase = true) ||
+                    chat.title.equals(slug, ignoreCase = true)
+            }
+            if (localMatch != null) {
+                return MaxResolvedLink(kind = "CHAT", chatId = localMatch.id, title = localMatch.title, url = trimmed)
+            }
+            val found = searchChatsAndUsers(slug).firstOrNull()
+            if (found != null) {
+                val targetChatId = if (found.kind == MaxChatKind.DIALOG || found.kind == MaxChatKind.BOT) {
+                    openOrCreateDialog(found.peerUserId ?: found.id) ?: found.id
+                } else {
+                    upsertChat(found)
+                    found.id
+                }
+                return MaxResolvedLink(kind = "CHAT", chatId = targetChatId, title = found.title, url = trimmed)
+            }
+        }
+
+        return MaxResolvedLink(kind = "EXTERNAL", url = trimmed)
+    }
+
+    fun resolveMaxDeepLinkAsync(rawUrl: String, completion: (MaxResolvedLink?) -> Unit) {
+        scope.launch { completion(resolveMaxDeepLink(rawUrl)) }
+    }
+
+    // --- Background Worker One-Shot Sync ---
+
+    suspend fun syncNowOnce(): Boolean {
+        if (!started) {
+            start(activeSlotPrefix)
+        }
+        if (!handshakeCompleted) {
+            ensureHandshakeReady(preferMobileTcp = true, maxWaitMs = 10_000L)
+        }
+        if (!handshakeCompleted) return false
+        val savedToken = storage.getString(slotKey(KEY_AUTH_TOKEN))
+        if (savedToken.isNullOrBlank()) return false
+        if (_authStage.value !is MaxAuthStage.Ready) {
+            performTokenLogin(savedToken)
+        } else {
+            refreshChats()
+        }
+        return handshakeCompleted
     }
 
     // --- Calls (MAX Call Token & Signaling) ---
@@ -2386,7 +2623,8 @@ class MaxClientEngine {
             kind = if (user?.isBot == true) MaxChatKind.BOT else MaxChatKind.DIALOG,
             avatarUrl = user?.avatarUrl,
             peerUserId = userId,
-            isOnline = user?.isOnline == true
+            isOnline = user?.isOnline == true,
+            isVerified = user?.isVerified == true
         )
         upsertChat(placeholder)
         return syntheticId

@@ -16,6 +16,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
@@ -24,10 +25,12 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -172,6 +175,7 @@ import com.example.ui.components.AudioTrackBubble
 import com.example.ui.components.ContactBubble
 import com.example.ui.components.FluxAvatar
 import com.example.ui.components.FluxPastelBanner
+import com.example.ui.components.FluxVerifiedBadge
 import com.example.ui.components.FluxWallpaperBackground
 import com.example.ui.components.GifPickerBottomSheet
 import com.example.ui.components.GlobalAudioMiniPlayerBar
@@ -258,12 +262,15 @@ fun ChatDetailScreen(
     onOpenSharedMedia: (Long) -> Unit = {},
     onClearChatHistory: (Long, Boolean) -> Unit = { _, _ -> },
     onStartCall: (Long, Boolean) -> Unit,
-    onSearchMessages: suspend (Long, String) -> List<MessageItemUi>
+    onSearchMessages: suspend (Long, String) -> List<MessageItemUi>,
+    onOpenInAppLink: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val fluxColors = LocalFluxColors.current
+    val visual = LocalFluxVisualConfig.current
+    val animMs = visual.animationDurationMillis.coerceAtLeast(1)
 
     DisposableEffect(chatId) {
         onWatchChat(chatId)
@@ -545,7 +552,11 @@ fun ChatDetailScreen(
                     }
                 }
 
-                AnimatedVisibility(visible = inputField.text.isNotEmpty() && editingMessage == null) {
+                AnimatedVisibility(
+                    visible = inputField.text.isNotEmpty() && editingMessage == null,
+                    enter = fadeIn(tween(animMs, easing = FastOutSlowInEasing)) + expandVertically(tween(animMs, easing = FastOutSlowInEasing)),
+                    exit = fadeOut(tween((animMs * 0.65f).toInt().coerceAtLeast(1))) + shrinkVertically(tween((animMs * 0.65f).toInt().coerceAtLeast(1)))
+                ) {
                     ChatFormattingToolbar(
                         entitiesCount = pendingEntities.size,
                         onApplyFormat = { kind ->
@@ -798,10 +809,15 @@ fun ChatDetailScreen(
                             isPlayingVoice = playingMessageId == msg.id,
                             playingAudioPath = if (playingAudio?.isPlaying == true) playingAudio.path else null,
                             showSenderName = !msg.isOutgoing && (chat?.kind == ChatKind.GROUP || chat?.kind == ChatKind.SUPERGROUP),
+                            isBotChat = chat?.isBot == true,
+                            onOpenInAppLink = onOpenInAppLink,
                             modifier = Modifier.animateItem(
-                                fadeInSpec = tween(220),
-                                fadeOutSpec = tween(160),
-                                placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                fadeInSpec = tween(animMs, easing = FastOutSlowInEasing),
+                                fadeOutSpec = tween((animMs * 0.7f).toInt().coerceAtLeast(1), easing = FastOutSlowInEasing),
+                                placementSpec = spring(
+                                    dampingRatio = visual.springDamping,
+                                    stiffness = visual.springStiffness
+                                )
                             ),
                             onPhotoClick = { path ->
                                 val idx = allChatPhotoPaths.indexOf(path).coerceAtLeast(0)
@@ -859,10 +875,12 @@ fun ChatDetailScreen(
                             onTriggerCallback(chatId, msg.id, data)
                         },
                         onWebAppClick = { btn ->
-                            scope.launch {
-                                val resolvedUrl = onOpenMiniApp(chatId, 0L, btn.url) ?: btn.url
-                                if (resolvedUrl.isNotBlank()) {
-                                    miniAppState = btn.text to resolvedUrl
+                            if (chat?.isBot == true) {
+                                scope.launch {
+                                    val resolvedUrl = onOpenMiniApp(chatId, chat.peerUserId ?: 0L, btn.url) ?: btn.url
+                                    if (resolvedUrl.isNotBlank()) {
+                                        miniAppState = btn.text to resolvedUrl
+                                    }
                                 }
                             }
                         },
@@ -900,8 +918,10 @@ fun ChatDetailScreen(
 
             androidx.compose.animation.AnimatedVisibility(
                 visible = showScrollToBottom,
-                enter = fadeIn() + scaleIn(spring(stiffness = Spring.StiffnessMedium)),
-                exit = fadeOut() + scaleOut(),
+                enter = fadeIn(tween(animMs, easing = FastOutSlowInEasing)) + scaleIn(
+                    spring(dampingRatio = visual.springDamping, stiffness = visual.springStiffness)
+                ),
+                exit = fadeOut(tween((animMs * 0.65f).toInt().coerceAtLeast(1))) + scaleOut(),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(14.dp)
@@ -967,14 +987,26 @@ fun ChatDetailScreen(
                         Spacer(modifier = Modifier.width(10.dp))
 
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (chat?.kind == ChatKind.SAVED_MESSAGES) strings.savedMessages
-                                else chat?.title ?: "flux",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(
+                                    text = if (chat?.kind == ChatKind.SAVED_MESSAGES) strings.savedMessages
+                                    else chat?.title ?: "flux",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (chat?.isVerified == true) {
+                                    FluxVerifiedBadge(
+                                        size = 16.dp,
+                                        contentDescription = strings.verifiedBadgeLabel
+                                    )
+                                }
+                            }
                             val typingTxt = chat?.typingIndicatorText
                             val subtitle = when {
                                 typingTxt != null -> typingTxt
@@ -1128,7 +1160,11 @@ fun ChatDetailScreen(
                 )
             }
 
-            AnimatedVisibility(visible = showInChatSearch) {
+            AnimatedVisibility(
+                visible = showInChatSearch,
+                enter = fadeIn(tween(animMs, easing = FastOutSlowInEasing)) + expandVertically(tween(animMs, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween((animMs * 0.65f).toInt().coerceAtLeast(1))) + shrinkVertically(tween((animMs * 0.65f).toInt().coerceAtLeast(1)))
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1544,6 +1580,8 @@ private fun MessageBubbleRow(
     isPlayingVoice: Boolean,
     playingAudioPath: String?,
     showSenderName: Boolean,
+    isBotChat: Boolean = false,
+    onOpenInAppLink: (String) -> Unit = {},
     modifier: Modifier = Modifier,
     onPhotoClick: (String) -> Unit,
     onVideoClick: (String) -> Unit,
@@ -1644,13 +1682,19 @@ private fun MessageBubbleRow(
                     bottomStart = if (message.isOutgoing) cornerDp.dp else tailDp.dp,
                     bottomEnd = if (message.isOutgoing) tailDp.dp else cornerDp.dp
                 )
+                val visual = LocalFluxVisualConfig.current
                 Surface(
                     shape = bubbleShape,
                     color = bubbleBg,
                     border = if (!message.isOutgoing) BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)) else null,
                     modifier = Modifier
                         .widthIn(max = 314.dp)
-                        .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
+                        .animateContentSize(
+                            spring(
+                                dampingRatio = visual.springDamping,
+                                stiffness = visual.springStiffness
+                            )
+                        )
                         .combinedClickable(
                             onClick = { showMenu = true },
                             onLongClick = { showMenu = true }
@@ -2110,7 +2154,8 @@ private fun MessageBubbleRow(
                             baseStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = textSizeSp.sp),
                             color = bubbleText,
                             linkColor = MaterialTheme.colorScheme.primary,
-                            strings = strings
+                            strings = strings,
+                            onOpenInAppLink = onOpenInAppLink
                         )
                     }
 
@@ -2137,11 +2182,11 @@ private fun MessageBubbleRow(
                         }
                     }
 
-                    if (message.inlineButtons.isNotEmpty()) {
+                    if (isBotChat && message.inlineButtons.isNotEmpty()) {
                         InlineKeyboardMarkupView(
                             rows = message.inlineButtons,
                             onCallbackClick = onCallbackClick,
-                            onUrlClick = {},
+                            onUrlClick = onOpenInAppLink,
                             onWebAppClick = onWebAppClick
                         )
                     }

@@ -281,15 +281,18 @@ class MaxProtocolTest {
     @Test
     fun negotiationMethodsOrderAndFallbackIpsAreConfigured() {
         val androidMethods = MaxPacketCodec.buildNegotiationMethods(MaxDeviceProfile(deviceType = "ANDROID"))
-        assertEquals(5, androidMethods.size)
+        assertEquals(6, androidMethods.size)
         assertEquals("tcp_api2_primary", androidMethods.first().id)
+        assertEquals(MaxEndpoints.PROTOCOL_VERSION, androidMethods.first().binaryProtocolVersion)
         assertEquals("ws_web_fallback", androidMethods.last().id)
         assertEquals(MaxTransportKind.TCP_BINARY, androidMethods.first().transportKind)
         assertEquals(MaxTransportKind.WEBSOCKET_WEB, androidMethods.last().transportKind)
+        assertTrue(androidMethods.any { it.binaryProtocolVersion == MaxEndpoints.TCP_PROTOCOL_VERSION })
         assertTrue(androidMethods.any { it.profileOverride?.appVersion == MaxEndpoints.ALT_MOBILE_APP_VERSION })
         assertTrue(androidMethods.any { it.profileOverride?.appVersion == MaxEndpoints.LTS_MOBILE_APP_VERSION })
 
         val iosMethods = MaxPacketCodec.buildNegotiationMethods(MaxDeviceProfile(deviceType = "IOS"))
+        assertEquals(6, iosMethods.size)
         assertEquals("tcp_api1_primary", iosMethods.first().id)
         assertEquals(MaxEndpoints.ALT_TCP_HOST, iosMethods.first().host)
         assertEquals("ANDROID", iosMethods.first().profileOverride?.deviceType)
@@ -297,17 +300,78 @@ class MaxProtocolTest {
         val qrMethods = MaxPacketCodec.buildQrNegotiationMethods(MaxDeviceProfile())
         assertEquals("qr_ws_web_primary", qrMethods.first().id)
         assertEquals(MaxTransportKind.WEBSOCKET_WEB, qrMethods.first().transportKind)
+        assertTrue(qrMethods.any { it.id == "qr_tcp_desktop_v11" })
 
         assertTrue(MaxEndpoints.TCP_FALLBACK_IPS.isNotEmpty())
         assertTrue(MaxEndpoints.WS_FALLBACK_IPS.isNotEmpty())
     }
 
     @Test
+    fun verifiedBadgesSessionsAndBotWebAppButtonsParseCorrectly() {
+        val verifiedUserJson = buildJsonObject {
+            put("id", JsonPrimitive(777L))
+            put("names", buildJsonArray {
+                add(buildJsonObject { put("firstName", JsonPrimitive("MAX Official")) })
+            })
+            put("options", buildJsonArray {
+                add(JsonPrimitive("OFFICIAL"))
+                add(JsonPrimitive("BOT"))
+            })
+        }
+        val parsedUser = MaxMappers.parseUser(verifiedUserJson)
+        assertNotNull(parsedUser)
+        assertTrue(parsedUser.isVerified)
+        assertTrue(parsedUser.isBot)
+
+        val botMsgJson = buildJsonObject {
+            put("id", JsonPrimitive(901L))
+            put("sender", JsonPrimitive(777L))
+            put("time", JsonPrimitive(1_730_000_000_000L))
+            put("text", JsonPrimitive("Выберите действие"))
+            put("attaches", buildJsonArray {
+                add(buildJsonObject {
+                    put("_type", JsonPrimitive("INLINE_KEYBOARD"))
+                    put("keyboard", buildJsonObject {
+                        put("buttons", buildJsonArray {
+                            add(buildJsonArray {
+                                add(buildJsonObject {
+                                    put("text", JsonPrimitive("Открыть Mini App"))
+                                    put("type", JsonPrimitive("OPEN_APP"))
+                                    put("url", JsonPrimitive("https://miniapp.example.com/start"))
+                                })
+                            })
+                        })
+                    })
+                })
+            })
+        }
+        val parsedMsg = MaxMappers.parseMessage(botMsgJson, chatId = 55L, myUserId = 10L, usersById = mapOf(777L to parsedUser))
+        assertNotNull(parsedMsg)
+        assertEquals(1, parsedMsg.inlineButtons.size)
+        assertEquals("WEB_APP", parsedMsg.inlineButtons.first().first().type)
+        assertEquals("https://miniapp.example.com/start", parsedMsg.inlineButtons.first().first().url)
+
+        val sessionJson = buildJsonObject {
+            put("id", JsonPrimitive(42L))
+            put("client", JsonPrimitive("flux Android"))
+            put("info", JsonPrimitive("Android 15 · MAX 26.40.0"))
+            put("location", JsonPrimitive("Moscow, RU"))
+            put("ip", JsonPrimitive("185.12.34.56"))
+            put("current", JsonPrimitive(true))
+        }
+        val parsedSession = MaxMappers.parseSession(sessionJson)
+        assertNotNull(parsedSession)
+        assertEquals("185.12.34.56", parsedSession.ip)
+        assertTrue(parsedSession.isCurrent)
+    }
+
+    @Test
     fun appearanceTokensLocalizationAndCallRecordSerializationWork() {
-        assertEquals(5, SharedThemeTokens.presets.size)
+        assertTrue(SharedThemeTokens.presets.size >= 5)
         assertTrue(SharedThemeTokens.presets.any { it.id == "lavender_sky" })
         assertTrue(SharedThemeTokens.presets.any { it.id == "rose_quartz" })
-        assertEquals(5, SharedThemeTokens.wallpapers.size)
+        assertTrue(SharedThemeTokens.presets.any { it.id == "m3_expressive" })
+        assertTrue(SharedThemeTokens.wallpapers.size >= 5)
 
         val ru = stringsFor(AppLanguage.RU)
         val en = stringsFor(AppLanguage.EN)

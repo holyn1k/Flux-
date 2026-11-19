@@ -8,6 +8,11 @@ struct FluxApp: App {
         WindowGroup {
             FluxRootView()
                 .environmentObject(maxClient)
+                .onOpenURL { url in
+                    Task {
+                        await maxClient.handleDeepLink(url: url.absoluteString)
+                    }
+                }
         }
     }
 }

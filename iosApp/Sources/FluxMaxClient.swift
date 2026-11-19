@@ -29,6 +29,7 @@ struct FluxUserItem: Identifiable {
     let bio: String
     let avatarUrl: String?
     let isOnline: Bool
+    let isVerified: Bool
 
     var fullName: String {
         let joined = [firstName, lastName].filter { !$0.isEmpty }.joined(separator: " ")
@@ -56,6 +57,7 @@ struct FluxChatItem: Identifiable, Hashable {
     let avatarUrl: String?
     let peerUserId: Int64?
     let isOnline: Bool
+    let isVerified: Bool
     let memberCount: Int
 
     var initials: String {
@@ -69,6 +71,24 @@ struct FluxReactionItem: Hashable {
     let emoji: String
     let count: Int
     let isChosen: Bool
+}
+
+struct FluxInlineButtonItem: Hashable, Identifiable {
+    let id: String
+    let text: String
+    let kind: String
+    let payload: String
+    let url: String
+}
+
+struct FluxSessionItem: Identifiable, Hashable {
+    let id: Int64
+    let clientName: String
+    let info: String
+    let location: String
+    let ip: String
+    let lastActiveSec: Int64
+    let isCurrent: Bool
 }
 
 struct FluxMessageItem: Identifiable {
@@ -88,6 +108,7 @@ struct FluxMessageItem: Identifiable {
     let replySnippet: String?
     let mediaLabel: String?
     let reactions: [FluxReactionItem]
+    let inlineButtons: [[FluxInlineButtonItem]]
 }
 
 struct FluxStoryItem: Identifiable {
@@ -144,17 +165,24 @@ final class FluxMaxClient: ObservableObject {
         phone: "",
         bio: "",
         avatarUrl: nil,
-        isOnline: false
+        isOnline: false,
+        isVerified: false
     )
     @Published var chats: [FluxChatItem] = []
     @Published var searchResults: [FluxChatItem] = []
     @Published var stories: [FluxStoryItem] = []
     @Published var contacts: [FluxUserItem] = []
+    @Published var sessions: [FluxSessionItem] = []
     @Published var messagesByChat: [Int64: [FluxMessageItem]] = [:]
     @Published var activeCall: FluxActiveCall? = nil
     @Published var callHistory: [FluxCallHistoryItem] = []
     @Published var isAuthBusy: Bool = false
     @Published var authError: String? = nil
+    @Published var vpnBypassEnabled: Bool = true
+    @Published var vpnActiveDetected: Bool = false
+    @Published var networkRouteText: String = "Прямой маршрут"
+    @Published var pendingDeepLinkChat: FluxChatItem? = nil
+    @Published var pendingDeepLinkBanner: String? = nil
 
     deinit {
         watchers.forEach { $0.cancel() }
@@ -166,18 +194,27 @@ final class FluxMaxClient: ObservableObject {
         started = true
         requestLocalNotificationPermission()
 
+        let savedBypass = UserDefaults.standard.object(forKey: "flux_vpn_bypass") as? Bool ?? true
+        vpnBypassEnabled = savedBypass
+        engine.setVpnBypassEnabled(enabled: savedBypass)
+        refreshNetworkRouteInfo()
+
         watchers.append(engine.watchAuthStage { [weak self] stage in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isAuthBusy = false
                 self.authError = nil
                 self.authStage = Self.mapAuthStage(stage)
+                if self.authStage == .ready {
+                    Task { await self.loadSessions() }
+                }
             }
         })
 
         watchers.append(engine.watchConnectionStatus { [weak self] status in
             DispatchQueue.main.async {
                 self?.connectionStatus = Self.mapConnectionStatus(status)
+                self?.refreshNetworkRouteInfo()
             }
         })
 
@@ -300,6 +337,116 @@ final class FluxMaxClient: ObservableObject {
             trigger: nil
         )
         UNUserNotificationCenter.current().add(req)
+    }
+
+    // MARK: - VPN Bypass & Network Route
+
+    func setVpnBypassEnabled(_ enabled: Bool) {
+        vpnBypassEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "flux_vpn_bypass")
+        engine.setVpnBypassEnabled(enabled: enabled)
+        refreshNetworkRouteInfo()
+    }
+
+    func refreshNetworkRouteInfo() {
+        vpnActiveDetected = engine.isVpnActive()
+        networkRouteText = engine.networkRouteLabel()
+    }
+
+    // MARK: - Active Devices / Sessions
+
+    func loadSessions() async {
+        let list: [FluxSessionItem] = await withCheckedContinuation { cont in
+            engine.loadSessionsAsync { raw in
+                let mapped = raw.map {
+                    FluxSessionItem(
+                        id: $0.id,
+                        clientName: $0.clientName,
+                        info: $0.info,
+                        location: $0.location,
+                        ip: $0.ip,
+                        lastActiveSec: $0.lastActiveSec,
+                        isCurrent: $0.isCurrent
+                    )
+                }
+                cont.resume(returning: mapped)
+            }
+        }
+        sessions = list
+    }
+
+    func closeSession(id: Int64) {
+        engine.closeSession(sessionId: id)
+        sessions.removeAll { $0.id == id && !$0.isCurrent }
+        Task {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            await loadSessions()
+        }
+    }
+
+    func closeAllOtherSessions() async {
+        let _: Bool = await withCheckedContinuation { cont in
+            engine.closeAllOtherSessionsAsync { ok in
+                cont.resume(returning: ok.boolValue)
+            }
+        }
+        await loadSessions()
+    }
+
+    // MARK: - Bot Inline Buttons & Bot-Only Mini Apps
+
+    func sendBotCallback(chatId: Int64, messageId: Int64, payload: String) {
+        guard let target = chats.first(where: { $0.id == chatId }), target.isBot else { return }
+        engine.sendBotCallback(chatId: chatId, messageId: messageId, callbackPayload: payload)
+    }
+
+    func buildBotMiniAppUrl(botUserId: Int64, chatId: Int64, rawUrl: String) -> String {
+        engine.buildBotMiniAppUrl(botUserId: botUserId, chatId: chatId, rawUrl: rawUrl)
+    }
+
+    // MARK: - Direct max.ru / max:// / flux:// Deep Links
+
+    func handleDeepLink(url: String) async {
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let resolved: MaxResolvedLink? = await withCheckedContinuation { cont in
+            engine.resolveMaxDeepLinkAsync(rawUrl: trimmed) { res in
+                cont.resume(returning: res)
+            }
+        }
+        guard let resolved else { return }
+        if resolved.kind == "QR" {
+            let err = await approveQrLogin(resolved.url.isEmpty ? trimmed : resolved.url)
+            pendingDeepLinkBanner = err ?? "Вход по QR-коду MAX подтверждён"
+            return
+        }
+        if let cid = resolved.chatId?.int64Value {
+            if let existing = chats.first(where: { $0.id == cid }) {
+                pendingDeepLinkChat = existing
+            } else {
+                pendingDeepLinkChat = FluxChatItem(
+                    id: cid,
+                    title: resolved.title.isEmpty ? "Чат MAX" : resolved.title,
+                    lastMessage: "",
+                    lastTimestamp: 0,
+                    unreadCount: 0,
+                    isPinned: false,
+                    isMuted: false,
+                    isGroup: false,
+                    isChannel: false,
+                    isBot: false,
+                    isSaved: false,
+                    isLastOutgoing: false,
+                    isLastRead: false,
+                    typingText: nil,
+                    avatarUrl: nil,
+                    peerUserId: resolved.userId?.int64Value,
+                    isOnline: false,
+                    isVerified: false,
+                    memberCount: 2
+                )
+            }
+        }
     }
 
     // MARK: - Auth
@@ -561,7 +708,8 @@ final class FluxMaxClient: ObservableObject {
             phone: u.phone,
             bio: u.bio,
             avatarUrl: u.avatarUrl,
-            isOnline: u.isOnline
+            isOnline: u.isOnline,
+            isVerified: u.isVerified
         )
     }
 
@@ -584,6 +732,7 @@ final class FluxMaxClient: ObservableObject {
             avatarUrl: c.avatarUrl,
             peerUserId: c.peerUserId?.int64Value,
             isOnline: c.isOnline,
+            isVerified: c.isVerified,
             memberCount: Int(c.memberCount)
         )
     }
@@ -611,6 +760,17 @@ final class FluxMaxClient: ObservableObject {
                 mediaLabel = call.isVideo ? "📹 Видеозвонок MAX" : "📞 Звонок MAX"
             }
         }
+        let buttons: [[FluxInlineButtonItem]] = m.inlineButtons.enumerated().map { rowIdx, row in
+            row.enumerated().map { colIdx, btn in
+                FluxInlineButtonItem(
+                    id: "\(m.id)_\(rowIdx)_\(colIdx)_\(btn.text)",
+                    text: btn.text,
+                    kind: btn.type,
+                    payload: btn.payload,
+                    url: btn.url
+                )
+            }
+        }
         return FluxMessageItem(
             id: m.id,
             chatId: m.chatId,
@@ -629,7 +789,8 @@ final class FluxMaxClient: ObservableObject {
             mediaLabel: mediaLabel,
             reactions: m.reactions.map {
                 FluxReactionItem(emoji: $0.emoji, count: Int($0.count), isChosen: $0.isChosen)
-            }
+            },
+            inlineButtons: buttons
         )
     }
 }

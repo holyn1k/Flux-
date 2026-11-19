@@ -10,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 
 data class FluxExtendedColors(
@@ -22,7 +23,8 @@ data class FluxExtendedColors(
     val incomingBubbleText: Color,
     val unreadBadge: Color,
     val unreadBadgeText: Color,
-    val onlineDot: Color
+    val onlineDot: Color,
+    val verifiedBadge: Color
 )
 
 val LocalFluxColors = staticCompositionLocalOf {
@@ -30,21 +32,29 @@ val LocalFluxColors = staticCompositionLocalOf {
         stripeMint = FluxMint,
         stripeLavender = FluxLavender,
         stripeSky = FluxSky,
-        outgoingBubble = Color(0xFFE3F2FD),
-        outgoingBubbleText = Color(0xFF10243A),
+        outgoingBubble = Color(0xFFD9ECFF),
+        outgoingBubbleText = Color(0xFF0E2440),
         incomingBubble = Color(0xFFFFFFFF),
-        incomingBubbleText = Color(0xFF151921),
+        incomingBubbleText = Color(0xFF121722),
         unreadBadge = FluxLightPrimary,
         unreadBadgeText = Color.White,
-        onlineDot = Color(0xFF28C778)
+        onlineDot = Color(0xFF28C778),
+        verifiedBadge = Color(0xFF1A73E8)
     )
 }
 
 val FluxShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(30.dp)
+)
+
+val FluxExpressiveShapes = Shapes(
+    small = RoundedCornerShape(16.dp),
+    medium = RoundedCornerShape(24.dp),
+    large = RoundedCornerShape(30.dp),
+    extraLarge = RoundedCornerShape(36.dp)
 )
 
 data class FluxVisualConfig(
@@ -52,14 +62,41 @@ data class FluxVisualConfig(
     val bubbleCornerDp: Float = 20f,
     val compactMode: Boolean = false,
     val animationsEnabled: Boolean = true,
-    val glassHeaderEnabled: Boolean = true
-)
+    val glassHeaderEnabled: Boolean = true,
+    val animationSpeed: AnimationSpeedMode = AnimationSpeedMode.SLOW_SMOOTH,
+    val material3Expressive: Boolean = false,
+    val customColorsEnabled: Boolean = false,
+    val customPrimaryHex: Long? = null,
+    val customOutgoingBubbleHex: Long? = null,
+    val customIncomingBubbleHex: Long? = null,
+    val customWallpaperTopHex: Long? = null,
+    val customWallpaperBottomHex: Long? = null
+) {
+    val effectiveAnimationSpeed: AnimationSpeedMode
+        get() = if (!animationsEnabled) AnimationSpeedMode.OFF else animationSpeed
+
+    val animationDurationMillis: Int
+        get() = effectiveAnimationSpeed.durationMs
+
+    val springStiffness: Float
+        get() = if (material3Expressive && effectiveAnimationSpeed == AnimationSpeedMode.SLOW_SMOOTH) {
+            115f
+        } else {
+            effectiveAnimationSpeed.springStiffness
+        }
+
+    val springDamping: Float
+        get() = if (material3Expressive) 0.78f else effectiveAnimationSpeed.springDamping
+}
 
 val LocalFluxVisualConfig = staticCompositionLocalOf { FluxVisualConfig() }
 
 enum class ThemeMode {
     SYSTEM, LIGHT, DARK
 }
+
+private fun contrastingTextFor(bg: Color): Color =
+    if (bg.luminance() > 0.54f) Color(0xFF121722) else Color(0xFFFFFFFF)
 
 @Composable
 fun FluxTheme(
@@ -74,79 +111,100 @@ fun FluxTheme(
         ThemeMode.DARK -> true
     }
 
+    val isExpressive = visualConfig.material3Expressive || accentPreset == FluxAccentPreset.M3_EXPRESSIVE
+    val customPrimary = if (visualConfig.customColorsEnabled) {
+        visualConfig.customPrimaryHex?.let { Color(it.toInt()) }
+    } else null
+
+    val effectivePrimary = customPrimary ?: if (darkTheme) accentPreset.primaryDark else accentPreset.primaryLight
+    val effectiveOnPrimary = contrastingTextFor(effectivePrimary)
+    val effectivePrimaryContainer = if (darkTheme) {
+        effectivePrimary.copy(alpha = 0.24f)
+    } else if (isExpressive) {
+        effectivePrimary.copy(alpha = 0.16f)
+    } else {
+        effectivePrimary.copy(alpha = 0.14f)
+    }
+    val effectiveOnPrimaryContainer = if (darkTheme) Color(0xFFEDF4FF) else Color(0xFF102444)
+
     val colorScheme = if (darkTheme) {
         darkColorScheme(
-            primary = accentPreset.primaryDark,
-            onPrimary = FluxDarkOnPrimary,
-            primaryContainer = FluxDarkPrimaryContainer,
-            onPrimaryContainer = FluxDarkOnPrimaryContainer,
+            primary = effectivePrimary,
+            onPrimary = effectiveOnPrimary,
+            primaryContainer = effectivePrimaryContainer,
+            onPrimaryContainer = effectiveOnPrimaryContainer,
             secondary = accentPreset.secondaryDark,
             onSecondary = FluxDarkOnSecondary,
             secondaryContainer = FluxDarkSecondaryContainer,
             onSecondaryContainer = FluxDarkOnSecondaryContainer,
-            tertiary = FluxDarkTertiary,
+            tertiary = if (isExpressive) Color(0xFFFFB4DC) else FluxDarkTertiary,
             onTertiary = FluxDarkOnTertiary,
-            tertiaryContainer = FluxDarkTertiaryContainer,
+            tertiaryContainer = if (isExpressive) Color(0xFF472546) else FluxDarkTertiaryContainer,
             onTertiaryContainer = FluxDarkOnTertiaryContainer,
-            background = FluxDarkBackground,
+            background = if (isExpressive) Color(0xFF10101A) else FluxDarkBackground,
             onBackground = FluxDarkOnBackground,
-            surface = FluxDarkSurface,
+            surface = if (isExpressive) Color(0xFF181826) else FluxDarkSurface,
             onSurface = FluxDarkOnSurface,
-            surfaceVariant = FluxDarkSurfaceVariant,
+            surfaceVariant = if (isExpressive) Color(0xFF25243A) else FluxDarkSurfaceVariant,
             onSurfaceVariant = FluxDarkOnSurfaceVariant,
             outline = FluxDarkOutline
         )
     } else {
         lightColorScheme(
-            primary = accentPreset.primaryLight,
-            onPrimary = FluxLightOnPrimary,
-            primaryContainer = FluxLightPrimaryContainer,
-            onPrimaryContainer = FluxLightOnPrimaryContainer,
+            primary = effectivePrimary,
+            onPrimary = effectiveOnPrimary,
+            primaryContainer = effectivePrimaryContainer,
+            onPrimaryContainer = effectiveOnPrimaryContainer,
             secondary = accentPreset.secondaryLight,
             onSecondary = FluxLightOnSecondary,
             secondaryContainer = FluxLightSecondaryContainer,
             onSecondaryContainer = FluxLightOnSecondaryContainer,
-            tertiary = FluxLightTertiary,
+            tertiary = if (isExpressive) Color(0xFFA03D8C) else FluxLightTertiary,
             onTertiary = FluxLightOnTertiary,
-            tertiaryContainer = FluxLightTertiaryContainer,
+            tertiaryContainer = if (isExpressive) Color(0xFFFFE1F4) else FluxLightTertiaryContainer,
             onTertiaryContainer = FluxLightOnTertiaryContainer,
-            background = FluxLightBackground,
+            background = if (isExpressive) Color(0xFFF7F5FF) else FluxLightBackground,
             onBackground = FluxLightOnBackground,
             surface = FluxLightSurface,
             onSurface = FluxLightOnSurface,
-            surfaceVariant = FluxLightSurfaceVariant,
+            surfaceVariant = if (isExpressive) Color(0xFFEEEBFA) else FluxLightSurfaceVariant,
             onSurfaceVariant = FluxLightOnSurfaceVariant,
-            outline = FluxLightOutline
+            outline = if (isExpressive) Color(0xFFDAD5EC) else FluxLightOutline
         )
     }
 
-    val extendedColors = if (darkTheme) {
-        FluxExtendedColors(
-            stripeMint = accentPreset.stripeA.copy(alpha = 0.24f),
-            stripeLavender = accentPreset.stripeB.copy(alpha = 0.24f),
-            stripeSky = FluxDarkSky,
-            outgoingBubble = Color(0xFF1F3854),
-            outgoingBubbleText = Color(0xFFE9F2FF),
-            incomingBubble = Color(0xFF1E232D),
-            incomingBubbleText = Color(0xFFE8EDF5),
-            unreadBadge = accentPreset.primaryDark,
-            unreadBadgeText = Color(0xFF082947),
-            onlineDot = Color(0xFF4BE088)
-        )
+    val defaultOutBubble = if (darkTheme) {
+        if (isExpressive) Color(0xFF2B2752) else Color(0xFF1F3854)
     } else {
-        FluxExtendedColors(
-            stripeMint = accentPreset.stripeA,
-            stripeLavender = accentPreset.stripeB,
-            stripeSky = FluxSky,
-            outgoingBubble = Color(0xFFE3F2FD),
-            outgoingBubbleText = Color(0xFF10243A),
-            incomingBubble = Color(0xFFFFFFFF),
-            incomingBubbleText = Color(0xFF151921),
-            unreadBadge = accentPreset.primaryLight,
-            unreadBadgeText = Color.White,
-            onlineDot = Color(0xFF28C778)
-        )
+        if (isExpressive) Color(0xFFE7E2FF) else Color(0xFFD9ECFF)
     }
+    val defaultInBubble = if (darkTheme) {
+        if (isExpressive) Color(0xFF1F1E2F) else Color(0xFF1E232D)
+    } else {
+        Color(0xFFFFFFFF)
+    }
+
+    val outBubble = if (visualConfig.customColorsEnabled) {
+        visualConfig.customOutgoingBubbleHex?.let { Color(it.toInt()) } ?: defaultOutBubble
+    } else defaultOutBubble
+
+    val inBubble = if (visualConfig.customColorsEnabled) {
+        visualConfig.customIncomingBubbleHex?.let { Color(it.toInt()) } ?: defaultInBubble
+    } else defaultInBubble
+
+    val extendedColors = FluxExtendedColors(
+        stripeMint = if (darkTheme) accentPreset.stripeA.copy(alpha = 0.20f) else accentPreset.stripeA,
+        stripeLavender = if (darkTheme) accentPreset.stripeB.copy(alpha = 0.20f) else accentPreset.stripeB,
+        stripeSky = if (darkTheme) FluxDarkSky else FluxSky,
+        outgoingBubble = outBubble,
+        outgoingBubbleText = contrastingTextFor(outBubble),
+        incomingBubble = inBubble,
+        incomingBubbleText = contrastingTextFor(inBubble),
+        unreadBadge = effectivePrimary,
+        unreadBadgeText = effectiveOnPrimary,
+        onlineDot = if (darkTheme) Color(0xFF4BE088) else Color(0xFF22C573),
+        verifiedBadge = if (darkTheme) Color(0xFF7CC4FF) else Color(0xFF1A73E8)
+    )
 
     CompositionLocalProvider(
         LocalFluxColors provides extendedColors,
@@ -155,7 +213,7 @@ fun FluxTheme(
         MaterialTheme(
             colorScheme = colorScheme,
             typography = FluxTypography,
-            shapes = FluxShapes,
+            shapes = if (isExpressive) FluxExpressiveShapes else FluxShapes,
             content = content
         )
     }

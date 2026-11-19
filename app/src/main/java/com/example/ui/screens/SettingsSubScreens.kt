@@ -83,15 +83,34 @@ import com.example.data.UserAppPreferences
 import com.example.data.UserProfileUi
 import com.example.localization.AppLanguage
 import com.example.localization.FluxStrings
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ColorLens
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.VpnKey
+import androidx.compose.material3.FilterChip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import com.example.ui.components.FluxAvatar
+import com.example.ui.components.FluxFlowEntrance
 import com.example.ui.components.FluxLogo
 import com.example.ui.components.FluxPastelBanner
+import com.example.ui.theme.AnimationSpeedMode
 import com.example.ui.theme.FluxAccentPreset
 import com.example.ui.theme.FluxWallpaperPreset
 import com.example.ui.theme.LocalFluxColors
+import com.example.ui.theme.LocalFluxVisualConfig
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.launch
 
@@ -344,13 +363,26 @@ fun SecuritySettingsScreen(
     onBack: () -> Unit,
     onSetPasscode: (Boolean, String) -> Unit,
     onFetchSessions: suspend () -> List<SessionItemUi>,
-    onTerminateSession: suspend (Long) -> Boolean
+    onTerminateSession: suspend (Long) -> Boolean,
+    onTerminateAllOtherSessions: suspend () -> Boolean = { false },
+    isVpnActive: Boolean = false,
+    networkRouteLabel: String = "",
+    onToggleVpnBypass: (Boolean) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     var sessions by remember { mutableStateOf<List<SessionItemUi>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var terminatingAll by remember { mutableStateOf(false) }
     var showPinDialog by remember { mutableStateOf(false) }
     var pinInput by remember { mutableStateOf("") }
+
+    fun refreshDevices() {
+        scope.launch {
+            loading = true
+            sessions = onFetchSessions()
+            loading = false
+        }
+    }
 
     LaunchedEffect(Unit) {
         sessions = onFetchSessions()
@@ -362,59 +394,195 @@ fun SecuritySettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+            item(key = "vpn_bypass_card") {
+                FluxFlowEntrance(delayMs = 30, offsetYDp = 18f) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f))
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Icon(Icons.Rounded.Lock, contentDescription = null)
-                            Text(strings.passcodeLock, style = MaterialTheme.typography.titleMedium)
-                        }
-                        Switch(
-                            checked = prefs.passcodeEnabled,
-                            onCheckedChange = { enable ->
-                                if (enable) {
-                                    pinInput = ""
-                                    showPinDialog = true
-                                } else {
-                                    onSetPasscode(false, "")
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.VpnKey,
+                                        contentDescription = strings.vpnBypassTitle,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Column {
+                                        Text(
+                                            text = strings.vpnBypassTitle,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = strings.vpnBypassDesc,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = prefs.vpnBypassEnabled,
+                                    onCheckedChange = onToggleVpnBypass,
+                                    modifier = Modifier.testTag("vpn_bypass_switch")
+                                )
+                            }
+                            if (networkRouteLabel.isNotBlank() || isVpnActive) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+                                ) {
+                                    Text(
+                                        text = buildString {
+                                            if (isVpnActive) append("VPN • ")
+                                            append(networkRouteLabel.ifBlank { if (prefs.vpnBypassEnabled) "Direct" else "System" })
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
                                 }
                             }
-                        )
+                        }
                     }
                 }
             }
 
-            item {
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = strings.activeSessions,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
+            item(key = "passcode_card") {
+                FluxFlowEntrance(delayMs = 80, offsetYDp = 18f) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Icon(Icons.Rounded.Lock, contentDescription = null)
+                                Text(strings.passcodeLock, style = MaterialTheme.typography.titleMedium)
+                            }
+                            Switch(
+                                checked = prefs.passcodeEnabled,
+                                onCheckedChange = { enable ->
+                                    if (enable) {
+                                        pinInput = ""
+                                        showPinDialog = true
+                                    } else {
+                                        onSetPasscode(false, "")
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            item(key = "sessions_header") {
+                Spacer(modifier = Modifier.height(2.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "${strings.activeSessions} (${sessions.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    TextButton(
+                        onClick = { refreshDevices() },
+                        enabled = !loading,
+                        modifier = Modifier.testTag("refresh_sessions_button")
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = strings.refreshSessions, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(strings.refreshSessions)
+                    }
+                }
+            }
+
+            if (sessions.any { !it.isCurrent }) {
+                item(key = "terminate_all_others") {
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                terminatingAll = true
+                                val ok = onTerminateAllOtherSessions()
+                                if (ok) {
+                                    sessions = onFetchSessions()
+                                }
+                                terminatingAll = false
+                            }
+                        },
+                        enabled = !terminatingAll,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f)),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("terminate_all_other_sessions_button")
+                    ) {
+                        if (terminatingAll) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                        Text(strings.terminateAllOthers)
+                    }
+                }
             }
 
             if (loading) {
-                item {
+                item(key = "sessions_loading") {
                     Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator()
+                    }
+                }
+            } else if (sessions.isEmpty()) {
+                item(key = "sessions_empty") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = strings.noChatsTitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp)
+                        )
                     }
                 }
             } else {
                 items(sessions, key = { it.id }) { session ->
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (session.isCurrent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+                        else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (session.isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                        )
                     ) {
                         Row(
                             modifier = Modifier
@@ -426,17 +594,43 @@ fun SecuritySettingsScreen(
                             Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Rounded.Devices, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 Spacer(modifier = Modifier.width(12.dp))
-                                Column {
-                                    Text(
-                                        text = "${session.deviceModel} • ${session.applicationName}".trim(' ', '•'),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Text(
-                                        text = "${session.platform} • ${session.country} (${session.ipAddress})".trim(),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "${session.deviceModel} • ${session.applicationName}".trim(' ', '•'),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    if (session.isCurrent) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                        ) {
+                                            Text(
+                                                text = strings.currentDeviceBadge,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    val metaLine = listOf(
+                                        session.platform,
+                                        session.country,
+                                        session.ipAddress.takeIf { it.isNotBlank() }?.let { "IP: $it" }.orEmpty()
+                                    ).filter { it.isNotBlank() }.joinToString(" • ")
+                                    if (metaLine.isNotBlank()) {
+                                        Text(
+                                            text = metaLine,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                     Text(
                                         text = if (session.isCurrent) strings.online
                                         else MaxUiHelpers.formatTimestamp(session.lastActiveDate),
@@ -504,7 +698,12 @@ fun AppearanceSettingsScreen(
     onBubbleCornerChange: (Float) -> Unit = {},
     onCompactModeChange: (Boolean) -> Unit = {},
     onAnimationsChange: (Boolean) -> Unit = {},
-    onGlassHeaderChange: (Boolean) -> Unit = {}
+    onGlassHeaderChange: (Boolean) -> Unit = {},
+    onAnimationSpeedChange: (AnimationSpeedMode) -> Unit = {},
+    onMaterial3ExpressiveChange: (Boolean) -> Unit = {},
+    onCustomColorsEnabledChange: (Boolean) -> Unit = {},
+    onCustomColorHexChange: (String, Long) -> Unit = { _, _ -> },
+    onResetCustomColors: () -> Unit = {}
 ) {
     val isDark = when (prefs.themeMode) {
         ThemeMode.DARK -> true
@@ -512,8 +711,57 @@ fun AppearanceSettingsScreen(
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
     }
     val fluxColors = LocalFluxColors.current
+    val visual = LocalFluxVisualConfig.current
+    val animMs = visual.animationDurationMillis.coerceAtLeast(1)
     val cornerDp = prefs.bubbleCornerDp.coerceIn(10f, 26f)
     val tailDp = (cornerDp * 0.3f).coerceAtLeast(4f)
+
+    var selectedColorSlot by remember { mutableStateOf("primary") }
+    val slotItems = remember(prefs.language) {
+        if (prefs.language == AppLanguage.RU) {
+            listOf(
+                "primary" to "Акцент",
+                "outgoing" to "Исходящие",
+                "incoming" to "Входящие",
+                "wallpaper_top" to "Верх обоев",
+                "wallpaper_bottom" to "Низ обоев"
+            )
+        } else {
+            listOf(
+                "primary" to "Accent",
+                "outgoing" to "Outgoing",
+                "incoming" to "Incoming",
+                "wallpaper_top" to "BG Top",
+                "wallpaper_bottom" to "BG Bottom"
+            )
+        }
+    }
+    val activeSlotColor = remember(selectedColorSlot, prefs, fluxColors, isDark) {
+        when (selectedColorSlot) {
+            "primary" -> prefs.customPrimaryHex?.let { Color(it.toInt()) }
+                ?: if (isDark) prefs.accentPreset.primaryDark else prefs.accentPreset.primaryLight
+            "outgoing" -> prefs.customOutgoingBubbleHex?.let { Color(it.toInt()) } ?: fluxColors.outgoingBubble
+            "incoming" -> prefs.customIncomingBubbleHex?.let { Color(it.toInt()) } ?: fluxColors.incomingBubble
+            "wallpaper_top" -> prefs.customWallpaperTopHex?.let { Color(it.toInt()) }
+                ?: (if (isDark) prefs.wallpaperPreset.darkColors.first() else prefs.wallpaperPreset.lightColors.first())
+            else -> prefs.customWallpaperBottomHex?.let { Color(it.toInt()) }
+                ?: (if (isDark) prefs.wallpaperPreset.darkColors.last() else prefs.wallpaperPreset.lightColors.last())
+        }
+    }
+    val hsvInit = remember(selectedColorSlot, activeSlotColor) {
+        FloatArray(3).also { android.graphics.Color.colorToHSV(activeSlotColor.toArgb(), it) }
+    }
+    var hue by remember(selectedColorSlot, activeSlotColor) { mutableStateOf(hsvInit[0]) }
+    var sat by remember(selectedColorSlot, activeSlotColor) { mutableStateOf(hsvInit[1]) }
+    var value by remember(selectedColorSlot, activeSlotColor) { mutableStateOf(hsvInit[2]) }
+
+    val curatedSwatches = remember {
+        listOf(
+            0xFF2B6AF3L, 0xFF6B52EFL, 0xFF1F9D78L, 0xFFE66B4BL, 0xFFC84A98L,
+            0xFF0EA5E9L, 0xFF8B5CF6L, 0xFFD9ECFFL, 0xFFE7E2FFL, 0xFFFFFFFFL,
+            0xFFF6F9FFL, 0xFF1E2433L
+        )
+    }
 
     SettingsSubScaffold(title = strings.appearance, onBack = onBack) {
         Column(
@@ -523,23 +771,115 @@ fun AppearanceSettingsScreen(
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text(strings.themeMode, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(
-                    ThemeMode.SYSTEM to strings.themeSystem,
-                    ThemeMode.LIGHT to strings.themeLight,
-                    ThemeMode.DARK to strings.themeDark
-                ).forEach { (mode, label) ->
-                    val selected = prefs.themeMode == mode
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+            FluxFlowEntrance(delayMs = 20, offsetYDp = 18f) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(strings.themeMode, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            ThemeMode.SYSTEM to strings.themeSystem,
+                            ThemeMode.LIGHT to strings.themeLight,
+                            ThemeMode.DARK to strings.themeDark
+                        ).forEach { (mode, label) ->
+                            val selected = prefs.themeMode == mode
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { onThemeModeChange(mode) }
+                                    .testTag("theme_mode_${mode.name.lowercase()}")
+                            ) {
+                                Box(modifier = Modifier.padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+                                    Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Material 3 Expressive Card
+            FluxFlowEntrance(delayMs = 70, offsetYDp = 18f) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f))
+                ) {
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .clickable { onThemeModeChange(mode) }
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(modifier = Modifier.padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
-                            Text(label, style = MaterialTheme.typography.labelLarge)
+                        Row(
+                            modifier = Modifier.weight(1f).padding(end = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = strings.material3ExpressiveLabel,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column {
+                                Text(
+                                    text = strings.material3ExpressiveLabel,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = strings.material3ExpressiveDesc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = prefs.material3Expressive,
+                            onCheckedChange = onMaterial3ExpressiveChange,
+                            modifier = Modifier.testTag("m3_expressive_switch")
+                        )
+                    }
+                }
+            }
+
+            // Animation Pacing Card
+            FluxFlowEntrance(delayMs = 110, offsetYDp = 18f) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Speed, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text(strings.animationSpeedLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            AnimationSpeedMode.SLOW_SMOOTH to strings.animationSlowSmooth,
+                            AnimationSpeedMode.MEDIUM to strings.animationMedium,
+                            AnimationSpeedMode.OFF to strings.animationOff
+                        ).forEach { (speed, label) ->
+                            val selected = prefs.animationSpeed == speed
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { onAnimationSpeedChange(speed) }
+                                    .testTag("anim_speed_${speed.id}")
+                            ) {
+                                Box(modifier = Modifier.padding(horizontal = 6.dp, vertical = 11.dp), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -565,6 +905,126 @@ fun AppearanceSettingsScreen(
                         Column(modifier = Modifier.fillMaxSize()) {
                             Box(modifier = Modifier.weight(1f).fillMaxWidth().background(preset.stripeA))
                             Box(modifier = Modifier.weight(1f).fillMaxWidth().background(preset.stripeB))
+                        }
+                    }
+                }
+            }
+
+            // Custom Color Studio
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Rounded.ColorLens, contentDescription = strings.customColorsTitle, tint = MaterialTheme.colorScheme.primary)
+                            Column {
+                                Text(strings.customColorsTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Text(strings.customColorsDesc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Switch(
+                            checked = prefs.customColorsEnabled,
+                            onCheckedChange = onCustomColorsEnabledChange,
+                            modifier = Modifier.testTag("custom_colors_switch")
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = prefs.customColorsEnabled,
+                        enter = fadeIn(tween(animMs, easing = FastOutSlowInEasing)) + expandVertically(tween(animMs, easing = FastOutSlowInEasing)),
+                        exit = fadeOut(tween((animMs * 0.65f).toInt().coerceAtLeast(1))) + shrinkVertically(tween((animMs * 0.65f).toInt().coerceAtLeast(1)))
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                slotItems.forEach { (slotId, label) ->
+                                    FilterChip(
+                                        selected = selectedColorSlot == slotId,
+                                        onClick = { selectedColorSlot = slotId },
+                                        label = { Text(label) }
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                curatedSwatches.forEach { swatchHex ->
+                                    val swatchColor = Color(swatchHex.toInt())
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = swatchColor,
+                                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clickable {
+                                                onCustomColorHexChange(selectedColorSlot, swatchHex)
+                                            }
+                                    ) {}
+                                }
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("Оттенок (${hue.toInt()}°)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Slider(
+                                    value = hue,
+                                    onValueChange = { nextHue ->
+                                        hue = nextHue
+                                        val argb = android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, value))
+                                        onCustomColorHexChange(selectedColorSlot, argb.toLong() and 0xFFFFFFFFL)
+                                    },
+                                    valueRange = 0f..360f
+                                )
+                                Text("Насыщенность (${(sat * 100).toInt()}%)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Slider(
+                                    value = sat,
+                                    onValueChange = { nextSat ->
+                                        sat = nextSat
+                                        val argb = android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, value))
+                                        onCustomColorHexChange(selectedColorSlot, argb.toLong() and 0xFFFFFFFFL)
+                                    },
+                                    valueRange = 0f..1f
+                                )
+                                Text("Яркость (${(value * 100).toInt()}%)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Slider(
+                                    value = value,
+                                    onValueChange = { nextVal ->
+                                        value = nextVal
+                                        val argb = android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, value))
+                                        onCustomColorHexChange(selectedColorSlot, argb.toLong() and 0xFFFFFFFFL)
+                                    },
+                                    valueRange = 0.12f..1f
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = onResetCustomColors,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("reset_custom_colors_button")
+                            ) {
+                                Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(strings.resetColorsAction)
+                            }
                         }
                     }
                 }
@@ -653,8 +1113,20 @@ fun AppearanceSettingsScreen(
                 valueRange = 13f..20f
             )
 
-            // Live two-bubble preview
-            val previewWpColors = if (isDark) prefs.wallpaperPreset.darkColors else prefs.wallpaperPreset.lightColors
+            // Live two-bubble preview (respecting custom wallpaper & custom bubble colors)
+            val previewWpColors = if (prefs.customColorsEnabled &&
+                prefs.customWallpaperTopHex != null &&
+                prefs.customWallpaperBottomHex != null
+            ) {
+                listOf(
+                    Color(prefs.customWallpaperTopHex.toInt()),
+                    Color(prefs.customWallpaperBottomHex.toInt())
+                )
+            } else if (isDark) {
+                prefs.wallpaperPreset.darkColors
+            } else {
+                prefs.wallpaperPreset.lightColors
+            }
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
