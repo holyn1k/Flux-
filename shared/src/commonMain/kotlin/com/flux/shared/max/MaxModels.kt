@@ -199,7 +199,43 @@ sealed interface MaxAttachment {
         val isVideo: Boolean = false,
         val durationSec: Int = 0
     ) : MaxAttachment
+
+    @Serializable
+    data class Poll(
+        val pollId: Long = 0L,
+        val question: String,
+        val options: List<MaxPollOption> = emptyList(),
+        val totalVoters: Int = 0,
+        val isAnonymous: Boolean = true,
+        val allowMultiple: Boolean = false,
+        val isClosed: Boolean = false
+    ) : MaxAttachment
 }
+
+@Serializable
+data class MaxPollOption(
+    val id: Int,
+    val text: String,
+    val votes: Int = 0,
+    val percent: Int = 0,
+    val isChosen: Boolean = false
+)
+
+@Serializable
+data class MaxSticker(
+    val id: Long,
+    val emoji: String = "",
+    val url: String? = null,
+    val width: Int = 512,
+    val height: Int = 512
+)
+
+@Serializable
+data class MaxStickerSet(
+    val id: Long,
+    val title: String,
+    val stickers: List<MaxSticker> = emptyList()
+)
 
 @Serializable
 data class MaxReplyPreview(
@@ -223,6 +259,7 @@ data class MaxMessage(
     val isSending: Boolean = false,
     val isFailed: Boolean = false,
     val isPinned: Boolean = false,
+    val isDeletedByPeer: Boolean = false,
     val views: Int = 0,
     val forwardedFrom: String? = null,
     val replyTo: MaxReplyPreview? = null,

@@ -50,6 +50,7 @@ import coil.compose.rememberAsyncImagePainter
 import com.example.data.StickerItemUi
 import com.example.data.StickerSetUi
 import com.example.localization.FluxStrings
+import kotlinx.coroutines.launch
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -60,6 +61,7 @@ fun StickersPickerSheet(
     onFetchStickerSets: suspend () -> List<StickerSetUi>,
     onSelectSticker: (StickerItemUi) -> Unit
 ) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     var sets by remember { mutableStateOf<List<StickerSetUi>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var selectedSetIndex by remember { mutableStateOf(0) }
@@ -79,12 +81,30 @@ fun StickersPickerSheet(
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
-            Text(
-                text = strings.stickerLabel,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = strings.stickerLabel,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            loading = true
+                            sets = onFetchStickerSets()
+                            selectedSetIndex = 0
+                            loading = false
+                        }
+                    }
+                ) {
+                    Text("Обновить")
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
 
             if (loading) {
                 Box(modifier = Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
@@ -92,23 +112,28 @@ fun StickersPickerSheet(
                 }
             } else if (sets.isEmpty()) {
                 Box(modifier = Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
-                    Text("У вас пока нет установленных наборов стикеров", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = "Стикеры MAX пока не синхронизированы",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             } else {
+                val safeIdx = selectedSetIndex.coerceIn(0, sets.lastIndex)
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(vertical = 4.dp)
                 ) {
                     items(sets.indices.toList()) { idx ->
-                        val active = idx == selectedSetIndex
+                        val active = idx == safeIdx
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier.clickable { selectedSetIndex = idx }
                         ) {
                             Text(
                                 text = sets[idx].title,
                                 style = MaterialTheme.typography.labelLarge,
+                                color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                             )
                         }
@@ -117,7 +142,7 @@ fun StickersPickerSheet(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                val currentSet = sets.getOrNull(selectedSetIndex)
+                val currentSet = sets.getOrNull(safeIdx)
                 if (currentSet != null) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(4),
@@ -125,15 +150,21 @@ fun StickersPickerSheet(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.height(280.dp)
                     ) {
-                        items(currentSet.stickers, key = { it.fileId }) { st ->
-                            val path = st.localPath ?: st.thumbPath
+                        items(currentSet.stickers, key = { "${currentSet.id}_${it.stickerId}_${it.fileId}" }) { st ->
+                            val imgModel: Any? = when {
+                                !st.remoteUrl.isNullOrBlank() -> st.remoteUrl
+                                !st.localPath.isNullOrBlank() && File(st.localPath).exists() -> File(st.localPath)
+                                !st.thumbPath.isNullOrBlank() && st.thumbPath.startsWith("http") -> st.thumbPath
+                                !st.thumbPath.isNullOrBlank() && File(st.thumbPath).exists() -> File(st.thumbPath)
+                                else -> null
+                            }
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                                 modifier = Modifier
                                     .size(76.dp)
                                     .clickable {
-                                        if (!st.localPath.isNullOrBlank() && File(st.localPath).exists()) {
+                                        if (st.stickerId > 0L || imgModel != null || st.emoji.isNotBlank()) {
                                             onSelectSticker(st)
                                         }
                                     }
@@ -144,16 +175,17 @@ fun StickersPickerSheet(
                                             sticker = com.example.data.MessageMediaUi.Sticker(
                                                 fileId = st.fileId,
                                                 localPath = st.localPath,
+                                                remoteUrl = st.remoteUrl,
                                                 emoji = st.emoji,
                                                 format = st.format
                                             ),
                                             size = 62.dp,
                                             onDownloadFile = {}
                                         )
-                                    } else if (!path.isNullOrBlank() && File(path).exists()) {
+                                    } else if (imgModel != null) {
                                         Image(
-                                            painter = rememberAsyncImagePainter(File(path)),
-                                            contentDescription = st.emoji,
+                                            painter = rememberAsyncImagePainter(model = imgModel),
+                                            contentDescription = st.emoji.ifBlank { "Sticker" },
                                             modifier = Modifier.size(62.dp)
                                         )
                                     } else {

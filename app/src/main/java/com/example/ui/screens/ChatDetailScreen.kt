@@ -72,6 +72,7 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contacts
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Done
@@ -147,8 +148,16 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -174,6 +183,8 @@ import com.example.ui.PlayingAudioUi
 import com.example.ui.components.AudioTrackBubble
 import com.example.ui.components.ContactBubble
 import com.example.ui.components.FluxAvatar
+import com.example.ui.components.FluxBadge
+import com.example.ui.components.FluxGifBubble
 import com.example.ui.components.FluxPastelBanner
 import com.example.ui.components.FluxVerifiedBadge
 import com.example.ui.components.FluxWallpaperBackground
@@ -189,6 +200,7 @@ import com.example.ui.components.TypingDotsIndicator
 import com.example.ui.components.VideoNoteBubble
 import com.example.ui.theme.LocalFluxColors
 import com.example.ui.theme.LocalFluxVisualConfig
+import com.flux.shared.gif.FluxGifProtocol
 import com.google.android.gms.location.LocationServices
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -246,12 +258,13 @@ fun ChatDetailScreen(
     onStopAudioPlayer: () -> Unit = {},
     onSendDocumentUri: (Long, android.net.Uri) -> Unit,
     onSendVoiceFile: (Long, String, Int) -> Unit,
-    onSendSticker: (Long, String, Int, Int, String) -> Unit,
+    onSendSticker: (Long, String, Int, Int, String, Long, String?) -> Unit,
     onSendPoll: (Long, String, List<String>, Boolean, Boolean) -> Unit,
     onVotePoll: (Long, Long, IntArray) -> Unit,
     onFetchStickerSets: suspend () -> List<StickerSetUi>,
     onFetchContacts: suspend () -> List<UserProfileUi>,
     onEditMessage: (Long, Long, String) -> Unit,
+    onEditFormattedMessage: (Long, Long, String, List<TextEntityUi>) -> Unit = { c, m, t, _ -> onEditMessage(c, m, t) },
     onDeleteMessage: (Long, Long, Boolean) -> Unit,
     onForwardMessage: (Long, Long, Long) -> Unit,
     onPinMessage: (Long, Long) -> Unit,
@@ -283,6 +296,8 @@ fun ChatDetailScreen(
     var editingMessage by remember { mutableStateOf<MessageItemUi?>(null) }
     var forwardSourceMessage by remember { mutableStateOf<MessageItemUi?>(null) }
     var activeMediaEditor by remember { mutableStateOf<InAppMediaInput?>(null) }
+    var previewRemotePhotoUrl by remember { mutableStateOf<String?>(null) }
+    var previewRemoteVideoUrl by remember { mutableStateOf<String?>(null) }
     var showAttachMenu by remember { mutableStateOf(false) }
     var showTopMenu by remember { mutableStateOf(false) }
     var showQuickRepliesMenu by remember { mutableStateOf(false) }
@@ -552,20 +567,40 @@ fun ChatDetailScreen(
                     }
                 }
 
+                val selectionStart = if (inputField.selection.length > 0) inputField.selection.min else 0
+                val selectionEnd = if (inputField.selection.length > 0) inputField.selection.max else inputField.text.length
+                val activeFormatKinds = pendingEntities.filter { e ->
+                    val eEnd = e.offset + e.length
+                    selectionEnd > selectionStart && e.offset <= selectionStart && eEnd >= selectionEnd
+                }.map { it.kind }.toSet()
+
                 AnimatedVisibility(
-                    visible = inputField.text.isNotEmpty() && editingMessage == null,
+                    visible = inputField.text.isNotEmpty(),
                     enter = fadeIn(tween(animMs, easing = FastOutSlowInEasing)) + expandVertically(tween(animMs, easing = FastOutSlowInEasing)),
                     exit = fadeOut(tween((animMs * 0.65f).toInt().coerceAtLeast(1))) + shrinkVertically(tween((animMs * 0.65f).toInt().coerceAtLeast(1)))
                 ) {
                     ChatFormattingToolbar(
                         entitiesCount = pendingEntities.size,
+                        activeKinds = activeFormatKinds,
+                        showSchedule = editingMessage == null,
                         onApplyFormat = { kind ->
                             val txt = inputField.text
                             if (txt.isNotEmpty()) {
                                 val sel = inputField.selection
                                 val start = if (sel.length > 0) sel.min else 0
-                                val len = if (sel.length > 0) sel.length else txt.length
-                                pendingEntities.add(TextEntityUi(start, len, kind))
+                                val end = if (sel.length > 0) sel.max else txt.length
+                                val len = (end - start).coerceAtLeast(0)
+                                if (len > 0) {
+                                    val alreadyCovered = pendingEntities.any { e ->
+                                        e.kind == kind && e.offset <= start && (e.offset + e.length) >= end
+                                    }
+                                    pendingEntities.removeAll { e ->
+                                        e.kind == kind && e.offset < end && (e.offset + e.length) > start
+                                    }
+                                    if (!alreadyCovered) {
+                                        pendingEntities.add(TextEntityUi(start, len, kind))
+                                    }
+                                }
                             }
                         },
                         onClearFormats = { pendingEntities.clear() },
@@ -666,13 +701,86 @@ fun ChatDetailScreen(
                             }
                         }
 
+                        val composerEntitiesSnapshot = pendingEntities.toList()
+                        val composerCodeBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+                        val composerSpoilerBg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                        val composerLinkColor = MaterialTheme.colorScheme.primary
+                        val composerTransformation = remember(composerEntitiesSnapshot, composerCodeBg, composerSpoilerBg, composerLinkColor) {
+                            VisualTransformation { raw ->
+                                if (composerEntitiesSnapshot.isEmpty()) {
+                                    TransformedText(raw, OffsetMapping.Identity)
+                                } else {
+                                    val styled = buildAnnotatedString {
+                                        append(raw.text)
+                                        composerEntitiesSnapshot.forEach { entity ->
+                                            val start = entity.offset.coerceIn(0, raw.text.length)
+                                            val end = (entity.offset + entity.length).coerceIn(start, raw.text.length)
+                                            if (end > start) {
+                                                val style = when (entity.kind) {
+                                                    TextEntityKind.BOLD -> SpanStyle(fontWeight = FontWeight.Bold)
+                                                    TextEntityKind.ITALIC -> SpanStyle(fontStyle = FontStyle.Italic)
+                                                    TextEntityKind.UNDERLINE -> SpanStyle(textDecoration = TextDecoration.Underline)
+                                                    TextEntityKind.STRIKETHROUGH -> SpanStyle(textDecoration = TextDecoration.LineThrough)
+                                                    TextEntityKind.CODE -> SpanStyle(
+                                                        fontFamily = FontFamily.Monospace,
+                                                        background = composerCodeBg
+                                                    )
+                                                    TextEntityKind.SPOILER -> SpanStyle(background = composerSpoilerBg)
+                                                    TextEntityKind.URL -> SpanStyle(
+                                                        color = composerLinkColor,
+                                                        textDecoration = TextDecoration.Underline
+                                                    )
+                                                }
+                                                addStyle(style, start, end)
+                                            }
+                                        }
+                                    }
+                                    TransformedText(styled, OffsetMapping.Identity)
+                                }
+                            }
+                        }
+
                         OutlinedTextField(
                             value = inputField,
                             onValueChange = { next ->
+                                val prevText = inputField.text
                                 inputField = next
-                                if (next.text.isEmpty()) pendingEntities.clear()
-                                else onTyping(chatId)
+                                if (next.text.isEmpty()) {
+                                    pendingEntities.clear()
+                                } else {
+                                    if (next.text != prevText && pendingEntities.isNotEmpty()) {
+                                        val delta = next.text.length - prevText.length
+                                        val changePos = next.selection.min.coerceIn(0, next.text.length)
+                                        val oldLen = prevText.length
+                                        val updated = pendingEntities.mapNotNull { e ->
+                                            val eStart = e.offset
+                                            val eEnd = e.offset + e.length
+                                            val newStart: Int
+                                            val newEnd: Int
+                                            if (eStart == 0 && eEnd == oldLen && delta > 0) {
+                                                // Whole-message formatting stays covering whole text as user types
+                                                newStart = 0
+                                                newEnd = next.text.length
+                                            } else if (changePos <= eStart) {
+                                                newStart = (eStart + delta).coerceIn(0, next.text.length)
+                                                newEnd = (eEnd + delta).coerceIn(newStart, next.text.length)
+                                            } else if (changePos < eEnd) {
+                                                newStart = eStart.coerceIn(0, next.text.length)
+                                                newEnd = (eEnd + delta).coerceIn(newStart, next.text.length)
+                                            } else {
+                                                newStart = eStart.coerceIn(0, next.text.length)
+                                                newEnd = eEnd.coerceIn(newStart, next.text.length)
+                                            }
+                                            val newLen = newEnd - newStart
+                                            if (newLen > 0) e.copy(offset = newStart, length = newLen) else null
+                                        }
+                                        pendingEntities.clear()
+                                        pendingEntities.addAll(updated)
+                                    }
+                                    onTyping(chatId)
+                                }
                             },
+                            visualTransformation = composerTransformation,
                             placeholder = { Text(strings.messagePlaceholder) },
                             maxLines = 5,
                             shape = RoundedCornerShape(24.dp),
@@ -686,14 +794,27 @@ fun ChatDetailScreen(
                         IconButton(
                             onClick = {
                                 val msgToEdit = editingMessage
+                                val rawText = inputField.text
+                                val trimmedText = rawText.trim()
+                                val leadingTrim = rawText.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
+                                val trimmedEntities = pendingEntities.mapNotNull { e ->
+                                    val newOffset = (e.offset - leadingTrim).coerceAtLeast(0)
+                                    val maxLen = (trimmedText.length - newOffset).coerceAtLeast(0)
+                                    val newLen = e.length.coerceAtMost(maxLen)
+                                    if (newLen > 0) e.copy(offset = newOffset, length = newLen) else null
+                                }
                                 if (msgToEdit != null) {
-                                    onEditMessage(chatId, msgToEdit.id, inputField.text.trim())
+                                    if (trimmedEntities.isNotEmpty() || msgToEdit.entities.isNotEmpty()) {
+                                        onEditFormattedMessage(chatId, msgToEdit.id, trimmedText, trimmedEntities)
+                                    } else {
+                                        onEditMessage(chatId, msgToEdit.id, trimmedText)
+                                    }
                                     editingMessage = null
-                                } else if (pendingEntities.isNotEmpty() || selectedTopicId != null) {
+                                } else if (trimmedEntities.isNotEmpty() || selectedTopicId != null) {
                                     onSendFormatted(
                                         chatId,
-                                        inputField.text.trim(),
-                                        pendingEntities.toList(),
+                                        trimmedText,
+                                        trimmedEntities,
                                         replyingTo?.id,
                                         false,
                                         null,
@@ -703,7 +824,7 @@ fun ChatDetailScreen(
                                     )
                                     replyingTo = null
                                 } else {
-                                    onSendText(chatId, inputField.text.trim(), replyingTo?.id)
+                                    onSendText(chatId, trimmedText, replyingTo?.id)
                                     replyingTo = null
                                 }
                                 inputField = TextFieldValue("")
@@ -820,12 +941,20 @@ fun ChatDetailScreen(
                                 )
                             ),
                             onPhotoClick = { path ->
-                                val idx = allChatPhotoPaths.indexOf(path).coerceAtLeast(0)
-                                val paths = allChatPhotoPaths.ifEmpty { listOf(path) }
-                                activeMediaEditor = InAppMediaInput.PhotoGallery(paths, idx, startInEditor = false)
+                                if (path.startsWith("http", ignoreCase = true)) {
+                                    previewRemotePhotoUrl = path
+                                } else {
+                                    val idx = allChatPhotoPaths.indexOf(path).coerceAtLeast(0)
+                                    val paths = allChatPhotoPaths.ifEmpty { listOf(path) }
+                                    activeMediaEditor = InAppMediaInput.PhotoGallery(paths, idx, startInEditor = false)
+                                }
                             },
                             onVideoClick = { path ->
-                                activeMediaEditor = InAppMediaInput.VideoSingle(path, startInEditor = false)
+                                if (path.startsWith("http", ignoreCase = true)) {
+                                    previewRemoteVideoUrl = path
+                                } else {
+                                    activeMediaEditor = InAppMediaInput.VideoSingle(path, startInEditor = false)
+                                }
                             },
                             onDownloadFile = onRequestFileDownload,
                             onVotePoll = { optId ->
@@ -833,36 +962,53 @@ fun ChatDetailScreen(
                             },
                         onOpenDocument = { path ->
                             try {
-                                val file = File(path)
-                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                                val ext = file.extension.lowercase()
-                                val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
-                                val intent = Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(uri, mime)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                if (path.startsWith("http", ignoreCase = true)) {
+                                    val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(path))
+                                    context.startActivity(intent)
+                                } else {
+                                    val file = File(path)
+                                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                                    val ext = file.extension.lowercase()
+                                    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+                                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(uri, mime)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(intent, file.name))
                                 }
-                                context.startActivity(Intent.createChooser(intent, file.name))
                             } catch (_: Exception) {
                             }
                         },
                         onPlayVoice = { path ->
                             if (playingMessageId == msg.id) {
-                                mediaPlayer?.stop()
-                                mediaPlayer?.release()
+                                runCatching { mediaPlayer?.stop() }
+                                runCatching { mediaPlayer?.release() }
                                 mediaPlayer = null
                                 playingMessageId = null
                             } else {
-                                mediaPlayer?.release()
-                                val mp = MediaPlayer().apply {
-                                    setDataSource(path)
-                                    prepare()
-                                    setOnCompletionListener {
-                                        playingMessageId = null
+                                runCatching { mediaPlayer?.release() }
+                                runCatching {
+                                    val isRemote = path.startsWith("http", ignoreCase = true)
+                                    val mp = MediaPlayer().apply {
+                                        setDataSource(path)
+                                        setOnCompletionListener {
+                                            playingMessageId = null
+                                        }
+                                        setOnErrorListener { _, _, _ ->
+                                            playingMessageId = null
+                                            true
+                                        }
+                                        if (isRemote) {
+                                            setOnPreparedListener { it.start() }
+                                            prepareAsync()
+                                        } else {
+                                            prepare()
+                                            start()
+                                        }
                                     }
-                                    start()
+                                    mediaPlayer = mp
+                                    playingMessageId = msg.id
                                 }
-                                mediaPlayer = mp
-                                playingMessageId = msg.id
                             }
                         },
                         onPlayAudioTrack = { path, title, performer ->
@@ -894,6 +1040,8 @@ fun ChatDetailScreen(
                             replyingTo = null
                             editingMessage = msg
                             inputField = TextFieldValue(msg.text)
+                            pendingEntities.clear()
+                            pendingEntities.addAll(msg.entities)
                         },
                         onCopy = {
                             if (msg.text.isNotBlank()) {
@@ -1006,6 +1154,11 @@ fun ChatDetailScreen(
                                         contentDescription = strings.verifiedBadgeLabel
                                     )
                                 }
+                                FluxBadge(
+                                    userId = chat?.peerUserId,
+                                    displayName = chat?.title.orEmpty(),
+                                    size = 17.dp
+                                )
                             }
                             val typingTxt = chat?.typingIndicatorText
                             val subtitle = when {
@@ -1448,10 +1601,7 @@ fun ChatDetailScreen(
             onFetchStickerSets = onFetchStickerSets,
             onSelectSticker = { st ->
                 showStickersSheet = false
-                val path = st.localPath
-                if (!path.isNullOrBlank()) {
-                    onSendSticker(chatId, path, st.width, st.height, st.emoji)
-                }
+                onSendSticker(chatId, st.localPath.orEmpty(), st.width, st.height, st.emoji, st.stickerId, st.remoteUrl)
             }
         )
     }
@@ -1493,8 +1643,7 @@ fun ChatDetailScreen(
             onFetchStickerSets = onFetchStickerSets,
             onSelectSticker = { st ->
                 showEmojiSheet = false
-                val path = st.localPath.orEmpty()
-                onSendSticker(chatId, path, st.width, st.height, st.emoji)
+                onSendSticker(chatId, st.localPath.orEmpty(), st.width, st.height, st.emoji, st.stickerId, st.remoteUrl)
             },
             onFetchSavedGifs = onFetchSavedGifs,
             onSearchGifs = { q -> onSearchGifs(chatId, q) },
@@ -1503,6 +1652,66 @@ fun ChatDetailScreen(
                 onSendGif(chatId, gif)
             }
         )
+    }
+
+    previewRemotePhotoUrl?.let { photoUrl ->
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { previewRemotePhotoUrl = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.94f))
+                    .clickable { previewRemotePhotoUrl = null },
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    painter = rememberAsyncImagePainter(model = photoUrl),
+                    contentDescription = strings.photoLabel,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().padding(16.dp)
+                )
+                IconButton(
+                    onClick = { previewRemotePhotoUrl = null },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(12.dp)
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = strings.close, tint = Color.White)
+                }
+            }
+        }
+    }
+
+    previewRemoteVideoUrl?.let { videoUrl ->
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { previewRemoteVideoUrl = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center
+            ) {
+                InlineLoopingVideoBox(
+                    path = videoUrl,
+                    muted = false,
+                    modifier = Modifier.fillMaxSize()
+                )
+                IconButton(
+                    onClick = { previewRemoteVideoUrl = null },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(12.dp)
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = strings.close, tint = Color.White)
+                }
+            }
+        }
     }
 
     if (showAutoDeleteDialog) {
@@ -1686,7 +1895,11 @@ private fun MessageBubbleRow(
                 Surface(
                     shape = bubbleShape,
                     color = bubbleBg,
-                    border = if (!message.isOutgoing) BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)) else null,
+                    border = when {
+                        message.isDeletedByPeer -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f))
+                        !message.isOutgoing -> BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
+                        else -> null
+                    },
                     modifier = Modifier
                         .widthIn(max = 314.dp)
                         .animateContentSize(
@@ -1701,13 +1914,50 @@ private fun MessageBubbleRow(
                         )
                 ) {
                 Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
+                    if (message.isDeletedByPeer) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Удалено",
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "Удалено",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                        }
+                    }
+
                     if (showSenderName) {
-                        Text(
-                            text = message.senderName,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = message.senderName,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            FluxBadge(
+                                userId = message.sender.id.takeIf { it != 0L },
+                                displayName = message.senderName,
+                                size = 15.dp
+                            )
+                        }
                         Spacer(modifier = Modifier.height(2.dp))
                     }
 
@@ -1777,7 +2027,10 @@ private fun MessageBubbleRow(
                                         .clip(RoundedCornerShape(12.dp))
                                         .clickable {
                                             if (hideSpoiler) mediaSpoilerRevealed = true
-                                            else if (media.localPath != null) onPhotoClick(media.localPath)
+                                            else {
+                                                val target = media.localPath?.takeIf { File(it).exists() } ?: media.remoteUrl
+                                                if (!target.isNullOrBlank()) onPhotoClick(target)
+                                            }
                                         }
                                 ) {
                                     Image(
@@ -1869,9 +2122,10 @@ private fun MessageBubbleRow(
                         }
 
                         is MessageMediaUi.Audio -> {
+                            val audioSource = media.localPath?.takeIf { File(it).exists() } ?: media.remoteUrl
                             AudioTrackBubble(
                                 audio = media,
-                                isPlaying = playingAudioPath != null && playingAudioPath == media.localPath,
+                                isPlaying = playingAudioPath != null && audioSource != null && playingAudioPath == audioSource,
                                 strings = strings,
                                 onPlayClick = { p -> onPlayAudioTrack(p, media.title, media.performer) },
                                 onDownloadFile = onDownloadFile
@@ -1891,13 +2145,15 @@ private fun MessageBubbleRow(
                         }
 
                         is MessageMediaUi.VoiceNote -> {
+                            val voiceSource = media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+                                ?: media.remoteUrl?.takeIf { it.isNotBlank() }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier
                                     .clickable {
-                                        if (media.localPath != null && File(media.localPath).exists()) {
-                                            onPlayVoice(media.localPath)
+                                        if (voiceSource != null) {
+                                            onPlayVoice(voiceSource)
                                         } else {
                                             onDownloadFile(media.fileId)
                                         }
@@ -1912,7 +2168,7 @@ private fun MessageBubbleRow(
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             imageVector = when {
-                                                media.localPath == null -> Icons.Rounded.Download
+                                                voiceSource == null -> Icons.Rounded.Download
                                                 isPlayingVoice -> Icons.Rounded.Pause
                                                 else -> Icons.Rounded.PlayArrow
                                             },
@@ -1931,14 +2187,16 @@ private fun MessageBubbleRow(
                         }
 
                         is MessageMediaUi.Document -> {
+                            val docSource = media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+                                ?: media.remoteUrl?.takeIf { it.isNotBlank() }
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        if (media.localPath != null && File(media.localPath).exists()) {
-                                            onOpenDocument(media.localPath)
+                                        if (docSource != null) {
+                                            onOpenDocument(docSource)
                                         } else {
                                             onDownloadFile(media.fileId)
                                         }
@@ -1950,7 +2208,7 @@ private fun MessageBubbleRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Icon(
-                                        imageVector = if (media.localPath != null) Icons.Rounded.Description else Icons.Rounded.Download,
+                                        imageVector = if (docSource != null) Icons.Rounded.Description else Icons.Rounded.Download,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary
                                     )
@@ -1973,7 +2231,8 @@ private fun MessageBubbleRow(
                         }
 
                         is MessageMediaUi.Video -> {
-                            val hasLocal = !media.localPath.isNullOrBlank() && File(media.localPath).exists()
+                            val videoSource = media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+                                ?: media.remoteUrl?.takeIf { it.isNotBlank() }
                             val hideSpoiler = media.hasSpoiler && !mediaSpoilerRevealed
                             Box(
                                 modifier = Modifier
@@ -1982,19 +2241,25 @@ private fun MessageBubbleRow(
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(Color(0xFF1A1D24))
                                     .clickable {
-                                        if (hasLocal) {
+                                        if (videoSource != null) {
                                             if (hideSpoiler) mediaSpoilerRevealed = true
-                                            else onVideoClick(media.localPath!!)
+                                            else onVideoClick(videoSource)
                                         } else {
                                             onDownloadFile(media.fileId)
                                         }
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
-                                val thumb = media.thumbnailPath
-                                if (!thumb.isNullOrBlank() && File(thumb).exists() && !hideSpoiler) {
+                                val thumb = media.thumbnailPath?.takeIf { it.isNotBlank() }
+                                val thumbModel: Any? = when {
+                                    thumb == null -> null
+                                    thumb.startsWith("http", ignoreCase = true) -> thumb
+                                    File(thumb).exists() -> File(thumb)
+                                    else -> null
+                                }
+                                if (thumbModel != null && !hideSpoiler) {
                                     Image(
-                                        painter = rememberAsyncImagePainter(File(thumb)),
+                                        painter = rememberAsyncImagePainter(model = thumbModel),
                                         contentDescription = strings.videoLabel,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
@@ -2020,7 +2285,7 @@ private fun MessageBubbleRow(
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
-                                                imageVector = if (hasLocal) Icons.Rounded.PlayArrow else Icons.Rounded.Download,
+                                                imageVector = if (videoSource != null) Icons.Rounded.PlayArrow else Icons.Rounded.Download,
                                                 contentDescription = strings.videoLabel,
                                                 tint = Color.White,
                                                 modifier = Modifier.size(28.dp)
@@ -2148,15 +2413,23 @@ private fun MessageBubbleRow(
                     }
 
                     if (message.text.isNotBlank()) {
-                        RichFormattedMessageText(
-                            text = message.text,
-                            entities = message.entities,
-                            baseStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = textSizeSp.sp),
-                            color = bubbleText,
-                            linkColor = MaterialTheme.colorScheme.primary,
-                            strings = strings,
-                            onOpenInAppLink = onOpenInAppLink
-                        )
+                        val fluxGifUrl = FluxGifProtocol.extractGifUrl(message.text)
+                        if (fluxGifUrl != null) {
+                            FluxGifBubble(
+                                gifUrl = fluxGifUrl,
+                                onClick = { onPhotoClick(fluxGifUrl) }
+                            )
+                        } else {
+                            RichFormattedMessageText(
+                                text = message.text,
+                                entities = message.entities,
+                                baseStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = textSizeSp.sp),
+                                color = bubbleText,
+                                linkColor = MaterialTheme.colorScheme.primary,
+                                strings = strings,
+                                onOpenInAppLink = onOpenInAppLink
+                            )
+                        }
                     }
 
                     if (!message.translatedText.isNullOrBlank()) {

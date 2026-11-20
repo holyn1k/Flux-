@@ -74,6 +74,7 @@ import com.example.ui.screens.SecuritySettingsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SettingsSection
 import com.example.ui.screens.SharedMediaScreen
+import com.example.ui.screens.StorageCacheSettingsScreen
 import com.example.ui.screens.WelcomeScreen
 import com.example.ui.theme.FluxTheme
 import com.example.ui.theme.FluxVisualConfig
@@ -642,12 +643,15 @@ fun FluxRootApp(
                         onStopAudioPlayer = { viewModel.stopAudioPlayer() },
                         onSendDocumentUri = { cid, uri -> viewModel.sendDocumentUri(cid, uri) },
                         onSendVoiceFile = { cid, path, dur -> viewModel.sendVoiceFile(cid, path, dur) },
-                        onSendSticker = { cid, path, w, h, emoji -> viewModel.sendSticker(cid, path, w, h, emoji) },
+                        onSendSticker = { cid, path, w, h, emoji, sid, rUrl ->
+                            viewModel.sendSticker(cid, path, w, h, emoji, sid, rUrl)
+                        },
                         onSendPoll = { cid, q, opts, anon, multi -> viewModel.sendPoll(cid, q, opts, anon, multi) },
                         onVotePoll = { cid, mid, ids -> viewModel.votePoll(cid, mid, ids) },
                         onFetchStickerSets = { viewModel.fetchInstalledStickerSets() },
                         onFetchContacts = { viewModel.fetchContacts() },
                         onEditMessage = { cid, mid, txt -> viewModel.editMessage(cid, mid, txt) },
+                        onEditFormattedMessage = { cid, mid, txt, ents -> viewModel.editFormattedMessage(cid, mid, txt, ents) },
                         onDeleteMessage = { cid, mid, forAll -> viewModel.deleteMessage(cid, mid, forAll) },
                         onForwardMessage = { to, from, mid -> viewModel.forwardMessage(to, from, mid) },
                         onPinMessage = { cid, mid -> viewModel.pinMessage(cid, mid) },
@@ -810,6 +814,16 @@ fun FluxRootApp(
                             onAutoLockMinutesChange = { mins -> viewModel.setAutoLockMinutes(mins) },
                             onFetchBlocked = { viewModel.fetchBlockedUsers() },
                             onUnblock = { uid -> viewModel.unblockUser(uid) }
+                        )
+
+                        SettingsSection.STORAGE -> StorageCacheSettingsScreen(
+                            strings = strings,
+                            prefs = prefs,
+                            onBack = onBack,
+                            onMeasureCache = { viewModel.measureCacheStats() },
+                            onClearCache = { onDone -> viewModel.clearAppCache(onDone) },
+                            onToggleAutoClean = { viewModel.setCacheAutoClean(it) },
+                            onSelectMaxCacheMb = { viewModel.setCacheMaxSizeMb(it) }
                         )
 
                         SettingsSection.LANGUAGE -> LanguageSettingsScreen(

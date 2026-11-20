@@ -27,9 +27,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
@@ -222,8 +224,22 @@ fun StickerBubbleView(
     size: Dp = 136.dp,
     onDownloadFile: (Int) -> Unit
 ) {
-    val path = sticker.localPath
-    if (path.isNullOrBlank() || !File(path).exists()) {
+    val localPath = sticker.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+    val remoteUrl = sticker.remoteUrl?.takeIf { it.isNotBlank() }
+
+    if (localPath == null && remoteUrl != null) {
+        Image(
+            painter = rememberAsyncImagePainter(model = remoteUrl),
+            contentDescription = sticker.emoji.ifBlank { "Sticker" },
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .size(size)
+                .clip(RoundedCornerShape(12.dp))
+        )
+        return
+    }
+
+    if (localPath == null) {
         Box(
             modifier = Modifier
                 .size(size)
@@ -237,9 +253,9 @@ fun StickerBubbleView(
 
     when (sticker.format) {
         StickerFormatKind.TGS -> {
-            val lottieJson = remember(path) {
+            val lottieJson = remember(localPath) {
                 runCatching {
-                    GZIPInputStream(FileInputStream(path)).bufferedReader().use { it.readText() }
+                    GZIPInputStream(FileInputStream(localPath)).bufferedReader().use { it.readText() }
                 }.getOrNull()
             }
             if (!lottieJson.isNullOrBlank()) {
@@ -255,7 +271,7 @@ fun StickerBubbleView(
         }
         StickerFormatKind.WEBM -> {
             InlineLoopingVideoBox(
-                path = path,
+                path = localPath,
                 muted = true,
                 modifier = Modifier
                     .size(size)
@@ -264,7 +280,7 @@ fun StickerBubbleView(
         }
         StickerFormatKind.WEBP -> {
             Image(
-                painter = rememberAsyncImagePainter(File(path)),
+                painter = rememberAsyncImagePainter(File(localPath)),
                 contentDescription = sticker.emoji,
                 modifier = Modifier.size(size)
             )
@@ -279,16 +295,19 @@ fun VideoNoteBubble(
     onDownloadFile: (Int) -> Unit
 ) {
     val context = LocalContext.current
-    var playing by remember(videoNote.fileId) { mutableStateOf(false) }
+    val playableLocal = videoNote.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+    val playableRemote = videoNote.remoteUrl?.takeIf { it.isNotBlank() }
+    val playableSource = playableLocal ?: playableRemote
+    var playing by remember(videoNote.fileId, playableSource) { mutableStateOf(false) }
 
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             modifier = Modifier
-                .size(184.dp)
+                .size(188.dp)
                 .clip(CircleShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .clickable {
-                    if (videoNote.localPath != null && File(videoNote.localPath).exists()) {
+                    if (playableSource != null) {
                         playing = !playing
                     } else {
                         onDownloadFile(videoNote.fileId)
@@ -296,10 +315,15 @@ fun VideoNoteBubble(
                 },
             contentAlignment = Alignment.Center
         ) {
-            if (playing && videoNote.localPath != null && File(videoNote.localPath).exists()) {
-                val player = remember(videoNote.localPath) {
+            if (playing && playableSource != null) {
+                val player = remember(playableSource) {
+                    val uri = if (playableSource.startsWith("http", ignoreCase = true)) {
+                        Uri.parse(playableSource)
+                    } else {
+                        Uri.fromFile(File(playableSource))
+                    }
                     ExoPlayer.Builder(context).build().apply {
-                        setMediaItem(MediaItem.fromUri(Uri.fromFile(File(videoNote.localPath))))
+                        setMediaItem(MediaItem.fromUri(uri))
                         repeatMode = Player.REPEAT_MODE_ONE
                         prepare()
                         playWhenReady = true
@@ -322,10 +346,16 @@ fun VideoNoteBubble(
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                val thumb = videoNote.thumbnailPath
-                if (!thumb.isNullOrBlank() && File(thumb).exists()) {
+                val thumb = videoNote.thumbnailPath?.takeIf { it.isNotBlank() }
+                val thumbModel: Any? = when {
+                    thumb == null -> null
+                    thumb.startsWith("http", ignoreCase = true) -> thumb
+                    File(thumb).exists() -> File(thumb)
+                    else -> null
+                }
+                if (thumbModel != null) {
                     Image(
-                        painter = rememberAsyncImagePainter(File(thumb)),
+                        painter = rememberAsyncImagePainter(model = thumbModel),
                         contentDescription = strings.videoNoteLabel,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -338,7 +368,7 @@ fun VideoNoteBubble(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = if (videoNote.localPath != null) Icons.Rounded.PlayArrow else Icons.Rounded.Download,
+                            imageVector = if (playableSource != null) Icons.Rounded.PlayArrow else Icons.Rounded.Download,
                             contentDescription = strings.videoNoteLabel,
                             tint = Color.White,
                             modifier = Modifier.size(28.dp)
@@ -364,8 +394,13 @@ fun InlineLoopingVideoBox(
 ) {
     val context = LocalContext.current
     val player = remember(path) {
+        val uri = if (path.startsWith("http", ignoreCase = true)) {
+            Uri.parse(path)
+        } else {
+            Uri.fromFile(File(path))
+        }
         ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(Uri.fromFile(File(path))))
+            setMediaItem(MediaItem.fromUri(uri))
             repeatMode = Player.REPEAT_MODE_ALL
             volume = if (muted) 0f else 1f
             prepare()
@@ -398,14 +433,17 @@ fun AudioTrackBubble(
     onPlayClick: (String) -> Unit,
     onDownloadFile: (Int) -> Unit
 ) {
+    val playableSource = audio.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+        ?: audio.remoteUrl?.takeIf { it.isNotBlank() }
+
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier
             .fillMaxWidth()
             .clickable {
-                if (audio.localPath != null && File(audio.localPath).exists()) {
-                    onPlayClick(audio.localPath)
+                if (playableSource != null) {
+                    onPlayClick(playableSource)
                 } else {
                     onDownloadFile(audio.fileId)
                 }
@@ -420,7 +458,7 @@ fun AudioTrackBubble(
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = when {
-                        audio.localPath == null -> Icons.Rounded.Download
+                        playableSource == null -> Icons.Rounded.Download
                         isPlaying -> Icons.Rounded.Pause
                         else -> Icons.Rounded.PlayArrow
                     },
@@ -710,16 +748,19 @@ fun GifPickerBottomSheet(
     onSelectGif: (GifItemUi) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf("trending") }
     var gifs by remember { mutableStateOf<List<GifItemUi>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
 
-    LaunchedEffect(query) {
+    LaunchedEffect(query, selectedCategory) {
         loading = true
-        if (query.isBlank()) {
-            gifs = onFetchSavedGifs()
-        } else {
-            delay(350)
-            gifs = onSearchGifs(query)
+        gifs = when {
+            query.isNotBlank() -> {
+                delay(320)
+                onSearchGifs(query)
+            }
+            selectedCategory == "trending" -> onFetchSavedGifs()
+            else -> onSearchGifs("cat:$selectedCategory")
         }
         loading = false
     }
@@ -736,11 +777,43 @@ fun GifPickerBottomSheet(
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("Поиск GIF (@gif)…") },
+                placeholder = { Text("Поиск GIF или вставьте ссылку .gif…") },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             )
+            Spacer(modifier = Modifier.height(8.dp))
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(com.flux.shared.gif.FluxGifService.categories, key = { it.id }) { cat ->
+                    val active = query.isBlank() && selectedCategory == cat.id
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (active) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                        },
+                        modifier = Modifier.clickable {
+                            query = ""
+                            selectedCategory = cat.id
+                        }
+                    ) {
+                        Text(
+                            text = cat.labelRu,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (active) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
             Spacer(modifier = Modifier.height(10.dp))
             if (loading) {
                 Box(modifier = Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
@@ -748,7 +821,7 @@ fun GifPickerBottomSheet(
                 }
             } else if (gifs.isEmpty()) {
                 Box(modifier = Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
-                    Text("Введите запрос для поиска GIF", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("GIF не найдены — введите запрос или ссылку .gif", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
                 LazyVerticalGrid(
@@ -757,8 +830,8 @@ fun GifPickerBottomSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.height(280.dp)
                 ) {
-                    items(gifs, key = { "${it.queryId}_${it.resultId}_${it.fileId}" }) { gif ->
-                        val preview = gif.thumbPath ?: gif.localPath
+                    items(gifs, key = { "${it.queryId}_${it.resultId}_${it.remoteUrl.orEmpty()}" }) { gif ->
+                        val preview = gif.thumbPath ?: gif.remoteUrl ?: gif.localPath
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant,
@@ -767,15 +840,26 @@ fun GifPickerBottomSheet(
                                 .clickable { onSelectGif(gif) }
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                if (!preview.isNullOrBlank() && File(preview).exists()) {
-                                    Image(
-                                        painter = rememberAsyncImagePainter(File(preview)),
-                                        contentDescription = "GIF",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
-                                    Icon(Icons.Rounded.GifBox, contentDescription = null)
+                                when {
+                                    !preview.isNullOrBlank() && preview.startsWith("http") -> {
+                                        coil.compose.AsyncImage(
+                                            model = preview,
+                                            contentDescription = gif.title.ifBlank { "GIF" },
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                    !preview.isNullOrBlank() && File(preview).exists() -> {
+                                        Image(
+                                            painter = rememberAsyncImagePainter(File(preview)),
+                                            contentDescription = "GIF",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                    else -> {
+                                        Icon(Icons.Rounded.GifBox, contentDescription = null)
+                                    }
                                 }
                             }
                         }

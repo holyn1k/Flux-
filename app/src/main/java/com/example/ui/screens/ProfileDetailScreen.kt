@@ -90,6 +90,7 @@ import com.example.data.UserFullProfileUi
 import com.example.data.UserStatusUi
 import com.example.localization.FluxStrings
 import com.example.ui.components.FluxAvatar
+import com.example.ui.components.FluxBadge
 import com.example.ui.components.FluxFlowEntrance
 import com.example.ui.components.FluxPastelBanner
 import com.example.ui.components.FluxVerifiedBadge
@@ -219,6 +220,11 @@ fun ProfileDetailScreen(
                                 contentDescription = strings.verifiedBadgeLabel
                             )
                         }
+                        FluxBadge(
+                            userId = userProfile?.userId ?: chatProfile?.peerUserId,
+                            displayName = chatProfile?.title.orEmpty(),
+                            size = 18.dp
+                        )
                     }
                     if (userProfile != null && userProfile?.isBot == false) {
                         IconButton(
@@ -295,6 +301,11 @@ fun ProfileDetailScreen(
                                     contentDescription = strings.verifiedBadgeLabel
                                 )
                             }
+                            FluxBadge(
+                                userId = up?.userId ?: cp?.peerUserId,
+                                displayName = cp?.title.orEmpty(),
+                                size = 20.dp
+                            )
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         val sub = when {
@@ -366,7 +377,10 @@ fun ProfileDetailScreen(
 
             // Info details card
             item {
-                val hasInfo = up?.phoneNumber?.isNotBlank() == true ||
+                val targetId = up?.userId?.takeIf { it != 0L } ?: chatId
+                val idLabel = if (up != null) "ID пользователя" else "ID чата"
+                val hasInfo = targetId != 0L ||
+                    up?.phoneNumber?.isNotBlank() == true ||
                     cp?.username?.isNotBlank() == true ||
                     cp?.description?.isNotBlank() == true ||
                     cp?.inviteLink?.isNotBlank() == true ||
@@ -379,6 +393,16 @@ fun ProfileDetailScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (targetId != 0L) {
+                                ProfileInfoRow(
+                                    label = idLabel,
+                                    value = targetId.toString(),
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(targetId.toString()))
+                                        onShowToast("ID скопирован: $targetId")
+                                    }
+                                )
+                            }
                             if (up != null && up.phoneNumber.isNotBlank()) {
                                 ProfileInfoRow(
                                     label = "Телефон",
@@ -606,7 +630,17 @@ fun ProfileDetailScreen(
                             FluxAvatar(title = m.displayName, localPath = m.avatarPath, size = 42.dp, isOnline = m.isOnline)
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(m.displayName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(m.displayName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                    FluxBadge(
+                                        userId = m.userId,
+                                        displayName = m.displayName,
+                                        size = 16.dp
+                                    )
+                                }
                             }
                             if (m.roleLabel.isNotBlank()) {
                                 Surface(

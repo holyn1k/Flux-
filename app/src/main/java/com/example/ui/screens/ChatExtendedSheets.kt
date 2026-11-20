@@ -88,66 +88,93 @@ import kotlinx.coroutines.launch
 @Composable
 fun ChatFormattingToolbar(
     entitiesCount: Int,
+    activeKinds: Set<TextEntityKind> = emptySet(),
+    showSchedule: Boolean = true,
     onApplyFormat: (TextEntityKind) -> Unit,
     onClearFormats: () -> Unit,
     onOpenScheduleDialog: () -> Unit,
     strings: FluxStrings
 ) {
+    val formatItems = listOf(
+        Triple(TextEntityKind.BOLD, Icons.Rounded.FormatBold, "Bold"),
+        Triple(TextEntityKind.ITALIC, Icons.Rounded.FormatItalic, "Italic"),
+        Triple(TextEntityKind.UNDERLINE, Icons.Rounded.FormatUnderlined, "Underline"),
+        Triple(TextEntityKind.STRIKETHROUGH, Icons.Rounded.FormatStrikethrough, "Strike"),
+        Triple(TextEntityKind.CODE, Icons.Rounded.Code, "Code"),
+        Triple(TextEntityKind.SPOILER, Icons.Rounded.HideSource, strings.spoilerLabel)
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 10.dp, vertical = 2.dp),
+            .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        IconButton(onClick = { onApplyFormat(TextEntityKind.BOLD) }, modifier = Modifier.size(34.dp)) {
-            Icon(Icons.Rounded.FormatBold, contentDescription = "Bold", modifier = Modifier.size(18.dp))
-        }
-        IconButton(onClick = { onApplyFormat(TextEntityKind.ITALIC) }, modifier = Modifier.size(34.dp)) {
-            Icon(Icons.Rounded.FormatItalic, contentDescription = "Italic", modifier = Modifier.size(18.dp))
-        }
-        IconButton(onClick = { onApplyFormat(TextEntityKind.UNDERLINE) }, modifier = Modifier.size(34.dp)) {
-            Icon(Icons.Rounded.FormatUnderlined, contentDescription = "Underline", modifier = Modifier.size(18.dp))
-        }
-        IconButton(onClick = { onApplyFormat(TextEntityKind.STRIKETHROUGH) }, modifier = Modifier.size(34.dp)) {
-            Icon(Icons.Rounded.FormatStrikethrough, contentDescription = "Strike", modifier = Modifier.size(18.dp))
-        }
-        IconButton(onClick = { onApplyFormat(TextEntityKind.CODE) }, modifier = Modifier.size(34.dp)) {
-            Icon(Icons.Rounded.Code, contentDescription = "Code", modifier = Modifier.size(18.dp))
-        }
-        IconButton(onClick = { onApplyFormat(TextEntityKind.SPOILER) }, modifier = Modifier.size(34.dp)) {
-            Icon(Icons.Rounded.HideSource, contentDescription = strings.spoilerLabel, modifier = Modifier.size(18.dp))
+        formatItems.forEach { (kind, icon, label) ->
+            val isActive = kind in activeKinds
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (isActive) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                },
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onApplyFormat(kind) }
+                    .testTag("format_btn_${kind.name.lowercase()}")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = label,
+                        tint = if (isActive) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
         }
         if (entitiesCount > 0) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.clickable(onClick = onClearFormats)
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onClearFormats)
+                    .testTag("format_clear_btn")
             ) {
                 Text(
                     text = "Aa ×$entitiesCount",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                 )
             }
         }
-        Spacer(modifier = Modifier.width(6.dp))
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-            modifier = Modifier
-                .clickable(onClick = onOpenScheduleDialog)
-                .testTag("chat_schedule_button")
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+        if (showSchedule) {
+            Spacer(modifier = Modifier.width(6.dp))
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onOpenScheduleDialog)
+                    .testTag("chat_schedule_button")
             ) {
-                Icon(Icons.Rounded.Schedule, contentDescription = strings.scheduleMessage, modifier = Modifier.size(15.dp))
-                Text(strings.scheduleMessage, style = MaterialTheme.typography.labelSmall)
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Rounded.Schedule, contentDescription = strings.scheduleMessage, modifier = Modifier.size(15.dp))
+                    Text(strings.scheduleMessage, style = MaterialTheme.typography.labelSmall)
+                }
             }
         }
     }

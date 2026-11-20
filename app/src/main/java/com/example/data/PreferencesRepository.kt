@@ -70,8 +70,11 @@ data class UserAppPreferences(
     val privacyFindByPhone: Boolean = true,
     val privacyHideTyping: Boolean = false,
     val privacyGhostRead: Boolean = false,
+    val privacyKeepDeletedMessages: Boolean = false,
     val privacyBlockScreenshots: Boolean = false,
-    val privacyLockScreenHidePreview: Boolean = false
+    val privacyLockScreenHidePreview: Boolean = false,
+    val cacheAutoCleanEnabled: Boolean = true,
+    val cacheMaxSizeMb: Int = 100
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -118,8 +121,11 @@ class PreferencesRepository(private val context: Context) {
         val PRIVACY_FIND_BY_PHONE = booleanPreferencesKey("privacy_find_by_phone")
         val PRIVACY_HIDE_TYPING = booleanPreferencesKey("privacy_hide_typing")
         val PRIVACY_GHOST_READ = booleanPreferencesKey("privacy_ghost_read")
+        val PRIVACY_KEEP_DELETED = booleanPreferencesKey("privacy_keep_deleted")
         val PRIVACY_BLOCK_SCREENSHOTS = booleanPreferencesKey("privacy_block_screenshots")
         val PRIVACY_LOCK_HIDE_PREVIEW = booleanPreferencesKey("privacy_lock_hide_preview")
+        val CACHE_AUTO_CLEAN = booleanPreferencesKey("cache_auto_clean")
+        val CACHE_MAX_SIZE_MB = intPreferencesKey("cache_max_size_mb")
     }
 
     private fun parseAccounts(raw: String?): List<AccountSlotUi> {
@@ -226,8 +232,11 @@ class PreferencesRepository(private val context: Context) {
             privacyFindByPhone = prefs[Keys.PRIVACY_FIND_BY_PHONE] ?: true,
             privacyHideTyping = prefs[Keys.PRIVACY_HIDE_TYPING] ?: false,
             privacyGhostRead = prefs[Keys.PRIVACY_GHOST_READ] ?: false,
+            privacyKeepDeletedMessages = prefs[Keys.PRIVACY_KEEP_DELETED] ?: false,
             privacyBlockScreenshots = prefs[Keys.PRIVACY_BLOCK_SCREENSHOTS] ?: false,
-            privacyLockScreenHidePreview = prefs[Keys.PRIVACY_LOCK_HIDE_PREVIEW] ?: false
+            privacyLockScreenHidePreview = prefs[Keys.PRIVACY_LOCK_HIDE_PREVIEW] ?: false,
+            cacheAutoCleanEnabled = prefs[Keys.CACHE_AUTO_CLEAN] ?: true,
+            cacheMaxSizeMb = prefs[Keys.CACHE_MAX_SIZE_MB] ?: 100
         )
     }
 
@@ -352,10 +361,19 @@ class PreferencesRepository(private val context: Context) {
                 "find_by_phone" -> it[Keys.PRIVACY_FIND_BY_PHONE] = enabled
                 "hide_typing" -> it[Keys.PRIVACY_HIDE_TYPING] = enabled
                 "ghost_read" -> it[Keys.PRIVACY_GHOST_READ] = enabled
+                "keep_deleted" -> it[Keys.PRIVACY_KEEP_DELETED] = enabled
                 "block_screenshots" -> it[Keys.PRIVACY_BLOCK_SCREENSHOTS] = enabled
                 "lock_hide_preview" -> it[Keys.PRIVACY_LOCK_HIDE_PREVIEW] = enabled
             }
         }
+    }
+
+    suspend fun setCacheAutoClean(enabled: Boolean) {
+        context.fluxDataStore.edit { it[Keys.CACHE_AUTO_CLEAN] = enabled }
+    }
+
+    suspend fun setCacheMaxSizeMb(maxMb: Int) {
+        context.fluxDataStore.edit { it[Keys.CACHE_MAX_SIZE_MB] = maxMb.coerceIn(30, 500) }
     }
 
     suspend fun setAutoLockMinutes(minutes: Int) {

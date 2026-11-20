@@ -121,6 +121,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.material.icons.rounded.ContactPhone
 import androidx.core.content.ContextCompat
 import com.example.ui.components.FluxAvatar
+import com.example.ui.components.FluxBadge
 import com.example.ui.components.FluxEdgeRail
 import com.example.ui.components.FluxFlowEntrance
 import com.example.ui.components.FluxPastelBanner
@@ -915,6 +916,12 @@ private fun ChatRowItem(
                                     modifier = Modifier.padding(start = 4.dp)
                                 )
                             }
+                            FluxBadge(
+                                userId = chat.peerUserId,
+                                displayName = chat.title,
+                                size = 16.dp,
+                                modifier = Modifier.padding(start = 4.dp)
+                            )
                             if (chat.isMuted) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.VolumeOff,
@@ -1286,6 +1293,11 @@ private fun NewChatBottomSheet(
                                         if (contact.isVerified) {
                                             FluxVerifiedBadge(size = 15.dp, contentDescription = strings.verifiedBadgeLabel)
                                         }
+                                        FluxBadge(
+                                            userId = contact.id,
+                                            displayName = fullName,
+                                            size = 16.dp
+                                        )
                                     }
                                     if (contact.username.isNotBlank()) {
                                         Text(contact.username, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1376,9 +1388,11 @@ private fun StoryViewerDialog(
     onDismiss: () -> Unit,
     onOpenChat: () -> Unit
 ) {
+    val isVideo = story.content is StoryContentUi.Video
+    val durationMs = if (isVideo) 15000 else 6000
     val progress = remember(story.storyId) { Animatable(0f) }
     LaunchedEffect(story.storyId) {
-        progress.animateTo(1f, animationSpec = tween(durationMillis = 5500, easing = LinearEasing))
+        progress.animateTo(1f, animationSpec = tween(durationMillis = durationMs, easing = LinearEasing))
         onDismiss()
     }
 
@@ -1399,7 +1413,17 @@ private fun StoryViewerDialog(
                 ) {
                     FluxAvatar(title = story.senderName, localPath = story.senderAvatarPath, size = 36.dp)
                     Column {
-                        Text(story.senderName, style = MaterialTheme.typography.titleMedium)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(story.senderName, style = MaterialTheme.typography.titleMedium)
+                            FluxBadge(
+                                userId = story.senderChatId.takeIf { it > 0L },
+                                displayName = story.senderName,
+                                size = 17.dp
+                            )
+                        }
                         Text(
                             MaxUiHelpers.formatTimestamp(story.date),
                             style = MaterialTheme.typography.labelSmall,
@@ -1421,13 +1445,25 @@ private fun StoryViewerDialog(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(260.dp)
+                                    .height(280.dp)
                                     .clip(RoundedCornerShape(16.dp))
                             )
                         }
                     }
                     is StoryContentUi.Video -> {
-                        Text(strings.videoLabel, style = MaterialTheme.typography.bodyMedium)
+                        val src = content.localPath?.takeIf { File(it).exists() } ?: content.remoteUrl
+                        if (!src.isNullOrBlank()) {
+                            com.example.ui.components.InlineLoopingVideoBox(
+                                path = src,
+                                muted = false,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(280.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                            )
+                        } else {
+                            Text(strings.videoLabel, style = MaterialTheme.typography.bodyMedium)
+                        }
                     }
                 }
                 if (story.caption.isNotBlank()) {

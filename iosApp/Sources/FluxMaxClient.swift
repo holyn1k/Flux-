@@ -91,6 +91,23 @@ struct FluxSessionItem: Identifiable, Hashable {
     let isCurrent: Bool
 }
 
+enum FluxTextEntityKind: Hashable {
+    case bold
+    case italic
+    case underline
+    case strikethrough
+    case code
+    case spoiler
+    case url
+}
+
+struct FluxTextEntityItem: Hashable {
+    let offset: Int
+    let length: Int
+    let kind: FluxTextEntityKind
+    let url: String
+}
+
 struct FluxMessageItem: Identifiable {
     let id: Int64
     let chatId: Int64
@@ -98,12 +115,14 @@ struct FluxMessageItem: Identifiable {
     let senderName: String
     let isOutgoing: Bool
     let text: String
+    let entities: [FluxTextEntityItem]
     let date: Int64
     let isEdited: Bool
     let isRead: Bool
     let isSending: Bool
     let isFailed: Bool
     let isPinned: Bool
+    let isDeletedByPeer: Bool
     let photoUrl: String?
     let replySnippet: String?
     let mediaLabel: String?
@@ -115,8 +134,12 @@ struct FluxStoryItem: Identifiable {
     let id: Int64
     let chatId: Int64
     let authorName: String
+    let authorAvatarUrl: String?
     let mediaUrl: String?
+    let localPath: String?
+    let isVideo: Bool
     let caption: String
+    let createdAtSec: Int64
     let isViewed: Bool
 }
 
@@ -181,8 +204,11 @@ final class FluxMaxClient: ObservableObject {
     @Published var vpnBypassEnabled: Bool = true
     @Published var vpnActiveDetected: Bool = false
     @Published var networkRouteText: String = "Прямой маршрут"
+    @Published var keepDeletedMessages: Bool = false
     @Published var pendingDeepLinkChat: FluxChatItem? = nil
     @Published var pendingDeepLinkBanner: String? = nil
+
+    private var activeChatId: Int64? = nil
 
     deinit {
         watchers.forEach { $0.cancel() }
@@ -193,10 +219,15 @@ final class FluxMaxClient: ObservableObject {
         guard !started else { return }
         started = true
         requestLocalNotificationPermission()
+        FluxBadgeStore.shared.start()
 
         let savedBypass = UserDefaults.standard.object(forKey: "flux_vpn_bypass") as? Bool ?? true
         vpnBypassEnabled = savedBypass
         engine.setVpnBypassEnabled(enabled: savedBypass)
+
+        let savedKeepDeleted = UserDefaults.standard.bool(forKey: "flux_keep_deleted_messages")
+        keepDeletedMessages = savedKeepDeleted
+        engine.setKeepDeletedMessages(enabled: savedKeepDeleted)
         refreshNetworkRouteInfo()
 
         watchers.append(engine.watchAuthStage { [weak self] stage in
@@ -221,7 +252,11 @@ final class FluxMaxClient: ObservableObject {
         watchers.append(engine.watchCurrentUser { [weak self] user in
             DispatchQueue.main.async {
                 guard let self, let user else { return }
-                self.me = Self.mapUser(user)
+                let mapped = Self.mapUser(user)
+                self.me = mapped
+                if mapped.id != 0 {
+                    FluxBadgesService.shared.pingUserIfNeeded(userId: mapped.id, name: mapped.fullName)
+                }
             }
         })
 
@@ -238,8 +273,12 @@ final class FluxMaxClient: ObservableObject {
                         id: $0.id,
                         chatId: $0.chatId,
                         authorName: $0.authorName,
+                        authorAvatarUrl: $0.authorAvatarUrl,
                         mediaUrl: $0.mediaUrl,
+                        localPath: $0.localPath,
+                        isVideo: $0.isVideo,
                         caption: $0.caption,
+                        createdAtSec: $0.createdAtSec,
                         isViewed: $0.isViewed
                     )
                 }
@@ -322,13 +361,28 @@ final class FluxMaxClient: ObservableObject {
     }
 
     private func postLocalNotification(msg: MaxMessage) {
-        let chatTitle = chats.first(where: { $0.id == msg.chatId })?.title ?? msg.senderName
-        let isMuted = chats.first(where: { $0.id == msg.chatId })?.isMuted ?? false
+        let chat = chats.first(where: { $0.id == msg.chatId })
+        let isMuted = chat?.isMuted ?? false
         guard !isMuted else { return }
+        // Don't spam banner if the user is actively viewing this exact chat in foreground
+        if activeChatId == msg.chatId { return }
+
+        let chatTitle = chat?.title ?? msg.senderName
+        let bodyText: String
+        if FluxGifProtocol.shared.isGifMessage(text: msg.text) {
+            bodyText = "🎞 GIF"
+        } else if !msg.text.isEmpty {
+            bodyText = msg.text
+        } else {
+            bodyText = "Новое вложение в MAX"
+        }
 
         let content = UNMutableNotificationContent()
         content.title = chatTitle.isEmpty ? "flux" : chatTitle
-        content.body = msg.text.isEmpty ? "Новое вложение в MAX" : msg.text
+        if let chat, (chat.isGroup || chat.isChannel), !msg.senderName.isEmpty {
+            content.subtitle = msg.senderName
+        }
+        content.body = bodyText
         content.sound = .default
 
         let req = UNNotificationRequest(
@@ -351,6 +405,41 @@ final class FluxMaxClient: ObservableObject {
     func refreshNetworkRouteInfo() {
         vpnActiveDetected = engine.isVpnActive()
         networkRouteText = engine.networkRouteLabel()
+    }
+
+    // MARK: - Privacy (Keep Deleted Messages) & Cache Optimization
+
+    func setKeepDeletedMessages(_ enabled: Bool) {
+        keepDeletedMessages = enabled
+        UserDefaults.standard.set(enabled, forKey: "flux_keep_deleted_messages")
+        engine.setKeepDeletedMessages(enabled: enabled)
+    }
+
+    func cacheSizeDescription() -> String {
+        var totalBytes: Int64 = Int64(URLCache.shared.currentDiskUsage + URLCache.shared.currentMemoryUsage)
+        let fm = FileManager.default
+        let tmpDir = fm.temporaryDirectory
+        if let items = try? fm.contentsOfDirectory(at: tmpDir, includingPropertiesForKeys: [.fileSizeKey], options: []) {
+            for url in items {
+                if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                    totalBytes += Int64(size)
+                }
+            }
+        }
+        return ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+    }
+
+    func clearLocalCache() -> String {
+        URLCache.shared.removeAllCachedResponses()
+        let fm = FileManager.default
+        let tmpDir = fm.temporaryDirectory
+        if let items = try? fm.contentsOfDirectory(at: tmpDir, includingPropertiesForKeys: nil, options: []) {
+            for url in items {
+                try? fm.removeItem(at: url)
+            }
+        }
+        engine.trimMemoryCaches()
+        return cacheSizeDescription()
     }
 
     // MARK: - Active Devices / Sessions
@@ -494,6 +583,7 @@ final class FluxMaxClient: ObservableObject {
     }
 
     func logOut() {
+        FluxBadgesService.shared.resetSessionPing()
         engine.logout()
     }
 
@@ -515,15 +605,83 @@ final class FluxMaxClient: ObservableObject {
     }
 
     func openChat(_ chatId: Int64) async {
+        activeChatId = chatId
         engine.openChatSession(chatId: chatId)
     }
 
     func closeChat(_ chatId: Int64) {
+        if activeChatId == chatId {
+            activeChatId = nil
+        }
         engine.closeChatSession()
     }
 
     func sendText(chatId: Int64, text: String, replyToId: Int64 = 0) async {
         engine.sendTextSimple(chatId: chatId, text: text, replyToMessageId: replyToId, silent: false)
+    }
+
+    func sendGif(chatId: Int64, gif: FluxGifItem) async {
+        FluxGifService.shared.recordRecentGif(item: gif)
+        let encoded = FluxGifProtocol.shared.encodeGifMessage(url: gif.gifUrl)
+        engine.sendTextSimple(chatId: chatId, text: encoded, replyToMessageId: 0, silent: false)
+    }
+
+    // MARK: - iOS Stories
+
+    func postPhotoStory(data: Data, caption: String) async -> Bool {
+        let fileName = "story_\(Int(Date().timeIntervalSince1970)).jpg"
+        let localPath = persistStoryFile(data: data, fileName: fileName)
+        let kBytes = Self.toKotlinBytes(data)
+        return await withCheckedContinuation { cont in
+            engine.postStoryBytesAsync(
+                isVideo: false,
+                fileName: fileName,
+                mimeType: "image/jpeg",
+                bytes: kBytes,
+                caption: caption,
+                localPath: localPath,
+                durationSec: 0
+            ) { posted in
+                cont.resume(returning: posted != nil)
+            }
+        }
+    }
+
+    func postVideoStory(data: Data, caption: String) async -> Bool {
+        let fileName = "story_\(Int(Date().timeIntervalSince1970)).mp4"
+        let localPath = persistStoryFile(data: data, fileName: fileName)
+        let kBytes = Self.toKotlinBytes(data)
+        return await withCheckedContinuation { cont in
+            engine.postStoryBytesAsync(
+                isVideo: true,
+                fileName: fileName,
+                mimeType: "video/mp4",
+                bytes: kBytes,
+                caption: caption,
+                localPath: localPath,
+                durationSec: 15
+            ) { posted in
+                cont.resume(returning: posted != nil)
+            }
+        }
+    }
+
+    func markStoryViewed(storyId: Int64) {
+        engine.markStoryViewed(storyId: storyId)
+    }
+
+    private func persistStoryFile(data: Data, fileName: String) -> String? {
+        let fm = FileManager.default
+        guard let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        let dir = caches.appendingPathComponent("flux_stories", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let target = dir.appendingPathComponent(fileName)
+        do {
+            try data.write(to: target)
+            return target.path
+        } catch {
+            return nil
+        }
     }
 
     func sendAttachment(chatId: Int64, kind: String, fileName: String, mimeType: String, data: Data, caption: String = "", isVideoNote: Bool = false) async {
@@ -758,6 +916,8 @@ final class FluxMaxClient: ObservableObject {
                 mediaLabel = "👤 \(contact.name)"
             } else if let call = first as? MaxAttachmentCall {
                 mediaLabel = call.isVideo ? "📹 Видеозвонок MAX" : "📞 Звонок MAX"
+            } else if let poll = first as? MaxAttachmentPoll {
+                mediaLabel = "📊 Опрос: \(poll.question)"
             }
         }
         let buttons: [[FluxInlineButtonItem]] = m.inlineButtons.enumerated().map { rowIdx, row in
@@ -771,6 +931,25 @@ final class FluxMaxClient: ObservableObject {
                 )
             }
         }
+        let mappedEntities: [FluxTextEntityItem] = m.entities.map { e in
+            let kind: FluxTextEntityKind
+            switch e.kind {
+            case .bold: kind = .bold
+            case .italic: kind = .italic
+            case .underline: kind = .underline
+            case .strikethrough: kind = .strikethrough
+            case .code: kind = .code
+            case .spoiler: kind = .spoiler
+            case .url: kind = .url
+            default: kind = .bold
+            }
+            return FluxTextEntityItem(
+                offset: Int(e.offset),
+                length: Int(e.length),
+                kind: kind,
+                url: e.url
+            )
+        }
         return FluxMessageItem(
             id: m.id,
             chatId: m.chatId,
@@ -778,12 +957,14 @@ final class FluxMaxClient: ObservableObject {
             senderName: m.senderName,
             isOutgoing: m.isOutgoing,
             text: m.text,
+            entities: mappedEntities,
             date: m.timestampSec,
             isEdited: m.isEdited,
             isRead: m.isRead,
             isSending: m.isSending,
             isFailed: m.isFailed,
             isPinned: m.isPinned,
+            isDeletedByPeer: m.isDeletedByPeer,
             photoUrl: photoUrl,
             replySnippet: m.replyTo.map { "\($0.senderName): \($0.snippet)" },
             mediaLabel: mediaLabel,

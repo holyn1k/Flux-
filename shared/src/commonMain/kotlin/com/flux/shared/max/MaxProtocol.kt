@@ -193,6 +193,10 @@ object MaxOpcode {
     const val CONFIG = 22
     const val AUTH_CONFIRM = 23
     const val AUTH_CONFIRM_TRACK = 23
+    const val ASSETS_GET = 26
+    const val ASSETS_SYNC = 27
+    const val ASSETS_GET_BY_IDS = 28
+    const val ASSETS_ADD = 29
 
     const val CONTACT_INFO_BATCH = 32
     const val GET_CONTACTS = 32
@@ -256,7 +260,8 @@ object MaxOpcode {
     const val CALL_ANSWER = 160
     const val CALL_HANGUP = 161
 
-    // Reactions & Bot inline callbacks
+    // Polls, Reactions & Bot inline callbacks
+    const val POLL_VOTE = 176
     const val MSG_REACTION_SET = 178
     const val MSG_REACTION_REMOVE = 179
     const val MSG_REACTIONS_GET = 180

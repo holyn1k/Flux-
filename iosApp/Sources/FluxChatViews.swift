@@ -79,6 +79,10 @@ struct ChatDetailScreen: View {
                     lockedOrActiveRecordingBar
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 } else {
+                    if !draftText.isEmpty {
+                        formattingToolbar
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                     composerBar
                         .transition(.opacity)
                 }
@@ -104,11 +108,19 @@ struct ChatDetailScreen: View {
             .presentationDetents([.medium])
         }
         .sheet(isPresented: $showEmojiPopover) {
-            EmojiQuickPickerSheet(strings: strings, palette: palette) { emoji in
-                draftText += emoji
-                showEmojiPopover = false
-            }
-            .presentationDetents([.height(260)])
+            EmojiQuickPickerSheet(
+                strings: strings,
+                palette: palette,
+                onSelectEmoji: { emoji in
+                    draftText += emoji
+                    showEmojiPopover = false
+                },
+                onSelectGif: { gif in
+                    showEmojiPopover = false
+                    Task { await maxClient.sendGif(chatId: chat.id, gif: gif) }
+                }
+            )
+            .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showVideoNoteSheet) {
             VideoNotePickOrCaptureSheet(chatId: chat.id, strings: strings, palette: palette)
@@ -174,6 +186,12 @@ struct ChatDetailScreen: View {
                         if chat.isVerified {
                             FluxVerifiedBadgeView(size: 14)
                         }
+                        FluxBadgeView(
+                            userId: chat.peerUserId,
+                            displayName: chat.title,
+                            size: 17,
+                            palette: palette
+                        )
                         if chat.isBot {
                             Text("BOT")
                                 .font(.system(size: 9, weight: .bold))
@@ -231,64 +249,102 @@ struct ChatDetailScreen: View {
     private var messagesScrollArea: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 9) {
-                    ForEach(messages) { msg in
-                        MessageBubble(
-                            msg: msg,
-                            isBotChat: chat.isBot,
-                            strings: strings,
-                            palette: palette,
-                            cornerRadius: bubbleRadius,
-                            onReaction: { emoji in
-                                maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: emoji)
-                            },
-                            onBotButtonTap: { button in
-                                handleBotButtonTap(message: msg, button: button)
-                            }
-                        )
-                        .id(msg.id)
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
-                        .contextMenu {
-                            Button {
-                                maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: "👍")
-                            } label: { Label("👍", systemImage: "hand.thumbsup") }
-                            Button {
-                                maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: "❤️")
-                            } label: { Label("❤️", systemImage: "heart") }
-                            Button {
-                                replyingTo = msg
-                                editingMessage = nil
-                            } label: { Label(strings.reply, systemImage: "arrowshape.turn.up.left") }
-                            Button {
-                                maxClient.pinMessage(chatId: chat.id, messageId: msg.id, pin: !msg.isPinned)
-                            } label: { Label(msg.isPinned ? strings.unpin : strings.pin, systemImage: "pin") }
-                            if msg.isOutgoing && !msg.text.isEmpty {
-                                Button {
-                                    editingMessage = msg
-                                    replyingTo = nil
-                                    draftText = msg.text
-                                } label: { Label(strings.edit, systemImage: "pencil") }
-                            }
-                            if !msg.text.isEmpty {
-                                Button { UIPasteboard.general.string = msg.text } label: { Label(strings.copy, systemImage: "doc.on.doc") }
-                            }
-                            Button(role: .destructive) {
-                                Task { await maxClient.deleteMessage(chatId: chat.id, messageId: msg.id, revoke: true) }
-                            } label: { Label(strings.delete, systemImage: "trash") }
-                        }
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .animation(FluxMotion.flow(speed: animSpeed), value: messages.count)
+                messagesLazyList
             }
             .onChange(of: messages.count) { _ in
-                if let last = messages.last {
-                    withAnimation(FluxMotion.flow(speed: animSpeed)) {
-                        proxy.scrollTo(last.id, anchor: .bottom)
-                    }
-                }
+                scrollToLatest(proxy: proxy)
             }
+        }
+    }
+
+    private func scrollToLatest(proxy: ScrollViewProxy) {
+        guard let last = messages.last else { return }
+        withAnimation(FluxMotion.flow(speed: animSpeed)) {
+            proxy.scrollTo(last.id, anchor: .bottom)
+        }
+    }
+
+    private var messagesLazyList: some View {
+        LazyVStack(spacing: 9) {
+            ForEach(messages) { msg in
+                messageRow(for: msg)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .animation(FluxMotion.flow(speed: animSpeed), value: messages.count)
+    }
+
+    @ViewBuilder
+    private func messageRow(for msg: FluxMessageItem) -> some View {
+        MessageBubble(
+            msg: msg,
+            isBotChat: chat.isBot,
+            strings: strings,
+            palette: palette,
+            cornerRadius: bubbleRadius,
+            onReaction: { emoji in
+                maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: emoji)
+            },
+            onBotButtonTap: { button in
+                handleBotButtonTap(message: msg, button: button)
+            }
+        )
+        .id(msg.id)
+        .transition(.opacity.combined(with: .move(edge: .bottom)))
+        .contextMenu {
+            messageContextMenu(for: msg)
+        }
+    }
+
+    @ViewBuilder
+    private func messageContextMenu(for msg: FluxMessageItem) -> some View {
+        Button {
+            maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: "👍")
+        } label: {
+            Label("👍", systemImage: "hand.thumbsup")
+        }
+        Button {
+            maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: "❤️")
+        } label: {
+            Label("❤️", systemImage: "heart")
+        }
+        Button {
+            maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: "🔥")
+        } label: {
+            Label("🔥", systemImage: "flame")
+        }
+        Button {
+            replyingTo = msg
+            editingMessage = nil
+        } label: {
+            Label(strings.reply, systemImage: "arrowshape.turn.up.left")
+        }
+        Button {
+            maxClient.pinMessage(chatId: chat.id, messageId: msg.id, pin: !msg.isPinned)
+        } label: {
+            Label(msg.isPinned ? strings.unpin : strings.pin, systemImage: "pin")
+        }
+        if msg.isOutgoing && !msg.text.isEmpty {
+            Button {
+                editingMessage = msg
+                replyingTo = nil
+                draftText = msg.text
+            } label: {
+                Label(strings.edit, systemImage: "pencil")
+            }
+        }
+        if !msg.text.isEmpty {
+            Button {
+                UIPasteboard.general.string = msg.text
+            } label: {
+                Label(strings.copy, systemImage: "doc.on.doc")
+            }
+        }
+        Button(role: .destructive) {
+            Task { await maxClient.deleteMessage(chatId: chat.id, messageId: msg.id, revoke: true) }
+        } label: {
+            Label(strings.delete, systemImage: "trash")
         }
     }
 
@@ -366,6 +422,57 @@ struct ChatDetailScreen: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(.ultraThinMaterial)
+    }
+
+    private var formattingToolbar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                formatChip(label: "B", weight: .bold, marker: "**")
+                formatChip(label: "I", italic: true, marker: "*")
+                formatChip(label: "U", underline: true, marker: "__")
+                formatChip(label: "S", strike: true, marker: "~~")
+                formatChip(label: "</>", mono: true, marker: "`")
+                formatChip(label: "Спойлер", marker: "||")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 5)
+        }
+        .background(.ultraThinMaterial)
+    }
+
+    private func formatChip(
+        label: String,
+        weight: Font.Weight = .semibold,
+        italic: Bool = false,
+        underline: Bool = false,
+        strike: Bool = false,
+        mono: Bool = false,
+        marker: String
+    ) -> some View {
+        Button {
+            toggleWrapMarker(marker)
+        } label: {
+            Text(label)
+                .font(mono ? .caption.monospaced() : .caption.weight(weight))
+                .italic(italic)
+                .underline(underline)
+                .strikethrough(strike)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(palette.primary.opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .foregroundStyle(palette.primary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func toggleWrapMarker(_ marker: String) {
+        let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if trimmed.hasPrefix(marker) && trimmed.hasSuffix(marker) && trimmed.count > marker.count * 2 {
+            draftText = String(trimmed.dropFirst(marker.count).dropLast(marker.count))
+        } else {
+            draftText = "\(marker)\(trimmed)\(marker)"
+        }
     }
 
     private var composerBar: some View {
@@ -501,122 +608,209 @@ private struct MessageBubble: View {
         HStack {
             if msg.isOutgoing { Spacer(minLength: 48) }
             VStack(alignment: msg.isOutgoing ? .trailing : .leading, spacing: 6) {
-                VStack(alignment: .leading, spacing: 5) {
-                    if !msg.isOutgoing && !msg.senderName.isEmpty {
-                        Text(msg.senderName)
-                            .font(.caption.bold())
-                            .foregroundStyle(palette.primary)
-                    }
-                    if let reply = msg.replySnippet {
-                        Text(reply)
-                            .font(.caption)
-                            .lineLimit(2)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-                    }
-                    if let urlStr = msg.photoUrl, let url = URL(string: urlStr), urlStr.hasPrefix("http") {
-                        AsyncImage(url: url) { phase in
-                            if let img = phase.image {
-                                img.resizable()
-                                    .scaledToFit()
-                                    .frame(maxWidth: 230, maxHeight: 260)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                            }
-                        }
-                    } else if let mediaLabel = msg.mediaLabel, msg.text.isEmpty {
-                        Text(mediaLabel)
-                            .font(.subheadline)
-                            .italic()
-                    }
-                    if !msg.text.isEmpty {
-                        Text(msg.text)
-                            .font(.body)
-                    }
-                    if !msg.reactions.isEmpty {
-                        HStack(spacing: 6) {
-                            ForEach(msg.reactions, id: \.self) { r in
-                                Button {
-                                    onReaction(r.emoji)
-                                } label: {
-                                    Text("\(r.emoji) \(r.count)")
-                                        .font(.caption2.bold())
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(r.isChosen ? Color.white.opacity(0.28) : Color.primary.opacity(0.08), in: Capsule())
-                                }
-                            }
-                        }
-                    }
-                    HStack(spacing: 4) {
-                        if msg.isPinned {
-                            Image(systemName: "pin.fill").font(.caption2)
-                        }
-                        if msg.isEdited {
-                            Text(strings.editedLabel).font(.caption2)
-                        }
-                        Text(formatUnixTime(msg.date))
-                            .font(.caption2)
-                        if msg.isOutgoing {
-                            Image(systemName: msg.isFailed ? "exclamationmark.circle" : (msg.isSending ? "clock" : (msg.isRead ? "checkmark.circle.fill" : "checkmark")))
-                                .font(.caption2)
-                        }
-                    }
-                    .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.80) : Color.secondary)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(
-                    msg.isOutgoing
-                        ? AnyShapeStyle(LinearGradient(colors: [palette.outgoingBubble, palette.secondary], startPoint: .topLeading, endPoint: .bottomTrailing))
-                        : AnyShapeStyle(palette.incomingBubble),
-                    in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                )
-                .shadow(color: Color.black.opacity(msg.isOutgoing ? 0.12 : 0.05), radius: 7, x: 0, y: 3)
-                .foregroundStyle(msg.isOutgoing ? Color.white : Color.primary)
-
-                // Bot inline buttons & Mini App launchers — STRICTLY ONLY inside bot chats!
+                bubbleCard
                 if isBotChat && !msg.inlineButtons.isEmpty {
-                    VStack(spacing: 6) {
-                        ForEach(Array(msg.inlineButtons.enumerated()), id: \.offset) { _, row in
-                            HStack(spacing: 6) {
-                                ForEach(row) { btn in
-                                    Button {
-                                        onBotButtonTap(btn)
-                                    } label: {
-                                        HStack(spacing: 5) {
-                                            if btn.kind.uppercased() == "WEB_APP" || btn.kind.uppercased() == "OPEN_APP" {
-                                                Image(systemName: "app.badge.fill")
-                                                    .font(.caption2)
-                                            } else if btn.kind.uppercased() == "URL" || btn.kind.uppercased() == "LINK" {
-                                                Image(systemName: "arrow.up.right.square")
-                                                    .font(.caption2)
-                                            }
-                                            Text(btn.text)
-                                                .font(.caption.bold())
-                                                .lineLimit(1)
-                                        }
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 9)
-                                        .background(palette.primary.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                .strokeBorder(palette.primary.opacity(0.32), lineWidth: 0.8)
-                                        )
-                                        .foregroundStyle(palette.primary)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
-                    }
-                    .frame(maxWidth: 280)
+                    botButtonsSection
                 }
             }
             if !msg.isOutgoing { Spacer(minLength: 48) }
         }
+    }
+
+    private var bubbleCard: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if msg.isDeletedByPeer {
+                deletedBadge
+            }
+            if !msg.isOutgoing && !msg.senderName.isEmpty {
+                HStack(spacing: 4) {
+                    Text(msg.senderName)
+                        .font(.caption.bold())
+                        .foregroundStyle(palette.primary)
+                    FluxBadgeView(
+                        userId: msg.senderId != 0 ? msg.senderId : nil,
+                        displayName: msg.senderName,
+                        size: 15,
+                        palette: palette
+                    )
+                }
+            }
+            if let reply = msg.replySnippet {
+                Text(reply)
+                    .font(.caption)
+                    .lineLimit(2)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            }
+            mediaBody
+            if !msg.text.isEmpty {
+                messageTextOrGif
+            }
+            if !msg.reactions.isEmpty {
+                reactionsRow
+            }
+            footerRow
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(bubbleBackground, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(msg.isDeletedByPeer ? Color.red.opacity(0.45) : Color.clear, lineWidth: 1.2)
+        )
+        .shadow(color: Color.black.opacity(msg.isOutgoing ? 0.12 : 0.05), radius: 7, x: 0, y: 3)
+        .foregroundStyle(msg.isOutgoing ? Color.white : Color.primary)
+        .opacity(msg.isDeletedByPeer ? 0.85 : 1.0)
+    }
+
+    private var deletedBadge: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "trash.slash.fill")
+                .font(.caption2)
+            Text("Удалено")
+                .font(.caption2.bold())
+        }
+        .foregroundStyle(msg.isOutgoing ? Color.white : Color.red)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2)
+        .background(
+            (msg.isOutgoing ? Color.red.opacity(0.45) : Color.red.opacity(0.14)),
+            in: Capsule()
+        )
+    }
+
+    private var bubbleBackground: AnyShapeStyle {
+        if msg.isOutgoing {
+            return AnyShapeStyle(
+                LinearGradient(
+                    colors: [palette.outgoingBubble, palette.secondary],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+        } else {
+            return AnyShapeStyle(palette.incomingBubble)
+        }
+    }
+
+    @ViewBuilder
+    private var mediaBody: some View {
+        if let urlStr = msg.photoUrl, let url = URL(string: urlStr), urlStr.hasPrefix("http") {
+            AsyncImage(url: url) { phase in
+                if let img = phase.image {
+                    img.resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: 230, maxHeight: 260)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+            }
+        } else if let mediaLabel = msg.mediaLabel, msg.text.isEmpty {
+            Text(mediaLabel)
+                .font(.subheadline)
+                .italic()
+        }
+    }
+
+    @ViewBuilder
+    private var messageTextOrGif: some View {
+        if let gifUrl = FluxGifProtocol.shared.extractGifUrl(text: msg.text) {
+            FluxGifBubbleView(urlString: gifUrl)
+        } else if !msg.entities.isEmpty {
+            Text(fluxFormatAttributedText(text: msg.text, entities: msg.entities, isOutgoing: msg.isOutgoing))
+                .font(.body)
+        } else {
+            Text(msg.text)
+                .font(.body)
+        }
+    }
+
+    private var reactionsRow: some View {
+        HStack(spacing: 6) {
+            ForEach(msg.reactions, id: \.self) { r in
+                Button {
+                    onReaction(r.emoji)
+                } label: {
+                    Text("\(r.emoji) \(r.count)")
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(r.isChosen ? Color.white.opacity(0.28) : Color.primary.opacity(0.08), in: Capsule())
+                }
+            }
+        }
+    }
+
+    private var footerRow: some View {
+        HStack(spacing: 4) {
+            if msg.isPinned {
+                Image(systemName: "pin.fill").font(.caption2)
+            }
+            if msg.isEdited {
+                Text(strings.editedLabel).font(.caption2)
+            }
+            Text(formatUnixTime(msg.date))
+                .font(.caption2)
+            if msg.isOutgoing {
+                Image(systemName: outgoingStatusIcon)
+                    .font(.caption2)
+            }
+        }
+        .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.80) : Color.secondary)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private var outgoingStatusIcon: String {
+        if msg.isFailed { return "exclamationmark.circle" }
+        if msg.isSending { return "clock" }
+        return msg.isRead ? "checkmark.circle.fill" : "checkmark"
+    }
+
+    private var botButtonsSection: some View {
+        VStack(spacing: 6) {
+            ForEach(Array(msg.inlineButtons.enumerated()), id: \.offset) { _, row in
+                botButtonsRow(row)
+            }
+        }
+        .frame(maxWidth: 280)
+    }
+
+    private func botButtonsRow(_ row: [FluxInlineButtonItem]) -> some View {
+        HStack(spacing: 6) {
+            ForEach(row) { btn in
+                botButtonView(btn)
+            }
+        }
+    }
+
+    private func botButtonView(_ btn: FluxInlineButtonItem) -> some View {
+        let kind = btn.kind.uppercased()
+        return Button {
+            onBotButtonTap(btn)
+        } label: {
+            HStack(spacing: 5) {
+                if kind == "WEB_APP" || kind == "OPEN_APP" {
+                    Image(systemName: "app.badge.fill")
+                        .font(.caption2)
+                } else if kind == "URL" || kind == "LINK" {
+                    Image(systemName: "arrow.up.right.square")
+                        .font(.caption2)
+                }
+                Text(btn.text)
+                    .font(.caption.bold())
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .background(palette.primary.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(palette.primary.opacity(0.32), lineWidth: 0.8)
+            )
+            .foregroundStyle(palette.primary)
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -718,25 +912,38 @@ private struct ChatAttachmentSheet: View {
 private struct EmojiQuickPickerSheet: View {
     let strings: FluxStrings
     let palette: FluxPalette
-    let onSelect: (String) -> Void
-    private let emojis = ["😀", "😂", "❤️", "🔥", "👍", "👏", "🎉", "😍", "🤔", "🙏", "😢", "👌", "✨", "🚀", "💯", "🥳"]
+    let onSelectEmoji: (String) -> Void
+    let onSelectGif: (FluxGifItem) -> Void
+
+    @State private var activeTab = 0
+    private let emojis = ["😀", "😂", "❤️", "🔥", "👍", "👏", "🎉", "😍", "🤔", "🙏", "😢", "👌", "✨", "🚀", "💯", "🥳", "😎", "🤩", "🥰", "🤝", "⚡", "🎵", "🌙", "💎"]
 
     var body: some View {
         VStack(spacing: 12) {
-            Text(strings.emojiTab)
-                .font(.headline)
-                .padding(.top, 12)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 8), spacing: 12) {
-                ForEach(emojis, id: \.self) { emoji in
-                    Button {
-                        onSelect(emoji)
-                    } label: {
-                        Text(emoji).font(.title)
+            Picker("", selection: $activeTab) {
+                Text(strings.emojiTab).tag(0)
+                Text("GIF").tag(1)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+
+            if activeTab == 0 {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 8), spacing: 12) {
+                    ForEach(emojis, id: \.self) { emoji in
+                        Button {
+                            onSelectEmoji(emoji)
+                        } label: {
+                            Text(emoji).font(.title)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
+                .padding(.horizontal, 16)
+                Spacer()
+            } else {
+                FluxGifPickerView(palette: palette, onSelect: onSelectGif)
             }
-            .padding(.horizontal, 16)
-            Spacer()
         }
     }
 }

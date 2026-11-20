@@ -637,6 +637,56 @@ actual suspend fun platformHttpDownload(url: String): ByteArray? = withContext(D
     }.getOrNull()
 }
 
+private val publicWebHttpClient: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .retryOnConnectionFailure(true)
+        .build()
+}
+
+actual suspend fun platformHttpGetText(
+    url: String,
+    headers: Map<String, String>
+): String? = withContext(Dispatchers.IO) {
+    runCatching {
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .get()
+        if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+            reqBuilder.header("User-Agent", "FluxMessenger/1.0 (Android)")
+        }
+        headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+        publicWebHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) null else resp.body?.string()
+        }
+    }.getOrNull()
+}
+
+actual suspend fun platformHttpPostJson(
+    url: String,
+    jsonBody: String,
+    headers: Map<String, String>
+): String? = withContext(Dispatchers.IO) {
+    runCatching {
+        val body = jsonBody.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .header("Content-Type", "application/json")
+            .post(body)
+        if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+            reqBuilder.header("User-Agent", "FluxMessenger/1.0 (Android)")
+        }
+        headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+        publicWebHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) null else resp.body?.string()
+        }
+    }.getOrNull()
+}
+
 actual fun platformRandomUuid(): String = UUID.randomUUID().toString()
 
 actual fun platformEpochMillis(): Long = System.currentTimeMillis()

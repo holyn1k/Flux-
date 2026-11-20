@@ -39,6 +39,9 @@ targets:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        UIBackgroundModes:
+          - fetch
+          - remote-notification
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
     settings:

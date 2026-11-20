@@ -5,6 +5,7 @@ import android.net.Uri
 import android.webkit.MimeTypeMap
 import com.example.localization.FluxStrings
 import com.flux.shared.SharedFormatting
+import com.flux.shared.gif.FluxGifItem
 import com.flux.shared.max.MaxActiveCall
 import com.flux.shared.max.MaxAttachment
 import com.flux.shared.max.MaxAuthStage
@@ -18,7 +19,10 @@ import com.flux.shared.max.MaxConnectionStatus
 import com.flux.shared.max.MaxFolder
 import com.flux.shared.max.MaxMessage
 import com.flux.shared.max.MaxSession
+import com.flux.shared.max.MaxStickerSet
 import com.flux.shared.max.MaxStory
+import com.flux.shared.max.MaxTextEntity
+import com.flux.shared.max.MaxTextEntityKind
 import com.flux.shared.max.MaxUser
 import java.io.File
 import java.io.FileOutputStream
@@ -270,7 +274,8 @@ data class MessageItemUi(
     val translatedText: String? = null,
     val commentCount: Int = 0,
     val sendingStateFailed: Boolean = false,
-    val isSending: Boolean = false
+    val isSending: Boolean = false,
+    val isDeletedByPeer: Boolean = false
 )
 
 data class BirthdateUi(
@@ -418,7 +423,9 @@ data class StickerItemUi(
     val emoji: String,
     val width: Int = 512,
     val height: Int = 512,
-    val format: StickerFormatKind = StickerFormatKind.WEBP
+    val format: StickerFormatKind = StickerFormatKind.WEBP,
+    val stickerId: Long = 0L,
+    val remoteUrl: String? = null
 )
 
 data class StickerSetUi(
@@ -432,7 +439,34 @@ data class GifItemUi(
     val resultId: String,
     val fileId: Int,
     val localPath: String?,
-    val thumbPath: String?
+    val thumbPath: String?,
+    val remoteUrl: String? = null,
+    val title: String = ""
+)
+
+fun FluxGifItem.toUi(): GifItemUi = GifItemUi(
+    queryId = 0L,
+    resultId = id,
+    fileId = gifUrl.hashCode(),
+    localPath = null,
+    thumbPath = previewUrl,
+    remoteUrl = gifUrl,
+    title = title
+)
+
+fun TextEntityUi.toMax(): MaxTextEntity = MaxTextEntity(
+    offset = offset,
+    length = length,
+    kind = when (kind) {
+        TextEntityKind.BOLD -> MaxTextEntityKind.BOLD
+        TextEntityKind.ITALIC -> MaxTextEntityKind.ITALIC
+        TextEntityKind.STRIKETHROUGH -> MaxTextEntityKind.STRIKETHROUGH
+        TextEntityKind.UNDERLINE -> MaxTextEntityKind.UNDERLINE
+        TextEntityKind.CODE -> MaxTextEntityKind.CODE
+        TextEntityKind.SPOILER -> MaxTextEntityKind.SPOILER
+        TextEntityKind.URL -> MaxTextEntityKind.URL
+    },
+    url = url
 )
 
 data class ForumTopicUi(
@@ -667,6 +701,21 @@ fun MaxAttachment.toUi(): MessageMediaUi = when (this) {
         durationSec = durationSec,
         isMissed = durationSec <= 0
     )
+    is MaxAttachment.Poll -> MessageMediaUi.Poll(
+        question = question,
+        options = options.map { opt ->
+            PollOptionUi(
+                id = opt.id,
+                text = opt.text,
+                voterCount = opt.votes,
+                votePercentage = opt.percent,
+                isChosen = opt.isChosen
+            )
+        },
+        totalVoterCount = totalVoters,
+        isClosed = isClosed,
+        isAnonymous = isAnonymous
+    )
 }
 
 fun MaxMessage.toUi(): MessageItemUi = MessageItemUi(
@@ -712,7 +761,26 @@ fun MaxMessage.toUi(): MessageItemUi = MessageItemUi(
         }
     },
     sendingStateFailed = isFailed,
-    isSending = isSending
+    isSending = isSending,
+    isDeletedByPeer = isDeletedByPeer
+)
+
+fun MaxStickerSet.toUi(): StickerSetUi = StickerSetUi(
+    id = id,
+    title = title,
+    stickers = stickers.map { st ->
+        StickerItemUi(
+            fileId = st.id.toInt(),
+            localPath = null,
+            thumbPath = st.url,
+            emoji = st.emoji,
+            width = st.width,
+            height = st.height,
+            format = StickerFormatKind.WEBP,
+            stickerId = st.id,
+            remoteUrl = st.url
+        )
+    }
 )
 
 fun MaxUser.toUi(): UserProfileUi = UserProfileUi(

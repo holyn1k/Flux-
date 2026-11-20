@@ -115,6 +115,8 @@ dependencies {
   // implementation(libs.androidx.room.ktx)
   // implementation(libs.androidx.room.runtime)
   implementation(libs.coil.compose)
+  implementation(libs.coil.svg)
+  implementation(libs.coil.gif)
   // implementation(libs.tdlib)
   implementation(libs.zxing.core)
   // implementation(libs.converter.moshi)

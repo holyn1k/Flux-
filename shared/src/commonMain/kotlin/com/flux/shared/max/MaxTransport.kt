@@ -42,6 +42,17 @@ expect suspend fun platformHttpUpload(
 
 expect suspend fun platformHttpDownload(url: String): ByteArray?
 
+expect suspend fun platformHttpGetText(
+    url: String,
+    headers: Map<String, String> = emptyMap()
+): String?
+
+expect suspend fun platformHttpPostJson(
+    url: String,
+    jsonBody: String,
+    headers: Map<String, String> = emptyMap()
+): String?
+
 expect fun platformRandomUuid(): String
 
 expect fun platformEpochMillis(): Long

@@ -20,6 +20,8 @@ import com.example.data.ChatItemUi
 import com.example.data.ChatKind
 import com.example.data.ChatMemberUi
 import com.example.data.ConnectionUiState
+import com.example.data.FluxCacheManager
+import com.example.data.FluxCacheStats
 import com.example.data.ForumTopicUi
 import com.example.data.GifItemUi
 import com.example.data.GroupCallUi
@@ -37,6 +39,7 @@ import com.example.data.UserAppPreferences
 import com.example.data.UserFullProfileUi
 import com.example.data.UserProfileUi
 import com.example.data.toFullProfileUi
+import com.example.data.toMax
 import com.example.data.toUi
 import com.example.localization.AppLanguage
 import com.example.notifications.FluxNotificationHelper
@@ -46,6 +49,10 @@ import com.example.ui.theme.AnimationSpeedMode
 import com.example.ui.theme.FluxAccentPreset
 import com.example.ui.theme.FluxWallpaperPreset
 import com.example.ui.theme.ThemeMode
+import com.flux.shared.badges.FluxBadgesService
+import com.flux.shared.gif.FluxGifItem
+import com.flux.shared.gif.FluxGifProtocol
+import com.flux.shared.gif.FluxGifService
 import com.flux.shared.max.MaxChatKind
 import com.flux.shared.max.MaxResolvedLink
 import kotlinx.coroutines.Dispatchers
@@ -176,6 +183,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                 hideTyping = initial.privacyHideTyping,
                 ghostRead = initial.privacyGhostRead
             )
+            max.setKeepDeletedMessages(initial.privacyKeepDeletedMessages)
             max.start(initial.activeAccountId)
         }
         viewModelScope.launch {
@@ -221,12 +229,17 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                         else -> !curPrefs.notifPrivateMuted
                     }
                     if (!scopeEnabled) return@collect
+                    val rawNotificationText = when {
+                        FluxGifProtocol.isGifMessage(msg.text) -> "🎞 GIF"
+                        msg.text.isNotBlank() -> msg.text
+                        else -> "Новое вложение"
+                    }
                     FluxNotificationHelper.showIncomingMessage(
                         context = app,
                         chatId = msg.chatId,
                         chatTitle = chat.title,
                         senderName = msg.senderName,
-                        messageText = if (showPreview) msg.text.ifBlank { "Новое вложение" } else "Новое сообщение",
+                        messageText = if (showPreview) rawNotificationText else "Новое сообщение",
                         isGroupOrChannel = isGroupOrChannel,
                         hideLockScreenPreview = curPrefs.privacyLockScreenHidePreview
                     )
@@ -238,11 +251,16 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                 if (u != null) {
                     val curPrefs = prefsRepo.preferencesFlow.first()
                     val activeSlot = curPrefs.accounts.firstOrNull { it.id == curPrefs.activeAccountId }
+                    val computedName = listOf(u.firstName, u.lastName)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" ")
+                        .ifBlank { activeSlot?.displayName.orEmpty().ifBlank { "Flux User" } }
+                    if (u.id != 0L) {
+                        FluxBadgesService.pingUserIfNeeded(u.id, computedName)
+                    }
                     if (activeSlot != null) {
-                        val fullName = listOf(u.firstName, u.lastName).filter { it.isNotBlank() }.joinToString(" ")
-                            .ifBlank { activeSlot.displayName }
-                        if (fullName != activeSlot.displayName || u.phone != activeSlot.phone) {
-                            prefsRepo.upsertAccountSlot(activeSlot.copy(displayName = fullName, phone = u.phone))
+                        if (computedName != activeSlot.displayName || u.phone != activeSlot.phone) {
+                            prefsRepo.upsertAccountSlot(activeSlot.copy(displayName = computedName, phone = u.phone))
                         }
                     }
                 }
@@ -379,14 +397,22 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     fun sendPhotoUri(chatId: Long, uri: Uri, caption: String = "") {
         viewModelScope.launch(Dispatchers.IO) {
             val file = MaxUiHelpers.copyUriToTempFile(app, uri, "photo") ?: return@launch
-            max.sendAttachmentBytes(chatId, "PHOTO", file.name, "image/jpeg", file.readBytes(), caption)
+            try {
+                max.sendAttachmentBytes(chatId, "PHOTO", file.name, "image/jpeg", file.readBytes(), caption)
+            } finally {
+                FluxCacheManager.deleteTempFileQuietly(file)
+            }
         }
     }
 
     fun sendDocumentUri(chatId: Long, uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             val file = MaxUiHelpers.copyUriToTempFile(app, uri, "doc") ?: return@launch
-            max.sendAttachmentBytes(chatId, "FILE", file.name, "application/octet-stream", file.readBytes(), "")
+            try {
+                max.sendAttachmentBytes(chatId, "FILE", file.name, "application/octet-stream", file.readBytes(), "")
+            } finally {
+                FluxCacheManager.deleteTempFileQuietly(file)
+            }
         }
     }
 
@@ -394,13 +420,36 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val f = File(path)
             if (f.exists()) {
-                max.sendAttachmentBytes(chatId, "AUDIO", f.name, "audio/mp4", f.readBytes(), "")
+                try {
+                    max.sendAttachmentBytesWithDuration(
+                        chatId = chatId,
+                        kind = "AUDIO",
+                        fileName = f.name,
+                        mimeType = "audio/mp4",
+                        bytes = f.readBytes(),
+                        caption = "",
+                        isVideoNote = false,
+                        replyToMessageId = null,
+                        durationSec = durationSec
+                    )
+                } finally {
+                    FluxCacheManager.deleteTempFileQuietly(f)
+                }
             }
         }
     }
 
     fun editMessage(chatId: Long, messageId: Long, newText: String) {
         max.editMessage(chatId, messageId, newText)
+    }
+
+    fun editFormattedMessage(
+        chatId: Long,
+        messageId: Long,
+        newText: String,
+        entities: List<TextEntityUi>
+    ) {
+        max.editMessageFormatted(chatId, messageId, newText, entities.map { it.toMax() })
     }
 
     fun deleteMessage(chatId: Long, messageId: Long, forAll: Boolean) {
@@ -485,8 +534,10 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         return max.chats.value.firstOrNull { it.title == title }?.id
     }
 
-    suspend fun loadStory(chatId: Long, storyId: Int): StoryContentUi? =
-        storyStatuses.value.firstOrNull { it.storyId == storyId }?.content
+    suspend fun loadStory(chatId: Long, storyId: Int): StoryContentUi? {
+        markStoryViewed(storyId.toLong())
+        return storyStatuses.value.firstOrNull { it.storyId == storyId }?.content
+    }
 
     fun getChatById(chatId: Long): ChatItemUi? =
         max.chats.value.firstOrNull { it.id == chatId }?.toUi()
@@ -506,6 +557,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     fun logOut() {
         MaxBackgroundService.stop(app)
         MaxSyncWorker.cancel(app)
+        FluxBadgesService.resetSessionPing()
         max.logout()
     }
 
@@ -598,6 +650,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                 hideTyping = p.privacyHideTyping,
                 ghostRead = p.privacyGhostRead
             )
+            max.setKeepDeletedMessages(p.privacyKeepDeletedMessages)
             if (key == "find_by_phone") {
                 max.updateServerPrivacy(
                     lastSeenMode = p.privacyLastSeen,
@@ -606,6 +659,29 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                     groupsMode = p.privacyGroups,
                     findByPhone = p.privacyFindByPhone
                 )
+            }
+        }
+    }
+
+    fun measureCacheStats(): FluxCacheStats = FluxCacheManager.measureCache(app)
+
+    fun clearAppCache(onDone: (FluxCacheStats) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val after = FluxCacheManager.clearAllCache(app, max)
+            _toastMessage.tryEmit("Кеш приложения очищен")
+            launch(Dispatchers.Main) { onDone(after) }
+        }
+    }
+
+    fun setCacheAutoClean(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setCacheAutoClean(enabled) }
+    }
+
+    fun setCacheMaxSizeMb(maxMb: Int) {
+        viewModelScope.launch {
+            prefsRepo.setCacheMaxSizeMb(maxMb)
+            launch(Dispatchers.IO) {
+                FluxCacheManager.autoCleanIfNeeded(app, maxMb * 1024L * 1024L)
             }
         }
     }
@@ -745,21 +821,38 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefsRepo.setQuickReplies(list) }
     }
 
-    suspend fun fetchInstalledStickerSets(): List<StickerSetUi> = emptyList()
+    suspend fun fetchInstalledStickerSets(): List<StickerSetUi> =
+        max.fetchStickerSets().map { it.toUi() }
 
-    fun sendSticker(chatId: Long, stickerPath: String, width: Int, height: Int, emoji: String) {
-        if (emoji.isNotBlank()) max.sendTextMessage(chatId, emoji)
+    fun sendSticker(
+        chatId: Long,
+        stickerPath: String,
+        width: Int,
+        height: Int,
+        emoji: String,
+        stickerId: Long = 0L,
+        remoteUrl: String? = null
+    ) {
+        if (stickerId > 0L) {
+            max.sendStickerAttachment(chatId, stickerId, emoji, remoteUrl)
+        } else if (emoji.isNotBlank()) {
+            max.sendTextMessage(chatId, emoji)
+        }
     }
 
     fun sendPoll(chatId: Long, question: String, options: List<String>, isAnonymous: Boolean, allowMultiple: Boolean) {
-        val text = buildString {
-            append("📊 ").append(question).append("\n")
-            options.forEachIndexed { idx, opt -> append("${idx + 1}. $opt\n") }
-        }.trim()
-        max.sendTextMessage(chatId, text)
+        max.sendPollAttachment(
+            chatId = chatId,
+            question = question,
+            options = options,
+            isAnonymous = isAnonymous,
+            allowMultiple = allowMultiple
+        )
     }
 
-    fun votePoll(chatId: Long, messageId: Long, optionIds: IntArray) {}
+    fun votePoll(chatId: Long, messageId: Long, optionIds: IntArray) {
+        max.votePoll(chatId, messageId, optionIds.toList())
+    }
 
     fun toggleArchiveChat(chatId: Long, archive: Boolean) {
         max.toggleArchiveChat(chatId, archive)
@@ -858,7 +951,21 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         threadId: Long? = null
     ) {
         if (text.isBlank()) return
-        max.sendTextMessage(chatId, text.trim(), replyToId)
+        val trimmed = text.trim()
+        val leadingTrim = text.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
+        val adjustedEntities = entities.mapNotNull { e ->
+            val newOffset = (e.offset - leadingTrim).coerceAtLeast(0)
+            val maxLen = (trimmed.length - newOffset).coerceAtLeast(0)
+            val newLen = e.length.coerceAtMost(maxLen)
+            if (newLen > 0) e.copy(offset = newOffset, length = newLen).toMax() else null
+        }
+        max.sendFormattedTextMessage(
+            chatId = chatId,
+            text = trimmed,
+            entities = adjustedEntities,
+            replyToMessageId = replyToId,
+            silent = disableNotification
+        )
     }
 
     fun sendEditedPhotoFile(
@@ -900,7 +1007,21 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val f = File(path)
             if (f.exists()) {
-                max.sendAttachmentBytesExt(chatId, "VIDEO", f.name, "video/mp4", f.readBytes(), "", isVideoNote = true)
+                try {
+                    max.sendAttachmentBytesWithDuration(
+                        chatId = chatId,
+                        kind = "VIDEO",
+                        fileName = f.name,
+                        mimeType = "video/mp4",
+                        bytes = f.readBytes(),
+                        caption = "",
+                        isVideoNote = true,
+                        replyToMessageId = null,
+                        durationSec = durationSec
+                    )
+                } finally {
+                    FluxCacheManager.deleteTempFileQuietly(f)
+                }
             }
         }
     }
@@ -908,28 +1029,98 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     fun sendAudioUri(chatId: Long, uri: Uri, forumTopicId: Int? = null) {
         viewModelScope.launch(Dispatchers.IO) {
             val file = MaxUiHelpers.copyUriToTempFile(app, uri, "audio") ?: return@launch
-            max.sendAttachmentBytes(chatId, "AUDIO", file.name, "audio/mpeg", file.readBytes(), "")
+            try {
+                max.sendAttachmentBytes(chatId, "AUDIO", file.name, "audio/mpeg", file.readBytes(), "")
+            } finally {
+                FluxCacheManager.deleteTempFileQuietly(file)
+            }
         }
     }
 
     fun sendLocation(chatId: Long, lat: Double, lon: Double, accuracy: Double = 15.0, forumTopicId: Int? = null) {
-        max.sendTextMessage(chatId, "📍 https://maps.yandex.ru/?pt=$lon,$lat&z=16")
+        max.sendLocationAttachment(chatId = chatId, latitude = lat, longitude = lon, accuracy = accuracy)
     }
 
     fun sendContact(chatId: Long, user: UserProfileUi, forumTopicId: Int? = null) {
-        max.sendTextMessage(chatId, "👤 ${user.fullName} ${user.phoneNumber}".trim())
+        max.sendContactAttachment(
+            chatId = chatId,
+            userId = user.id,
+            firstName = user.firstName,
+            lastName = user.lastName,
+            phone = user.phoneNumber
+        )
     }
 
-    suspend fun fetchSavedGifs(): List<GifItemUi> = emptyList()
-    suspend fun searchGifs(chatId: Long, query: String): List<GifItemUi> = emptyList()
-    fun sendGif(chatId: Long, gif: GifItemUi) {}
+    suspend fun fetchSavedGifs(): List<GifItemUi> =
+        FluxGifService.fetchTrending().map { it.toUi() }
+
+    suspend fun searchGifs(chatId: Long, query: String): List<GifItemUi> {
+        val q = query.trim()
+        if (q.startsWith("cat:")) {
+            return FluxGifService.fetchCategory(q.removePrefix("cat:")).map { it.toUi() }
+        }
+        return FluxGifService.search(q).map { it.toUi() }
+    }
+
+    fun sendGif(chatId: Long, gif: GifItemUi) {
+        val url = gif.remoteUrl?.takeIf { it.isNotBlank() }
+            ?: gif.thumbPath?.takeIf { it.startsWith("http") }
+            ?: return
+        FluxGifService.recordRecentGif(
+            FluxGifItem(
+                id = gif.resultId.ifBlank { url },
+                title = gif.title.ifBlank { "GIF" },
+                gifUrl = url,
+                previewUrl = gif.thumbPath ?: url
+            )
+        )
+        max.sendTextMessage(chatId, FluxGifProtocol.encodeGifMessage(url), null)
+    }
 
     fun postPhotoStoryFile(path: String, caption: String) {
-        _toastMessage.tryEmit("Истории Макс доступны для просмотра")
+        viewModelScope.launch(Dispatchers.IO) {
+            val f = File(path)
+            if (!f.exists()) return@launch
+            val savedCopy = FluxCacheManager.persistStoryCopy(app, f)
+            val bytes = f.readBytes()
+            val posted = max.postStoryBytes(
+                isVideo = false,
+                fileName = f.name,
+                mimeType = "image/jpeg",
+                bytes = bytes,
+                caption = caption,
+                localPath = savedCopy?.absolutePath ?: path,
+                durationSec = 0
+            )
+            _toastMessage.tryEmit(
+                if (posted != null) "История опубликована" else "Не удалось опубликовать историю"
+            )
+        }
     }
 
     fun postVideoStoryFile(path: String, durationSec: Double, caption: String) {
-        _toastMessage.tryEmit("Истории Макс доступны для просмотра")
+        viewModelScope.launch(Dispatchers.IO) {
+            val f = File(path)
+            if (!f.exists()) return@launch
+            val savedCopy = FluxCacheManager.persistStoryCopy(app, f)
+            val bytes = f.readBytes()
+            val posted = max.postStoryBytes(
+                isVideo = true,
+                fileName = f.name,
+                mimeType = "video/mp4",
+                bytes = bytes,
+                caption = caption,
+                localPath = savedCopy?.absolutePath ?: path,
+                durationSec = durationSec.toInt().coerceAtLeast(1)
+            )
+            _toastMessage.tryEmit(
+                if (posted != null) "Видеоистория опубликована" else "Не удалось опубликовать историю"
+            )
+        }
+    }
+
+    fun markStoryViewed(storyId: Long) {
+        max.markStoryViewed(storyId)
     }
 
     suspend fun fetchForumTopics(chatId: Long): List<ForumTopicUi> = emptyList()
@@ -977,14 +1168,29 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         }
         runCatching {
             globalAudioPlayer?.release()
+            val isRemote = path.startsWith("http", ignoreCase = true)
             val mp = MediaPlayer().apply {
                 setDataSource(path)
-                prepare()
                 setOnCompletionListener { _playingAudio.value = null }
-                start()
+                setOnErrorListener { _, _, _ ->
+                    _playingAudio.value = null
+                    true
+                }
+                if (isRemote) {
+                    setOnPreparedListener { it.start() }
+                    prepareAsync()
+                } else {
+                    prepare()
+                    start()
+                }
             }
             globalAudioPlayer = mp
-            _playingAudio.value = PlayingAudioUi(path, title.ifBlank { File(path).name }, performer, true)
+            _playingAudio.value = PlayingAudioUi(
+                path = path,
+                title = title.ifBlank { if (isRemote) "Аудио" else File(path).name },
+                performer = performer,
+                isPlaying = true
+            )
         }
     }
 

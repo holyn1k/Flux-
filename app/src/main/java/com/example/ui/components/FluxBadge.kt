@@ -1,0 +1,266 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.rememberAsyncImagePainter
+import coil.decode.SvgDecoder
+import coil.request.ImageRequest
+import coil.size.Size
+import com.flux.shared.badges.FluxBadgesService
+import com.flux.shared.badges.FluxResolvedBadge
+import java.nio.ByteBuffer
+
+/**
+ * Reusable custom SVG badge synced from https://flux-admin.holyn1k3.workers.dev/api/public.
+ *
+ * - Scales strictly inside [size] without stretching parent layouts.
+ * - Clicking only activates when the user has a non-empty individual [FluxResolvedBadge.text],
+ *   and consumes the tap so parent chat rows / headers do not open accidentally.
+ */
+@Composable
+fun FluxBadge(
+    userId: Long?,
+    displayName: String = "",
+    size: Dp = 18.dp,
+    modifier: Modifier = Modifier
+) {
+    if (userId == null || userId == 0L) return
+    val snapshot by FluxBadgesService.snapshot.collectAsStateWithLifecycle()
+    val badge = remember(userId, snapshot.revision) {
+        FluxBadgesService.badgeForUserId(userId)
+    } ?: return
+
+    val hasText = badge.text.isNotBlank()
+    var showDetailDialog by remember(userId, badge.badgeId) { mutableStateOf(false) }
+
+    val clickModifier = if (hasText) {
+        Modifier.clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onClick = { showDetailDialog = true }
+        )
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .then(clickModifier)
+            .testTag("flux_badge_$userId"),
+        contentAlignment = Alignment.Center
+    ) {
+        FluxSvgIcon(
+            svgMarkup = badge.normalizedSvg,
+            contentDescription = badge.name.ifBlank { "Значок flux" },
+            size = size
+        )
+    }
+
+    if (showDetailDialog && hasText) {
+        FluxBadgeDetailDialog(
+            badge = badge,
+            displayName = displayName,
+            onDismiss = { showDetailDialog = false }
+        )
+    }
+}
+
+@Composable
+fun FluxSvgIcon(
+    svgMarkup: String,
+    contentDescription: String?,
+    size: Dp,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val request = remember(svgMarkup, size) {
+        val bytes = svgMarkup.toByteArray(Charsets.UTF_8)
+        ImageRequest.Builder(context)
+            .data(ByteBuffer.wrap(bytes))
+            .decoderFactory(SvgDecoder.Factory())
+            .size(Size.ORIGINAL)
+            .memoryCacheKey("flux_svg_${svgMarkup.hashCode()}_${size.value.toInt()}")
+            .build()
+    }
+    Image(
+        painter = rememberAsyncImagePainter(model = request),
+        contentDescription = contentDescription,
+        contentScale = ContentScale.Fit,
+        modifier = modifier.size(size)
+    )
+}
+
+@Composable
+private fun FluxBadgeDetailDialog(
+    badge: FluxResolvedBadge,
+    displayName: String,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 8.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 360.dp)
+                .testTag("flux_badge_modal")
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 22.dp, vertical = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    modifier = Modifier.size(72.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        FluxSvgIcon(
+                            svgMarkup = badge.normalizedSvg,
+                            contentDescription = badge.name.ifBlank { "Значок flux" },
+                            size = 48.dp
+                        )
+                    }
+                }
+
+                val heading = displayName.trim().ifBlank { badge.name.trim().ifBlank { "Значок flux" } }
+                Text(
+                    text = heading,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center
+                )
+
+                if (badge.name.isNotBlank() && !badge.name.equals(heading, ignoreCase = true)) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                    ) {
+                        Text(
+                            text = badge.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                Text(
+                    text = badge.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Button(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("flux_badge_modal_close")
+                ) {
+                    Text(
+                        text = "Понятно",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Animated Flux-to-Flux GIF bubble rendered via Coil's animated GIF decoder.
+ */
+@Composable
+fun FluxGifBubble(
+    gifUrl: String,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null
+) {
+    val context = LocalContext.current
+    val request = remember(gifUrl) {
+        ImageRequest.Builder(context)
+            .data(gifUrl)
+            .crossfade(true)
+            .build()
+    }
+    Box(
+        modifier = modifier
+            .widthIn(min = 160.dp, max = 250.dp)
+            .heightIn(min = 120.dp, max = 240.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+        contentAlignment = Alignment.Center
+    ) {
+        Image(
+            painter = rememberAsyncImagePainter(model = request),
+            contentDescription = "GIF",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = Color.Black.copy(alpha = 0.56f),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(7.dp)
+        ) {
+            Text(
+                text = "GIF",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+    }
+}

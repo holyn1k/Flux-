@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SupervisorAccount
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -52,6 +53,7 @@ import com.example.data.AccountSlotUi
 import com.example.data.UserProfileUi
 import com.example.localization.FluxStrings
 import com.example.ui.components.FluxAvatar
+import com.example.ui.components.FluxBadge
 import com.example.ui.components.FluxEdgeRail
 import com.example.ui.components.FluxFlowEntrance
 import com.example.ui.components.FluxVerifiedBadge
@@ -65,6 +67,7 @@ enum class SettingsSection {
     APPEARANCE,
     NOTIFICATIONS,
     PRIVACY,
+    STORAGE,
     LANGUAGE,
     BUSINESS,
     HELP,
@@ -160,6 +163,11 @@ fun SettingsScreen(
                                     contentDescription = strings.verifiedBadgeLabel
                                 )
                             }
+                            FluxBadge(
+                                userId = currentUser?.id,
+                                displayName = displayName,
+                                size = 17.dp
+                            )
                         }
                         val subtitle = buildString {
                             currentUser?.phoneNumber?.takeIf { it.isNotBlank() }?.let { append(it) }
@@ -270,6 +278,15 @@ fun SettingsScreen(
                         moreLabel = strings.moreLabel,
                         onClick = { onOpenSection(SettingsSection.PRIVACY) },
                         testTag = "settings_privacy"
+                    )
+                    SettingsGroupDivider()
+                    SettingsMenuRow(
+                        icon = Icons.Rounded.Storage,
+                        iconBg = Color(0xFF26A69A),
+                        title = "Память и кеш",
+                        moreLabel = strings.moreLabel,
+                        onClick = { onOpenSection(SettingsSection.STORAGE) },
+                        testTag = "settings_storage"
                     )
                     SettingsGroupDivider()
                     SettingsMenuRow(

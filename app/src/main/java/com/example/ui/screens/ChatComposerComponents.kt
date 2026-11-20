@@ -33,6 +33,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -53,6 +54,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -72,6 +74,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.RadioButtonChecked
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -117,14 +120,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.layout.ContentScale
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import coil.compose.AsyncImage
+import coil.compose.rememberAsyncImagePainter
 import com.example.data.GifItemUi
 import com.example.data.MaxUiHelpers
 import com.example.data.StickerItemUi
 import com.example.data.StickerSetUi
 import com.example.localization.FluxStrings
 import com.example.ui.theme.LocalFluxVisualConfig
+import com.flux.shared.gif.FluxGifService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -248,19 +255,34 @@ fun EmojiStickersGifSheet(
     var gifs by remember { mutableStateOf<List<GifItemUi>>(emptyList()) }
     var gifsLoaded by remember { mutableStateOf(false) }
 
+    var gifsLoading by remember { mutableStateOf(false) }
+    var selectedGifCategory by remember { mutableStateOf("trending") }
+
     LaunchedEffect(tab) {
         if (tab == 1 && !stickersLoaded) {
             stickerSets = onFetchStickerSets()
             stickersLoaded = true
         } else if (tab == 2 && !gifsLoaded) {
+            gifsLoading = true
             gifs = onFetchSavedGifs()
             gifsLoaded = true
+            gifsLoading = false
         }
     }
 
-    LaunchedEffect(gifQuery, tab) {
+    LaunchedEffect(gifQuery, selectedGifCategory, tab) {
         if (tab == 2) {
-            gifs = if (gifQuery.isBlank()) onFetchSavedGifs() else onSearchGifs(gifQuery)
+            gifsLoading = true
+            if (gifQuery.isNotBlank()) {
+                delay(320)
+                gifs = onSearchGifs(gifQuery)
+            } else if (selectedGifCategory == "trending") {
+                gifs = onFetchSavedGifs()
+            } else {
+                gifs = onSearchGifs("cat:$selectedGifCategory")
+            }
+            gifsLoaded = true
+            gifsLoading = false
         }
     }
 
@@ -309,39 +331,131 @@ fun EmojiStickersGifSheet(
                     }
                 }
                 1 -> {
+                    val sheetScope = rememberCoroutineScope()
+                    var selectedPackIdx by remember { mutableIntStateOf(0) }
                     if (!stickersLoaded) {
                         Box(
-                            modifier = Modifier.fillMaxWidth().height(220.dp),
+                            modifier = Modifier.fillMaxWidth().height(240.dp),
                             contentAlignment = Alignment.Center
                         ) { CircularProgressIndicator() }
                     } else if (stickerSets.isEmpty()) {
-                        Box(
-                            modifier = Modifier.fillMaxWidth().height(180.dp),
-                            contentAlignment = Alignment.Center
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp)
+                                .padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
                         ) {
-                            Text(strings.noChatsTitle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = "Стикеры MAX пока не синхронизированы",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            TextButton(
+                                onClick = {
+                                    sheetScope.launch {
+                                        stickersLoaded = false
+                                        stickerSets = onFetchStickerSets()
+                                        stickersLoaded = true
+                                    }
+                                },
+                                modifier = Modifier.testTag("sync_stickers_button")
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Синхронизировать стикеры")
+                            }
                         }
                     } else {
-                        LazyColumn(
-                            contentPadding = PaddingValues(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.height(260.dp)
+                        val safeIdx = selectedPackIdx.coerceIn(0, stickerSets.lastIndex)
+                        val activePack = stickerSets[safeIdx]
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(280.dp)
                         ) {
-                            items(stickerSets, key = { it.id }) { set ->
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(set.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        set.stickers.take(6).forEach { st ->
-                                            Surface(
-                                                shape = RoundedCornerShape(10.dp),
-                                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                                modifier = Modifier
-                                                    .size(54.dp)
-                                                    .clickable { onSelectSticker(st) }
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Text(st.emoji.ifBlank { "✨" }, fontSize = 24.sp)
-                                                }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                LazyRow(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(stickerSets.indices.toList()) { idx ->
+                                        val isSel = idx == safeIdx
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                            modifier = Modifier.clickable { selectedPackIdx = idx }
+                                        ) {
+                                            Text(
+                                                text = stickerSets[idx].title,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        sheetScope.launch {
+                                            stickersLoaded = false
+                                            stickerSets = onFetchStickerSets()
+                                            stickersLoaded = true
+                                        }
+                                    },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = "Синхронизировать",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(4),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(activePack.stickers, key = { "${activePack.id}_${it.stickerId}_${it.fileId}" }) { st ->
+                                    val imgModel: Any? = when {
+                                        !st.remoteUrl.isNullOrBlank() -> st.remoteUrl
+                                        !st.localPath.isNullOrBlank() && File(st.localPath).exists() -> File(st.localPath)
+                                        !st.thumbPath.isNullOrBlank() && st.thumbPath.startsWith("http") -> st.thumbPath
+                                        !st.thumbPath.isNullOrBlank() && File(st.thumbPath).exists() -> File(st.thumbPath)
+                                        else -> null
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                        modifier = Modifier
+                                            .size(72.dp)
+                                            .clickable { onSelectSticker(st) }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(4.dp)) {
+                                            if (imgModel != null) {
+                                                Image(
+                                                    painter = rememberAsyncImagePainter(model = imgModel),
+                                                    contentDescription = st.emoji.ifBlank { "Sticker" },
+                                                    contentScale = ContentScale.Fit,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            } else {
+                                                Text(st.emoji.ifBlank { "✨" }, fontSize = 28.sp)
                                             }
                                         }
                                     }
@@ -354,38 +468,106 @@ fun EmojiStickersGifSheet(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(260.dp)
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                            .height(320.dp)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedTextField(
                             value = gifQuery,
                             onValueChange = { gifQuery = it },
-                            placeholder = { Text(strings.searchContacts) },
+                            placeholder = { Text("Поиск GIF или вставьте ссылку .gif") },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("gif_search_input")
                         )
-                        if (gifs.isEmpty()) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(FluxGifService.categories, key = { it.id }) { cat ->
+                                val selected = gifQuery.isBlank() && selectedGifCategory == cat.id
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                                    },
+                                    modifier = Modifier.clickable {
+                                        gifQuery = ""
+                                        selectedGifCategory = cat.id
+                                    }
+                                ) {
+                                    Text(
+                                        text = cat.labelRu,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (gifsLoading) {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text(strings.noChatsTitle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                CircularProgressIndicator()
+                            }
+                        } else if (gifs.isEmpty()) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "GIF не найдены — попробуйте другой запрос или вставьте ссылку .gif",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         } else {
                             LazyVerticalGrid(
                                 columns = GridCells.Fixed(3),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxSize()
                             ) {
-                                items(gifs, key = { it.resultId }) { gif ->
+                                items(gifs, key = { "${it.resultId}_${it.remoteUrl.orEmpty()}" }) { gif ->
+                                    val previewModel = gif.thumbPath ?: gif.remoteUrl ?: gif.localPath
                                     Surface(
-                                        shape = RoundedCornerShape(10.dp),
+                                        shape = RoundedCornerShape(12.dp),
                                         color = MaterialTheme.colorScheme.surfaceVariant,
                                         modifier = Modifier
-                                            .height(76.dp)
+                                            .height(92.dp)
                                             .clickable { onSelectGif(gif) }
+                                            .testTag("gif_grid_item_${gif.resultId}")
                                     ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Text("GIF", fontWeight = FontWeight.Bold)
+                                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                            if (!previewModel.isNullOrBlank()) {
+                                                AsyncImage(
+                                                    model = previewModel,
+                                                    contentDescription = gif.title.ifBlank { "GIF" },
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            } else {
+                                                Text("GIF", fontWeight = FontWeight.Bold)
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = Color.Black.copy(alpha = 0.55f),
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .padding(4.dp)
+                                            ) {
+                                                Text(
+                                                    text = "GIF",
+                                                    color = Color.White,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontSize = 9.sp,
+                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }

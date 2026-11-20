@@ -576,6 +576,8 @@ private struct ChatsTabView: View {
     @State private var isSearching = false
     @State private var showNewChatAlert = false
     @State private var newGroupTitle = ""
+    @State private var showStoryComposer = false
+    @State private var viewingStory: FluxStoryItem? = nil
 
     private var visibleChats: [FluxChatItem] {
         let base = (!searchQuery.isEmpty ? maxClient.searchResults : maxClient.chats)
@@ -663,6 +665,13 @@ private struct ChatsTabView: View {
                 } else {
                     ScrollView {
                         LazyVStack(spacing: compactMode ? 6 : 10) {
+                            FluxStoryStripView(
+                                stories: maxClient.stories,
+                                meName: maxClient.me.fullName,
+                                palette: palette,
+                                onAddStory: { showStoryComposer = true },
+                                onSelectStory: { st in viewingStory = st }
+                            )
                             ForEach(visibleChats) { chat in
                                 NavigationLink(value: chat) {
                                     ChatRowView(chat: chat, palette: palette, compact: compactMode)
@@ -694,6 +703,15 @@ private struct ChatsTabView: View {
                         await maxClient.loadMainChats()
                     }
                 }
+            }
+        }
+        .sheet(isPresented: $showStoryComposer) {
+            FluxStoryComposerSheet(palette: palette)
+                .environmentObject(maxClient)
+        }
+        .fullScreenCover(item: $viewingStory) { story in
+            FluxStoryViewerSheet(story: story, palette: palette) {
+                maxClient.markStoryViewed(storyId: story.id)
             }
         }
         .alert(strings.newChat, isPresented: $showNewChatAlert) {
@@ -769,6 +787,12 @@ private struct ChatRowView: View {
                     if chat.isVerified {
                         FluxVerifiedBadgeView(size: 13)
                     }
+                    FluxBadgeView(
+                        userId: chat.peerUserId,
+                        displayName: chat.title,
+                        size: 16,
+                        palette: palette
+                    )
                     if chat.isBot {
                         Text("BOT")
                             .font(.system(size: 9, weight: .bold))
@@ -927,6 +951,12 @@ private struct DiscoveryQrTabView: View {
                         if maxClient.me.isVerified {
                             FluxVerifiedBadgeView(size: 14)
                         }
+                        FluxBadgeView(
+                            userId: maxClient.me.id,
+                            displayName: maxClient.me.fullName,
+                            size: 17,
+                            palette: palette
+                        )
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -992,6 +1022,12 @@ private struct DiscoveryQrTabView: View {
                                 if user.isVerified {
                                     FluxVerifiedBadgeView(size: 13)
                                 }
+                                FluxBadgeView(
+                                    userId: user.id,
+                                    displayName: user.fullName,
+                                    size: 16,
+                                    palette: palette
+                                )
                             }
                             Spacer()
                             Button(strings.writeMessage) {
@@ -1100,6 +1136,8 @@ private struct SettingsScreen: View {
     @State private var lastName = ""
     @State private var bio = ""
     @State private var isLoadingSessions = false
+    @State private var cacheSizeLabel = ""
+    @State private var copiedIdNotice = false
 
     private func colorBinding(for storage: Binding<String>, fallback: Color) -> Binding<Color> {
         Binding<Color>(
@@ -1110,328 +1148,428 @@ private struct SettingsScreen: View {
 
     var body: some View {
         List {
-            // Profile
-            Section {
-                HStack(spacing: 14) {
-                    Circle()
-                        .fill(palette.primary)
-                        .frame(width: 58, height: 58)
-                        .overlay(
-                            Text(String(maxClient.me.firstName.prefix(1)).uppercased().ifEmpty("F"))
-                                .font(.title2.bold())
-                                .foregroundStyle(.white)
-                        )
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 5) {
-                            Text(maxClient.me.fullName)
-                                .font(.headline)
-                            if maxClient.me.isVerified {
-                                FluxVerifiedBadgeView(size: 14)
-                            }
-                        }
-                        if !maxClient.me.username.isEmpty {
-                            Text("@\(maxClient.me.username)")
-                                .font(.subheadline)
-                                .foregroundStyle(palette.primary)
-                        }
-                        if !maxClient.me.phone.isEmpty {
-                            Text(maxClient.me.phone)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Spacer()
-                    Button(strings.edit) {
-                        firstName = maxClient.me.firstName
-                        lastName = maxClient.me.lastName
-                        bio = maxClient.me.bio
-                        showProfileEdit = true
-                    }
-                    .font(.caption.bold())
-                }
-                .padding(.vertical, 4)
-            }
-
-            // VPN Bypass & Network Route
-            Section("Сеть и обход VPN") {
-                Toggle(isOn: Binding(
-                    get: { maxClient.vpnBypassEnabled },
-                    set: { maxClient.setVpnBypassEnabled($0) }
-                )) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Обход VPN для MAX")
-                            .font(.subheadline.weight(.semibold))
-                        Text("Прямой маршрут подключения без разрывов EOF")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .tint(palette.primary)
-
-                HStack {
-                    Label("Текущий маршрут", systemImage: maxClient.vpnActiveDetected ? "shield.lefthalf.filled" : "network")
-                        .font(.caption)
-                    Spacer()
-                    Text(maxClient.networkRouteText)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(palette.primary)
-                }
-            }
-
-            // Active Devices / MAX Sessions
-            Section {
-                HStack {
-                    Text("Активные устройства MAX")
-                        .font(.subheadline.bold())
-                    Spacer()
-                    Button {
-                        Task {
-                            isLoadingSessions = true
-                            await maxClient.loadSessions()
-                            isLoadingSessions = false
-                        }
-                    } label: {
-                        if isLoadingSessions {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Label("Обновить", systemImage: "arrow.clockwise")
-                                .font(.caption.bold())
-                        }
-                    }
-                }
-
-                if maxClient.sessions.isEmpty {
-                    Text("Нет данных об устройствах — нажмите «Обновить»")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(maxClient.sessions) { session in
-                        HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: session.isCurrent ? "iphone.radiowaves.left.and.right" : "desktopcomputer")
-                                .foregroundStyle(session.isCurrent ? palette.primary : .secondary)
-                                .frame(width: 24, height: 24)
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(session.clientName)
-                                        .font(.subheadline.bold())
-                                    if session.isCurrent {
-                                        Text("Текущее")
-                                            .font(.system(size: 10, weight: .bold))
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(palette.primary.opacity(0.16), in: Capsule())
-                                            .foregroundStyle(palette.primary)
-                                    }
-                                }
-                                if !session.info.isEmpty {
-                                    Text(session.info)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                let meta = [session.location, session.ip].filter { !$0.isEmpty }.joined(separator: " • ")
-                                if !meta.isEmpty {
-                                    Text(meta)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            Spacer()
-                            if !session.isCurrent {
-                                Button(role: .destructive) {
-                                    maxClient.closeSession(id: session.id)
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .foregroundStyle(.red.opacity(0.85))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
-
-                    if maxClient.sessions.contains(where: { !$0.isCurrent }) {
-                        Button(role: .destructive) {
-                            Task {
-                                isLoadingSessions = true
-                                await maxClient.closeAllOtherSessions()
-                                isLoadingSessions = false
-                            }
-                        } label: {
-                            Label("Завершить все остальные сеансы", systemImage: "hand.raised.slash.fill")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                    }
-                }
-            } header: {
-                Text("Сеансы и безопасность")
-            }
-
-            // Appearance & M3E & Custom Color Studio
-            Section(strings.appearance) {
-                Picker(strings.themeMode, selection: $themeMode) {
-                    Text(strings.themeLight).tag("light")
-                    Text(strings.themeSystem).tag("system")
-                    Text(strings.themeDark).tag("dark")
-                }
-
-                Toggle("Material 3 Expressive", isOn: $m3Expressive)
-                    .tint(palette.primary)
-
-                Picker("Анимации интерфейса", selection: $animSpeed) {
-                    Text("Медленные и плавные").tag("slow")
-                    Text("Обычные").tag("medium")
-                    Text("Выключены").tag("off")
-                }
-
-                Picker(strings.accentColor, selection: $paletteId) {
-                    ForEach(SharedThemeTokens.shared.presets, id: \.id) { preset in
-                        Text(langCode == "en" ? preset.titleEn : preset.titleRu).tag(preset.id)
-                    }
-                }
-
-                Picker(strings.chatWallpaperLabel, selection: $wallpaperId) {
-                    ForEach(SharedThemeTokens.shared.wallpapers, id: \.id) { wp in
-                        Text(langCode == "en" ? wp.titleEn : wp.titleRu).tag(wp.id)
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text(strings.bubbleRoundnessLabel)
-                        Spacer()
-                        Text("\(Int(bubbleRadius)) pt")
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
-                    Slider(value: $bubbleRadius, in: 10...28, step: 1)
-                        .tint(palette.primary)
-                }
-
-                // Custom Color Studio
-                Toggle("Студия своих цветов", isOn: $customColorsEnabled)
-                    .tint(palette.primary)
-
-                if customColorsEnabled {
-                    ColorPicker("Основной акцент", selection: colorBinding(for: $customPrimaryHex, fallback: .blue), supportsOpacity: false)
-                    ColorPicker("Исходящий пузырь", selection: colorBinding(for: $customOutgoingHex, fallback: .blue), supportsOpacity: false)
-                    ColorPicker("Входящий пузырь", selection: colorBinding(for: $customIncomingHex, fallback: .white), supportsOpacity: false)
-                    ColorPicker("Фон чата (верх)", selection: colorBinding(for: $customWallTopHex, fallback: Color(.systemGroupedBackground)), supportsOpacity: false)
-                    ColorPicker("Фон чата (низ)", selection: colorBinding(for: $customWallBottomHex, fallback: Color(.secondarySystemGroupedBackground)), supportsOpacity: false)
-
-                    Button("Сбросить свои цвета") {
-                        customPrimaryHex = "#3B82F6"
-                        customOutgoingHex = "#2563EB"
-                        customIncomingHex = "#FFFFFF"
-                        customWallTopHex = "#F4F8FF"
-                        customWallBottomHex = "#E4EEFF"
-                        customColorsEnabled = false
-                    }
-                    .font(.caption.bold())
-                    .foregroundStyle(.red)
-                }
-
-                // Live Preview Bubbles on Wallpaper
-                VStack(spacing: 8) {
-                    HStack {
-                        Text("Привет! Светлая тема просто космос")
-                            .font(.caption)
-                            .foregroundStyle(.primary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(
-                                palette.incomingBubble,
-                                in: RoundedRectangle(cornerRadius: bubbleRadius, style: .continuous)
-                            )
-                        Spacer()
-                    }
-                    HStack {
-                        Spacer()
-                        Text("flux • MAX ✨")
-                            .font(.subheadline)
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 9)
-                            .background(
-                                LinearGradient(
-                                    colors: [palette.outgoingBubble, palette.secondary],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                in: RoundedRectangle(cornerRadius: bubbleRadius, style: .continuous)
-                            )
-                    }
-                }
-                .padding(12)
-                .background(
-                    FluxWallpaperBackground(wallpaperId: wallpaperId, palette: palette, ignoreSafeArea: false)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                )
-                .padding(.vertical, 4)
-
-                Toggle(strings.compactModeLabel, isOn: $compactMode)
-                Toggle(strings.glassHeaderLabel, isOn: $glassHeader)
-
-                Picker(strings.appLanguageLabel, selection: $langCode) {
-                    Text("Русский").tag("ru")
-                    Text("English").tag("en")
-                }
-            }
-
-            Section(strings.aboutApp) {
-                HStack {
-                    Text("Идентификатор")
-                    Spacer()
-                    Text("ru.flux.app")
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                }
-                HStack {
-                    Text("Платформа")
-                    Spacer()
-                    Text(SharedPlatform.shared.label())
-                        .foregroundStyle(.secondary)
-                }
-                HStack {
-                    Text("Ядро")
-                    Spacer()
-                    Text("Kotlin Multiplatform + MAX TLS")
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            Section {
-                Button(role: .destructive) {
-                    maxClient.logOut()
-                } label: {
-                    Text(strings.logOut)
-                }
-            }
+            profileSection
+            privacyAndCacheSection
+            vpnSection
+            sessionsSection
+            appearanceSection
+            aboutSection
+            logoutSection
         }
         .navigationTitle(strings.settings)
         .onAppear {
             maxClient.refreshNetworkRouteInfo()
+            cacheSizeLabel = maxClient.cacheSizeDescription()
             if maxClient.sessions.isEmpty {
                 Task { await maxClient.loadSessions() }
             }
         }
         .sheet(isPresented: $showProfileEdit) {
-            NavigationStack {
-                Form {
-                    TextField(strings.firstName, text: $firstName)
-                    TextField(strings.lastName, text: $lastName)
-                    TextField("О себе", text: $bio)
-                }
-                .navigationTitle(strings.profile)
-                .toolbar {
-                    ToolbarItem(placement: .navigationBarLeading) {
-                        Button(strings.cancel) { showProfileEdit = false }
-                    }
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        Button(strings.save) {
-                            maxClient.updateProfile(firstName: firstName, lastName: lastName, bio: bio)
-                            showProfileEdit = false
+            profileEditSheet
+        }
+    }
+
+    @ViewBuilder
+    private var profileSection: some View {
+        Section {
+            HStack(spacing: 14) {
+                Circle()
+                    .fill(palette.primary)
+                    .frame(width: 58, height: 58)
+                    .overlay(
+                        Text(String(maxClient.me.firstName.prefix(1)).uppercased().ifEmpty("F"))
+                            .font(.title2.bold())
+                            .foregroundStyle(.white)
+                    )
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text(maxClient.me.fullName)
+                            .font(.headline)
+                        if maxClient.me.isVerified {
+                            FluxVerifiedBadgeView(size: 14)
                         }
+                        FluxBadgeView(
+                            userId: maxClient.me.id,
+                            displayName: maxClient.me.fullName,
+                            size: 17,
+                            palette: palette
+                        )
+                    }
+                    if !maxClient.me.username.isEmpty {
+                        Text("@\(maxClient.me.username)")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.primary)
+                    }
+                    if !maxClient.me.phone.isEmpty {
+                        Text(maxClient.me.phone)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Button(strings.edit) {
+                    firstName = maxClient.me.firstName
+                    lastName = maxClient.me.lastName
+                    bio = maxClient.me.bio
+                    showProfileEdit = true
+                }
+                .font(.caption.bold())
+            }
+            .padding(.vertical, 4)
+
+            if maxClient.me.id != 0 {
+                Button {
+                    UIPasteboard.general.string = "\(maxClient.me.id)"
+                    copiedIdNotice = true
+                } label: {
+                    HStack {
+                        Label("ID аккаунта", systemImage: "number")
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text(copiedIdNotice ? "Скопировано!" : "\(maxClient.me.id)")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(copiedIdNotice ? Color.green : palette.primary)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var privacyAndCacheSection: some View {
+        Section("Приватность и память") {
+            Toggle(isOn: Binding(
+                get: { maxClient.keepDeletedMessages },
+                set: { maxClient.setKeepDeletedMessages($0) }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Режим удалёнок")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Сохраняет удалённые собеседником сообщения с пометкой «Удалено»")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .tint(palette.primary)
+
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Кеш приложения")
+                        .font(.subheadline.weight(.semibold))
+                    Text(cacheSizeLabel.isEmpty ? "Подсчёт…" : "Занято: \(cacheSizeLabel)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Очистить") {
+                    cacheSizeLabel = maxClient.clearLocalCache()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(palette.primary)
+                .controlSize(.small)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var vpnSection: some View {
+        Section("Сеть и обход VPN") {
+            Toggle(isOn: Binding(
+                get: { maxClient.vpnBypassEnabled },
+                set: { maxClient.setVpnBypassEnabled($0) }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Обход VPN для MAX")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Прямой маршрут подключения без разрывов EOF")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .tint(palette.primary)
+
+            HStack {
+                Label("Текущий маршрут", systemImage: maxClient.vpnActiveDetected ? "shield.lefthalf.filled" : "network")
+                    .font(.caption)
+                Spacer()
+                Text(maxClient.networkRouteText)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(palette.primary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var sessionsSection: some View {
+        Section {
+            HStack {
+                Text("Активные устройства MAX")
+                    .font(.subheadline.bold())
+                Spacer()
+                Button {
+                    Task {
+                        isLoadingSessions = true
+                        await maxClient.loadSessions()
+                        isLoadingSessions = false
+                    }
+                } label: {
+                    if isLoadingSessions {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label("Обновить", systemImage: "arrow.clockwise")
+                            .font(.caption.bold())
+                    }
+                }
+            }
+
+            if maxClient.sessions.isEmpty {
+                Text("Нет данных об устройствах — нажмите «Обновить»")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(maxClient.sessions) { session in
+                    sessionRow(session)
+                }
+
+                if maxClient.sessions.contains(where: { !$0.isCurrent }) {
+                    Button(role: .destructive) {
+                        Task {
+                            isLoadingSessions = true
+                            await maxClient.closeAllOtherSessions()
+                            isLoadingSessions = false
+                        }
+                    } label: {
+                        Label("Завершить все остальные сеансы", systemImage: "hand.raised.slash.fill")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                }
+            }
+        } header: {
+            Text("Сеансы и безопасность")
+        }
+    }
+
+    @ViewBuilder
+    private func sessionRow(_ session: FluxSessionItem) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: session.isCurrent ? "iphone.radiowaves.left.and.right" : "desktopcomputer")
+                .foregroundStyle(session.isCurrent ? palette.primary : .secondary)
+                .frame(width: 24, height: 24)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(session.clientName)
+                        .font(.subheadline.bold())
+                    if session.isCurrent {
+                        Text("Текущее")
+                            .font(.system(size: 10, weight: .bold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(palette.primary.opacity(0.16), in: Capsule())
+                            .foregroundStyle(palette.primary)
+                    }
+                }
+                if !session.info.isEmpty {
+                    Text(session.info)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                let meta = [session.location, session.ip].filter { !$0.isEmpty }.joined(separator: " • ")
+                if !meta.isEmpty {
+                    Text(meta)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            if !session.isCurrent {
+                Button(role: .destructive) {
+                    maxClient.closeSession(id: session.id)
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.red.opacity(0.85))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    @ViewBuilder
+    private var appearanceSection: some View {
+        Section(strings.appearance) {
+            Picker(strings.themeMode, selection: $themeMode) {
+                Text(strings.themeLight).tag("light")
+                Text(strings.themeSystem).tag("system")
+                Text(strings.themeDark).tag("dark")
+            }
+
+            Toggle("Material 3 Expressive", isOn: $m3Expressive)
+                .tint(palette.primary)
+
+            Picker("Анимации интерфейса", selection: $animSpeed) {
+                Text("Медленные и плавные").tag("slow")
+                Text("Обычные").tag("medium")
+                Text("Выключены").tag("off")
+            }
+
+            Picker(strings.accentColor, selection: $paletteId) {
+                ForEach(SharedThemeTokens.shared.presets, id: \.id) { preset in
+                    Text(langCode == "en" ? preset.titleEn : preset.titleRu).tag(preset.id)
+                }
+            }
+
+            Picker(strings.chatWallpaperLabel, selection: $wallpaperId) {
+                ForEach(SharedThemeTokens.shared.wallpapers, id: \.id) { wp in
+                    Text(langCode == "en" ? wp.titleEn : wp.titleRu).tag(wp.id)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(strings.bubbleRoundnessLabel)
+                    Spacer()
+                    Text("\(Int(bubbleRadius)) pt")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $bubbleRadius, in: 10...28, step: 1)
+                    .tint(palette.primary)
+            }
+
+            Toggle("Студия своих цветов", isOn: $customColorsEnabled)
+                .tint(palette.primary)
+
+            if customColorsEnabled {
+                customColorsControls
+            }
+
+            bubblesPreviewCard
+
+            Toggle(strings.compactModeLabel, isOn: $compactMode)
+            Toggle(strings.glassHeaderLabel, isOn: $glassHeader)
+
+            Picker(strings.appLanguageLabel, selection: $langCode) {
+                Text("Русский").tag("ru")
+                Text("English").tag("en")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var customColorsControls: some View {
+        ColorPicker("Основной акцент", selection: colorBinding(for: $customPrimaryHex, fallback: .blue), supportsOpacity: false)
+        ColorPicker("Исходящий пузырь", selection: colorBinding(for: $customOutgoingHex, fallback: .blue), supportsOpacity: false)
+        ColorPicker("Входящий пузырь", selection: colorBinding(for: $customIncomingHex, fallback: .white), supportsOpacity: false)
+        ColorPicker("Фон чата (верх)", selection: colorBinding(for: $customWallTopHex, fallback: Color(.systemGroupedBackground)), supportsOpacity: false)
+        ColorPicker("Фон чата (низ)", selection: colorBinding(for: $customWallBottomHex, fallback: Color(.secondarySystemGroupedBackground)), supportsOpacity: false)
+
+        Button("Сбросить свои цвета") {
+            customPrimaryHex = "#3B82F6"
+            customOutgoingHex = "#2563EB"
+            customIncomingHex = "#FFFFFF"
+            customWallTopHex = "#F4F8FF"
+            customWallBottomHex = "#E4EEFF"
+            customColorsEnabled = false
+        }
+        .font(.caption.bold())
+        .foregroundStyle(.red)
+    }
+
+    @ViewBuilder
+    private var bubblesPreviewCard: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text("Привет! Светлая тема просто космос")
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(
+                        palette.incomingBubble,
+                        in: RoundedRectangle(cornerRadius: bubbleRadius, style: .continuous)
+                    )
+                Spacer()
+            }
+            HStack {
+                Spacer()
+                Text("flux • MAX ✨")
+                    .font(.subheadline)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(
+                        LinearGradient(
+                            colors: [palette.outgoingBubble, palette.secondary],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        in: RoundedRectangle(cornerRadius: bubbleRadius, style: .continuous)
+                    )
+            }
+        }
+        .padding(12)
+        .background(
+            FluxWallpaperBackground(wallpaperId: wallpaperId, palette: palette, ignoreSafeArea: false)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        )
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private var aboutSection: some View {
+        Section(strings.aboutApp) {
+            HStack {
+                Text("Идентификатор")
+                Spacer()
+                Text("ru.flux.app")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+            HStack {
+                Text("Платформа")
+                Spacer()
+                Text(SharedPlatform.shared.label())
+                    .foregroundStyle(.secondary)
+            }
+            HStack {
+                Text("Ядро")
+                Spacer()
+                Text("Kotlin Multiplatform + MAX TLS")
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var logoutSection: some View {
+        Section {
+            Button(role: .destructive) {
+                maxClient.logOut()
+            } label: {
+                Text(strings.logOut)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var profileEditSheet: some View {
+        NavigationStack {
+            Form {
+                TextField(strings.firstName, text: $firstName)
+                TextField(strings.lastName, text: $lastName)
+                TextField("О себе", text: $bio)
+            }
+            .navigationTitle(strings.profile)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button(strings.cancel) { showProfileEdit = false }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button(strings.save) {
+                        maxClient.updateProfile(firstName: firstName, lastName: lastName, bio: bio)
+                        showProfileEdit = false
                     }
                 }
             }

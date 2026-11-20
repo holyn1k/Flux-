@@ -325,6 +325,69 @@ actual suspend fun platformHttpDownload(url: String): ByteArray? = suspendCancel
     dataTask.resume()
 }
 
+@OptIn(BetaInteropApi::class)
+actual suspend fun platformHttpGetText(
+    url: String,
+    headers: Map<String, String>
+): String? = suspendCancellableCoroutine { cont ->
+    val nsUrl = NSURL.URLWithString(url)
+    if (nsUrl == null) {
+        cont.resume(null)
+        return@suspendCancellableCoroutine
+    }
+    val request = NSMutableURLRequest.requestWithURL(nsUrl)
+    request.setHTTPMethod("GET")
+    request.setTimeoutInterval(15.0)
+    if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+        request.setValue("FluxMessenger/1.0 (iOS)", forHTTPHeaderField = "User-Agent")
+    }
+    headers.forEach { (k, v) -> request.setValue(v, forHTTPHeaderField = k) }
+    val dataTask = NSURLSession.sharedSession.dataTaskWithRequest(request) { data: NSData?, resp: NSURLResponse?, error: NSError? ->
+        val statusCode = (resp as? NSHTTPURLResponse)?.statusCode ?: 200L
+        if (error != null || data == null || statusCode !in 200L..299L) {
+            if (cont.isActive) cont.resume(null)
+        } else {
+            val text = NSString.create(data = data, encoding = NSUTF8StringEncoding)?.toString()
+            if (cont.isActive) cont.resume(text)
+        }
+    }
+    cont.invokeOnCancellation { dataTask.cancel() }
+    dataTask.resume()
+}
+
+@OptIn(BetaInteropApi::class)
+actual suspend fun platformHttpPostJson(
+    url: String,
+    jsonBody: String,
+    headers: Map<String, String>
+): String? = suspendCancellableCoroutine { cont ->
+    val nsUrl = NSURL.URLWithString(url)
+    if (nsUrl == null) {
+        cont.resume(null)
+        return@suspendCancellableCoroutine
+    }
+    val request = NSMutableURLRequest.requestWithURL(nsUrl)
+    request.setHTTPMethod("POST")
+    request.setTimeoutInterval(15.0)
+    request.setValue("application/json", forHTTPHeaderField = "Content-Type")
+    if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+        request.setValue("FluxMessenger/1.0 (iOS)", forHTTPHeaderField = "User-Agent")
+    }
+    headers.forEach { (k, v) -> request.setValue(v, forHTTPHeaderField = k) }
+    request.setHTTPBody(jsonBody.encodeToByteArray().toNSData())
+    val dataTask = NSURLSession.sharedSession.dataTaskWithRequest(request) { data: NSData?, resp: NSURLResponse?, error: NSError? ->
+        val statusCode = (resp as? NSHTTPURLResponse)?.statusCode ?: 200L
+        if (error != null || data == null || statusCode !in 200L..299L) {
+            if (cont.isActive) cont.resume(null)
+        } else {
+            val text = NSString.create(data = data, encoding = NSUTF8StringEncoding)?.toString()
+            if (cont.isActive) cont.resume(text)
+        }
+    }
+    cont.invokeOnCancellation { dataTask.cancel() }
+    dataTask.resume()
+}
+
 actual fun platformRandomUuid(): String = NSUUID().UUIDString.lowercase()
 
 actual fun platformEpochMillis(): Long = (NSDate().timeIntervalSince1970 * 1000.0).toLong()

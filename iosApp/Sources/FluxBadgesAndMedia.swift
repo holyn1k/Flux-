@@ -1,0 +1,934 @@
+import SwiftUI
+import UIKit
+import WebKit
+import ImageIO
+import AVKit
+import PhotosUI
+import UniformTypeIdentifiers
+import FluxShared
+
+// MARK: - Custom SVG Badges Store & Cached Offscreen Renderer
+
+@MainActor
+final class FluxBadgeStore: ObservableObject {
+    static let shared = FluxBadgeStore()
+
+    @Published private(set) var revision: Int = 0
+    private var watcher: SharedCancellable?
+    private var started = false
+
+    func start() {
+        guard !started else { return }
+        started = true
+        FluxBadgesService.shared.startAutoRefresh()
+        watcher = FluxBadgesService.shared.watchBadges { [weak self] rev in
+            DispatchQueue.main.async {
+                self?.revision = Int(rev.int32Value)
+            }
+        }
+    }
+
+    func badge(for userId: Int64?) -> FluxResolvedBadge? {
+        guard let uid = userId, uid != 0 else { return nil }
+        return FluxBadgesService.shared.badgeForUserId(userId: uid)
+    }
+}
+
+@MainActor
+final class FluxSvgImageCache: NSObject, WKNavigationDelegate {
+    static let shared = FluxSvgImageCache()
+
+    private let cache = NSCache<NSString, UIImage>()
+    private var activeWebView: WKWebView?
+    private var queue: [(key: String, svg: String, completion: (UIImage?) -> Void)] = []
+    private var pendingCallbacks: [String: [(UIImage?) -> Void]] = [:]
+    private var currentKey: String?
+
+    func image(for normalizedSvg: String, completion: @escaping (UIImage?) -> Void) {
+        let trimmed = normalizedSvg.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            completion(nil)
+            return
+        }
+        let cacheKey = trimmed as NSString
+        if let hit = cache.object(forKey: cacheKey) {
+            completion(hit)
+            return
+        }
+        if pendingCallbacks[trimmed] != nil {
+            pendingCallbacks[trimmed]?.append(completion)
+            return
+        }
+        pendingCallbacks[trimmed] = [completion]
+        queue.append((key: trimmed, svg: trimmed, completion: completion))
+        if currentKey == nil {
+            processNext()
+        }
+    }
+
+    private func processNext() {
+        guard !queue.isEmpty else {
+            currentKey = nil
+            return
+        }
+        let item = queue.removeFirst()
+        currentKey = item.key
+
+        let config = WKWebViewConfiguration()
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 64, height: 64), configuration: config)
+        webView.isOpaque = false
+        webView.backgroundColor = .clear
+        webView.scrollView.backgroundColor = .clear
+        webView.navigationDelegate = self
+        activeWebView = webView
+
+        let html = """
+        <!doctype html>
+        <html>
+        <head>
+        <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+        <style>
+        html,body{margin:0;padding:0;width:64px;height:64px;background:transparent;overflow:hidden;display:flex;align-items:center;justify-content:center;}
+        svg{width:100%!important;height:100%!important;display:block;}
+        </style>
+        </head>
+        <body>\(item.svg)</body>
+        </html>
+        """
+        webView.loadHTMLString(html, baseURL: nil)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let key = currentKey else { return }
+        let snapConfig = WKSnapshotConfiguration()
+        snapConfig.rect = CGRect(x: 0, y: 0, width: 64, height: 64)
+        snapConfig.snapshotWidth = NSNumber(value: 64)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+            webView.takeSnapshot(with: snapConfig) { img, _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if let img {
+                        self.cache.setObject(img, forKey: key as NSString)
+                    }
+                    let callbacks = self.pendingCallbacks.removeValue(forKey: key) ?? []
+                    callbacks.forEach { $0(img) }
+                    self.activeWebView = nil
+                    self.currentKey = nil
+                    self.processNext()
+                }
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        finishWithFailure()
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        finishWithFailure()
+    }
+
+    private func finishWithFailure() {
+        if let key = currentKey {
+            let callbacks = pendingCallbacks.removeValue(forKey: key) ?? []
+            callbacks.forEach { $0(nil) }
+        }
+        activeWebView = nil
+        currentKey = nil
+        processNext()
+    }
+}
+
+struct FluxSvgIconView: View {
+    let normalizedSvg: String
+    let size: CGFloat
+
+    @State private var renderedImage: UIImage? = nil
+
+    var body: some View {
+        Group {
+            if let img = renderedImage {
+                Image(uiImage: img)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+            } else {
+                Color.clear
+            }
+        }
+        .frame(width: size, height: size)
+        .onAppear {
+            loadSvg()
+        }
+        .onChange(of: normalizedSvg) { _ in
+            loadSvg()
+        }
+    }
+
+    private func loadSvg() {
+        FluxSvgImageCache.shared.image(for: normalizedSvg) { img in
+            self.renderedImage = img
+        }
+    }
+}
+
+struct FluxBadgeView: View {
+    @ObservedObject private var store = FluxBadgeStore.shared
+
+    let userId: Int64?
+    let displayName: String
+    var size: CGFloat = 17
+    let palette: FluxPalette
+
+    @State private var showModal = false
+
+    var body: some View {
+        let _ = store.revision
+        if let badge = store.badge(for: userId) {
+            let hasText = !badge.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if hasText {
+                FluxSvgIconView(normalizedSvg: badge.normalizedSvg, size: size)
+                    .contentShape(Rectangle())
+                    .highPriorityGesture(
+                        TapGesture().onEnded {
+                            showModal = true
+                        }
+                    )
+                    .sheet(isPresented: $showModal) {
+                        FluxBadgeDetailSheet(
+                            badge: badge,
+                            displayName: displayName,
+                            palette: palette
+                        )
+                        .presentationDetents([.height(310)])
+                        .presentationDragIndicator(.visible)
+                    }
+            } else {
+                FluxSvgIconView(normalizedSvg: badge.normalizedSvg, size: size)
+            }
+        }
+    }
+}
+
+private struct FluxBadgeDetailSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let badge: FluxResolvedBadge
+    let displayName: String
+    let palette: FluxPalette
+
+    var body: some View {
+        VStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(palette.primary.opacity(0.14))
+                    .frame(width: 72, height: 72)
+                FluxSvgIconView(normalizedSvg: badge.normalizedSvg, size: 48)
+            }
+            .padding(.top, 12)
+
+            let title = displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? (badge.name.isEmpty ? "Особый статус Flux" : badge.name)
+                : displayName
+
+            Text(title)
+                .font(.title3.bold())
+                .multilineTextAlignment(.center)
+
+            if !badge.name.isEmpty && badge.name.lowercased() != title.lowercased() {
+                Text(badge.name)
+                    .font(.caption.bold())
+                    .foregroundStyle(palette.primary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 4)
+                    .background(palette.primary.opacity(0.14), in: Capsule())
+            }
+
+            ScrollView {
+                Text(badge.text.trimmingCharacters(in: .whitespacesAndNewlines))
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16)
+            }
+            .frame(maxHeight: 100)
+
+            Button {
+                dismiss()
+            } label: {
+                Text("Понятно")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 13)
+                    .background(palette.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .foregroundStyle(.white)
+            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 12)
+        }
+    }
+}
+
+// MARK: - Animated GIF Renderer (ImageIO) & Flux GIF Picker
+
+final class FluxGifImageCache {
+    static let shared = FluxGifImageCache()
+    private let cache = NSCache<NSString, UIImage>()
+
+    func loadAnimatedGif(urlString: String, completion: @escaping (UIImage?) -> Void) {
+        let key = urlString as NSString
+        if let hit = cache.object(forKey: key) {
+            completion(hit)
+            return
+        }
+        guard let url = URL(string: urlString) else {
+            completion(nil)
+            return
+        }
+        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+            guard let data, let img = Self.decodeAnimatedGif(data: data) else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            self?.cache.setObject(img, forKey: key)
+            DispatchQueue.main.async { completion(img) }
+        }.resume()
+    }
+
+    private static func decodeAnimatedGif(data: Data) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+            return UIImage(data: data)
+        }
+        let count = CGImageSourceGetCount(source)
+        if count <= 1 {
+            return UIImage(data: data)
+        }
+        var frames: [UIImage] = []
+        var totalDuration: Double = 0
+        let maxFrames = min(count, 60)
+        let step = max(1, count / maxFrames)
+        var idx = 0
+        while idx < count {
+            if let cg = CGImageSourceCreateImageAtIndex(source, idx, nil) {
+                frames.append(UIImage(cgImage: cg))
+                totalDuration += frameDelay(source: source, index: idx) * Double(step)
+            }
+            idx += step
+        }
+        if frames.isEmpty { return UIImage(data: data) }
+        return UIImage.animatedImage(with: frames, duration: max(totalDuration, 0.25))
+    }
+
+    private static func frameDelay(source: CGImageSource, index: Int) -> Double {
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
+              let gifProps = props[kCGImagePropertyGIFDictionary] as? [CFString: Any] else {
+            return 0.1
+        }
+        let unclamped = gifProps[kCGImagePropertyGIFUnclampedDelayTime] as? Double
+        let clamped = gifProps[kCGImagePropertyGIFDelayTime] as? Double
+        let delay = unclamped ?? clamped ?? 0.1
+        return delay < 0.02 ? 0.1 : delay
+    }
+}
+
+struct FluxAnimatedGifImageView: UIViewRepresentable {
+    let urlString: String
+
+    func makeUIView(context: Context) -> UIImageView {
+        let iv = UIImageView()
+        iv.contentMode = .scaleAspectFill
+        iv.clipsToBounds = true
+        iv.backgroundColor = UIColor.secondarySystemBackground
+        return iv
+    }
+
+    func updateUIView(_ uiView: UIImageView, context: Context) {
+        if context.coordinator.loadedUrl == urlString { return }
+        context.coordinator.loadedUrl = urlString
+        uiView.image = nil
+        FluxGifImageCache.shared.loadAnimatedGif(urlString: urlString) { img in
+            guard context.coordinator.loadedUrl == urlString else { return }
+            uiView.image = img
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    final class Coordinator {
+        var loadedUrl: String = ""
+    }
+}
+
+struct FluxGifBubbleView: View {
+    let urlString: String
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            FluxAnimatedGifImageView(urlString: urlString)
+                .frame(width: 224, height: 176)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            Text("GIF")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 7))
+                .padding(7)
+        }
+    }
+}
+
+struct FluxGifPickerView: View {
+    let palette: FluxPalette
+    let onSelect: (FluxGifItem) -> Void
+
+    @State private var query = ""
+    @State private var selectedCategory = "trending"
+    @State private var gifs: [FluxGifItem] = []
+    @State private var isLoading = true
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 6),
+        GridItem(.flexible(), spacing: 6),
+        GridItem(.flexible(), spacing: 6)
+    ]
+
+    var body: some View {
+        VStack(spacing: 8) {
+            TextField("Поиск GIF или вставьте ссылку .gif", text: $query)
+                .textFieldStyle(.plain)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal, 14)
+                .onSubmit { loadGifs() }
+                .onChange(of: query) { _ in loadGifs() }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(FluxGifService.shared.categories, id: \.id) { cat in
+                        let active = query.isEmpty && selectedCategory == cat.id
+                        Button {
+                            query = ""
+                            selectedCategory = cat.id
+                            loadGifs()
+                        } label: {
+                            Text(cat.labelRu)
+                                .font(.caption.bold())
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(
+                                    active ? palette.primary : Color(.secondarySystemBackground),
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(active ? Color.white : Color.primary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 14)
+            }
+
+            if isLoading {
+                Spacer()
+                ProgressView()
+                Spacer()
+            } else if gifs.isEmpty {
+                Spacer()
+                Text("GIF не найдены — попробуйте другой запрос")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: columns, spacing: 6) {
+                        ForEach(gifs, id: \.gifUrl) { gif in
+                            Button {
+                                onSelect(gif)
+                            } label: {
+                                ZStack(alignment: .bottomTrailing) {
+                                    FluxAnimatedGifImageView(urlString: gif.previewUrl.isEmpty ? gif.gifUrl : gif.previewUrl)
+                                        .frame(height: 92)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    Text("GIF")
+                                        .font(.system(size: 8, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 1)
+                                        .background(Color.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 4))
+                                        .padding(4)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 12)
+                }
+            }
+        }
+        .onAppear {
+            loadGifs()
+        }
+    }
+
+    private func loadGifs() {
+        isLoading = true
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !q.isEmpty {
+            FluxGifService.shared.searchAsync(query: q) { list in
+                DispatchQueue.main.async {
+                    self.gifs = list
+                    self.isLoading = false
+                }
+            }
+        } else if selectedCategory == "trending" {
+            FluxGifService.shared.fetchTrendingAsync { list in
+                DispatchQueue.main.async {
+                    self.gifs = list
+                    self.isLoading = false
+                }
+            }
+        } else {
+            FluxGifService.shared.fetchCategoryAsync(categoryId: selectedCategory) { list in
+                DispatchQueue.main.async {
+                    self.gifs = list
+                    self.isLoading = false
+                }
+            }
+        }
+    }
+}
+
+// MARK: - iOS Stories Strip, Composer & Viewer
+
+struct FluxStoryStripView: View {
+    let stories: [FluxStoryItem]
+    let meName: String
+    let palette: FluxPalette
+    let onAddStory: () -> Void
+    let onSelectStory: (FluxStoryItem) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 12) {
+                addStoryBubble
+                ForEach(stories) { story in
+                    storyItemBubble(story)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+        }
+    }
+
+    private var addStoryBubble: some View {
+        Button(action: onAddStory) {
+            VStack(spacing: 4) {
+                ZStack(alignment: .bottomTrailing) {
+                    Circle()
+                        .fill(palette.primary.opacity(0.16))
+                        .frame(width: 56, height: 56)
+                        .overlay(
+                            Image(systemName: "camera.fill")
+                                .font(.title3)
+                                .foregroundStyle(palette.primary)
+                        )
+                    Circle()
+                        .fill(palette.primary)
+                        .frame(width: 20, height: 20)
+                        .overlay(
+                            Image(systemName: "plus")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white)
+                        )
+                        .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 2))
+                }
+                Text("История")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .frame(width: 64)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func storyItemBubble(_ story: FluxStoryItem) -> some View {
+        Button {
+            onSelectStory(story)
+        } label: {
+            VStack(spacing: 4) {
+                Circle()
+                    .strokeBorder(
+                        story.isViewed
+                            ? AnyShapeStyle(Color.secondary.opacity(0.35))
+                            : AnyShapeStyle(LinearGradient(colors: [palette.primary, palette.secondary], startPoint: .topLeading, endPoint: .bottomTrailing)),
+                        lineWidth: 2.5
+                    )
+                    .frame(width: 60, height: 60)
+                    .overlay(
+                        storyAvatar(story)
+                            .frame(width: 52, height: 52)
+                            .clipShape(Circle())
+                    )
+                Text(story.authorName.isEmpty ? meName : story.authorName)
+                    .font(.caption2)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .frame(width: 64)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func storyAvatar(_ story: FluxStoryItem) -> some View {
+        if let local = story.localPath, !story.isVideo, let img = UIImage(contentsOfFile: local) {
+            Image(uiImage: img)
+                .resizable()
+                .scaledToFill()
+        } else if let urlStr = story.authorAvatarUrl ?? (story.isVideo ? nil : story.mediaUrl),
+                  let url = URL(string: urlStr), urlStr.hasPrefix("http") {
+            AsyncImage(url: url) { phase in
+                if let img = phase.image {
+                    img.resizable().scaledToFill()
+                } else {
+                    storyInitialsCircle(story.authorName)
+                }
+            }
+        } else {
+            storyInitialsCircle(story.authorName)
+        }
+    }
+
+    private func storyInitialsCircle(_ name: String) -> some View {
+        let initial = String(name.prefix(1)).uppercased()
+        return Circle()
+            .fill(palette.primary.opacity(0.85))
+            .overlay(
+                Text(initial.isEmpty ? "S" : initial)
+                    .font(.headline.bold())
+                    .foregroundStyle(.white)
+            )
+    }
+}
+
+struct FluxStoryComposerSheet: View {
+    @EnvironmentObject private var maxClient: FluxMaxClient
+    @Environment(\.dismiss) private var dismiss
+    let palette: FluxPalette
+
+    @State private var selectedItem: PhotosPickerItem? = nil
+    @State private var selectedImageData: Data? = nil
+    @State private var selectedVideoData: Data? = nil
+    @State private var caption = ""
+    @State private var isPublishing = false
+    @State private var statusMessage: String? = nil
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                PhotosPicker(selection: $selectedItem, matching: .any(of: [.images, .videos])) {
+                    previewArea
+                }
+                .onChange(of: selectedItem) { item in
+                    guard let item else { return }
+                    Task {
+                        statusMessage = nil
+                        selectedImageData = nil
+                        selectedVideoData = nil
+                        let isVid = item.supportedContentTypes.contains { $0.conforms(to: .movie) || $0.conforms(to: .video) }
+                        if let data = try? await item.loadTransferable(type: Data.self) {
+                            if isVid {
+                                selectedVideoData = data
+                            } else {
+                                selectedImageData = data
+                            }
+                        }
+                    }
+                }
+
+                TextField("Подпись к истории…", text: $caption)
+                    .padding(12)
+                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+
+                if let statusMessage {
+                    Text(statusMessage)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+
+                Button {
+                    publishStory()
+                } label: {
+                    HStack(spacing: 8) {
+                        if isPublishing {
+                            ProgressView().tint(.white)
+                        }
+                        Text(isPublishing ? "Публикация…" : "Опубликовать историю")
+                            .font(.headline)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(canPublish ? palette.primary : Color.secondary.opacity(0.35), in: RoundedRectangle(cornerRadius: 16))
+                    .foregroundStyle(.white)
+                }
+                .disabled(!canPublish || isPublishing)
+
+                Spacer()
+            }
+            .padding(20)
+            .navigationTitle("Новая история")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("Отмена") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private var canPublish: Bool {
+        selectedImageData != nil || selectedVideoData != nil
+    }
+
+    @ViewBuilder
+    private var previewArea: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(Color(.secondarySystemBackground))
+                .frame(height: 260)
+
+            if let data = selectedImageData, let uiImage = UIImage(data: data) {
+                Image(uiImage: uiImage)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(height: 260)
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            } else if selectedVideoData != nil {
+                VStack(spacing: 10) {
+                    Image(systemName: "video.circle.fill")
+                        .font(.system(size: 56))
+                        .foregroundStyle(palette.primary)
+                    Text("Видео готово к публикации")
+                        .font(.subheadline.bold())
+                }
+            } else {
+                VStack(spacing: 10) {
+                    Image(systemName: "photo.on.rectangle.angled")
+                        .font(.system(size: 46))
+                        .foregroundStyle(palette.primary)
+                    Text("Выбрать фото или видео")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.primary)
+                }
+            }
+        }
+    }
+
+    private func publishStory() {
+        isPublishing = true
+        statusMessage = nil
+        Task {
+            let ok: Bool
+            if let vid = selectedVideoData {
+                ok = await maxClient.postVideoStory(data: vid, caption: caption)
+            } else if let img = selectedImageData {
+                ok = await maxClient.postPhotoStory(data: img, caption: caption)
+            } else {
+                ok = false
+            }
+            isPublishing = false
+            if ok {
+                dismiss()
+            } else {
+                statusMessage = "Не удалось опубликовать историю"
+            }
+        }
+    }
+}
+
+struct FluxStoryViewerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let story: FluxStoryItem
+    let palette: FluxPalette
+    let onMarkViewed: () -> Void
+
+    @State private var progress: CGFloat = 0.0
+    @State private var videoPlayer: AVPlayer? = nil
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.black.ignoresSafeArea()
+
+            storyMediaContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            VStack(spacing: 10) {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.white.opacity(0.28))
+                        Capsule()
+                            .fill(Color.white)
+                            .frame(width: geo.size.width * min(max(progress, 0), 1))
+                    }
+                }
+                .frame(height: 3)
+
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(palette.primary)
+                        .frame(width: 34, height: 34)
+                        .overlay(
+                            Text(String(story.authorName.prefix(1)).uppercased())
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.white)
+                        )
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Text(story.authorName)
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.white)
+                            FluxBadgeView(
+                                userId: story.chatId > 0 ? story.chatId : nil,
+                                displayName: story.authorName,
+                                size: 16,
+                                palette: palette
+                            )
+                        }
+                        if story.createdAtSec > 0 {
+                            Text(formatUnixTime(story.createdAtSec))
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.75))
+                        }
+                    }
+                    Spacer()
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .padding(8)
+                            .background(Color.white.opacity(0.18), in: Circle())
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+
+            if !story.caption.isEmpty {
+                VStack {
+                    Spacer()
+                    Text(story.caption)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
+                        .padding(.horizontal, 18)
+                        .padding(.bottom, 34)
+                }
+            }
+        }
+        .onAppear {
+            onMarkViewed()
+            if story.isVideo {
+                if let local = story.localPath, FileManager.default.fileExists(atPath: local) {
+                    let player = AVPlayer(url: URL(fileURLWithPath: local))
+                    videoPlayer = player
+                    player.play()
+                } else if let remote = story.mediaUrl, let url = URL(string: remote) {
+                    let player = AVPlayer(url: url)
+                    videoPlayer = player
+                    player.play()
+                }
+            }
+            let duration = story.isVideo ? 15.0 : 7.0
+            withAnimation(.linear(duration: duration)) {
+                progress = 1.0
+            }
+        }
+        .onDisappear {
+            videoPlayer?.pause()
+            videoPlayer = nil
+        }
+    }
+
+    @ViewBuilder
+    private var storyMediaContent: some View {
+        if story.isVideo, let player = videoPlayer {
+            VideoPlayer(player: player)
+                .ignoresSafeArea()
+        } else if let local = story.localPath, let img = UIImage(contentsOfFile: local) {
+            Image(uiImage: img)
+                .resizable()
+                .scaledToFit()
+        } else if let remote = story.mediaUrl, let url = URL(string: remote) {
+            AsyncImage(url: url) { phase in
+                if let img = phase.image {
+                    img.resizable().scaledToFit()
+                } else {
+                    ProgressView().tint(.white)
+                }
+            }
+        } else {
+            Image(systemName: "sparkles")
+                .font(.system(size: 56))
+                .foregroundStyle(.white.opacity(0.75))
+        }
+    }
+}
+
+// MARK: - Rich AttributedString Formatter for iOS MessageBubble
+
+func fluxFormatAttributedText(
+    text: String,
+    entities: [FluxTextEntityItem],
+    isOutgoing: Bool
+) -> AttributedString {
+    var attr = AttributedString(text)
+    guard !entities.isEmpty else { return attr }
+    let utf16 = text.utf16
+    let totalCount = utf16.count
+
+    for entity in entities {
+        let startOffset = max(0, min(entity.offset, totalCount))
+        let endOffset = max(startOffset, min(entity.offset + entity.length, totalCount))
+        guard endOffset > startOffset else { continue }
+        guard let startIdx = utf16.index(utf16.startIndex, offsetBy: startOffset, limitedBy: utf16.endIndex),
+              let endIdx = utf16.index(utf16.startIndex, offsetBy: endOffset, limitedBy: utf16.endIndex),
+              let strStart = String.Index(startIdx, within: text),
+              let strEnd = String.Index(endIdx, within: text),
+              let attrStart = AttributedString.Index(strStart, within: attr),
+              let attrEnd = AttributedString.Index(strEnd, within: attr) else {
+            continue
+        }
+        let range = attrStart..<attrEnd
+        switch entity.kind {
+        case .bold:
+            attr[range].inlinePresentationIntent = .stronglyEmphasized
+        case .italic:
+            attr[range].inlinePresentationIntent = .emphasized
+        case .underline:
+            attr[range].underlineStyle = .single
+        case .strikethrough:
+            attr[range].strikethroughStyle = .single
+        case .code:
+            attr[range].inlinePresentationIntent = .code
+            attr[range].backgroundColor = isOutgoing ? Color.white.opacity(0.18) : Color.primary.opacity(0.08)
+        case .spoiler:
+            attr[range].backgroundColor = isOutgoing ? Color.white.opacity(0.28) : Color.primary.opacity(0.16)
+        case .url:
+            attr[range].underlineStyle = .single
+            if let url = URL(string: entity.url.isEmpty ? String(text[strStart..<strEnd]) : entity.url) {
+                attr[range].link = url
+            }
+        }
+    }
+    return attr
+}

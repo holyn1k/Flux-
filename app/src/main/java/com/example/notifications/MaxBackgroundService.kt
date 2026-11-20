@@ -10,6 +10,7 @@ import android.os.IBinder
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.FluxApp
+import com.flux.shared.gif.FluxGifProtocol
 import com.flux.shared.max.MaxCallPhase
 import com.flux.shared.max.MaxChatKind
 import com.flux.shared.max.MaxConnectionStatus
@@ -116,7 +117,11 @@ class MaxBackgroundService : Service() {
                     }
                     if (!enabledForScope) return@collect
                     val previewText = if (showPreview) {
-                        msg.text.ifBlank { "Новое вложение" }
+                        when {
+                            FluxGifProtocol.isGifMessage(msg.text) -> "🎞 GIF"
+                            msg.text.isNotBlank() -> msg.text
+                            else -> "Новое вложение"
+                        }
                     } else {
                         "Новое сообщение"
                     }

@@ -1,8 +1,11 @@
 package com.flux.shared.max
 
+import com.flux.shared.gif.FluxGifProtocol
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -196,6 +199,7 @@ object MaxMappers {
     }
 
     fun formatMessagePreview(msg: MaxMessage): String {
+        if (FluxGifProtocol.isGifMessage(msg.text)) return "🎞 GIF"
         if (msg.text.isNotBlank()) return msg.text
         val first = msg.attachments.firstOrNull() ?: return ""
         return when (first) {
@@ -207,6 +211,7 @@ object MaxMappers {
             is MaxAttachment.Location -> "Геопозиция"
             is MaxAttachment.Contact -> "Контакт: ${first.name}"
             is MaxAttachment.Call -> "Звонок"
+            is MaxAttachment.Poll -> "Опрос: ${first.question}"
         }
     }
 
@@ -287,10 +292,10 @@ object MaxMappers {
             val typeStr = obj.str("type")?.uppercase().orEmpty()
             val kind = when (typeStr) {
                 "STRONG", "BOLD" -> MaxTextEntityKind.BOLD
-                "EMPHASIS", "ITALIC" -> MaxTextEntityKind.ITALIC
-                "UNDERLINE" -> MaxTextEntityKind.UNDERLINE
-                "STRIKETHROUGH" -> MaxTextEntityKind.STRIKETHROUGH
-                "CODE", "MONOSPACE" -> MaxTextEntityKind.CODE
+                "EMPHASIS", "EMPHASIZED", "ITALIC" -> MaxTextEntityKind.ITALIC
+                "UNDERLINE", "UNDERLINED" -> MaxTextEntityKind.UNDERLINE
+                "STRIKETHROUGH", "STRIKE" -> MaxTextEntityKind.STRIKETHROUGH
+                "CODE", "MONOSPACE", "MONOSPACED" -> MaxTextEntityKind.CODE
                 "SPOILER" -> MaxTextEntityKind.SPOILER
                 "LINK", "URL" -> MaxTextEntityKind.URL
                 else -> return@mapNotNull null
@@ -298,6 +303,81 @@ object MaxMappers {
             val url = obj.obj("attributes")?.str("url") ?: obj.str("url").orEmpty()
             MaxTextEntity(offset = offset, length = length, kind = kind, url = url)
         }
+    }
+
+    fun encodeEntitiesToJson(entities: List<MaxTextEntity>, textLength: Int): JsonArray {
+        if (entities.isEmpty() || textLength <= 0) return JsonArray(emptyList())
+        return buildJsonArray {
+            for (e in entities) {
+                val from = e.offset.coerceIn(0, textLength)
+                val len = e.length.coerceAtMost(textLength - from)
+                if (len <= 0) continue
+                val typeName = when (e.kind) {
+                    MaxTextEntityKind.BOLD -> "STRONG"
+                    MaxTextEntityKind.ITALIC -> "EMPHASIZED"
+                    MaxTextEntityKind.UNDERLINE -> "UNDERLINE"
+                    MaxTextEntityKind.STRIKETHROUGH -> "STRIKETHROUGH"
+                    MaxTextEntityKind.CODE -> "MONOSPACED"
+                    MaxTextEntityKind.SPOILER -> "SPOILER"
+                    MaxTextEntityKind.URL -> "LINK"
+                }
+                add(
+                    buildJsonObject {
+                        put("type", JsonPrimitive(typeName))
+                        put("from", JsonPrimitive(from))
+                        put("length", JsonPrimitive(len))
+                        if (e.kind == MaxTextEntityKind.URL && e.url.isNotBlank()) {
+                            put("attributes", buildJsonObject {
+                                put("url", JsonPrimitive(e.url))
+                            })
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    /**
+     * Parses common Telegram/MAX inline markdown tokens (**bold**, *italic*, __underline__,
+     * ~~strike~~, `code`, ||spoiler||) into clean display text + MaxTextEntity spans.
+     * Skips Flux GIF markers so URLs are never mangled.
+     */
+    fun parseMarkdownEntities(rawText: String): Pair<String, List<MaxTextEntity>> {
+        if (rawText.isEmpty() || FluxGifProtocol.isGifMessage(rawText)) {
+            return rawText to emptyList()
+        }
+        val tokenRegex = Regex(
+            """(\*\*([^\n*]+?)\*\*|__([^\n_]+?)__|~~([^\n~]+?)~~|\|\|([^\n|]+?)\|\||`([^\n`]+?)`|(?<!\*)\*([^\n*]+?)\*(?!\*))"""
+        )
+        val out = StringBuilder()
+        val entities = mutableListOf<MaxTextEntity>()
+        var cursor = 0
+        for (match in tokenRegex.findAll(rawText)) {
+            val range = match.range
+            if (range.first < cursor) continue
+            out.append(rawText, cursor, range.first)
+            val full = match.value
+            val (kind, inner) = when {
+                full.startsWith("**") && full.endsWith("**") -> MaxTextEntityKind.BOLD to full.substring(2, full.length - 2)
+                full.startsWith("__") && full.endsWith("__") -> MaxTextEntityKind.UNDERLINE to full.substring(2, full.length - 2)
+                full.startsWith("~~") && full.endsWith("~~") -> MaxTextEntityKind.STRIKETHROUGH to full.substring(2, full.length - 2)
+                full.startsWith("||") && full.endsWith("||") -> MaxTextEntityKind.SPOILER to full.substring(2, full.length - 2)
+                full.startsWith("`") && full.endsWith("`") -> MaxTextEntityKind.CODE to full.substring(1, full.length - 1)
+                full.startsWith("*") && full.endsWith("*") -> MaxTextEntityKind.ITALIC to full.substring(1, full.length - 1)
+                else -> null to full
+            }
+            val startOffset = out.length
+            out.append(inner)
+            if (kind != null && inner.isNotEmpty()) {
+                entities.add(MaxTextEntity(offset = startOffset, length = inner.length, kind = kind))
+            }
+            cursor = range.last + 1
+        }
+        if (entities.isEmpty()) return rawText to emptyList()
+        if (cursor < rawText.length) {
+            out.append(rawText, cursor, rawText.length)
+        }
+        return out.toString() to entities
     }
 
     private fun parseAttachmentsAndButtons(
@@ -324,17 +404,24 @@ object MaxMappers {
                 }
                 "VIDEO" -> {
                     val vType = obj.str("videoType")?.uppercase().orEmpty()
+                    val vTypeInt = obj.intOrNull("videoType") ?: obj.intOrNull("type") ?: 0
+                    val isCircle = vTypeInt == 1 ||
+                        vType == "VIDEO_NOTE" ||
+                        vType == "VIDEO_MESSAGE" ||
+                        vType == "CIRCLE" ||
+                        (obj.boolOrNull("asCircle") ?: false) ||
+                        (obj.boolOrNull("isCircle") ?: false)
                     attaches.add(
                         MaxAttachment.Video(
                             videoId = obj.longOrNull("videoId") ?: obj.longOrNull("id") ?: 0L,
-                            url = obj.str("url") ?: obj.str("baseUrl"),
-                            thumbUrl = obj.str("thumbnail"),
+                            url = obj.str("url") ?: obj.str("baseUrl") ?: obj.str("mp4Url"),
+                            thumbUrl = obj.str("thumbnail") ?: obj.str("previewUrl") ?: obj.str("baseThumbUrl"),
                             durationSec = ((obj.longOrNull("duration") ?: 0L).let {
                                 if (it > 10_000L) it / 1000L else it
                             }).toInt(),
                             width = obj.intOrNull("width") ?: 0,
                             height = obj.intOrNull("height") ?: 0,
-                            isVideoNote = vType == "VIDEO_NOTE" || (obj.boolOrNull("isCircle") ?: false),
+                            isVideoNote = isCircle,
                             hasSpoiler = obj.boolOrNull("spoiler") ?: false
                         )
                     )
@@ -395,6 +482,42 @@ object MaxMappers {
                         )
                     )
                 }
+                "POLL" -> {
+                    val question = obj.str("title") ?: obj.str("question") ?: "Опрос"
+                    val rawAnswers = obj.arr("answers") ?: obj.arr("options")
+                    val rawOptions = rawAnswers?.mapIndexedNotNull { idx, aEl ->
+                        val aObj = aEl.asObjOrNull()
+                        if (aObj != null) {
+                            val optText = aObj.str("text") ?: aObj.str("title") ?: return@mapIndexedNotNull null
+                            val optId = aObj.intOrNull("id") ?: idx
+                            val votes = aObj.intOrNull("voters") ?: aObj.intOrNull("votes") ?: aObj.intOrNull("count") ?: 0
+                            val chosen = aObj.boolOrNull("voted") ?: aObj.boolOrNull("chosen") ?: aObj.boolOrNull("isChosen") ?: false
+                            MaxPollOption(id = optId, text = optText, votes = votes, isChosen = chosen)
+                        } else {
+                            val textPrim = runCatching { aEl.jsonPrimitive.contentOrNull }.getOrNull()
+                            if (!textPrim.isNullOrBlank()) MaxPollOption(id = idx, text = textPrim) else null
+                        }
+                    }.orEmpty()
+                    val total = (obj.intOrNull("voters") ?: obj.intOrNull("totalVoters") ?: rawOptions.sumOf { it.votes }).coerceAtLeast(0)
+                    val withPercent = rawOptions.map { opt ->
+                        val pct = if (total > 0) ((opt.votes * 100) / total).coerceIn(0, 100) else 0
+                        opt.copy(percent = pct)
+                    }
+                    val settingsFlags = obj.intOrNull("settings") ?: 0
+                    val isAnon = obj.boolOrNull("anonymous") ?: ((settingsFlags and 1) != 0 || settingsFlags == 0)
+                    val isMulti = obj.boolOrNull("multiple") ?: obj.boolOrNull("allowMultiple") ?: ((settingsFlags and 2) != 0)
+                    attaches.add(
+                        MaxAttachment.Poll(
+                            pollId = obj.longOrNull("pollId") ?: obj.longOrNull("id") ?: 0L,
+                            question = question,
+                            options = withPercent,
+                            totalVoters = total,
+                            isAnonymous = isAnon,
+                            allowMultiple = isMulti,
+                            isClosed = obj.boolOrNull("closed") ?: obj.boolOrNull("isClosed") ?: false
+                        )
+                    )
+                }
                 "INLINE_KEYBOARD" -> {
                     val keyboard = obj.obj("keyboard")?.arr("buttons") ?: obj.arr("buttons")
                     if (keyboard != null) {
@@ -432,14 +555,16 @@ object MaxMappers {
         return attaches to buttonRows
     }
 
-    private fun parseReactions(obj: JsonObject?): List<MaxReaction> {
+    fun parseReactions(obj: JsonObject?): List<MaxReaction> {
         if (obj == null) return emptyList()
-        val chosenId = obj.obj("yourReaction")?.str("id") ?: obj.str("yourReaction")
-        val counters = obj.arr("counters") ?: return emptyList()
+        val info = obj.obj("reactionInfo") ?: obj
+        val chosenId = info.obj("yourReaction")?.str("id") ?: info.str("yourReaction")
+        val counters = info.arr("counters") ?: return emptyList()
         return counters.mapNotNull { el ->
             val cObj = el.asObjOrNull() ?: return@mapNotNull null
             val emoji = cObj.obj("reaction")?.str("id")
                 ?: cObj.str("reaction")
+                ?: cObj.str("id")
                 ?: return@mapNotNull null
             val count = cObj.intOrNull("count") ?: 0
             if (count <= 0) return@mapNotNull null
@@ -465,18 +590,34 @@ object MaxMappers {
     }
 
     fun parseStory(obj: JsonObject, usersById: Map<Long, MaxUser>): MaxStory? {
-        val id = obj.longOrNull("id") ?: return null
-        val authorId = obj.longOrNull("authorId") ?: obj.longOrNull("ownerId") ?: 0L
+        val id = obj.longOrNull("id") ?: obj.longOrNull("storyId") ?: return null
+        val authorId = obj.longOrNull("authorId")
+            ?: obj.longOrNull("ownerId")
+            ?: obj.longOrNull("sender")
+            ?: obj.longOrNull("userId")
+            ?: 0L
         val author = usersById[authorId]
+        val firstAttach = obj.arr("attaches")?.firstOrNull()?.asObjOrNull()
+        val mediaUrl = obj.str("url")
+            ?: obj.str("mediaUrl")
+            ?: obj.obj("photo")?.str("baseUrl")
+            ?: obj.obj("video")?.str("url")
+            ?: firstAttach?.str("baseUrl")
+            ?: firstAttach?.str("url")
+        val isVideo = obj.boolOrNull("isVideo")
+            ?: (obj.obj("video") != null)
+            ?: (firstAttach?.str("_type")?.equals("VIDEO", ignoreCase = true) == true)
         return MaxStory(
             id = id,
             chatId = obj.longOrNull("chatId") ?: authorId,
             authorName = obj.str("authorName") ?: author?.fullName ?: "История",
-            authorAvatarUrl = author?.avatarUrl,
-            mediaUrl = obj.str("url") ?: obj.str("mediaUrl"),
-            isVideo = obj.boolOrNull("isVideo") ?: false,
-            caption = obj.str("caption").orEmpty(),
-            createdAtSec = normalizeTimestampSec(obj.longOrNull("createdAt") ?: 0L),
+            authorAvatarUrl = obj.str("authorAvatarUrl") ?: author?.avatarUrl,
+            mediaUrl = mediaUrl,
+            isVideo = isVideo,
+            caption = obj.str("caption") ?: obj.str("text").orEmpty(),
+            createdAtSec = normalizeTimestampSec(
+                obj.longOrNull("createdAt") ?: obj.longOrNull("time") ?: (platformEpochMillis() / 1000L)
+            ),
             isViewed = obj.boolOrNull("viewed") ?: false
         )
     }

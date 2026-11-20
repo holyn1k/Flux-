@@ -84,6 +84,7 @@ import com.example.data.ChatItemUi
 import com.example.data.UserProfileUi
 import com.example.localization.FluxStrings
 import com.example.ui.components.FluxAvatar
+import com.example.ui.components.FluxBadge
 import com.example.ui.components.FluxFlowEntrance
 import com.example.ui.components.FluxPastelBanner
 import com.example.ui.components.FluxSearchBar
@@ -296,6 +297,11 @@ fun DiscoveryAndQrScreen(
                                                     if (user.isVerified) {
                                                         FluxVerifiedBadge(size = 15.dp, contentDescription = strings.verifiedBadgeLabel)
                                                     }
+                                                    FluxBadge(
+                                                        userId = user.id,
+                                                        displayName = user.fullName,
+                                                        size = 16.dp
+                                                    )
                                                 }
                                                 if (user.phoneNumber.isNotBlank()) {
                                                     Text(user.phoneNumber, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -385,6 +391,11 @@ fun DiscoveryAndQrScreen(
                                         if (chat.isVerified) {
                                             FluxVerifiedBadge(size = 16.dp, contentDescription = strings.verifiedBadgeLabel)
                                         }
+                                        FluxBadge(
+                                            userId = chat.peerUserId,
+                                            displayName = chat.title,
+                                            size = 16.dp
+                                        )
                                     }
                                     if (chat.lastMessagePreview.isNotBlank()) {
                                         Text(chat.lastMessagePreview, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -424,11 +435,21 @@ fun DiscoveryAndQrScreen(
                                             .size(176.dp)
                                     )
                                 }
-                                Text(
-                                    text = currentUser.fullName,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        text = currentUser.fullName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    FluxBadge(
+                                        userId = currentUser.id,
+                                        displayName = currentUser.fullName,
+                                        size = 17.dp
+                                    )
+                                }
                                 OutlinedButton(
                                     onClick = { clipboard.setText(AnnotatedString(myQrUrl)) },
                                     shape = RoundedCornerShape(20.dp)
