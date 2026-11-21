@@ -84,6 +84,14 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".notifications.FluxServiceRestartReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="ru.flux.app.ACTION_RESTART_BG_SERVICE" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

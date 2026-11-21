@@ -658,8 +658,14 @@ fun SecuritySettingsScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
+                                        val sessionTitle = listOf(session.deviceModel, session.applicationName)
+                                            .map { it.trim() }
+                                            .filter { it.isNotBlank() }
+                                            .distinctBy { it.lowercase() }
+                                            .joinToString(" • ")
+                                            .ifBlank { "Устройство MAX" }
                                         Text(
-                                            text = "${session.deviceModel} • ${session.applicationName}".trim(' ', '•'),
+                                            text = sessionTitle,
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.SemiBold
                                         )
@@ -1408,7 +1414,35 @@ fun NotificationsSettingsScreen(
                                     .fillMaxWidth()
                                     .testTag("open_battery_settings_button")
                             ) {
-                                Text("Настройки батареи (разрешить работу в фоне)")
+                                Text("Настройки батареи (без ограничений)")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val miuiAutostart = Intent().apply {
+                                        component = android.content.ComponentName(
+                                            "com.miui.securitycenter",
+                                            "com.miui.permcenter.autostart.AutoStartManagementActivity"
+                                        )
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    val opened = runCatching { context.startActivity(miuiAutostart) }.isSuccess
+                                    if (!opened) {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(
+                                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                    Uri.parse("package:${context.packageName}")
+                                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            )
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("open_autostart_settings_button")
+                            ) {
+                                Text("Автозапуск и фоновая работа (Xiaomi / ОС)")
                             }
                         }
                     }

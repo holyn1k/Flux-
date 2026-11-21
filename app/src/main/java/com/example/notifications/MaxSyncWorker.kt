@@ -29,7 +29,11 @@ class MaxSyncWorker(
     override suspend fun doWork(): Result {
         val app = applicationContext as? FluxApp ?: return Result.success()
         val prefs = runCatching { app.preferencesRepository.preferencesFlow.first() }.getOrNull()
-        if (prefs?.backgroundSyncEnabled == false) {
+        val bgEnabled = prefs?.backgroundSyncEnabled != false
+        val showBanner = prefs?.showBackgroundNotification != false
+        MaxBackgroundService.saveKeepAlivePrefs(applicationContext, bgEnabled, showBanner)
+        if (!bgEnabled) {
+            MaxBackgroundService.stop(applicationContext)
             return Result.success()
         }
         return runCatching {
@@ -37,8 +41,10 @@ class MaxSyncWorker(
                 app.maxEngine.setVpnBypassEnabled(prefs?.vpnBypassEnabled ?: true)
                 app.maxEngine.syncNowOnce()
             }
-            if (prefs?.showBackgroundNotification != false) {
-                MaxBackgroundService.start(applicationContext)
+            if (showBanner) {
+                if (!MaxBackgroundService.isRunning.value) {
+                    MaxBackgroundService.start(applicationContext)
+                }
             } else {
                 MaxBackgroundService.stop(applicationContext)
             }

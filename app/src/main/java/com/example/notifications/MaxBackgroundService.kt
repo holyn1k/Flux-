@@ -1,8 +1,10 @@
 package com.example.notifications
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -15,6 +17,7 @@ import android.net.NetworkRequest
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.FluxApp
@@ -152,6 +155,8 @@ class MaxBackgroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_HIDE_BANNER) {
+            markUserStopped(applicationContext, true)
+            cancelScheduledRestart(applicationContext)
             serviceScope.launch {
                 val app = application as? FluxApp
                 runCatching { app?.preferencesRepository?.setShowBackgroundNotification(false) }
@@ -160,6 +165,8 @@ class MaxBackgroundService : Service() {
             }
             return START_NOT_STICKY
         }
+        markUserStopped(applicationContext, false)
+        cancelScheduledRestart(applicationContext)
         _isRunning.value = true
         promoteForeground(lastStatusText)
         if (collectJob == null || collectJob?.isActive != true) {
@@ -173,22 +180,24 @@ class MaxBackgroundService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        val app = application as? FluxApp ?: return
-        serviceScope.launch {
-            val prefs = runCatching { app.preferencesRepository.preferencesFlow.first() }.getOrNull()
-            if (prefs?.backgroundSyncEnabled != false) {
-                MaxSyncWorker.schedule(applicationContext)
-                MaxSyncWorker.triggerImmediate(applicationContext)
-                if (prefs?.showBackgroundNotification != false) {
-                    promoteForeground(lastStatusText)
-                }
-            }
+        val appCtx = applicationContext
+        if (shouldKeepAlive(appCtx)) {
+            // Schedule synchronous AlarmManager restart BEFORE the OS can terminate the process
+            // after swiping the app out of Recents (critical for Xiaomi MIUI/HyperOS & Android 14).
+            scheduleServiceRestart(appCtx, delayMs = 1_200L)
+            MaxSyncWorker.schedule(appCtx)
+            MaxSyncWorker.triggerImmediate(appCtx)
+            promoteForeground(lastStatusText)
         }
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        MaxSyncWorker.schedule(applicationContext)
-        MaxSyncWorker.triggerImmediate(applicationContext)
+        val appCtx = applicationContext
+        if (shouldKeepAlive(appCtx)) {
+            scheduleServiceRestart(appCtx, delayMs = 2_000L)
+        }
+        MaxSyncWorker.schedule(appCtx)
+        MaxSyncWorker.triggerImmediate(appCtx)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
         stopSelf(startId)
     }
@@ -238,9 +247,18 @@ class MaxBackgroundService : Service() {
         collectJob = serviceScope.launch {
             launch {
                 val prefs = runCatching { app.preferencesRepository.preferencesFlow.first() }.getOrNull()
+                if (prefs != null) {
+                    saveKeepAlivePrefs(
+                        context = applicationContext,
+                        backgroundSyncEnabled = prefs.backgroundSyncEnabled,
+                        showBanner = prefs.showBackgroundNotification
+                    )
+                }
                 if (prefs != null && (!prefs.showBackgroundNotification || !prefs.backgroundSyncEnabled)) {
                     val hasCall = engine.activeCall.value != null && engine.activeCall.value?.phase != MaxCallPhase.ENDED
                     if (!hasCall) {
+                        markUserStopped(applicationContext, true)
+                        cancelScheduledRestart(applicationContext)
                         ServiceCompat.stopForeground(this@MaxBackgroundService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                         stopSelf()
                         return@launch
@@ -331,6 +349,8 @@ class MaxBackgroundService : Service() {
     }
 
     override fun onDestroy() {
+        val appCtx = applicationContext
+        val revive = shouldKeepAlive(appCtx)
         _isRunning.value = false
         networkCallback?.let { cb ->
             runCatching {
@@ -346,25 +366,101 @@ class MaxBackgroundService : Service() {
         watchdogJob?.cancel()
         collectJob?.cancel()
         serviceScope.cancel()
+        if (revive) {
+            scheduleServiceRestart(appCtx, delayMs = 1_500L)
+            MaxSyncWorker.triggerImmediate(appCtx)
+        }
         super.onDestroy()
     }
 
     companion object {
         const val ACTION_HIDE_BANNER = "ru.flux.app.ACTION_HIDE_BG_BANNER"
+        private const val BG_PREFS_NAME = "flux_bg_service_state"
+        private const val KEY_USER_STOPPED = "user_stopped"
+        private const val KEY_BG_SYNC_ENABLED = "bg_sync_enabled"
+        private const val KEY_SHOW_BANNER = "show_banner"
+        private const val RESTART_ALARM_REQUEST_CODE = 4099
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
-        fun start(context: Context) {
+        private fun prefs(context: Context) =
+            context.applicationContext.getSharedPreferences(BG_PREFS_NAME, Context.MODE_PRIVATE)
+
+        fun saveKeepAlivePrefs(context: Context, backgroundSyncEnabled: Boolean, showBanner: Boolean) {
+            prefs(context).edit()
+                .putBoolean(KEY_BG_SYNC_ENABLED, backgroundSyncEnabled)
+                .putBoolean(KEY_SHOW_BANNER, showBanner)
+                .apply()
+        }
+
+        fun markUserStopped(context: Context, stopped: Boolean) {
+            prefs(context).edit().putBoolean(KEY_USER_STOPPED, stopped).apply()
+        }
+
+        fun shouldKeepAlive(context: Context): Boolean {
+            val sp = prefs(context)
+            return !sp.getBoolean(KEY_USER_STOPPED, false) &&
+                sp.getBoolean(KEY_BG_SYNC_ENABLED, true) &&
+                sp.getBoolean(KEY_SHOW_BANNER, true)
+        }
+
+        fun scheduleServiceRestart(context: Context, delayMs: Long = 1_500L) {
             runCatching {
-                val intent = Intent(context, MaxBackgroundService::class.java)
-                ContextCompat.startForegroundService(context, intent)
+                val appCtx = context.applicationContext
+                val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+                val intent = Intent(appCtx, FluxServiceRestartReceiver::class.java).apply {
+                    action = FluxServiceRestartReceiver.ACTION_RESTART_BG_SERVICE
+                }
+                val pi = PendingIntent.getBroadcast(
+                    appCtx,
+                    RESTART_ALARM_REQUEST_CODE,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val triggerAt = SystemClock.elapsedRealtime() + delayMs
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                } else {
+                    am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                }
+            }
+        }
+
+        fun cancelScheduledRestart(context: Context) {
+            runCatching {
+                val appCtx = context.applicationContext
+                val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+                val intent = Intent(appCtx, FluxServiceRestartReceiver::class.java).apply {
+                    action = FluxServiceRestartReceiver.ACTION_RESTART_BG_SERVICE
+                }
+                val pi = PendingIntent.getBroadcast(
+                    appCtx,
+                    RESTART_ALARM_REQUEST_CODE,
+                    intent,
+                    PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+                )
+                if (pi != null) am.cancel(pi)
+            }
+        }
+
+        fun start(context: Context) {
+            val appCtx = context.applicationContext
+            markUserStopped(appCtx, false)
+            saveKeepAlivePrefs(appCtx, backgroundSyncEnabled = true, showBanner = true)
+            cancelScheduledRestart(appCtx)
+            runCatching {
+                val intent = Intent(appCtx, MaxBackgroundService::class.java)
+                ContextCompat.startForegroundService(appCtx, intent)
             }
         }
 
         fun stop(context: Context) {
+            val appCtx = context.applicationContext
+            markUserStopped(appCtx, true)
+            cancelScheduledRestart(appCtx)
             runCatching {
-                context.stopService(Intent(context, MaxBackgroundService::class.java))
+                appCtx.stopService(Intent(appCtx, MaxBackgroundService::class.java))
             }
         }
     }

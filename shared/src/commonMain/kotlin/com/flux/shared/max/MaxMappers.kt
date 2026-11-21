@@ -320,6 +320,12 @@ object MaxMappers {
             }
         }
 
+        // MAX server automatically attaches a static link-preview Photo when a Flux GIF URL is sent.
+        // Strip photo attachments for Flux GIF messages so the client renders only the animated GIF bubble.
+        if (FluxGifProtocol.isGifMessage(text) && attachments.isNotEmpty()) {
+            attachments = attachments.filterNot { it is MaxAttachment.Photo }
+        }
+
         val reactions = parseReactions(obj.obj("reactionInfo") ?: obj.obj("reactions"))
         val views = obj.obj("stats")?.intOrNull("views") ?: obj.intOrNull("views") ?: 0
 
@@ -711,29 +717,64 @@ object MaxMappers {
         )
     }
 
-    fun parseSession(obj: JsonObject): MaxSession? {
-        val id = obj.longOrNull("id")
-            ?: obj.longOrNull("sessionId")
-            ?: obj.longOrNull("tokenId")
-            ?: obj.str("id")?.hashCode()?.toLong()
-            ?: return null
-        val clientName = obj.str("client")
+    fun parseSession(obj: JsonObject, index: Int = 0): MaxSession? {
+        val rawClient = obj.str("client")
             ?: obj.str("deviceName")
             ?: obj.str("name")
             ?: obj.str("deviceModel")
-            ?: "MAX App / Web"
-        val osInfo = obj.str("info")
+            ?: obj.str("appName")
+            ?: obj.str("application")
+            ?: obj.str("device")
+            ?: ""
+        val rawInfo = obj.str("info")
             ?: obj.str("osVersion")
             ?: obj.str("os")
-            ?: obj.str("appVersion").orEmpty()
+            ?: obj.str("platform")
+            ?: obj.str("appVersion")
+            ?: obj.str("version")
+            ?: ""
         val loc = obj.str("location")
             ?: obj.str("country")
-            ?: obj.str("city").orEmpty()
-        val ip = obj.str("ip") ?: obj.str("ipAddress").orEmpty()
+            ?: obj.str("city")
+            ?: obj.str("region")
+            ?: ""
+        val ip = obj.str("ip")
+            ?: obj.str("ipAddress")
+            ?: obj.str("host")
+            ?: ""
         val activeTs = obj.longOrNull("time")
             ?: obj.longOrNull("lastActivityTime")
             ?: obj.longOrNull("lastActive")
+            ?: obj.longOrNull("lastActiveTime")
+            ?: obj.longOrNull("timestamp")
             ?: 0L
+        val isCurrent = obj.boolOrNull("current")
+            ?: obj.boolOrNull("isCurrent")
+            ?: obj.boolOrNull("active")
+            ?: false
+
+        if (rawClient.isBlank() && rawInfo.isBlank() && loc.isBlank() && ip.isBlank() && activeTs == 0L) {
+            return null
+        }
+
+        val clientName = rawClient.ifBlank {
+            rawInfo.ifBlank { "MAX App / Web" }
+        }
+        val osInfo = if (rawInfo.equals(clientName, ignoreCase = true)) "" else rawInfo
+
+        // MAX SESSIONS_INFO (opcode 96) frequently omits a numeric "id" field and identifies
+        // sessions via client/info/time. Never drop valid sessions when "id" is absent.
+        val id = obj.longOrNull("id")
+            ?: obj.longOrNull("sessionId")
+            ?: obj.longOrNull("tokenId")
+            ?: obj.str("id")?.toLongOrNull()
+            ?: obj.str("sessionId")?.toLongOrNull()
+            ?: obj.str("deviceId")?.hashCode()?.toLong()
+            ?: obj.str("hash")?.hashCode()?.toLong()
+            ?: obj.str("id")?.hashCode()?.toLong()
+            ?: activeTs.takeIf { it > 0L }?.let { (it xor (clientName.hashCode().toLong() shl 16)) }
+            ?: "$clientName|$osInfo|$loc|$ip|$index".hashCode().toLong().let { if (it == 0L) (index + 1).toLong() else it }
+
         return MaxSession(
             id = id,
             clientName = clientName,
@@ -741,7 +782,7 @@ object MaxMappers {
             location = loc,
             ip = ip,
             lastActiveSec = normalizeTimestampSec(activeTs),
-            isCurrent = obj.boolOrNull("current") ?: obj.boolOrNull("isCurrent") ?: false
+            isCurrent = isCurrent
         )
     }
 }

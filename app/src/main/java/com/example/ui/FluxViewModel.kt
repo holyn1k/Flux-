@@ -1083,6 +1083,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             prefsRepo.setBackgroundSyncEnabled(enabled)
             val showBanner = prefsRepo.preferencesFlow.first().showBackgroundNotification
+            MaxBackgroundService.saveKeepAlivePrefs(app, enabled, showBanner)
             if (enabled) {
                 MaxSyncWorker.schedule(app)
                 if (showBanner && max.authStage.value is com.flux.shared.max.MaxAuthStage.Ready) {
@@ -1101,6 +1102,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             prefsRepo.setShowBackgroundNotification(show)
             val bgEnabled = prefsRepo.preferencesFlow.first().backgroundSyncEnabled
+            MaxBackgroundService.saveKeepAlivePrefs(app, bgEnabled, show)
             if (show && bgEnabled && max.authStage.value is com.flux.shared.max.MaxAuthStage.Ready) {
                 MaxBackgroundService.start(app)
             } else {

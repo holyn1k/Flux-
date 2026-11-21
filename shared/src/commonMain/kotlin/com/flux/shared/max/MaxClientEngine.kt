@@ -48,6 +48,7 @@ class MaxClientEngine {
         private const val KEY_LOCAL_STORIES = "local_stories_v1"
         private const val KEY_STICKER_SETS = "cached_sticker_sets_v1"
         private const val FLUX_CALL_SIGNAL_PREFIX = "\u2063FLUX_CALL:"
+        private const val CALLS_API_URL = "https://calls.okcdn.ru/fb.do"
         private const val RESPONSE_TIMEOUT_MS = 18_000L
     }
 
@@ -105,6 +106,13 @@ class MaxClientEngine {
     private val deletedMessagesByChat = LinkedHashMap<Long, LinkedHashMap<Long, MaxMessage>>()
     private val pendingResponses = LinkedHashMap<Int, CompletableDeferred<Result<JsonObject>>>()
     private val pendingIncomingCallOffers = LinkedHashMap<String, MaxCallSignal>()
+
+    private var callSignalingWs: PlatformWebSocket? = null
+    private var isCallSignalingWsOpen = false
+    private var callSignalingSeq = 0
+    private var activeCallConversationId = ""
+    private var activeCallSessionKey = ""
+    private val pendingCallSignalingFrames = mutableListOf<String>()
 
     private var seqCounter = 0
     private var started = false
@@ -1115,27 +1123,9 @@ class MaxClientEngine {
                 val chatId = payload.longOrNull("chatId") ?: return
                 val msgObj = payload.obj("message") ?: return
                 val rawText = msgObj.str("text").orEmpty()
+                // Passively hide any legacy FLUX_CALL chat packets left from older builds;
+                // never use chat messages for call signaling.
                 if (rawText.startsWith(FLUX_CALL_SIGNAL_PREFIX)) {
-                    val senderId = msgObj.longOrNull("sender") ?: msgObj.longOrNull("fromId") ?: 0L
-                    val msgId = msgObj.longOrNull("id") ?: 0L
-                    if (senderId != myId) {
-                        handleIncomingCallSignalText(rawText, senderId)
-                    }
-                    // Silently remove ephemeral signaling packet from our side
-                    if (msgId > 0L) {
-                        scope.launch {
-                            runCatching {
-                                sendRequest(
-                                    MaxOpcode.MSG_DELETE,
-                                    buildJsonObject {
-                                        put("chatId", JsonPrimitive(chatId))
-                                        put("messageIds", buildJsonArray { add(JsonPrimitive(msgId)) })
-                                        put("forMe", JsonPrimitive(true))
-                                    }
-                                )
-                            }
-                        }
-                    }
                     return
                 }
                 // Handle MAX peer deletion delivered as NOTIF_MESSAGE with status == REMOVED/DELETED
@@ -1346,34 +1336,67 @@ class MaxClientEngine {
                 }
             }
             MaxOpcode.NOTIF_CALL -> {
-                val callId = payload.str("callId") ?: payload.str("id") ?: "call_${platformEpochMillis()}"
-                val callerId = payload.longOrNull("callerId") ?: payload.longOrNull("userId") ?: 0L
+                val decodedVcp = decodeVcpPayload(payload.str("vcp") ?: payload.str("vcap"))
+                val callId = payload.str("conversationId")
+                    ?: payload.str("callId")
+                    ?: payload.str("id")
+                    ?: decodedVcp?.str("conversationId")
+                    ?: decodedVcp?.str("conversation_id")
+                    ?: "call_${platformEpochMillis()}"
+                val callerId = payload.longOrNull("callerId")
+                    ?: payload.longOrNull("userId")
+                    ?: payload.longOrNull("fromId")
+                    ?: decodedVcp?.longOrNull("callerId")
+                    ?: 0L
                 val caller = usersById[callerId]
-                val event = payload.str("event")?.uppercase().orEmpty()
-                if (event == "HANGUP" || event == "ENDED" || event == "DECLINED") {
-                    _activeCall.value?.let { recordCallToHistory(it, missed = event == "DECLINED") }
+                val event = (payload.str("event") ?: payload.str("type") ?: decodedVcp?.str("type"))
+                    ?.uppercase().orEmpty()
+                if (event == "HANGUP" || event == "ENDED" || event == "DECLINED" || event == "CANCELLED") {
+                    closeCallSignalingSocket()
+                    _activeCall.value?.let { recordCallToHistory(it, missed = event == "DECLINED" || event == "CANCELLED") }
                     _activeCall.value = _activeCall.value?.copy(phase = MaxCallPhase.ENDED)
                     scope.launch {
-                        delay(1200L)
-                        _activeCall.value = null
+                        delay(1000L)
+                        if (_activeCall.value?.callId == callId) {
+                            _activeCall.value = null
+                        }
                     }
-                } else if (event == "ANSWERED" || event == "CONNECTING") {
+                } else if (event == "ANSWERED" || event == "ACCEPTED") {
                     _activeCall.value = _activeCall.value?.copy(
-                        phase = MaxCallPhase.ACTIVE,
-                        connectedAtMillis = platformEpochMillis()
+                        phase = MaxCallPhase.CONNECTING
                     )
                 } else {
+                    val endpoint = payload.str("endpoint")
+                        ?: payload.str("wssUrl")
+                        ?: decodedVcp?.str("endpoint")
+                        ?: decodedVcp?.str("wss")
+                        ?: ""
+                    val token = payload.str("token")
+                        ?: decodedVcp?.str("token")
+                        ?: ""
+                    val joinLink = payload.str("joinLink")
+                        ?: payload.str("join_link")
+                        ?: decodedVcp?.str("joinLink")
+                        ?: decodedVcp?.str("join_link")
+                        ?: ""
+                    val parsedIce = extractIceServers(payload) + (decodedVcp?.let { extractIceServers(it) } ?: emptyList())
+                    val isVid = payload.boolOrNull("isVideo")
+                        ?: payload.boolOrNull("video")
+                        ?: decodedVcp?.boolOrNull("isVideo")
+                        ?: false
+                    activeCallConversationId = callId
                     _activeCall.value = MaxActiveCall(
                         callId = callId,
                         peerUserId = callerId,
                         peerName = payload.str("callerName") ?: caller?.fullName ?: "Звонок MAX",
                         peerAvatarUrl = caller?.avatarUrl,
                         isOutgoing = false,
-                        isVideo = payload.boolOrNull("isVideo") ?: false,
+                        isVideo = isVid,
                         phase = MaxCallPhase.INCOMING_RINGING,
-                        callToken = payload.str("token").orEmpty(),
-                        joinLink = payload.str("joinLink").orEmpty(),
-                        endpointUrl = payload.str("endpoint").orEmpty()
+                        callToken = token,
+                        joinLink = joinLink,
+                        endpointUrl = endpoint,
+                        iceServers = parsedIce
                     )
                 }
             }
@@ -3556,19 +3579,57 @@ class MaxClientEngine {
     suspend fun searchChatsAndUsers(query: String): List<MaxChat> {
         val q = query.trim()
         if (q.isEmpty()) return emptyList()
-        val res = sendRequest(
-            MaxOpcode.PUBLIC_SEARCH,
-            buildJsonObject {
-                put("query", JsonPrimitive(q))
-                put("count", JsonPrimitive(20))
-            }
-        )
-        val payload = res.getOrNull() ?: return emptyList()
         val myId = _currentUser.value?.id ?: 0L
-        val chats = payload.arr("chats")?.mapNotNull { el ->
+
+        // 1. Always match local chats and known contacts immediately (case-insensitive)
+        val localChats = _chats.value.filter { chat ->
+            chat.title.contains(q, ignoreCase = true) ||
+                chat.lastMessagePreview.contains(q, ignoreCase = true) ||
+                chat.peerUserId?.let { uid ->
+                    val u = usersById[uid]
+                    u != null && (
+                        u.fullName.contains(q, ignoreCase = true) ||
+                            u.username.contains(q, ignoreCase = true) ||
+                            u.phone.contains(q, ignoreCase = true)
+                        )
+                } == true
+        }
+        val localChatPeerIds = localChats.mapNotNull { it.peerUserId }.toSet()
+        val localUsers = usersById.values.filter { u ->
+            u.id != myId &&
+                u.id !in localChatPeerIds &&
+                (
+                    u.fullName.contains(q, ignoreCase = true) ||
+                        u.username.contains(q, ignoreCase = true) ||
+                        u.phone.contains(q, ignoreCase = true)
+                    )
+        }.map { u ->
+            MaxChat(
+                id = u.id,
+                title = u.fullName,
+                kind = if (u.isBot) MaxChatKind.BOT else MaxChatKind.DIALOG,
+                avatarUrl = u.avatarUrl,
+                peerUserId = u.id,
+                isOnline = u.isOnline,
+                isVerified = u.isVerified
+            )
+        }
+
+        // 2. Append remote MAX public search results when online
+        val res = runCatching {
+            sendRequest(
+                MaxOpcode.PUBLIC_SEARCH,
+                buildJsonObject {
+                    put("query", JsonPrimitive(q))
+                    put("count", JsonPrimitive(20))
+                }
+            )
+        }.getOrNull()
+        val payload = res?.getOrNull()
+        val remoteChats = payload?.arr("chats")?.mapNotNull { el ->
             el.asObjOrNull()?.let { MaxMappers.parseChat(it, myId, usersById) }
         }.orEmpty()
-        val contacts = payload.arr("contacts")?.mapNotNull { el ->
+        val remoteContacts = payload?.arr("contacts")?.mapNotNull { el ->
             el.asObjOrNull()?.let { MaxMappers.parseUser(it) }
         }.orEmpty().map { u ->
             usersById[u.id] = u
@@ -3582,7 +3643,7 @@ class MaxClientEngine {
                 isVerified = u.isVerified
             )
         }
-        return (chats + contacts).distinctBy { it.id }
+        return (localChats + localUsers + remoteChats + remoteContacts).distinctBy { it.id }
     }
 
     // --- Contacts, Profile, Folders, Stories, Sessions ---
@@ -4008,20 +4069,45 @@ class MaxClientEngine {
     }
 
     suspend fun fetchSessions(): List<MaxSession> {
+        if (!isSocketOpen || !handshakeCompleted) {
+            waitUntilConnected(5_500L)
+        }
         val res = sendRequest(MaxOpcode.SESSIONS_INFO, buildJsonObject { })
         val p = res.getOrNull()
-        val parsed = p?.arr("sessions")?.mapNotNull { el ->
-            el.asObjOrNull()?.let { MaxMappers.parseSession(it) }
+        val sessionsArr = p?.arr("sessions")
+            ?: p?.arr("devices")
+            ?: p?.arr("tokens")
+            ?: p?.arr("items")
+            ?: p?.arr("clients")
+            ?: p?.obj("result")?.arr("sessions")
+            ?: p?.obj("result")?.arr("devices")
+
+        val parsed = sessionsArr?.mapIndexedNotNull { idx, el ->
+            el.asObjOrNull()?.let { MaxMappers.parseSession(it, idx) }
         }.orEmpty()
+
         if (parsed.isNotEmpty()) {
-            return parsed.sortedByDescending { it.isCurrent }
+            // Ensure stable distinct IDs even if two sessions share a timestamp
+            val usedIds = HashSet<Long>()
+            val unique = parsed.mapIndexed { idx, s ->
+                var uid = s.id
+                while (uid == 0L || !usedIds.add(uid)) {
+                    uid = uid + 31L + idx.toLong()
+                }
+                if (uid == s.id) s else s.copy(id = uid)
+            }
+            return unique.sortedWith(
+                compareByDescending<MaxSession> { it.isCurrent }
+                    .thenByDescending { it.lastActiveSec }
+            )
         }
+
         if (_authStage.value is MaxAuthStage.Ready || !storage.getString(slotKey(KEY_AUTH_TOKEN)).isNullOrBlank()) {
             val profile = activeProfileForCurrentMode()
             val route = networkRouteLabel()
             return listOf(
                 MaxSession(
-                    id = deviceId().hashCode().toLong(),
+                    id = deviceId().hashCode().toLong().let { if (it == 0L) 1L else it },
                     clientName = "${profile.deviceName} (flux)",
                     info = "${profile.osVersion} · MAX ${profile.appVersion}",
                     location = route,
@@ -4051,6 +4137,13 @@ class MaxClientEngine {
     }
 
     suspend fun closeAllOtherSessions(currentSessionId: Long? = null): Boolean {
+        if (!isSocketOpen || !handshakeCompleted) {
+            waitUntilConnected(4_500L)
+        }
+        // MAX opcode 97 (SESSION_CLOSE) with empty payload closes all non-current sessions natively.
+        val nativeAllRes = sendRequest(MaxOpcode.SESSION_CLOSE, buildJsonObject { })
+        if (nativeAllRes.isSuccess) return true
+
         val sessions = fetchSessions()
         val others = sessions.filter { !it.isCurrent && (currentSessionId == null || it.id != currentSessionId) }
         var allOk = true
@@ -4215,10 +4308,15 @@ class MaxClientEngine {
         return handshakeCompleted
     }
 
-    // --- Calls (Real WebRTC P2P Signaling over MAX + Native Token Fallback) ---
+    // --- Calls (Native MAX Opcode 158/137 + Calls API + Signaling WebSocket — NEVER uses chat messages) ---
 
     fun startCall(peerUserId: Long, peerName: String, peerAvatarUrl: String?, isVideo: Boolean) {
-        val callId = "fluxcall_${platformEpochMillis()}"
+        closeCallSignalingSocket()
+        pendingCallSignalingFrames.clear()
+        val callId = platformRandomUuid()
+        activeCallConversationId = callId
+        activeCallSessionKey = ""
+
         _activeCall.value = MaxActiveCall(
             callId = callId,
             peerUserId = peerUserId,
@@ -4228,192 +4326,483 @@ class MaxClientEngine {
             isVideo = isVideo,
             phase = MaxCallPhase.OUTGOING_RINGING
         )
-        // Best-effort optional MAX token check (never aborts the call if gateway doesn't support 158)
-        scope.launch {
-            runCatching {
-                val tokenRes = sendRequest(
-                    MaxOpcode.CALL_TOKEN,
-                    buildJsonObject {
-                        put("userId", JsonPrimitive(peerUserId))
-                        put("isVideo", JsonPrimitive(isVideo))
-                    }
-                )
-                tokenRes.onSuccess { p ->
-                    val cur = _activeCall.value
-                    if (cur != null && cur.callId == callId) {
-                        _activeCall.value = cur.copy(
-                            callToken = p.str("token").orEmpty(),
-                            joinLink = p.str("joinLink") ?: p.str("url").orEmpty(),
-                            endpointUrl = p.str("endpoint").orEmpty()
-                        )
-                    }
-                }
-            }
-        }
-    }
 
-    fun sendCallSignal(peerUserId: Long, signal: MaxCallSignal) {
-        if (peerUserId == 0L) return
         scope.launch {
             if (!isSocketOpen || !handshakeCompleted) {
                 waitUntilConnected(5_500L)
             }
             if (!isSocketOpen) {
-                if (signal.kind.equals("OFFER", ignoreCase = true) || signal.kind.equals("ANSWER", ignoreCase = true)) {
-                    _errors.tryEmit("Нет соединения с MAX для звонка")
-                }
+                failActiveCall(callId, "Нет соединения с сервером MAX")
                 return@launch
             }
-            val chatId = _chats.value.firstOrNull { it.peerUserId == peerUserId }?.id
-                ?: openOrCreateDialog(peerUserId)
-                ?: run {
-                    if (signal.kind.equals("OFFER", ignoreCase = true)) {
-                        _errors.tryEmit("Не удалось открыть чат для звонка")
-                    }
-                    return@launch
-                }
-            val encoded = FLUX_CALL_SIGNAL_PREFIX + MaxPacketCodec.json.encodeToString(MaxCallSignal.serializer(), signal)
-            val cid = -Random.nextLong(100_000L, 9_999_999_999L)
-            var res = sendRequest(
-                MaxOpcode.MSG_SEND,
-                buildJsonObject {
-                    put("chatId", JsonPrimitive(chatId))
-                    put("message", buildJsonObject {
-                        put("text", JsonPrimitive(encoded))
-                        put("cid", JsonPrimitive(cid))
-                        put("elements", JsonArray(emptyList()))
-                        put("attaches", JsonArray(emptyList()))
-                    })
-                    put("notify", JsonPrimitive(signal.kind.equals("OFFER", ignoreCase = true)))
-                }
-            )
-            // Retry once after brief pause on transient flood/drop for critical OFFER/ANSWER packets
-            if (res.isFailure && (signal.kind.equals("OFFER", ignoreCase = true) || signal.kind.equals("ANSWER", ignoreCase = true))) {
-                delay(650L)
-                waitUntilConnected(3_500L)
-                val retryCid = -Random.nextLong(100_000L, 9_999_999_999L)
-                res = sendRequest(
-                    MaxOpcode.MSG_SEND,
+
+            // 1. Request native CALL_TOKEN (opcode 158) from MAX gateway
+            var tokenPayload = sendRequest(MaxOpcode.CALL_TOKEN, buildJsonObject { }).getOrNull()
+            if (tokenPayload == null || (tokenPayload.str("token").isNullOrBlank() && tokenPayload.str("endpoint").isNullOrBlank())) {
+                tokenPayload = sendRequest(
+                    MaxOpcode.CALL_TOKEN,
                     buildJsonObject {
-                        put("chatId", JsonPrimitive(chatId))
-                        put("message", buildJsonObject {
-                            put("text", JsonPrimitive(encoded))
-                            put("cid", JsonPrimitive(retryCid))
-                            put("elements", JsonArray(emptyList()))
-                            put("attaches", JsonArray(emptyList()))
-                        })
-                        put("notify", JsonPrimitive(signal.kind.equals("OFFER", ignoreCase = true)))
+                        put("userId", JsonPrimitive(peerUserId))
+                        put("isVideo", JsonPrimitive(isVideo))
                     }
+                ).getOrNull()
+            }
+
+            val callToken = tokenPayload?.str("token")
+                ?: tokenPayload?.str("callToken")
+                ?: tokenPayload?.str("accessToken")
+                ?: ""
+            val callsApiBase = tokenPayload?.str("endpoint")
+                ?.takeIf { it.startsWith("http", ignoreCase = true) }
+                ?: CALLS_API_URL
+            var signalingWsUrl = tokenPayload?.str("endpoint")
+                ?.takeIf { it.startsWith("ws", ignoreCase = true) }
+                ?: tokenPayload?.str("wssUrl")
+                ?: ""
+            var joinLink = tokenPayload?.str("joinLink") ?: tokenPayload?.str("url").orEmpty()
+            var iceServers = tokenPayload?.let { extractIceServers(it) } ?: emptyList()
+
+            // 2. If MAX returned a call token, authenticate on MAX/OK Calls API and start conversation natively
+            if (signalingWsUrl.isBlank() && callToken.isNotBlank()) {
+                val callsResult = startNativeCallsApiConversation(
+                    apiBaseUrl = callsApiBase,
+                    callToken = callToken,
+                    conversationId = callId,
+                    peerUserId = peerUserId,
+                    isVideo = isVideo
                 )
-            }
-            res.onFailure { err ->
-                if (signal.kind.equals("OFFER", ignoreCase = true)) {
-                    _errors.tryEmit("Ошибка вызова: ${err.message ?: "сервер отклонил сигнал"}")
+                if (callsResult != null) {
+                    if (callsResult.endpointUrl.isNotBlank()) signalingWsUrl = callsResult.endpointUrl
+                    if (callsResult.joinLink.isNotBlank()) joinLink = callsResult.joinLink
+                    if (callsResult.conversationId.isNotBlank()) activeCallConversationId = callsResult.conversationId
+                    if (callsResult.sessionKey.isNotBlank()) activeCallSessionKey = callsResult.sessionKey
+                    if (callsResult.iceServers.isNotEmpty()) iceServers = callsResult.iceServers
                 }
             }
-            // Self-clean signaling packet from sender's side so it never appears in chat history
-            res.onSuccess { p ->
-                val sentMsgId = p.obj("message")?.longOrNull("id") ?: 0L
-                if (sentMsgId > 0L) {
-                    delay(6_000L)
-                    runCatching {
-                        sendRequest(
-                            MaxOpcode.MSG_DELETE,
-                            buildJsonObject {
-                                put("chatId", JsonPrimitive(chatId))
-                                put("messageIds", buildJsonArray { add(JsonPrimitive(sentMsgId)) })
-                                put("forMe", JsonPrimitive(true))
-                            }
-                        )
+
+            // 3. Fallback: try native OneMe CALL_START opcode (159) — NEVER sends a chat message
+            if (signalingWsUrl.isBlank()) {
+                val chatId = _chats.value.firstOrNull { it.peerUserId == peerUserId }?.id
+                val nativeStartRes = sendRequest(
+                    MaxOpcode.CALL_START,
+                    buildJsonObject {
+                        put("userId", JsonPrimitive(peerUserId))
+                        if (chatId != null) put("chatId", JsonPrimitive(chatId))
+                        put("isVideo", JsonPrimitive(isVideo))
+                        put("conversationId", JsonPrimitive(activeCallConversationId))
+                        if (callToken.isNotBlank()) put("token", JsonPrimitive(callToken))
+                    }
+                ).getOrNull()
+                if (nativeStartRes != null) {
+                    signalingWsUrl = nativeStartRes.str("endpoint")
+                        ?: nativeStartRes.str("wssUrl")
+                        ?: ""
+                    if (joinLink.isBlank()) {
+                        joinLink = nativeStartRes.str("joinLink") ?: nativeStartRes.str("url").orEmpty()
+                    }
+                    val extraIce = extractIceServers(nativeStartRes)
+                    if (extraIce.isNotEmpty()) iceServers = extraIce
+                }
+            }
+
+            val cur = _activeCall.value
+            if (cur == null || cur.callId != callId || cur.phase == MaxCallPhase.ENDED) return@launch
+
+            if (signalingWsUrl.isBlank()) {
+                failActiveCall(
+                    callId,
+                    "Сервер звонков MAX недоступен. Проверьте сеть или отключите блокировку без VPN."
+                )
+                return@launch
+            }
+
+            _activeCall.value = cur.copy(
+                callToken = callToken,
+                joinLink = joinLink,
+                endpointUrl = signalingWsUrl,
+                iceServers = iceServers
+            )
+            connectCallSignalingSocket(
+                wsUrl = signalingWsUrl,
+                callId = callId,
+                peerUserId = peerUserId,
+                isVideo = isVideo,
+                isOutgoing = true
+            )
+        }
+    }
+
+    private data class NativeCallsStartResult(
+        val conversationId: String,
+        val endpointUrl: String,
+        val joinLink: String,
+        val sessionKey: String,
+        val iceServers: List<MaxIceServerConfig>
+    )
+
+    private suspend fun startNativeCallsApiConversation(
+        apiBaseUrl: String,
+        callToken: String,
+        conversationId: String,
+        peerUserId: Long,
+        isVideo: Boolean
+    ): NativeCallsStartResult? {
+        val headers = mapOf(
+            "Content-Type" to "application/x-www-form-urlencoded; charset=utf-8",
+            "Origin" to MaxEndpoints.ORIGIN,
+            "User-Agent" to activeProfileForCurrentMode().headerUserAgent
+        )
+        val fbUrl = if (apiBaseUrl.contains("/fb.do")) apiBaseUrl else "${apiBaseUrl.trimEnd('/')}/fb.do"
+        val devId = deviceId()
+        val sessionDataJson = buildJsonObject {
+            put("device_id", JsonPrimitive(devId))
+            put("client_type", JsonPrimitive("SDK_ANDROID"))
+            put("client_version", JsonPrimitive("1.1"))
+            put("version", JsonPrimitive(3))
+            put("token", JsonPrimitive(callToken))
+        }.toString()
+
+        // Step A: auth.anonymLogin with call_token
+        val loginForm = buildFormUrlEncoded(
+            listOf(
+                "method" to "auth.anonymLogin",
+                "format" to "JSON",
+                "session_data" to sessionDataJson,
+                "token" to callToken,
+                "device_id" to devId
+            )
+        )
+        val loginRaw = platformHttpPostJson(fbUrl, loginForm, headers) ?: return null
+        val loginObj = runCatching { MaxPacketCodec.json.parseToJsonElement(loginRaw).asObjOrNull() }.getOrNull()
+        val sessionKey = loginObj?.str("session_key")
+            ?: loginObj?.str("sessionKey")
+            ?: loginObj?.str("token")
+            ?: ""
+        if (sessionKey.isBlank()) return null
+
+        // Step B: vchat.startConversation to initiate the real MAX call & obtain WSS endpoint + STUN/TURN
+        val chatId = _chats.value.firstOrNull { it.peerUserId == peerUserId }?.id
+        val startPayloadJson = buildJsonObject {
+            put("isVideo", JsonPrimitive(isVideo))
+            if (chatId != null) put("chatId", JsonPrimitive(chatId))
+        }.toString()
+        val startForm = buildFormUrlEncoded(
+            listOf(
+                "method" to "vchat.startConversation",
+                "format" to "JSON",
+                "session_key" to sessionKey,
+                "conversation_id" to conversationId,
+                "callee_id" to peerUserId.toString(),
+                "opponent_id" to peerUserId.toString(),
+                "is_video" to if (isVideo) "true" else "false",
+                "payload" to startPayloadJson
+            )
+        )
+        val startRaw = platformHttpPostJson(fbUrl, startForm, headers) ?: return null
+        val startObj = runCatching { MaxPacketCodec.json.parseToJsonElement(startRaw).asObjOrNull() }.getOrNull()
+            ?: return null
+
+        val endpoint = startObj.str("endpoint")
+            ?: startObj.str("wssUrl")
+            ?: startObj.obj("conversation")?.str("endpoint")
+            ?: ""
+        val joinLink = startObj.str("join_link")
+            ?: startObj.str("joinLink")
+            ?: startObj.obj("conversation")?.str("join_link")
+            ?: ""
+        val resolvedConvId = startObj.str("conversation_id")
+            ?: startObj.str("conversationId")
+            ?: conversationId
+        val iceServers = extractIceServers(startObj)
+
+        return NativeCallsStartResult(
+            conversationId = resolvedConvId,
+            endpointUrl = endpoint,
+            joinLink = joinLink,
+            sessionKey = sessionKey,
+            iceServers = iceServers
+        )
+    }
+
+    private fun connectCallSignalingSocket(
+        wsUrl: String,
+        callId: String,
+        peerUserId: Long,
+        isVideo: Boolean,
+        isOutgoing: Boolean
+    ) {
+        closeCallSignalingSocket()
+        if (wsUrl.isBlank()) return
+        val ws = PlatformWebSocket()
+        callSignalingWs = ws
+        isCallSignalingWsOpen = false
+        callSignalingSeq = 0
+
+        ws.connect(
+            url = wsUrl,
+            origin = MaxEndpoints.ORIGIN,
+            userAgent = activeProfileForCurrentMode().headerUserAgent,
+            listener = object : MaxWebSocketListener {
+                override fun onOpen() {
+                    scope.launch {
+                        if (callSignalingWs !== ws) return@launch
+                        isCallSignalingWsOpen = true
+                        if (!isOutgoing) {
+                            sendSignalingCommand(
+                                buildJsonObject {
+                                    put("command", JsonPrimitive("accept-call"))
+                                    put("sequence", JsonPrimitive(++callSignalingSeq))
+                                    put("mediaSettings", buildJsonObject {
+                                        put("isAudioEnabled", JsonPrimitive(true))
+                                        put("isVideoEnabled", JsonPrimitive(isVideo))
+                                    })
+                                }.toString()
+                            )
+                        }
+                        val queued = pendingCallSignalingFrames.toList()
+                        pendingCallSignalingFrames.clear()
+                        queued.forEach { frame -> ws.send(frame) }
                     }
                 }
+
+                override fun onMessage(text: String) {
+                    scope.launch {
+                        if (callSignalingWs !== ws) return@launch
+                        handleCallSignalingWsMessage(text, callId, peerUserId, isVideo)
+                    }
+                }
+
+                override fun onClosed(reason: String?) {
+                    scope.launch {
+                        if (callSignalingWs !== ws) return@launch
+                        isCallSignalingWsOpen = false
+                    }
+                }
+
+                override fun onFailure(error: String) {
+                    scope.launch {
+                        if (callSignalingWs !== ws) return@launch
+                        isCallSignalingWsOpen = false
+                        val cur = _activeCall.value
+                        if (cur != null && cur.callId == callId && cur.phase != MaxCallPhase.ACTIVE && cur.phase != MaxCallPhase.ENDED) {
+                            failActiveCall(callId, "Сбой канала звонка MAX")
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    private fun sendSignalingCommand(jsonText: String) {
+        val ws = callSignalingWs
+        if (ws != null && isCallSignalingWsOpen) {
+            ws.send(jsonText)
+        } else {
+            if (pendingCallSignalingFrames.size < 24) {
+                pendingCallSignalingFrames.add(jsonText)
             }
         }
     }
 
-    fun consumePendingOffer(callId: String): MaxCallSignal? = pendingIncomingCallOffers.remove(callId)
+    private fun handleCallSignalingWsMessage(
+        rawText: String,
+        callId: String,
+        peerUserId: Long,
+        isVideo: Boolean
+    ) {
+        val obj = runCatching { MaxPacketCodec.json.parseToJsonElement(rawText).asObjOrNull() }.getOrNull()
+            ?: return
+        val notif = (obj.str("notification") ?: obj.str("type") ?: "").lowercase()
+        val data = obj.obj("data") ?: obj
 
-    private fun handleIncomingCallSignalText(rawText: String, senderId: Long) {
-        val jsonStr = rawText.removePrefix(FLUX_CALL_SIGNAL_PREFIX).trim()
-        val parsed = runCatching {
-            MaxPacketCodec.json.decodeFromString(MaxCallSignal.serializer(), jsonStr)
-        }.getOrNull() ?: return
-        val signal = parsed.copy(fromUserId = if (parsed.fromUserId != 0L) parsed.fromUserId else senderId)
-        val caller = usersById[signal.fromUserId]
+        when (notif) {
+            "accepted-call", "participant-joined" -> {
+                val cur = _activeCall.value
+                if (cur != null && cur.callId == callId && cur.phase == MaxCallPhase.OUTGOING_RINGING) {
+                    _activeCall.value = cur.copy(phase = MaxCallPhase.CONNECTING)
+                }
+            }
+            "hungup", "hangup", "call-ended" -> {
+                val cur = _activeCall.value
+                if (cur != null && cur.callId == callId) {
+                    closeCallSignalingSocket()
+                    recordCallToHistory(cur, missed = cur.phase == MaxCallPhase.INCOMING_RINGING)
+                    _activeCall.value = cur.copy(phase = MaxCallPhase.ENDED)
+                    _callSignals.tryEmit(
+                        MaxCallSignal(callId = callId, fromUserId = peerUserId, kind = "HANGUP", isVideo = isVideo)
+                    )
+                    scope.launch {
+                        delay(900L)
+                        if (_activeCall.value?.callId == callId) {
+                            _activeCall.value = null
+                        }
+                    }
+                }
+            }
+            "transmitted-data", "custom-data", "offer", "answer", "ice-candidate" -> {
+                val innerType = (data.str("type") ?: notif).lowercase()
+                val sdp = data.str("sdp") ?: data.obj("sdp")?.str("sdp") ?: ""
+                val candObj = data.obj("candidate") ?: data
+                val candStr = candObj.str("candidate") ?: data.str("iceCandidate") ?: ""
+                val sdpMid = candObj.str("sdpMid") ?: data.str("sdpMid") ?: ""
+                val sdpMLineIdx = candObj.intOrNull("sdpMLineIndex") ?: data.intOrNull("sdpMLineIndex") ?: 0
 
-        when (signal.kind.uppercase()) {
-            "OFFER" -> {
-                pendingIncomingCallOffers[signal.callId] = signal
-                val cur = _activeCall.value
-                if (cur == null || cur.phase == MaxCallPhase.ENDED) {
-                    _activeCall.value = MaxActiveCall(
-                        callId = signal.callId,
-                        peerUserId = signal.fromUserId,
-                        peerName = signal.callerName.ifBlank { caller?.fullName ?: "Звонок Flux" },
-                        peerAvatarUrl = caller?.avatarUrl,
-                        isOutgoing = false,
-                        isVideo = signal.isVideo,
-                        phase = MaxCallPhase.INCOMING_RINGING
-                    )
-                }
-                _callSignals.tryEmit(signal)
-            }
-            "ANSWER" -> {
-                val cur = _activeCall.value
-                if (cur != null && cur.callId == signal.callId) {
-                    _activeCall.value = cur.copy(
-                        phase = if (cur.phase == MaxCallPhase.ACTIVE) MaxCallPhase.ACTIVE else MaxCallPhase.CONNECTING
-                    )
-                }
-                _callSignals.tryEmit(signal)
-            }
-            "ICE" -> {
-                _callSignals.tryEmit(signal)
-            }
-            "ICE_BATCH" -> {
-                signal.iceBatch.forEach { ice ->
-                    if (ice.candidate.isNotBlank()) {
+                when {
+                    innerType == "offer" && sdp.isNotBlank() -> {
+                        val sig = MaxCallSignal(
+                            callId = callId,
+                            fromUserId = peerUserId,
+                            kind = "OFFER",
+                            isVideo = isVideo,
+                            sdp = sdp
+                        )
+                        pendingIncomingCallOffers[callId] = sig
+                        _callSignals.tryEmit(sig)
+                    }
+                    innerType == "answer" && sdp.isNotBlank() -> {
+                        val cur = _activeCall.value
+                        if (cur != null && cur.callId == callId && cur.phase != MaxCallPhase.ACTIVE) {
+                            _activeCall.value = cur.copy(phase = MaxCallPhase.CONNECTING)
+                        }
                         _callSignals.tryEmit(
                             MaxCallSignal(
-                                callId = signal.callId,
-                                fromUserId = signal.fromUserId,
+                                callId = callId,
+                                fromUserId = peerUserId,
+                                kind = "ANSWER",
+                                isVideo = isVideo,
+                                sdp = sdp
+                            )
+                        )
+                    }
+                    candStr.isNotBlank() -> {
+                        _callSignals.tryEmit(
+                            MaxCallSignal(
+                                callId = callId,
+                                fromUserId = peerUserId,
                                 kind = "ICE",
-                                isVideo = signal.isVideo,
-                                iceCandidate = ice.candidate,
-                                iceSdpMid = ice.sdpMid,
-                                iceSdpMLineIndex = ice.sdpMLineIndex
+                                isVideo = isVideo,
+                                iceCandidate = candStr,
+                                iceSdpMid = sdpMid,
+                                iceSdpMLineIndex = sdpMLineIdx
                             )
                         )
                     }
                 }
             }
-            "HANGUP" -> {
-                val cur = _activeCall.value
-                if (cur != null && cur.callId == signal.callId) {
-                    recordCallToHistory(cur, missed = cur.phase == MaxCallPhase.INCOMING_RINGING)
-                    _activeCall.value = cur.copy(phase = MaxCallPhase.ENDED)
-                    scope.launch {
-                        delay(900L)
-                        if (_activeCall.value?.callId == cur.callId) {
-                            _activeCall.value = null
-                        }
-                    }
+        }
+    }
+
+    private fun closeCallSignalingSocket() {
+        isCallSignalingWsOpen = false
+        pendingCallSignalingFrames.clear()
+        runCatching { callSignalingWs?.close() }
+        callSignalingWs = null
+    }
+
+    private fun failActiveCall(callId: String, message: String) {
+        closeCallSignalingSocket()
+        _errors.tryEmit(message)
+        val cur = _activeCall.value
+        if (cur != null && cur.callId == callId) {
+            _activeCall.value = cur.copy(phase = MaxCallPhase.ENDED, errorMessage = message)
+            scope.launch {
+                delay(2_200L)
+                if (_activeCall.value?.callId == callId) {
+                    _activeCall.value = null
                 }
-                _callSignals.tryEmit(signal)
             }
         }
     }
+
+    /**
+     * Sends WebRTC SDP/ICE/Hangup strictly over the dedicated MAX Calls Signaling WebSocket.
+     * NEVER sends hidden or visible messages into any chat!
+     */
+    fun sendCallSignal(peerUserId: Long, signal: MaxCallSignal) {
+        if (signal.callId.isBlank()) return
+        val frameJson = when (signal.kind.uppercase()) {
+            "OFFER" -> buildJsonObject {
+                put("command", JsonPrimitive("transmit-data"))
+                put("sequence", JsonPrimitive(++callSignalingSeq))
+                put("participantId", JsonPrimitive(peerUserId.toString()))
+                put("data", buildJsonObject {
+                    put("type", JsonPrimitive("offer"))
+                    put("sdp", JsonPrimitive(signal.sdp))
+                })
+            }.toString()
+            "ANSWER" -> buildJsonObject {
+                put("command", JsonPrimitive("transmit-data"))
+                put("sequence", JsonPrimitive(++callSignalingSeq))
+                put("participantId", JsonPrimitive(peerUserId.toString()))
+                put("data", buildJsonObject {
+                    put("type", JsonPrimitive("answer"))
+                    put("sdp", JsonPrimitive(signal.sdp))
+                })
+            }.toString()
+            "ICE" -> buildJsonObject {
+                put("command", JsonPrimitive("transmit-data"))
+                put("sequence", JsonPrimitive(++callSignalingSeq))
+                put("participantId", JsonPrimitive(peerUserId.toString()))
+                put("data", buildJsonObject {
+                    put("type", JsonPrimitive("candidate"))
+                    put("candidate", JsonPrimitive(signal.iceCandidate))
+                    put("sdpMid", JsonPrimitive(signal.iceSdpMid))
+                    put("sdpMLineIndex", JsonPrimitive(signal.iceSdpMLineIndex))
+                })
+            }.toString()
+            "ICE_BATCH" -> {
+                signal.iceBatch.forEach { ice ->
+                    if (ice.candidate.isNotBlank()) {
+                        sendSignalingCommand(
+                            buildJsonObject {
+                                put("command", JsonPrimitive("transmit-data"))
+                                put("sequence", JsonPrimitive(++callSignalingSeq))
+                                put("participantId", JsonPrimitive(peerUserId.toString()))
+                                put("data", buildJsonObject {
+                                    put("type", JsonPrimitive("candidate"))
+                                    put("candidate", JsonPrimitive(ice.candidate))
+                                    put("sdpMid", JsonPrimitive(ice.sdpMid))
+                                    put("sdpMLineIndex", JsonPrimitive(ice.sdpMLineIndex))
+                                })
+                            }.toString()
+                        )
+                    }
+                }
+                return
+            }
+            "HANGUP" -> buildJsonObject {
+                put("command", JsonPrimitive("hangup"))
+                put("sequence", JsonPrimitive(++callSignalingSeq))
+            }.toString()
+            else -> return
+        }
+        sendSignalingCommand(frameJson)
+    }
+
+    fun consumePendingOffer(callId: String): MaxCallSignal? = pendingIncomingCallOffers.remove(callId)
 
     fun acceptIncomingCall() {
         val current = _activeCall.value ?: return
         _activeCall.value = current.copy(
             phase = MaxCallPhase.CONNECTING
         )
+        if (current.endpointUrl.isNotBlank()) {
+            connectCallSignalingSocket(
+                wsUrl = current.endpointUrl,
+                callId = current.callId,
+                peerUserId = current.peerUserId,
+                isVideo = current.isVideo,
+                isOutgoing = false
+            )
+        }
         scope.launch {
             runCatching {
                 sendRequest(
                     MaxOpcode.CALL_ANSWER,
-                    buildJsonObject { put("callId", JsonPrimitive(current.callId)) }
+                    buildJsonObject {
+                        put("callId", JsonPrimitive(current.callId))
+                        put("conversationId", JsonPrimitive(current.callId))
+                    }
                 )
             }
         }
@@ -4423,22 +4812,23 @@ class MaxClientEngine {
         val current = _activeCall.value ?: return
         recordCallToHistory(current, missed = false)
         _activeCall.value = current.copy(phase = MaxCallPhase.ENDED)
-        if (current.peerUserId != 0L) {
-            sendCallSignal(
-                current.peerUserId,
-                MaxCallSignal(
-                    callId = current.callId,
-                    fromUserId = _currentUser.value?.id ?: 0L,
-                    kind = "HANGUP",
-                    isVideo = current.isVideo
-                )
+        if (isCallSignalingWsOpen) {
+            sendSignalingCommand(
+                buildJsonObject {
+                    put("command", JsonPrimitive("hangup"))
+                    put("sequence", JsonPrimitive(++callSignalingSeq))
+                }.toString()
             )
         }
+        closeCallSignalingSocket()
         scope.launch {
             runCatching {
                 sendRequest(
                     MaxOpcode.CALL_HANGUP,
-                    buildJsonObject { put("callId", JsonPrimitive(current.callId)) }
+                    buildJsonObject {
+                        put("callId", JsonPrimitive(current.callId))
+                        put("conversationId", JsonPrimitive(current.callId))
+                    }
                 )
             }
             delay(800L)
@@ -4457,6 +4847,99 @@ class MaxClientEngine {
                 connectedAtMillis = connectedAt
             )
         }
+    }
+
+    private fun extractIceServers(obj: JsonObject): List<MaxIceServerConfig> {
+        val out = mutableListOf<MaxIceServerConfig>()
+        fun addServerBlock(block: JsonObject?) {
+            if (block == null) return
+            val urls = buildList {
+                block.arr("urls")?.forEach { el ->
+                    (el as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }?.let { add(it) }
+                }
+                block.str("url")?.takeIf { it.isNotBlank() }?.let { add(it) }
+            }
+            if (urls.isNotEmpty()) {
+                out.add(
+                    MaxIceServerConfig(
+                        urls = urls.distinct(),
+                        username = block.str("username") ?: block.str("login").orEmpty(),
+                        credential = block.str("credential") ?: block.str("password").orEmpty()
+                    )
+                )
+            }
+        }
+        addServerBlock(obj.obj("turn_server"))
+        addServerBlock(obj.obj("turnServer"))
+        addServerBlock(obj.obj("stun_server"))
+        addServerBlock(obj.obj("stunServer"))
+        obj.arr("iceServers")?.forEach { addServerBlock(it.asObjOrNull()) }
+        obj.arr("turn_servers")?.forEach { addServerBlock(it.asObjOrNull()) }
+        obj.arr("stun_servers")?.forEach { addServerBlock(it.asObjOrNull()) }
+        return out
+    }
+
+    private fun decodeVcpPayload(raw: String?): JsonObject? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (trimmed.startsWith("{")) {
+            return runCatching { MaxPacketCodec.json.parseToJsonElement(trimmed).asObjOrNull() }.getOrNull()
+        }
+        val decoded = decodeBase64Utf8(trimmed) ?: return null
+        if (!decoded.trimStart().startsWith("{")) return null
+        return runCatching { MaxPacketCodec.json.parseToJsonElement(decoded).asObjOrNull() }.getOrNull()
+    }
+
+    private fun decodeBase64Utf8(input: String): String? {
+        val clean = input.replace('-', '+').replace('_', '/').filter { !it.isWhitespace() }
+        if (clean.isEmpty()) return null
+        val table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        val bytes = mutableListOf<Byte>()
+        var buffer = 0
+        var bitsLeft = 0
+        for (ch in clean) {
+            if (ch == '=') break
+            val v = table.indexOf(ch)
+            if (v < 0) return null
+            buffer = (buffer shl 6) or v
+            bitsLeft += 6
+            if (bitsLeft >= 8) {
+                bitsLeft -= 8
+                bytes.add(((buffer shr bitsLeft) and 0xFF).toByte())
+            }
+        }
+        return runCatching { bytes.toByteArray().decodeToString() }.getOrNull()
+    }
+
+    private fun buildFormUrlEncoded(params: List<Pair<String, String>>): String {
+        val sb = StringBuilder()
+        for (i in params.indices) {
+            if (i > 0) sb.append('&')
+            sb.append(percentEncodeUrl(params[i].first))
+            sb.append('=')
+            sb.append(percentEncodeUrl(params[i].second))
+        }
+        return sb.toString()
+    }
+
+    private fun percentEncodeUrl(value: String): String {
+        val hex = "0123456789ABCDEF"
+        val utf8 = value.encodeToByteArray()
+        val sb = StringBuilder(utf8.size)
+        for (b in utf8) {
+            val c = b.toInt() and 0xFF
+            val isUnreserved = (c in 'A'.code..'Z'.code) ||
+                (c in 'a'.code..'z'.code) ||
+                (c in '0'.code..'9'.code) ||
+                c == '-'.code || c == '_'.code || c == '.'.code || c == '~'.code
+            if (isUnreserved) {
+                sb.append(c.toChar())
+            } else {
+                sb.append('%')
+                sb.append(hex[(c ushr 4) and 0x0F])
+                sb.append(hex[c and 0x0F])
+            }
+        }
+        return sb.toString()
     }
 
     // --- Extended MAX Protocol Features (Pin, Clear, Auto-delete, Members, Media, Phone Lookup, Contacts, Block, QR Approve, Avatar) ---

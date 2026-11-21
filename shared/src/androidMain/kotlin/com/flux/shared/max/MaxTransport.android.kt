@@ -854,13 +854,37 @@ private val publicWebHttpClient: OkHttpClient by lazy {
         .build()
 }
 
+private fun isMaxEcosystemHost(url: String): Boolean {
+    val lower = url.lowercase()
+    return lower.contains("oneme.ru") ||
+        lower.contains("max.ru") ||
+        lower.contains("okcdn.ru") ||
+        lower.contains("mycdn.me") ||
+        lower.contains("ok.ru")
+}
+
 private fun executePublicWebRequest(request: Request): String? {
+    val useMaxClientFirst = isMaxEcosystemHost(request.url.toString())
+    val primaryClient = if (useMaxClientFirst) {
+        SharedOkHttp.httpClientForCurrentRoute()
+    } else {
+        publicWebHttpClient
+    }
     val primary = runCatching {
-        publicWebHttpClient.newCall(request).execute().use { resp ->
+        primaryClient.newCall(request).execute().use { resp ->
             if (!resp.isSuccessful) null else resp.body?.string()
         }
     }.getOrNull()
     if (primary != null) return primary
+
+    if (useMaxClientFirst) {
+        val defaultFallback = runCatching {
+            publicWebHttpClient.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) null else resp.body?.string()
+            }
+        }.getOrNull()
+        if (defaultFallback != null) return defaultFallback
+    }
 
     // If process is bound to direct non-VPN network and a global service (badges/GIFs)
     // is blocked on the direct network, retry via the active VPN network if present.
@@ -895,10 +919,15 @@ actual suspend fun platformHttpPostJson(
     jsonBody: String,
     headers: Map<String, String>
 ): String? = withContext(Dispatchers.IO) {
-    val body = jsonBody.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
+    val customContentType = headers.entries
+        .firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
+        ?.value
+        ?.takeIf { it.isNotBlank() }
+    val mediaType = (customContentType ?: "application/json; charset=utf-8").toMediaTypeOrNull()
+    val body = jsonBody.toRequestBody(mediaType)
     val reqBuilder = Request.Builder()
         .url(url)
-        .header("Content-Type", "application/json")
+        .header("Content-Type", customContentType ?: "application/json")
         .post(body)
     if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
         reqBuilder.header("User-Agent", "FluxMessenger/1.0 (Android)")

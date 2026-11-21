@@ -369,7 +369,11 @@ actual suspend fun platformHttpPostJson(
     val request = NSMutableURLRequest.requestWithURL(nsUrl)
     request.setHTTPMethod("POST")
     request.setTimeoutInterval(15.0)
-    request.setValue("application/json", forHTTPHeaderField = "Content-Type")
+    val customContentType = headers.entries
+        .firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
+        ?.value
+        ?.takeIf { it.isNotBlank() }
+    request.setValue(customContentType ?: "application/json", forHTTPHeaderField = "Content-Type")
     if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
         request.setValue("FluxMessenger/1.0 (iOS)", forHTTPHeaderField = "User-Agent")
     }

@@ -215,21 +215,31 @@ fun ChatsScreen(
     }
 
     val displayedChats = remember(chats, chatFolders, selectedTab, selectedFolderId, searchQuery, globalSearchResults) {
-        val base = if (searchQuery.isNotBlank() && globalSearchResults != null) {
-            globalSearchResults
+        val base = if (searchQuery.isNotBlank()) {
+            val q = searchQuery.trim()
+            val localMatches = chats.filter { c ->
+                c.title.contains(q, ignoreCase = true) ||
+                    c.lastMessagePreview.contains(q, ignoreCase = true)
+            }
+            val remoteMatches = globalSearchResults.orEmpty()
+            (localMatches + remoteMatches).distinctBy { it.id }
         } else {
             chats
         }
         val activeFolder = selectedFolderId?.let { fid -> chatFolders.firstOrNull { it.id == fid } }
-        val folderFiltered = if (activeFolder != null && activeFolder.chatIds.isNotEmpty()) {
+        val folderFiltered = if (searchQuery.isBlank() && activeFolder != null && activeFolder.chatIds.isNotEmpty()) {
             base.filter { it.id in activeFolder.chatIds }
         } else {
             base
         }
-        when (selectedTab) {
-            ChatFilterTab.ALL -> folderFiltered
-            ChatFilterTab.CHANNELS -> folderFiltered.filter { it.kind == ChatKind.CHANNEL }
-            ChatFilterTab.UNREAD -> folderFiltered.filter { it.unreadCount > 0 }
+        if (searchQuery.isNotBlank()) {
+            folderFiltered
+        } else {
+            when (selectedTab) {
+                ChatFilterTab.ALL -> folderFiltered
+                ChatFilterTab.CHANNELS -> folderFiltered.filter { it.kind == ChatKind.CHANNEL }
+                ChatFilterTab.UNREAD -> folderFiltered.filter { it.unreadCount > 0 }
+            }
         }
     }
 
@@ -452,6 +462,7 @@ fun ChatsScreen(
                                 Text(
                                     text = strings.noChatsTitle,
                                     style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     textAlign = TextAlign.Center
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))

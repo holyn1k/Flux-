@@ -914,7 +914,7 @@ fun MaxSession.toUi(): SessionItemUi = SessionItemUi(
     id = id,
     deviceModel = clientName,
     platform = info,
-    applicationName = clientName,
+    applicationName = "",
     country = location,
     ipAddress = ip,
     isCurrent = isCurrent,
@@ -929,16 +929,18 @@ fun MaxActiveCall.toUi(): ActiveCallUi = ActiveCallUi(
     peerAvatarPath = peerAvatarUrl,
     isVideo = isVideo,
     isOutgoing = isOutgoing,
-    phase = when (phase) {
-        MaxCallPhase.INCOMING_RINGING -> CallUiPhase.INCOMING_RINGING
-        MaxCallPhase.OUTGOING_RINGING -> CallUiPhase.OUTGOING_RINGING
-        MaxCallPhase.CONNECTING -> CallUiPhase.EXCHANGING_KEYS
-        MaxCallPhase.ACTIVE -> CallUiPhase.ACTIVE
-        MaxCallPhase.ENDED -> CallUiPhase.ENDED
+    phase = when {
+        phase == MaxCallPhase.ENDED && !errorMessage.isNullOrBlank() -> CallUiPhase.ERROR
+        phase == MaxCallPhase.INCOMING_RINGING -> CallUiPhase.INCOMING_RINGING
+        phase == MaxCallPhase.OUTGOING_RINGING -> CallUiPhase.OUTGOING_RINGING
+        phase == MaxCallPhase.CONNECTING -> CallUiPhase.EXCHANGING_KEYS
+        phase == MaxCallPhase.ACTIVE -> CallUiPhase.ACTIVE
+        else -> CallUiPhase.ENDED
     },
     connectedAtMillis = connectedAtMillis,
     emojis = emptyList(),
     needRating = false,
+    errorText = errorMessage,
     callToken = callToken,
     endpointUrl = endpointUrl
 )

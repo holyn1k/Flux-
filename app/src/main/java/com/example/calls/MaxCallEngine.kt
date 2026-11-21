@@ -117,7 +117,11 @@ class MaxCallEngine(
 
     private fun handleCallStateUpdatedInternal(call: MaxActiveCall?) {
         if (call == null || call.phase == MaxCallPhase.ENDED) {
+            val err = call?.errorMessage
             teardownInternal()
+            if (!err.isNullOrBlank()) {
+                _mediaState.value = MaxMediaState(isMediaConnected = false, transportStatus = err)
+            }
             return
         }
 
@@ -129,15 +133,17 @@ class MaxCallEngine(
             activeIsVideo = call.isVideo
             activeIsOutgoing = call.isOutgoing
 
-            // For outgoing calls, create PeerConnection and send SDP OFFER right away.
-            // For incoming calls, wait until the user taps Accept (phase == CONNECTING)
-            // so RECORD_AUDIO permission is already granted and no CPU/audio is wasted while ringing.
-            if (call.isOutgoing) {
+            // For outgoing calls, wait until MAX returns the native signaling endpointUrl + ICE servers
+            // so PeerConnection uses MAX's TURN/STUN servers and NEVER sends chat messages.
+            if (call.isOutgoing && call.endpointUrl.isNotBlank()) {
                 preparePeerConnection(call)
             }
         } else {
             activePeerUserId = call.peerUserId
             activeIsVideo = call.isVideo
+            if (call.isOutgoing && peerConnection == null && call.endpointUrl.isNotBlank()) {
+                preparePeerConnection(call)
+            }
         }
 
         if (!call.isOutgoing && call.phase == MaxCallPhase.CONNECTING && !answeredIncomingOffer) {
@@ -155,11 +161,16 @@ class MaxCallEngine(
             when (call.phase) {
                 MaxCallPhase.ACTIVE -> current.copy(
                     isMediaConnected = true,
-                    transportStatus = if (call.isVideo) "Flux Video HD" else "Flux Voice HD"
+                    transportStatus = if (call.isVideo) "MAX Video HD" else "MAX Voice HD"
                 )
                 MaxCallPhase.OUTGOING_RINGING -> current.copy(
                     isMediaConnected = false,
-                    transportStatus = if (current.transportStatus.startsWith("Ошибка")) current.transportStatus else "Вызов…"
+                    transportStatus = when {
+                        !call.errorMessage.isNullOrBlank() -> call.errorMessage!!
+                        current.transportStatus.startsWith("Ошибка") -> current.transportStatus
+                        call.endpointUrl.isBlank() -> "Подключение к серверу MAX…"
+                        else -> "Вызов…"
+                    }
                 )
                 MaxCallPhase.INCOMING_RINGING -> current.copy(
                     isMediaConnected = false,
@@ -169,7 +180,7 @@ class MaxCallEngine(
                     isMediaConnected = false,
                     transportStatus = if (current.transportStatus.startsWith("Ошибка")) current.transportStatus else "Соединение (ICE)…"
                 )
-                MaxCallPhase.ENDED -> current.copy(isMediaConnected = false, transportStatus = "")
+                MaxCallPhase.ENDED -> current.copy(isMediaConnected = false, transportStatus = call.errorMessage.orEmpty())
             }
         }
     }
@@ -441,37 +452,49 @@ class MaxCallEngine(
         pc.addTrack(audioTrack, listOf("ARDAMS"))
     }
 
-    private fun buildIceServers(): List<PeerConnection.IceServer> = listOf(
-        // Reachable Russian & global STUN servers
-        PeerConnection.IceServer.builder("stun:stun.oneme.ru:3478").createIceServer(),
-        PeerConnection.IceServer.builder("stun:stun.sipnet.ru:3478").createIceServer(),
-        PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
-        PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
-        // Public TURN relay servers (UDP 80 + TCP 80 + TCP/TLS 443 for mobile symmetric NAT traversal)
-        PeerConnection.IceServer.builder("turn:openrelay.metered.ca:80")
-            .setUsername("openrelayproject")
-            .setPassword("openrelayproject")
-            .createIceServer(),
-        PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443")
-            .setUsername("openrelayproject")
-            .setPassword("openrelayproject")
-            .createIceServer(),
-        PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443?transport=tcp")
-            .setUsername("openrelayproject")
-            .setPassword("openrelayproject")
-            .createIceServer(),
-        PeerConnection.IceServer.builder("turns:openrelay.metered.ca:443?transport=tcp")
-            .setUsername("openrelayproject")
-            .setPassword("openrelayproject")
-            .createIceServer()
-    )
+    private fun buildIceServers(call: MaxActiveCall): List<PeerConnection.IceServer> {
+        val dynamicServers = call.iceServers.mapNotNull { cfg ->
+            if (cfg.urls.isEmpty()) return@mapNotNull null
+            runCatching {
+                val builder = PeerConnection.IceServer.builder(cfg.urls)
+                if (cfg.username.isNotBlank()) builder.setUsername(cfg.username)
+                if (cfg.credential.isNotBlank()) builder.setPassword(cfg.credential)
+                builder.createIceServer()
+            }.getOrNull()
+        }
+        val fallbackServers = listOf(
+            // Reachable Russian & global STUN servers
+            PeerConnection.IceServer.builder("stun:stun.oneme.ru:3478").createIceServer(),
+            PeerConnection.IceServer.builder("stun:stun.sipnet.ru:3478").createIceServer(),
+            PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
+            PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
+            // Public TURN relay servers (UDP 80 + TCP 80 + TCP/TLS 443 for mobile symmetric NAT traversal)
+            PeerConnection.IceServer.builder("turn:openrelay.metered.ca:80")
+                .setUsername("openrelayproject")
+                .setPassword("openrelayproject")
+                .createIceServer(),
+            PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443")
+                .setUsername("openrelayproject")
+                .setPassword("openrelayproject")
+                .createIceServer(),
+            PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443?transport=tcp")
+                .setUsername("openrelayproject")
+                .setPassword("openrelayproject")
+                .createIceServer(),
+            PeerConnection.IceServer.builder("turns:openrelay.metered.ca:443?transport=tcp")
+                .setUsername("openrelayproject")
+                .setPassword("openrelayproject")
+                .createIceServer()
+        )
+        return dynamicServers + fallbackServers
+    }
 
     private fun preparePeerConnection(call: MaxActiveCall) {
         val pcf = ensureFactory() ?: run {
             _mediaState.update { it.copy(transportStatus = "Ошибка WebRTC модуля") }
             return
         }
-        val rtcConfig = PeerConnection.RTCConfiguration(buildIceServers()).apply {
+        val rtcConfig = PeerConnection.RTCConfiguration(buildIceServers(call)).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             iceTransportsType = PeerConnection.IceTransportsType.ALL
             tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED

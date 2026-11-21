@@ -93,6 +93,7 @@ object FluxNotificationHelper {
             .setContentTitle("flux • MAX")
             .setContentText(statusText)
             .setOngoing(true)
+            .setAutoCancel(false)
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -101,6 +102,9 @@ object FluxNotificationHelper {
             .setContentIntent(pi)
             .addAction(0, "Скрыть", hidePi)
             .build()
+            .apply {
+                flags = flags or Notification.FLAG_NO_CLEAR or Notification.FLAG_ONGOING_EVENT
+            }
     }
 
     fun buildActiveCallNotification(

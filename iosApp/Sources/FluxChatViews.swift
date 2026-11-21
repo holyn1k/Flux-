@@ -704,7 +704,9 @@ private struct MessageBubble: View {
 
     @ViewBuilder
     private var mediaBody: some View {
-        if let urlStr = msg.photoUrl, let url = URL(string: urlStr), urlStr.hasPrefix("http") {
+        if FluxGifProtocol.shared.extractGifUrl(text: msg.text) != nil {
+            EmptyView()
+        } else if let urlStr = msg.photoUrl, let url = URL(string: urlStr), urlStr.hasPrefix("http") {
             AsyncImage(url: url) { phase in
                 if let img = phase.image {
                     img.resizable()

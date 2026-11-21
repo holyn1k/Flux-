@@ -1330,10 +1330,11 @@ fun ChatDetailScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
                 .zIndex(2f)
                 .onSizeChanged { topOverlayHeightPx = it.height }
         ) {
-            FluxPastelBanner(alphaScale = 0.40f) {
+            FluxPastelBanner(alphaScale = 0.42f) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2267,7 +2268,11 @@ private fun MessageBubbleRow(
                         }
                     }
 
-                    when (val media = message.media) {
+                    val fluxGifUrl = remember(message.text) {
+                        FluxGifProtocol.extractGifUrl(message.text)
+                    }
+
+                    if (fluxGifUrl == null) when (val media = message.media) {
                         is MessageMediaUi.Photo -> {
                             val photoContext = LocalContext.current
                             val photoModel: Any? = remember(media.localPath, media.remoteUrl) {
@@ -2665,24 +2670,21 @@ private fun MessageBubbleRow(
                         MessageMediaUi.None -> Unit
                     }
 
-                    if (message.text.isNotBlank()) {
-                        val fluxGifUrl = FluxGifProtocol.extractGifUrl(message.text)
-                        if (fluxGifUrl != null) {
-                            FluxGifBubble(
-                                gifUrl = fluxGifUrl,
-                                onClick = { onPhotoClick(fluxGifUrl) }
-                            )
-                        } else {
-                            RichFormattedMessageText(
-                                text = message.text,
-                                entities = message.entities,
-                                baseStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = textSizeSp.sp),
-                                color = bubbleText,
-                                linkColor = MaterialTheme.colorScheme.primary,
-                                strings = strings,
-                                onOpenInAppLink = onOpenInAppLink
-                            )
-                        }
+                    if (fluxGifUrl != null) {
+                        FluxGifBubble(
+                            gifUrl = fluxGifUrl,
+                            onClick = { onPhotoClick(fluxGifUrl) }
+                        )
+                    } else if (message.text.isNotBlank()) {
+                        RichFormattedMessageText(
+                            text = message.text,
+                            entities = message.entities,
+                            baseStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = textSizeSp.sp),
+                            color = bubbleText,
+                            linkColor = MaterialTheme.colorScheme.primary,
+                            strings = strings,
+                            onOpenInAppLink = onOpenInAppLink
+                        )
                     }
 
                     if (!message.translatedText.isNullOrBlank()) {

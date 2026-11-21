@@ -204,6 +204,11 @@ fun FluxRootApp(
     }
 
     LaunchedEffect(authState, prefs.backgroundSyncEnabled, prefs.showBackgroundNotification) {
+        MaxBackgroundService.saveKeepAlivePrefs(
+            context,
+            prefs.backgroundSyncEnabled,
+            prefs.showBackgroundNotification
+        )
         when {
             authState is AuthUiState.Ready && prefs.backgroundSyncEnabled && prefs.showBackgroundNotification -> {
                 MaxBackgroundService.start(context)

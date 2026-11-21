@@ -349,6 +349,13 @@ enum class MaxCallPhase {
     ENDED
 }
 
+@Serializable
+data class MaxIceServerConfig(
+    val urls: List<String>,
+    val username: String = "",
+    val credential: String = ""
+)
+
 data class MaxActiveCall(
     val callId: String,
     val peerUserId: Long,
@@ -360,7 +367,9 @@ data class MaxActiveCall(
     val callToken: String = "",
     val joinLink: String = "",
     val endpointUrl: String = "",
-    val connectedAtMillis: Long = 0L
+    val connectedAtMillis: Long = 0L,
+    val iceServers: List<MaxIceServerConfig> = emptyList(),
+    val errorMessage: String? = null
 )
 
 @Serializable
