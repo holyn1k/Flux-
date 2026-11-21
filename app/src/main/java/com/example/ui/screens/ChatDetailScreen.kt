@@ -128,6 +128,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -183,9 +184,11 @@ import com.example.data.TextEntityKind
 import com.example.data.TextEntityUi
 import com.example.data.UserProfileUi
 import com.example.localization.FluxStrings
+import com.example.ui.FileDownloadStateUi
 import com.example.ui.PlayingAudioUi
 import com.example.ui.components.AudioTrackBubble
 import com.example.ui.components.ContactBubble
+import com.example.ui.components.DocumentMessageBubble
 import com.example.ui.components.FluxAvatar
 import com.example.ui.components.FluxBadge
 import com.example.ui.components.FluxGifBubble
@@ -202,6 +205,7 @@ import com.example.ui.components.RichFormattedMessageText
 import com.example.ui.components.StickerBubbleView
 import com.example.ui.components.TypingDotsIndicator
 import com.example.ui.components.VideoNoteBubble
+import com.example.ui.components.VoiceMessageBubble
 import com.example.ui.theme.LocalFluxColors
 import com.example.ui.theme.LocalFluxVisualConfig
 import com.flux.shared.gif.FluxGifProtocol
@@ -281,6 +285,9 @@ fun ChatDetailScreen(
     onStartCall: (Long, Boolean) -> Unit,
     onSearchMessages: suspend (Long, String) -> List<MessageItemUi>,
     onResolveMediaUrl: suspend (Long, Long, MessageMediaUi) -> String? = { _, _, _ -> null },
+    fileDownloads: Map<Long, FileDownloadStateUi> = emptyMap(),
+    onDownloadOrOpenDocument: (Long, Long, MessageMediaUi.Document, (String) -> Unit) -> Unit = { _, _, _, _ -> },
+    onEnsureVoiceLocalFile: suspend (Long, String) -> String? = { _, src -> src },
     onOpenInAppLink: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -352,9 +359,30 @@ fun ChatDetailScreen(
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var recordedFilePath by remember { mutableStateOf<String?>(null) }
 
-    // Voice playback state
+    // Voice playback state (supports pause, resume, seeking/scrubbing, and speed for ALL voice messages)
     var playingMessageId by remember { mutableStateOf<Long?>(null) }
+    var voiceIsPlaying by remember { mutableStateOf(false) }
+    var voiceIsBuffering by remember { mutableStateOf(false) }
+    var voicePositionMs by remember { mutableIntStateOf(0) }
+    var voiceDurationMs by remember { mutableIntStateOf(0) }
+    var voiceSpeed by remember { mutableFloatStateOf(1.0f) }
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+
+    LaunchedEffect(playingMessageId, voiceIsPlaying) {
+        while (playingMessageId != null && voiceIsPlaying) {
+            val mp = mediaPlayer
+            if (mp != null) {
+                runCatching {
+                    if (mp.isPlaying) {
+                        voicePositionMs = mp.currentPosition
+                        val dur = mp.duration
+                        if (dur > 0) voiceDurationMs = dur
+                    }
+                }
+            }
+            delay(100L)
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -529,7 +557,7 @@ fun ChatDetailScreen(
         derivedStateOf { listState.firstVisibleItemIndex > 1 }
     }
 
-    LaunchedEffect(messages.size) {
+    LaunchedEffect(messages.lastOrNull()?.id, messages.size) {
         if (messages.isNotEmpty()) {
             onMarkVisible(chatId, messages.takeLast(10).map { it.id })
         }
@@ -1023,11 +1051,18 @@ fun ChatDetailScreen(
                         key = { it.id },
                         contentType = { it.media::class.simpleName ?: "text" }
                     ) { msg ->
+                        val isVoiceActive = playingMessageId == msg.id
                         MessageBubbleRow(
                             message = msg,
                             textSizeSp = textSizeSp,
                             strings = strings,
-                            isPlayingVoice = playingMessageId == msg.id,
+                            isVoiceActive = isVoiceActive,
+                            isPlayingVoice = isVoiceActive && voiceIsPlaying,
+                            isBufferingVoice = isVoiceActive && voiceIsBuffering,
+                            voicePositionMs = if (isVoiceActive) voicePositionMs else 0,
+                            voiceDurationMs = if (isVoiceActive) voiceDurationMs else 0,
+                            voiceSpeed = voiceSpeed,
+                            documentDownloadState = fileDownloads[msg.id],
                             playingAudioPath = if (playingAudio?.isPlaying == true) playingAudio.path else null,
                             showSenderName = !msg.isOutgoing && (chat?.kind == ChatKind.GROUP || chat?.kind == ChatKind.SUPERGROUP),
                             isBotChat = chat?.isBot == true,
@@ -1065,60 +1100,154 @@ fun ChatDetailScreen(
                             onVotePoll = { optId ->
                                 onVotePoll(chatId, msg.id, intArrayOf(optId))
                             },
-                        onOpenDocument = { path ->
-                            try {
-                                if (path.startsWith("http", ignoreCase = true)) {
-                                    val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(path))
-                                    context.startActivity(intent)
-                                } else {
-                                    val file = File(path)
-                                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                                    val ext = file.extension.lowercase()
-                                    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
-                                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                                        setDataAndType(uri, mime)
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                    context.startActivity(Intent.createChooser(intent, file.name))
-                                }
-                            } catch (_: Exception) {
-                            }
-                        },
-                        onPlayVoice = { path ->
-                            if (playingMessageId == msg.id) {
-                                runCatching { mediaPlayer?.stop() }
-                                runCatching { mediaPlayer?.release() }
-                                mediaPlayer = null
-                                playingMessageId = null
-                            } else {
-                                runCatching { mediaPlayer?.release() }
-                                runCatching {
-                                    val isRemote = path.startsWith("http", ignoreCase = true)
-                                    val mp = MediaPlayer().apply {
-                                        setDataSource(path)
-                                        setOnCompletionListener {
-                                            playingMessageId = null
-                                        }
-                                        setOnErrorListener { _, _, _ ->
-                                            playingMessageId = null
-                                            true
-                                        }
-                                        if (isRemote) {
-                                            setOnPreparedListener { it.start() }
-                                            prepareAsync()
+                            onDocumentClick = { docMedia ->
+                                onDownloadOrOpenDocument(chatId, msg.id, docMedia) { localPath ->
+                                    try {
+                                        if (localPath.startsWith("http", ignoreCase = true)) {
+                                            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(localPath))
+                                            context.startActivity(intent)
                                         } else {
-                                            prepare()
-                                            start()
+                                            val file = File(localPath)
+                                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                                            val ext = file.extension.lowercase()
+                                            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+                                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                setDataAndType(uri, mime)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(Intent.createChooser(intent, file.name))
+                                        }
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            },
+                            onPlayVoice = { path ->
+                                val curMp = mediaPlayer
+                                if (playingMessageId == msg.id && curMp != null) {
+                                    // True PAUSE / RESUME without resetting position!
+                                    runCatching {
+                                        if (curMp.isPlaying) {
+                                            curMp.pause()
+                                            voicePositionMs = curMp.currentPosition
+                                            voiceIsPlaying = false
+                                        } else {
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                                runCatching {
+                                                    curMp.playbackParams = curMp.playbackParams.setSpeed(voiceSpeed)
+                                                }
+                                            }
+                                            curMp.start()
+                                            voiceIsPlaying = true
                                         }
                                     }
-                                    mediaPlayer = mp
+                                } else {
+                                    runCatching { mediaPlayer?.stop() }
+                                    runCatching { mediaPlayer?.release() }
+                                    mediaPlayer = null
                                     playingMessageId = msg.id
+                                    voiceIsPlaying = false
+                                    voiceIsBuffering = true
+                                    voicePositionMs = 0
+                                    val fallbackDur = ((msg.media as? MessageMediaUi.VoiceNote)?.durationSec ?: 0) * 1000
+                                    voiceDurationMs = fallbackDur
+                                    val targetMsgId = msg.id
+                                    scope.launch {
+                                        val localOrDirect = runCatching {
+                                            onEnsureVoiceLocalFile(targetMsgId, path)
+                                        }.getOrNull() ?: path
+                                        if (playingMessageId != targetMsgId) return@launch
+                                        val isRemote = localOrDirect.startsWith("http", ignoreCase = true)
+                                        val created = runCatching {
+                                            MediaPlayer().apply {
+                                                setDataSource(localOrDirect)
+                                                setOnCompletionListener {
+                                                    if (playingMessageId == targetMsgId) {
+                                                        voiceIsPlaying = false
+                                                        voicePositionMs = 0
+                                                        runCatching { seekTo(0) }
+                                                    }
+                                                }
+                                                setOnErrorListener { _, _, _ ->
+                                                    if (playingMessageId == targetMsgId) {
+                                                        voiceIsPlaying = false
+                                                        voiceIsBuffering = false
+                                                        playingMessageId = null
+                                                    }
+                                                    true
+                                                }
+                                                if (isRemote) {
+                                                    setOnPreparedListener { mp ->
+                                                        if (playingMessageId != targetMsgId) {
+                                                            runCatching { mp.release() }
+                                                            return@setOnPreparedListener
+                                                        }
+                                                        if (mp.duration > 0) voiceDurationMs = mp.duration
+                                                        voiceIsBuffering = false
+                                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && voiceSpeed != 1.0f) {
+                                                            runCatching { mp.playbackParams = mp.playbackParams.setSpeed(voiceSpeed) }
+                                                        }
+                                                        mp.start()
+                                                        voiceIsPlaying = true
+                                                    }
+                                                    prepareAsync()
+                                                } else {
+                                                    prepare()
+                                                    if (duration > 0) voiceDurationMs = duration
+                                                    voiceIsBuffering = false
+                                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && voiceSpeed != 1.0f) {
+                                                        runCatching { playbackParams = playbackParams.setSpeed(voiceSpeed) }
+                                                    }
+                                                    start()
+                                                    voiceIsPlaying = true
+                                                }
+                                            }
+                                        }.getOrNull()
+                                        if (created != null && playingMessageId == targetMsgId) {
+                                            mediaPlayer = created
+                                        } else {
+                                            runCatching { created?.release() }
+                                            if (playingMessageId == targetMsgId) {
+                                                voiceIsBuffering = false
+                                                voiceIsPlaying = false
+                                                playingMessageId = null
+                                            }
+                                        }
+                                    }
                                 }
-                            }
-                        },
-                        onPlayAudioTrack = { path, title, performer ->
-                            onPlayAudioTrack(path, title, performer)
-                        },
+                            },
+                            onSeekVoiceFraction = { frac ->
+                                val mp = mediaPlayer
+                                if (playingMessageId == msg.id && mp != null) {
+                                    runCatching {
+                                        val dur = mp.duration.takeIf { it > 0 } ?: voiceDurationMs
+                                        if (dur > 0) {
+                                            val targetMs = (dur * frac.coerceIn(0f, 1f)).toInt().coerceIn(0, dur)
+                                            mp.seekTo(targetMs)
+                                            voicePositionMs = targetMs
+                                        }
+                                    }
+                                }
+                            },
+                            onCycleVoiceSpeed = {
+                                voiceSpeed = when {
+                                    voiceSpeed < 1.4f -> 1.5f
+                                    voiceSpeed < 1.9f -> 2.0f
+                                    else -> 1.0f
+                                }
+                                val mp = mediaPlayer
+                                if (mp != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                    runCatching {
+                                        val wasPlaying = mp.isPlaying
+                                        mp.playbackParams = mp.playbackParams.setSpeed(voiceSpeed)
+                                        if (!wasPlaying && mp.isPlaying) {
+                                            mp.pause()
+                                        }
+                                    }
+                                }
+                            },
+                            onPlayAudioTrack = { path, title, performer ->
+                                onPlayAudioTrack(path, title, performer)
+                            },
                         onOpenUserChat = { uid ->
                             scope.launch { onOpenUserChat(uid) }
                         },
@@ -1893,7 +2022,13 @@ private fun MessageBubbleRow(
     message: MessageItemUi,
     textSizeSp: Float,
     strings: FluxStrings,
+    isVoiceActive: Boolean,
     isPlayingVoice: Boolean,
+    isBufferingVoice: Boolean,
+    voicePositionMs: Int,
+    voiceDurationMs: Int,
+    voiceSpeed: Float,
+    documentDownloadState: FileDownloadStateUi?,
     playingAudioPath: String?,
     showSenderName: Boolean,
     isBotChat: Boolean = false,
@@ -1904,8 +2039,10 @@ private fun MessageBubbleRow(
     onDownloadFile: (Int) -> Unit,
     onResolveMediaUrl: suspend (MessageMediaUi) -> String? = { null },
     onVotePoll: (Int) -> Unit,
-    onOpenDocument: (String) -> Unit,
+    onDocumentClick: (MessageMediaUi.Document) -> Unit,
     onPlayVoice: (String) -> Unit,
+    onSeekVoiceFraction: (Float) -> Unit,
+    onCycleVoiceSpeed: () -> Unit,
     onPlayAudioTrack: (String, String, String) -> Unit,
     onOpenUserChat: (Long) -> Unit,
     onCallbackClick: (ByteArray) -> Unit,
@@ -2264,127 +2401,33 @@ private fun MessageBubbleRow(
                         }
 
                         is MessageMediaUi.VoiceNote -> {
-                            var resolvedVoiceUrl by remember(message.id, media.remoteId) { mutableStateOf<String?>(null) }
-                            var resolvingVoice by remember(message.id, media.remoteId) { mutableStateOf(false) }
-                            val voiceSource = media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
-                                ?: media.remoteUrl?.takeIf { it.isNotBlank() }
-                                ?: resolvedVoiceUrl
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 44.dp)
-                                    .clickable {
-                                        if (voiceSource != null) {
-                                            onPlayVoice(voiceSource)
-                                        } else if (!resolvingVoice) {
-                                            resolvingVoice = true
-                                            scope.launch {
-                                                val fetched = runCatching { onResolveMediaUrl(media) }.getOrNull()
-                                                resolvingVoice = false
-                                                if (!fetched.isNullOrBlank()) {
-                                                    resolvedVoiceUrl = fetched
-                                                    onPlayVoice(fetched)
-                                                } else {
-                                                    onDownloadFile(media.fileId)
-                                                }
-                                            }
-                                        }
-                                    }
-                                    .padding(vertical = 4.dp)
-                            ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(40.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        if (resolvingVoice) {
-                                            CircularProgressIndicator(
-                                                color = MaterialTheme.colorScheme.onPrimary,
-                                                strokeWidth = 2.dp,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = when {
-                                                    voiceSource == null -> Icons.Rounded.Download
-                                                    isPlayingVoice -> Icons.Rounded.Pause
-                                                    else -> Icons.Rounded.PlayArrow
-                                                },
-                                                contentDescription = strings.voiceLabel,
-                                                tint = MaterialTheme.colorScheme.onPrimary,
-                                                modifier = Modifier.size(22.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                                Text(
-                                    text = "${strings.voiceLabel} • ${MaxUiHelpers.formatDuration(media.durationSec)}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = bubbleText
-                                )
-                            }
+                            VoiceMessageBubble(
+                                messageId = message.id,
+                                media = media,
+                                isActive = isVoiceActive,
+                                isPlaying = isPlayingVoice,
+                                isBuffering = isBufferingVoice,
+                                positionMs = voicePositionMs,
+                                durationMs = voiceDurationMs,
+                                playbackSpeed = voiceSpeed,
+                                bubbleTextColor = bubbleText,
+                                strings = strings,
+                                onTogglePlayPause = onPlayVoice,
+                                onSeekFraction = onSeekVoiceFraction,
+                                onCycleSpeed = onCycleVoiceSpeed,
+                                onResolveUrl = { onResolveMediaUrl(media) },
+                                onDownloadFallback = onDownloadFile
+                            )
                         }
 
                         is MessageMediaUi.Document -> {
-                            var resolvedDocUrl by remember(message.id, media.remoteId) { mutableStateOf<String?>(null) }
-                            var resolvingDoc by remember(message.id, media.remoteId) { mutableStateOf(false) }
-                            val docSource = media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
-                                ?: media.remoteUrl?.takeIf { it.isNotBlank() }
-                                ?: resolvedDocUrl
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        if (docSource != null) {
-                                            onOpenDocument(docSource)
-                                        } else if (!resolvingDoc) {
-                                            resolvingDoc = true
-                                            scope.launch {
-                                                val fetched = runCatching { onResolveMediaUrl(media) }.getOrNull()
-                                                resolvingDoc = false
-                                                if (!fetched.isNullOrBlank()) {
-                                                    resolvedDocUrl = fetched
-                                                    onOpenDocument(fetched)
-                                                } else {
-                                                    onDownloadFile(media.fileId)
-                                                }
-                                            }
-                                        }
-                                    }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    if (resolvingDoc) {
-                                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
-                                    } else {
-                                        Icon(
-                                            imageVector = if (docSource != null) Icons.Rounded.Description else Icons.Rounded.Download,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                    Column {
-                                        Text(
-                                            text = media.fileName.ifBlank { strings.documentLabel },
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = MaxUiHelpers.formatFileSize(media.sizeBytes),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
+                            DocumentMessageBubble(
+                                media = media,
+                                downloadState = documentDownloadState,
+                                bubbleTextColor = bubbleText,
+                                strings = strings,
+                                onClick = { onDocumentClick(media) }
+                            )
                             if (message.text.isNotBlank()) Spacer(modifier = Modifier.height(6.dp))
                         }
 

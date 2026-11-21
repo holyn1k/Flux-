@@ -21,7 +21,7 @@ object FluxNotificationHelper {
     const val BG_SYNC_NOTIFICATION_ID = 4001
     private const val CHANNEL_MESSAGES = "flux_messages_channel"
     private const val CHANNEL_CALLS = "flux_calls_channel"
-    private const val CHANNEL_BACKGROUND_SYNC = "flux_bg_sync_channel"
+    private const val CHANNEL_BACKGROUND_SYNC = "flux_bg_sync_channel_v2"
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -55,10 +55,13 @@ object FluxNotificationHelper {
                     NotificationChannel(
                         CHANNEL_BACKGROUND_SYNC,
                         "Фоновое подключение MAX",
-                        NotificationManager.IMPORTANCE_MIN
+                        NotificationManager.IMPORTANCE_LOW
                     ).apply {
                         description = "Поддержка фонового получения сообщений и звонков"
                         setShowBadge(false)
+                        setSound(null, null)
+                        enableVibration(false)
+                        enableLights(false)
                     }
                 )
             }
@@ -90,9 +93,11 @@ object FluxNotificationHelper {
             .setContentTitle("flux • MAX")
             .setContentText(statusText)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(pi)
             .addAction(0, "Скрыть", hidePi)
             .build()

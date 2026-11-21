@@ -35,6 +35,9 @@ class FluxApp : Application(), ImageLoaderFactory {
 
     override fun newImageLoader(): ImageLoader {
         return ImageLoader.Builder(this)
+            .callFactory { request ->
+                com.flux.shared.max.platformMaxOkHttpClient().newCall(request)
+            }
             .components {
                 add(SvgDecoder.Factory())
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {

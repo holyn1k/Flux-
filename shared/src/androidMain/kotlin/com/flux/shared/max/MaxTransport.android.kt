@@ -4,8 +4,11 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import com.flux.shared.AndroidSharedStorageHolder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -52,19 +55,127 @@ import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
 /**
- * Routes MAX sockets directly over a physical non-VPN network (Wi-Fi / Cellular / Ethernet)
- * whenever VPN bypass is enabled, preventing MAX from dropping/blocking sessions with EOF
- * while a device VPN is active.
+ * Routes MAX sockets, media uploads, WebRTC calls, and file downloads directly over
+ * a physical non-VPN network (Wi-Fi / Cellular / Ethernet) whenever VPN bypass is enabled.
+ * Uses live ConnectivityManager.NetworkCallback tracking (Android 10-15 safe) AND
+ * ConnectivityManager.bindProcessToNetwork so native WebRTC/MediaPlayer/Coil also bypass VPN.
  */
 internal object MaxNetworkRouter {
     @Volatile
     var vpnBypassEnabled: Boolean = true
+        set(value) {
+            field = value
+            if (!value) {
+                strictVpnLockdownDetected = false
+            }
+            ensureCallbacksRegistered()
+            applyProcessNetworkBinding()
+        }
+
+    @Volatile
+    private var strictVpnLockdownDetected: Boolean = false
+
+    @Volatile
+    private var currentlyBoundNetwork: Network? = null
+
+    private val callbacksRegistered = AtomicBoolean(false)
+    private val directNetworks = ConcurrentHashMap<Network, NetworkCapabilities>()
+    private val vpnNetworks = ConcurrentHashMap<Network, NetworkCapabilities>()
 
     private fun connectivityManager(): ConnectivityManager? = runCatching {
         AndroidSharedStorageHolder.appContext?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     }.getOrNull()
 
+    fun ensureCallbacksRegistered() {
+        if (callbacksRegistered.get()) return
+        val cm = connectivityManager() ?: return
+        if (!callbacksRegistered.compareAndSet(false, true)) return
+
+        // Seed from existing networks if available
+        runCatching {
+            @Suppress("DEPRECATION")
+            cm.allNetworks.forEach { net ->
+                val caps = cm.getNetworkCapabilities(net) ?: return@forEach
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    vpnNetworks[net] = caps
+                } else if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                ) {
+                    directNetworks[net] = caps
+                }
+            }
+        }
+
+        // Live tracking of physical non-VPN networks (works reliably on Android 11-15 even while VPN is active!)
+        runCatching {
+            val directReq = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            cm.registerNetworkCallback(directReq, object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
+                    if (caps != null && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                        directNetworks[network] = caps
+                    }
+                    strictVpnLockdownDetected = false
+                    applyProcessNetworkBinding()
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    if (!networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                        networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    ) {
+                        directNetworks[network] = networkCapabilities
+                    } else {
+                        directNetworks.remove(network)
+                    }
+                    applyProcessNetworkBinding()
+                }
+
+                override fun onLost(network: Network) {
+                    directNetworks.remove(network)
+                    if (currentlyBoundNetwork == network) {
+                        currentlyBoundNetwork = null
+                    }
+                    applyProcessNetworkBinding()
+                }
+            })
+        }
+
+        // Live tracking of active VPN transports
+        runCatching {
+            val vpnReq = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            cm.registerNetworkCallback(vpnReq, object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
+                    if (caps != null) vpnNetworks[network] = caps
+                    strictVpnLockdownDetected = false
+                    applyProcessNetworkBinding()
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    vpnNetworks[network] = networkCapabilities
+                    applyProcessNetworkBinding()
+                }
+
+                override fun onLost(network: Network) {
+                    vpnNetworks.remove(network)
+                    strictVpnLockdownDetected = false
+                    applyProcessNetworkBinding()
+                }
+            })
+        }
+
+        applyProcessNetworkBinding()
+    }
+
     fun isVpnActive(): Boolean {
+        ensureCallbacksRegistered()
+        if (vpnNetworks.isNotEmpty()) return true
         val cm = connectivityManager() ?: return false
         return runCatching {
             val active = cm.activeNetwork
@@ -77,13 +188,40 @@ internal object MaxNetworkRouter {
         }.getOrDefault(false)
     }
 
-    fun findDirectNonVpnNetwork(): Network? {
-        if (!vpnBypassEnabled) return null
+    fun findActiveVpnNetwork(): Network? {
+        ensureCallbacksRegistered()
+        vpnNetworks.keys.firstOrNull()?.let { return it }
         val cm = connectivityManager() ?: return null
         return runCatching {
+            val active = cm.activeNetwork
+            if (active != null && cm.getNetworkCapabilities(active)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
+                return@runCatching active
+            }
             @Suppress("DEPRECATION")
-            val candidates = cm.allNetworks.mapNotNull { net ->
-                val caps = cm.getNetworkCapabilities(net) ?: return@mapNotNull null
+            cm.allNetworks.firstOrNull { net ->
+                cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            }
+        }.getOrNull()
+    }
+
+    fun findDirectNonVpnNetwork(): Network? {
+        ensureCallbacksRegistered()
+        if (!vpnBypassEnabled || strictVpnLockdownDetected) return null
+        val cm = connectivityManager() ?: return null
+        return runCatching {
+            val pool = LinkedHashMap<Network, NetworkCapabilities>()
+            directNetworks.forEach { (net, caps) -> pool[net] = caps }
+            @Suppress("DEPRECATION")
+            cm.allNetworks.forEach { net ->
+                val caps = cm.getNetworkCapabilities(net) ?: return@forEach
+                val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                val notVpn = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                if (hasInternet && notVpn) {
+                    pool[net] = caps
+                }
+            }
+            val candidates = pool.entries.mapNotNull { (net, caps) ->
                 val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 val notVpn = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
                     !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
@@ -101,13 +239,43 @@ internal object MaxNetworkRouter {
         }.getOrNull()
     }
 
+    /**
+     * Binds the entire Android process (TCP, WebSocket, OkHttp, WebRTC C++ sockets, MediaPlayer, Coil)
+     * directly to the physical non-VPN network when VPN bypass is enabled and VPN is active.
+     */
+    fun applyProcessNetworkBinding() {
+        val cm = connectivityManager() ?: return
+        val target: Network? = if (vpnBypassEnabled && isVpnActive() && !strictVpnLockdownDetected) {
+            findDirectNonVpnNetwork()
+        } else {
+            null
+        }
+        if (target == currentlyBoundNetwork) return
+        runCatching {
+            cm.bindProcessToNetwork(target)
+            currentlyBoundNetwork = target
+        }.onFailure {
+            runCatching { cm.bindProcessToNetwork(null) }
+            currentlyBoundNetwork = null
+        }
+    }
+
+    fun reportDirectNetworkBlockedByOs() {
+        strictVpnLockdownDetected = true
+        val cm = connectivityManager() ?: return
+        runCatching { cm.bindProcessToNetwork(null) }
+        currentlyBoundNetwork = null
+    }
+
     fun routeLabel(): String {
         val vpnOn = isVpnActive()
         val cm = connectivityManager()
         val directNet = findDirectNonVpnNetwork()
         return when {
+            vpnOn && vpnBypassEnabled && strictVpnLockdownDetected ->
+                "VPN активен • Включён режим «Без VPN блокировать» в ОС"
             vpnOn && vpnBypassEnabled && directNet != null -> {
-                val caps = cm?.getNetworkCapabilities(directNet)
+                val caps = directNetworks[directNet] ?: cm?.getNetworkCapabilities(directNet)
                 val medium = when {
                     caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "Wi-Fi"
                     caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "Мобильная сеть"
@@ -116,7 +284,7 @@ internal object MaxNetworkRouter {
                 }
                 "VPN активен • Обход через $medium"
             }
-            vpnOn && vpnBypassEnabled -> "VPN активен • Прямой шлюз (fallback)"
+            vpnOn && vpnBypassEnabled -> "VPN активен • Прямой шлюз (поиск сети…)"
             vpnOn -> "VPN активен • Обход выключен"
             else -> "Прямое соединение MAX"
         }
@@ -223,6 +391,7 @@ private object SharedOkHttp {
         .build()
 
     fun wsClientForCurrentRoute(): OkHttpClient {
+        MaxNetworkRouter.applyProcessNetworkBinding()
         val directNet = if (MaxNetworkRouter.vpnBypassEnabled && MaxNetworkRouter.isVpnActive()) {
             MaxNetworkRouter.findDirectNonVpnNetwork()
         } else {
@@ -239,6 +408,7 @@ private object SharedOkHttp {
     }
 
     fun httpClientForCurrentRoute(): OkHttpClient {
+        MaxNetworkRouter.applyProcessNetworkBinding()
         val directNet = if (MaxNetworkRouter.vpnBypassEnabled && MaxNetworkRouter.isVpnActive()) {
             MaxNetworkRouter.findDirectNonVpnNetwork()
         } else {
@@ -254,6 +424,8 @@ private object SharedOkHttp {
         }.getOrDefault(defaultHttpClient)
     }
 }
+
+fun platformMaxOkHttpClient(): OkHttpClient = SharedOkHttp.httpClientForCurrentRoute()
 
 actual class PlatformWebSocket actual constructor() {
     private var webSocket: WebSocket? = null
@@ -437,11 +609,13 @@ actual class PlatformBinarySocket actual constructor() {
         var lastError: Throwable? = null
 
         // 1. If VPN Bypass is enabled and a physical non-VPN network exists, connect directly via it first!
+        MaxNetworkRouter.applyProcessNetworkBinding()
         val directNonVpnNetwork = if (MaxNetworkRouter.vpnBypassEnabled) {
             MaxNetworkRouter.findDirectNonVpnNetwork()
         } else {
             null
         }
+        var directFailed = false
         if (directNonVpnNetwork != null) {
             val directAddrs = MaxNetworkRouter.resolveHost(host, directNonVpnNetwork)
             for (addr in directAddrs) {
@@ -457,8 +631,15 @@ actual class PlatformBinarySocket actual constructor() {
                 } catch (t: Throwable) {
                     runCatching { candidate?.close() }
                     lastError = t
+                    directFailed = true
                 }
             }
+        }
+
+        // If Android has "Block connections without VPN" active, direct network fails with EPERM/timeout;
+        // unbind process network so default/VPN fallback can still connect cleanly.
+        if (directFailed && MaxNetworkRouter.isVpnActive()) {
+            MaxNetworkRouter.reportDirectNetworkBlockedByOs()
         }
 
         // 2. Try direct default-route sockets BEFORE system proxies (avoids broken local VPN/HTTP proxies causing EOF)
@@ -672,22 +853,40 @@ private val publicWebHttpClient: OkHttpClient by lazy {
         .build()
 }
 
+private fun executePublicWebRequest(request: Request): String? {
+    val primary = runCatching {
+        publicWebHttpClient.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) null else resp.body?.string()
+        }
+    }.getOrNull()
+    if (primary != null) return primary
+
+    // If process is bound to direct non-VPN network and a global service (badges/GIFs)
+    // is blocked on the direct network, retry via the active VPN network if present.
+    val vpnNet = MaxNetworkRouter.findActiveVpnNetwork() ?: return null
+    return runCatching {
+        val vpnClient = publicWebHttpClient.newBuilder()
+            .socketFactory(vpnNet.socketFactory)
+            .dns(MaxNetworkBoundDns(vpnNet))
+            .build()
+        vpnClient.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) null else resp.body?.string()
+        }
+    }.getOrNull()
+}
+
 actual suspend fun platformHttpGetText(
     url: String,
     headers: Map<String, String>
 ): String? = withContext(Dispatchers.IO) {
-    runCatching {
-        val reqBuilder = Request.Builder()
-            .url(url)
-            .get()
-        if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
-            reqBuilder.header("User-Agent", "FluxMessenger/1.0 (Android)")
-        }
-        headers.forEach { (k, v) -> reqBuilder.header(k, v) }
-        publicWebHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
-            if (!resp.isSuccessful) null else resp.body?.string()
-        }
-    }.getOrNull()
+    val reqBuilder = Request.Builder()
+        .url(url)
+        .get()
+    if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+        reqBuilder.header("User-Agent", "FluxMessenger/1.0 (Android)")
+    }
+    headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+    executePublicWebRequest(reqBuilder.build())
 }
 
 actual suspend fun platformHttpPostJson(
@@ -695,20 +894,16 @@ actual suspend fun platformHttpPostJson(
     jsonBody: String,
     headers: Map<String, String>
 ): String? = withContext(Dispatchers.IO) {
-    runCatching {
-        val body = jsonBody.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
-        val reqBuilder = Request.Builder()
-            .url(url)
-            .header("Content-Type", "application/json")
-            .post(body)
-        if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
-            reqBuilder.header("User-Agent", "FluxMessenger/1.0 (Android)")
-        }
-        headers.forEach { (k, v) -> reqBuilder.header(k, v) }
-        publicWebHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
-            if (!resp.isSuccessful) null else resp.body?.string()
-        }
-    }.getOrNull()
+    val body = jsonBody.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
+    val reqBuilder = Request.Builder()
+        .url(url)
+        .header("Content-Type", "application/json")
+        .post(body)
+    if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+        reqBuilder.header("User-Agent", "FluxMessenger/1.0 (Android)")
+    }
+    headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+    executePublicWebRequest(reqBuilder.build())
 }
 
 actual fun platformRandomUuid(): String = UUID.randomUUID().toString()

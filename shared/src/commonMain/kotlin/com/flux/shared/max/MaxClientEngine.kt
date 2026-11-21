@@ -44,6 +44,7 @@ class MaxClientEngine {
         private const val KEY_CALL_HISTORY = "call_history"
         private const val KEY_BLOCKED_IDS = "blocked_user_ids"
         private const val KEY_DELETED_MESSAGES = "deleted_messages_v1"
+        private const val KEY_RECENT_MESSAGES = "recent_messages_v1"
         private const val KEY_LOCAL_STORIES = "local_stories_v1"
         private const val KEY_STICKER_SETS = "cached_sticker_sets_v1"
         private const val FLUX_CALL_SIGNAL_PREFIX = "\u2063FLUX_CALL:"
@@ -100,6 +101,7 @@ class MaxClientEngine {
     private val usersById = LinkedHashMap<Long, MaxUser>()
     private val chatParticipantIds = LinkedHashMap<Long, List<Long>>()
     private val chatPeerReadMarks = LinkedHashMap<Long, Long>()
+    private val localReadMarkByChat = LinkedHashMap<Long, Long>()
     private val deletedMessagesByChat = LinkedHashMap<Long, LinkedHashMap<Long, MaxMessage>>()
     private val pendingResponses = LinkedHashMap<Int, CompletableDeferred<Result<JsonObject>>>()
     private val pendingIncomingCallOffers = LinkedHashMap<String, MaxCallSignal>()
@@ -123,6 +125,7 @@ class MaxClientEngine {
     private var pingJob: Job? = null
     private var qrPollJob: Job? = null
     private var reconnectJob: Job? = null
+    private var saveRecentMessagesJob: Job? = null
     private var reconnectAttempt = 0
     private var consecutiveHandshakeFailures = 0
     private var lastFrameReceivedMs = 0L
@@ -136,7 +139,7 @@ class MaxClientEngine {
         val prev = vpnBypassEnabledState
         vpnBypassEnabledState = enabled
         platformSetVpnBypassEnabled(enabled)
-        if (prev != null && prev != enabled && started && (!isSocketOpen || !handshakeCompleted)) {
+        if (prev != null && prev != enabled && started) {
             retryConnectionNow()
         }
     }
@@ -148,6 +151,9 @@ class MaxClientEngine {
 
     fun setKeepDeletedMessages(enabled: Boolean) {
         privacyKeepDeletedMessages = enabled
+        if (enabled) {
+            scheduleSaveRecentMessages()
+        }
         if (enabled && deletedMessagesByChat.isNotEmpty()) {
             val map = _messagesByChat.value.toMutableMap()
             var changed = false
@@ -321,6 +327,7 @@ class MaxClientEngine {
     private fun restoreCachedSnapshot() {
         restoreCallHistory()
         restoreDeletedMessages()
+        restoreRecentMessages()
         restoreLocalStories()
         restoreCachedStickerSets()
         val raw = storage.getString(slotKey(KEY_SNAPSHOT)) ?: return
@@ -346,6 +353,54 @@ class MaxClientEngine {
             list.forEach { msg ->
                 val bucket = deletedMessagesByChat.getOrPut(msg.chatId) { LinkedHashMap() }
                 bucket[msg.id] = msg.copy(isDeletedByPeer = true)
+            }
+        }
+    }
+
+    private fun restoreRecentMessages() {
+        val raw = storage.getString(slotKey(KEY_RECENT_MESSAGES)) ?: return
+        runCatching {
+            val list = MaxPacketCodec.json.decodeFromString(
+                ListSerializer(MaxMessage.serializer()),
+                raw
+            )
+            if (list.isEmpty()) return
+            val map = _messagesByChat.value.toMutableMap()
+            list.groupBy { it.chatId }.forEach { (cid, msgs) ->
+                val existing = map[cid].orEmpty().associateBy { it.id }.toMutableMap()
+                msgs.forEach { m -> existing.putIfAbsent(m.id, m) }
+                map[cid] = existing.values.sortedBy { it.timestampMs.takeIf { ts -> ts > 0L } ?: (it.timestampSec * 1000L) }
+            }
+            _messagesByChat.value = map
+        }
+    }
+
+    private fun scheduleSaveRecentMessages() {
+        if (!privacyKeepDeletedMessages) return
+        saveRecentMessagesJob?.cancel()
+        saveRecentMessagesJob = scope.launch {
+            delay(800L)
+            runCatching {
+                val activeStoryIds = _stories.value.map { it.id }.toSet()
+                val recent = _messagesByChat.value.values
+                    .flatMap { chatMsgs ->
+                        chatMsgs
+                            .filter {
+                                it.id > 0L &&
+                                    !it.isSending &&
+                                    !it.isDeletedByPeer &&
+                                    it.id !in activeStoryIds &&
+                                    !it.text.startsWith(FLUX_CALL_SIGNAL_PREFIX)
+                            }
+                            .takeLast(15)
+                    }
+                    .sortedByDescending { it.timestampMs.takeIf { ts -> ts > 0L } ?: (it.timestampSec * 1000L) }
+                    .take(180)
+                val encoded = MaxPacketCodec.json.encodeToString(
+                    ListSerializer(MaxMessage.serializer()),
+                    recent
+                )
+                storage.putString(slotKey(KEY_RECENT_MESSAGES), encoded)
             }
         }
     }
@@ -820,9 +875,27 @@ class MaxClientEngine {
         }
     }
 
+    private suspend fun waitUntilConnected(maxWaitMs: Long = 5_000L): Boolean {
+        if (isSocketOpen && handshakeCompleted) return true
+        if (started && !isSocketOpen && !isConnecting) {
+            connectSocket()
+        }
+        val deadline = platformEpochMillis() + maxWaitMs
+        while (platformEpochMillis() < deadline) {
+            if (isSocketOpen && handshakeCompleted) return true
+            delay(120L)
+        }
+        return isSocketOpen
+    }
+
     private suspend fun sendRequest(opcode: Int, payload: JsonObject): Result<JsonObject> {
         if (!isSocketOpen) {
-            return Result.failure(IllegalStateException("Нет подключения к серверу MAX"))
+            if (opcode != MaxOpcode.SESSION_INIT && opcode != MaxOpcode.PING) {
+                waitUntilConnected(4_000L)
+            }
+            if (!isSocketOpen) {
+                return Result.failure(IllegalStateException("Нет подключения к серверу MAX"))
+            }
         }
         val seq = ++seqCounter
         val deferred = CompletableDeferred<Result<JsonObject>>()
@@ -1002,8 +1075,14 @@ class MaxClientEngine {
                     return
                 }
                 // Handle MAX peer deletion delivered as NOTIF_MESSAGE with status == REMOVED/DELETED
-                if (MaxMappers.isMessageRemovedStatus(msgObj)) {
-                    val removedId = msgObj.longOrNull("id") ?: return
+                val topRemoved = payload.str("status")?.uppercase().let { it == "REMOVED" || it == "DELETED" } ||
+                    payload.str("type")?.uppercase().let { it == "REMOVED" || it == "DELETED" }
+                if (topRemoved || MaxMappers.isMessageRemovedStatus(msgObj)) {
+                    val removedId = msgObj.longOrNull("id")
+                        ?: msgObj.str("id")?.toLongOrNull()
+                        ?: payload.longOrNull("messageId")
+                        ?: payload.str("messageId")?.toLongOrNull()
+                        ?: return
                     val activeStoryIds = _stories.value.map { it.id }.toSet()
                     if (removedId in activeStoryIds) return
                     retainOrRemoveDeletedMessages(chatId, setOf(removedId))
@@ -1017,6 +1096,7 @@ class MaxClientEngine {
                     parsed
                 }
                 upsertMessage(chatId, enriched)
+                scheduleSaveRecentMessages()
                 updateChatFromIncomingMessage(chatId, enriched)
                 if (!enriched.isOutgoing) {
                     if (openChatId == chatId && !privacyGhostRead) {
@@ -1044,12 +1124,21 @@ class MaxClientEngine {
                         }
                         _messagesByChat.value = map
                     }
+                } else if (!isPeerRead && markMs > 0L) {
+                    val prevLocal = localReadMarkByChat[chatId] ?: 0L
+                    if (markMs > prevLocal) localReadMarkByChat[chatId] = markMs
                 }
                 _chats.value = _chats.value.map {
                     if (it.id == chatId) {
+                        val nextUnread = when {
+                            chatId == openChatId && !privacyGhostRead -> 0
+                            !isPeerRead && unread != null -> unread.coerceAtLeast(0)
+                            !isPeerRead && markMs > 0L && (it.lastMessageTimestampSec * 1000L) <= markMs -> 0
+                            else -> it.unreadCount
+                        }
                         it.copy(
-                            unreadCount = if (!isPeerRead && unread != null) unread.coerceAtLeast(0) else it.unreadCount,
-                            isLastRead = if (isPeerRead || unread == 0) true else it.isLastRead
+                            unreadCount = nextUnread,
+                            isLastRead = if (isPeerRead || nextUnread == 0) true else it.isLastRead
                         )
                     } else it
                 }
@@ -1086,8 +1175,38 @@ class MaxClientEngine {
             MaxOpcode.NOTIF_CHAT -> {
                 val chatObj = payload.obj("chat") ?: return
                 recordChatParticipants(chatObj)
-                val chat = MaxMappers.parseChat(chatObj, myId, usersById) ?: return
+                val rawChat = MaxMappers.parseChat(chatObj, myId, usersById) ?: return
+                val chatId = rawChat.id
+                // Capture lastMessage for deleted-message retention & detect rolled-back lastMessage
+                val lastMsgObj = chatObj.obj("lastMessage")
+                if (lastMsgObj != null) {
+                    if (MaxMappers.isMessageRemovedStatus(lastMsgObj)) {
+                        val remId = lastMsgObj.longOrNull("id") ?: lastMsgObj.str("id")?.toLongOrNull()
+                        if (remId != null) retainOrRemoveDeletedMessages(chatId, setOf(remId))
+                    } else {
+                        val parsedLast = MaxMappers.parseMessage(lastMsgObj, chatId, myId, usersById)
+                        if (parsedLast != null && !parsedLast.text.startsWith(FLUX_CALL_SIGNAL_PREFIX)) {
+                            val prevMsgs = _messagesByChat.value[chatId].orEmpty()
+                            val lastMs = parsedLast.timestampMs.takeIf { it > 0L } ?: (parsedLast.timestampSec * 1000L)
+                            val newerThanLast = prevMsgs.filter { m ->
+                                val ts = m.timestampMs.takeIf { it > 0L } ?: (m.timestampSec * 1000L)
+                                m.id > 0L && !m.isSending && !m.isDeletedByPeer && m.id != parsedLast.id && ts > lastMs
+                            }
+                            if (newerThanLast.isNotEmpty()) {
+                                retainOrRemoveDeletedMessages(chatId, newerThanLast.map { it.id }.toSet())
+                            }
+                            if (privacyKeepDeletedMessages && prevMsgs.none { it.id == parsedLast.id }) {
+                                upsertMessage(chatId, parsedLast)
+                                scheduleSaveRecentMessages()
+                            }
+                        }
+                    }
+                }
+                val chat = adjustChatUnreadForLocalReadState(rawChat)
                 upsertChat(chat)
+                if (chatId == openChatId && !privacyGhostRead && rawChat.unreadCount > 0) {
+                    markChatRead(chatId)
+                }
             }
             MaxOpcode.NOTIF_MSG_DELETE -> {
                 val chatId = payload.longOrNull("chatId") ?: return
@@ -1099,12 +1218,19 @@ class MaxClientEngine {
                         runCatching { el.jsonPrimitive.longOrNull ?: el.jsonPrimitive.contentOrNull?.toLongOrNull() }
                             .getOrNull()?.let { add(it) }
                     }
+                    payload.arr("ids")?.forEach { el ->
+                        runCatching { el.jsonPrimitive.longOrNull ?: el.jsonPrimitive.contentOrNull?.toLongOrNull() }
+                            .getOrNull()?.let { add(it) }
+                    }
                     payload.arr("messages")?.forEach { el ->
                         runCatching { el.jsonPrimitive.longOrNull ?: el.jsonPrimitive.contentOrNull?.toLongOrNull() }
                             .getOrNull()?.let { add(it) }
-                        el.asObjOrNull()?.longOrNull("id")?.let { add(it) }
+                        el.asObjOrNull()?.let { o ->
+                            (o.longOrNull("id") ?: o.str("id")?.toLongOrNull())?.let { add(it) }
+                        }
                     }
                     (payload.longOrNull("messageId") ?: payload.str("messageId")?.toLongOrNull())?.let { add(it) }
+                    (payload.longOrNull("id") ?: payload.str("id")?.toLongOrNull())?.let { add(it) }
                 }
                 if (ids.isNotEmpty()) {
                     retainOrRemoveDeletedMessages(chatId, ids)
@@ -2007,6 +2133,20 @@ class MaxClientEngine {
         }
     }
 
+    private fun adjustChatUnreadForLocalReadState(chat: MaxChat): MaxChat {
+        if (privacyGhostRead) return chat
+        if (chat.id == openChatId) {
+            return chat.copy(unreadCount = 0)
+        }
+        val localMark = localReadMarkByChat[chat.id] ?: 0L
+        val lastMsgMs = chat.lastMessageTimestampSec * 1000L
+        return if (localMark > 0L && lastMsgMs > 0L && lastMsgMs <= localMark + 999L && chat.unreadCount > 0) {
+            chat.copy(unreadCount = 0)
+        } else {
+            chat
+        }
+    }
+
     suspend fun refreshChats() {
         val res = sendRequest(
             MaxOpcode.GET_CHATS,
@@ -2025,18 +2165,33 @@ class MaxClientEngine {
             val parsed = p.arr("chats")?.mapNotNull { el ->
                 el.asObjOrNull()?.let { cObj ->
                     recordChatParticipants(cObj)
-                    MaxMappers.parseChat(cObj, myId, usersById)
+                    val parsedChat = MaxMappers.parseChat(cObj, myId, usersById) ?: return@let null
+                    if (privacyKeepDeletedMessages) {
+                        val lastObj = cObj.obj("lastMessage")
+                        if (lastObj != null && !MaxMappers.isMessageRemovedStatus(lastObj)) {
+                            val lm = MaxMappers.parseMessage(lastObj, parsedChat.id, myId, usersById)
+                            if (lm != null && !lm.text.startsWith(FLUX_CALL_SIGNAL_PREFIX)) {
+                                if (_messagesByChat.value[parsedChat.id].orEmpty().none { it.id == lm.id }) {
+                                    upsertMessage(parsedChat.id, lm)
+                                }
+                            }
+                        }
+                    }
+                    adjustChatUnreadForLocalReadState(parsedChat)
                 }
             }.orEmpty()
             if (parsed.isNotEmpty()) {
                 _chats.value = sortChats(parsed)
                 saveCachedSnapshot()
+                scheduleSaveRecentMessages()
                 scope.launch { hydrateMissingChatPeers() }
             }
         }
     }
 
     suspend fun refreshChatHistory(chatId: Long, fromMillis: Long = platformEpochMillis()) {
+        val nowMs = platformEpochMillis()
+        val isLatestPage = fromMillis >= nowMs - 60_000L
         val res = sendRequest(
             MaxOpcode.CHAT_HISTORY,
             buildJsonObject {
@@ -2057,11 +2212,25 @@ class MaxClientEngine {
             val previousList = _messagesByChat.value[chatId].orEmpty()
             val previousById = previousList.associateBy { it.id }
             val peerMark = chatPeerReadMarks[chatId] ?: 0L
+            val activeStoryIds = _stories.value.map { it.id }.toSet()
+            val explicitRemovedMessages = mutableListOf<MaxMessage>()
 
             val parsed = p.arr("messages")?.mapNotNull { el ->
                 val obj = el.asObjOrNull() ?: return@mapNotNull null
                 if (obj.str("text").orEmpty().startsWith(FLUX_CALL_SIGNAL_PREFIX)) return@mapNotNull null
-                if (MaxMappers.isMessageRemovedStatus(obj)) return@mapNotNull null
+                if (MaxMappers.isMessageRemovedStatus(obj)) {
+                    val remId = obj.longOrNull("id") ?: obj.str("id")?.toLongOrNull()
+                    if (remId != null && remId !in activeStoryIds) {
+                        val candidate = previousById[remId]
+                            ?: MaxMappers.parseMessage(obj, chatId, myId, usersById)?.takeIf {
+                                it.text.isNotBlank() || it.attachments.isNotEmpty()
+                            }
+                        if (candidate != null) {
+                            explicitRemovedMessages.add(candidate.copy(isDeletedByPeer = true))
+                        }
+                    }
+                    return@mapNotNull null
+                }
                 val msg = MaxMappers.parseMessage(obj, chatId, myId, usersById) ?: return@mapNotNull null
                 val prev = previousById[msg.id]
                 val mergedAttachments = if (prev != null && msg.attachments.isNotEmpty() && prev.attachments.size == msg.attachments.size) {
@@ -2102,33 +2271,38 @@ class MaxClientEngine {
                 }
             }
             val parsedIds = parsed.map { it.id }.toSet()
-            val minParsedMs = parsed.minOfOrNull { it.timestampMs.takeIf { t -> t > 0L } ?: (it.timestampSec * 1000L) } ?: Long.MAX_VALUE
+            val minParsedMs = parsed.minOfOrNull { it.timestampMs.takeIf { t -> t > 0L } ?: (it.timestampSec * 1000L) } ?: 0L
             val maxParsedMs = parsed.maxOfOrNull { it.timestampMs.takeIf { t -> t > 0L } ?: (it.timestampSec * 1000L) } ?: 0L
-            val activeStoryIds = _stories.value.map { it.id }.toSet()
 
             // Detect peer-deleted messages that vanished within the fetched server window
-            if (parsed.isNotEmpty()) {
-                val vanished = previousList.filter { prev ->
-                    val ts = prev.timestampMs.takeIf { t -> t > 0L } ?: (prev.timestampSec * 1000L)
-                    prev.id > 0L &&
-                        prev.id !in parsedIds &&
-                        prev.id !in activeStoryIds &&
-                        !prev.isSending &&
-                        ts in minParsedMs..maxParsedMs
+            // When fetching the latest page, ALSO catch messages newer than maxParsedMs (deleted newest message!).
+            val vanished = previousList.filter { prev ->
+                val ts = prev.timestampMs.takeIf { t -> t > 0L } ?: (prev.timestampSec * 1000L)
+                val inWindow = when {
+                    parsed.isEmpty() -> isLatestPage
+                    isLatestPage -> ts >= minParsedMs
+                    else -> ts in minParsedMs..maxParsedMs
                 }
-                if (vanished.isNotEmpty()) {
-                    if (privacyKeepDeletedMessages) {
-                        val bucket = deletedMessagesByChat.getOrPut(chatId) { LinkedHashMap() }
-                        for (v in vanished) {
-                            val marked = v.copy(isDeletedByPeer = true)
-                            bucket[marked.id] = marked
-                            byId[marked.id] = marked
-                        }
-                        saveDeletedMessages()
-                    } else {
-                        for (v in vanished) {
-                            byId.remove(v.id)
-                        }
+                prev.id > 0L &&
+                    prev.id !in parsedIds &&
+                    prev.id !in activeStoryIds &&
+                    !prev.isSending &&
+                    !prev.isDeletedByPeer &&
+                    inWindow
+            }
+            val allDeleted = (vanished + explicitRemovedMessages).distinctBy { it.id }
+            if (allDeleted.isNotEmpty()) {
+                if (privacyKeepDeletedMessages) {
+                    val bucket = deletedMessagesByChat.getOrPut(chatId) { LinkedHashMap() }
+                    for (v in allDeleted) {
+                        val marked = v.copy(isDeletedByPeer = true)
+                        bucket[marked.id] = marked
+                        byId[marked.id] = marked
+                    }
+                    saveDeletedMessages()
+                } else {
+                    for (v in allDeleted) {
+                        byId.remove(v.id)
                     }
                 }
             }
@@ -2145,6 +2319,7 @@ class MaxClientEngine {
             val map = _messagesByChat.value.toMutableMap()
             map[chatId] = byId.values.sortedBy { it.timestampMs.takeIf { ts -> ts > 0L } ?: (it.timestampSec * 1000L) }
             _messagesByChat.value = map
+            scheduleSaveRecentMessages()
         }
     }
 
@@ -3051,6 +3226,11 @@ class MaxClientEngine {
         updateMessageReactionsLocal(chatId, messageId, optimisticReactions)
 
         scope.launch {
+            if (!waitUntilConnected(5_000L)) {
+                updateMessageReactionsLocal(chatId, messageId, previousReactions)
+                _errors.tryEmit("Нет подключения к серверу MAX")
+                return@launch
+            }
             val opcode = if (alreadyChosen) MaxOpcode.MSG_REACTION_REMOVE else MaxOpcode.MSG_REACTION_SET
             val reqStrId = buildJsonObject {
                 put("chatId", JsonPrimitive(chatId))
@@ -3064,15 +3244,24 @@ class MaxClientEngine {
             }
             var res = sendRequest(opcode, reqStrId)
             if (res.isFailure) {
-                val reqLongId = buildJsonObject {
-                    put("chatId", JsonPrimitive(chatId))
-                    put("messageId", JsonPrimitive(messageId))
-                    put("reaction", buildJsonObject {
-                        put("reactionType", JsonPrimitive("EMOJI"))
-                        put("id", JsonPrimitive(emoji))
-                    })
+                // Only retry with numeric messageId if socket is still live (or reconnected)
+                // and failure wasn't a dead socket; never fire on a closed socket!
+                if (!isSocketOpen) {
+                    waitUntilConnected(4_000L)
                 }
-                res = sendRequest(opcode, reqLongId)
+                if (isSocketOpen) {
+                    val reqLongId = buildJsonObject {
+                        put("chatId", JsonPrimitive(chatId))
+                        put("messageId", JsonPrimitive(messageId))
+                        if (!alreadyChosen) {
+                            put("reaction", buildJsonObject {
+                                put("reactionType", JsonPrimitive("EMOJI"))
+                                put("id", JsonPrimitive(emoji))
+                            })
+                        }
+                    }
+                    res = sendRequest(opcode, reqLongId)
+                }
             }
             res.onSuccess { p ->
                 val info = p.obj("reactionInfo") ?: p.obj("reactions")
@@ -3158,27 +3347,50 @@ class MaxClientEngine {
             return
         }
         val messages = _messagesByChat.value[chatId].orEmpty()
-        val lastServerMsg = messages.lastOrNull { it.id > 0L } ?: messages.lastOrNull()
+        val lastServerMsg = messages.lastOrNull { it.id > 0L && !it.isDeletedByPeer }
+            ?: messages.lastOrNull { it.id > 0L }
+            ?: messages.lastOrNull()
         val lastId = lastServerMsg?.id?.takeIf { it > 0L } ?: 0L
+        val chatLastMs = _chats.value.firstOrNull { it.id == chatId }?.lastMessageTimestampSec?.times(1000L) ?: 0L
         val lastMsgMs = lastServerMsg?.let { m ->
-            m.timestampMs.takeIf { it > 0L } ?: (m.timestampSec * 1000L + 999L)
+            m.timestampMs.takeIf { it > 0L } ?: (m.timestampSec * 1000L)
         } ?: 0L
-        val readMarkMs = maxOf(lastMsgMs, platformEpochMillis())
+        // Use the EXACT server message timestamp (never future-clamp to device clock, which MAX rejects!)
+        val readMarkMs = when {
+            lastMsgMs > 0L -> lastMsgMs
+            chatLastMs > 0L -> chatLastMs
+            else -> platformEpochMillis()
+        }
+        val prevLocal = localReadMarkByChat[chatId] ?: 0L
+        if (readMarkMs > prevLocal) localReadMarkByChat[chatId] = readMarkMs
 
         _chats.value = _chats.value.map {
             if (it.id == chatId) it.copy(unreadCount = 0) else it
         }
         scope.launch {
+            if (!waitUntilConnected(4_500L)) return@launch
             val payload = buildJsonObject {
                 put("type", JsonPrimitive("READ_MESSAGE"))
                 put("chatId", JsonPrimitive(chatId))
                 put("mark", JsonPrimitive(readMarkMs))
                 if (lastId > 0L) put("messageId", JsonPrimitive(lastId.toString()))
             }
-            val res = sendRequest(MaxOpcode.CHAT_MARK_READ, payload)
-            if (res.isFailure && lastId > 0L) {
-                // Retry without string messageId in case gateway only accepts mark + chatId
-                sendRequest(
+            var res = sendRequest(MaxOpcode.CHAT_MARK_READ, payload)
+            if (res.isFailure && isSocketOpen && lastId > 0L) {
+                // Retry with numeric messageId (used by some MAX mobile gateway builds)
+                res = sendRequest(
+                    MaxOpcode.CHAT_MARK_READ,
+                    buildJsonObject {
+                        put("type", JsonPrimitive("READ_MESSAGE"))
+                        put("chatId", JsonPrimitive(chatId))
+                        put("mark", JsonPrimitive(readMarkMs))
+                        put("messageId", JsonPrimitive(lastId))
+                    }
+                )
+            }
+            if (res.isFailure && isSocketOpen) {
+                // Retry with chatId + mark only
+                res = sendRequest(
                     MaxOpcode.CHAT_MARK_READ,
                     buildJsonObject {
                         put("type", JsonPrimitive("READ_MESSAGE"))
@@ -3186,6 +3398,17 @@ class MaxClientEngine {
                         put("mark", JsonPrimitive(readMarkMs))
                     }
                 )
+            }
+            res.onSuccess { p ->
+                val serverMark = p.longOrNull("mark") ?: readMarkMs
+                val curLocal = localReadMarkByChat[chatId] ?: 0L
+                if (serverMark > curLocal) localReadMarkByChat[chatId] = serverMark
+                val serverUnread = p.intOrNull("unread")
+                _chats.value = _chats.value.map {
+                    if (it.id == chatId) {
+                        it.copy(unreadCount = if (chatId == openChatId) 0 else (serverUnread ?: 0).coerceAtLeast(0))
+                    } else it
+                }
             }
         }
     }

@@ -184,6 +184,7 @@ fun FluxRootApp(
     val callTransportStatus by viewModel.callTransportStatus.collectAsStateWithLifecycle()
     val selectedFolderId by viewModel.selectedFolderId.collectAsStateWithLifecycle()
     val playingAudio by viewModel.playingAudio.collectAsStateWithLifecycle()
+    val fileDownloads by viewModel.fileDownloads.collectAsStateWithLifecycle()
     val callHistory by viewModel.callHistory.collectAsStateWithLifecycle()
 
     var showGroupCallSheet by remember { mutableStateOf(false) }
@@ -213,10 +214,16 @@ fun FluxRootApp(
     }
 
     LaunchedEffect(authState, prefs.backgroundSyncEnabled, prefs.showBackgroundNotification) {
-        if (authState is AuthUiState.Ready && prefs.backgroundSyncEnabled && prefs.showBackgroundNotification) {
-            MaxBackgroundService.start(context)
-        } else {
-            MaxBackgroundService.stop(context)
+        when {
+            authState is AuthUiState.Ready && prefs.backgroundSyncEnabled && prefs.showBackgroundNotification -> {
+                MaxBackgroundService.start(context)
+            }
+            authState is AuthUiState.Loading -> {
+                // Do not stop an already-running foreground service while auth state initializes
+            }
+            else -> {
+                MaxBackgroundService.stop(context)
+            }
         }
     }
 
@@ -664,6 +671,11 @@ fun FluxRootApp(
                         onStartCall = { uid, isVideo -> viewModel.startCall(uid, isVideo) },
                         onSearchMessages = { cid, q -> viewModel.searchChatMessages(cid, q) },
                         onResolveMediaUrl = { cid, mid, media -> viewModel.resolveMediaUrl(cid, mid, media) },
+                        fileDownloads = fileDownloads,
+                        onDownloadOrOpenDocument = { cid, mid, media, onReady ->
+                            viewModel.downloadOrOpenDocument(cid, mid, media, onReady)
+                        },
+                        onEnsureVoiceLocalFile = { mid, src -> viewModel.ensureVoiceLocalFile(mid, src) },
                         onOpenInAppLink = openLinkInFlux
                     )
                 }

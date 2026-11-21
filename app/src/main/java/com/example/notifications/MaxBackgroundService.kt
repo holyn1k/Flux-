@@ -27,25 +27,46 @@ class MaxBackgroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var collectJob: Job? = null
 
+    @Volatile
+    private var lastStatusText: String = "Подключение к MAX…"
+
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onCreate() {
-        super.onCreate()
+    private fun promoteForeground(statusText: String = lastStatusText) {
+        lastStatusText = statusText
         FluxNotificationHelper.ensureChannels(this)
-        val notification = FluxNotificationHelper.buildBackgroundSyncNotification(this, "Подключение к MAX…")
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-        } else {
-            0
+        val notification = FluxNotificationHelper.buildBackgroundSyncNotification(this, statusText)
+        val type = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            else -> 0
         }
-        runCatching {
+        val startedPrimary = runCatching {
             ServiceCompat.startForeground(
                 this,
                 FluxNotificationHelper.BG_SYNC_NOTIFICATION_ID,
                 notification,
                 type
             )
+            true
+        }.getOrDefault(false)
+        if (!startedPrimary && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                ServiceCompat.startForeground(
+                    this,
+                    FluxNotificationHelper.BG_SYNC_NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            }
         }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        promoteForeground("Подключение к MAX…")
         observeEngine()
     }
 
@@ -59,7 +80,32 @@ class MaxBackgroundService : Service() {
             }
             return START_NOT_STICKY
         }
+        promoteForeground(lastStatusText)
+        if (collectJob == null || collectJob?.isActive != true) {
+            observeEngine()
+        }
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        val app = application as? FluxApp ?: return
+        serviceScope.launch {
+            val prefs = runCatching { app.preferencesRepository.preferencesFlow.first() }.getOrNull()
+            if (prefs?.backgroundSyncEnabled != false) {
+                MaxSyncWorker.schedule(applicationContext)
+                if (prefs?.showBackgroundNotification != false) {
+                    promoteForeground(lastStatusText)
+                }
+            }
+        }
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Android 15 safety callback if a time-limited FGS type hits its quota
+        MaxSyncWorker.schedule(applicationContext)
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
+        stopSelf(startId)
     }
 
     private fun observeEngine() {
@@ -70,12 +116,13 @@ class MaxBackgroundService : Service() {
         collectJob = serviceScope.launch {
             launch {
                 val prefs = runCatching { app.preferencesRepository.preferencesFlow.first() }.getOrNull()
-                if (prefs?.showBackgroundNotification == false || prefs?.backgroundSyncEnabled == false) {
+                if (prefs != null && (!prefs.showBackgroundNotification || !prefs.backgroundSyncEnabled)) {
                     ServiceCompat.stopForeground(this@MaxBackgroundService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     stopSelf()
                     return@launch
                 }
                 engine.setVpnBypassEnabled(prefs?.vpnBypassEnabled ?: true)
+                engine.setKeepDeletedMessages(prefs?.privacyKeepDeletedMessages ?: false)
                 engine.start(prefs?.activeAccountId ?: "default")
                 if (prefs?.backgroundSyncEnabled != false) {
                     MaxSyncWorker.schedule(this@MaxBackgroundService)
@@ -90,6 +137,7 @@ class MaxBackgroundService : Service() {
                         MaxConnectionStatus.CONNECTING -> "Подключение к MAX…"
                         MaxConnectionStatus.RECONNECTING -> "Ожидание сети…"
                     }
+                    lastStatusText = statusText
                     val mgr = getSystemService(NotificationManager::class.java)
                     mgr?.notify(
                         FluxNotificationHelper.BG_SYNC_NOTIFICATION_ID,

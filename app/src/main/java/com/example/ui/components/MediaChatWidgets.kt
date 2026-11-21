@@ -97,6 +97,20 @@ import com.airbnb.lottie.compose.LottieAnimation
 import com.airbnb.lottie.compose.LottieCompositionSpec
 import com.airbnb.lottie.compose.LottieConstants
 import com.airbnb.lottie.compose.rememberLottieComposition
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import com.example.data.GifItemUi
 import com.example.data.InlineButtonTypeKind
 import com.example.data.InlineButtonUi
@@ -106,6 +120,7 @@ import com.example.data.StickerFormatKind
 import com.example.data.TextEntityKind
 import com.example.data.TextEntityUi
 import com.example.localization.FluxStrings
+import com.example.ui.FileDownloadStateUi
 import com.example.ui.PlayingAudioUi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -591,6 +606,354 @@ fun GlobalAudioMiniPlayerBar(
             }
             IconButton(onClick = onClose) {
                 Icon(Icons.Rounded.Close, contentDescription = "Stop")
+            }
+        }
+    }
+}
+
+@Composable
+fun VoiceMessageBubble(
+    messageId: Long,
+    media: MessageMediaUi.VoiceNote,
+    isActive: Boolean,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    positionMs: Int,
+    durationMs: Int,
+    playbackSpeed: Float,
+    bubbleTextColor: Color,
+    strings: FluxStrings,
+    onTogglePlayPause: (String) -> Unit,
+    onSeekFraction: (Float) -> Unit,
+    onCycleSpeed: () -> Unit,
+    onResolveUrl: suspend () -> String?,
+    onDownloadFallback: (Int) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var resolvedVoiceUrl by remember(messageId, media.remoteId) { mutableStateOf<String?>(null) }
+    var resolvingVoice by remember(messageId, media.remoteId) { mutableStateOf(false) }
+    val voiceSource = media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+        ?: media.remoteUrl?.takeIf { it.isNotBlank() }
+        ?: resolvedVoiceUrl
+
+    val effectiveDurationMs = when {
+        isActive && durationMs > 0 -> durationMs
+        media.durationSec > 0 -> media.durationSec * 1000
+        else -> 0
+    }
+    var dragFraction by remember(messageId) { mutableStateOf<Float?>(null) }
+    val currentFraction = when {
+        dragFraction != null -> dragFraction!!
+        isActive && effectiveDurationMs > 0 -> (positionMs.toFloat() / effectiveDurationMs.toFloat()).coerceIn(0f, 1f)
+        else -> 0f
+    }
+
+    // Deterministic Telegram-like waveform bars per voice message
+    val bars = remember(messageId) {
+        val count = 30
+        var seed = (messageId xor (messageId ushr 17)).let { if (it == 0L) 1337L else it }
+        FloatArray(count) { idx ->
+            seed = seed * 6364136223846793005L + 1442695040888963407L
+            val r = (((seed ushr 24) and 0xFF).toFloat() / 255f)
+            val envelope = kotlin.math.sin((idx + 1).toDouble() / (count + 1).toDouble() * Math.PI).toFloat()
+            (0.22f + (r * 0.65f + envelope * 0.25f)).coerceIn(0.20f, 1.0f)
+        }
+    }
+
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val unplayedColor = bubbleTextColor.copy(alpha = 0.28f)
+    val playedSec = ((currentFraction * effectiveDurationMs) / 1000f).toInt().coerceAtLeast(0)
+    val totalSec = (effectiveDurationMs / 1000).coerceAtLeast(media.durationSec)
+
+    val triggerPlayOrResolve: () -> Unit = {
+        if (voiceSource != null) {
+            onTogglePlayPause(voiceSource)
+        } else if (!resolvingVoice) {
+            resolvingVoice = true
+            scope.launch {
+                val fetched = runCatching { onResolveUrl() }.getOrNull()
+                resolvingVoice = false
+                if (!fetched.isNullOrBlank()) {
+                    resolvedVoiceUrl = fetched
+                    onTogglePlayPause(fetched)
+                } else {
+                    onDownloadFallback(media.fileId)
+                }
+            }
+        }
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .padding(vertical = 2.dp)
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = primaryColor,
+            modifier = Modifier
+                .size(42.dp)
+                .clickable(onClick = triggerPlayOrResolve)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                if (resolvingVoice || (isActive && isBuffering)) {
+                    CircularProgressIndicator(
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        strokeWidth = 2.2.dp,
+                        modifier = Modifier.size(19.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = when {
+                            voiceSource == null -> Icons.Rounded.Download
+                            isActive && isPlaying -> Icons.Rounded.Pause
+                            else -> Icons.Rounded.PlayArrow
+                        },
+                        contentDescription = strings.voiceLabel,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(28.dp)
+                    .pointerInput(messageId, isActive, voiceSource) {
+                        detectTapGestures { offset ->
+                            val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            if (isActive) {
+                                onSeekFraction(frac)
+                            } else {
+                                triggerPlayOrResolve()
+                            }
+                        }
+                    }
+                    .pointerInput(messageId, isActive) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { offset ->
+                                if (isActive) {
+                                    dragFraction = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                }
+                            },
+                            onHorizontalDrag = { change, _ ->
+                                if (isActive) {
+                                    change.consume()
+                                    dragFraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                }
+                            },
+                            onDragEnd = {
+                                val target = dragFraction
+                                dragFraction = null
+                                if (isActive && target != null) {
+                                    onSeekFraction(target)
+                                }
+                            },
+                            onDragCancel = {
+                                dragFraction = null
+                            }
+                        )
+                    }
+            ) {
+                val barCount = bars.size
+                val slotW = size.width / barCount
+                val barW = (slotW * 0.56f).coerceIn(2.dp.toPx(), 4.5.dp.toPx())
+                val maxH = size.height * 0.88f
+                val corner = CornerRadius(barW / 2f, barW / 2f)
+                val progressX = currentFraction * size.width
+
+                for (i in 0 until barCount) {
+                    val h = (bars[i] * maxH).coerceAtLeast(4.dp.toPx())
+                    val x = i * slotW + (slotW - barW) / 2f
+                    val y = (size.height - h) / 2f
+                    val barColor = if (x + barW * 0.5f <= progressX) primaryColor else unplayedColor
+                    drawRoundRect(
+                        color = barColor,
+                        topLeft = Offset(x, y),
+                        size = Size(barW, h),
+                        cornerRadius = corner
+                    )
+                }
+
+                if (isActive || dragFraction != null) {
+                    val thumbRadius = if (dragFraction != null) 5.5.dp.toPx() else 4.dp.toPx()
+                    val clampedX = progressX.coerceIn(thumbRadius, (size.width - thumbRadius).coerceAtLeast(thumbRadius))
+                    drawCircle(
+                        color = primaryColor,
+                        radius = thumbRadius,
+                        center = Offset(clampedX, size.height / 2f)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val timeLabel = if (isActive || dragFraction != null) {
+                    "${MaxUiHelpers.formatDuration(playedSec)} / ${MaxUiHelpers.formatDuration(totalSec)}"
+                } else {
+                    MaxUiHelpers.formatDuration(totalSec)
+                }
+                Text(
+                    text = timeLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = bubbleTextColor.copy(alpha = 0.78f)
+                )
+                if (isActive) {
+                    val speedText = when {
+                        playbackSpeed >= 1.9f -> "2x"
+                        playbackSpeed >= 1.4f -> "1.5x"
+                        else -> "1x"
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = primaryColor.copy(alpha = 0.16f),
+                        modifier = Modifier.clickable(onClick = onCycleSpeed)
+                    ) {
+                        Text(
+                            text = speedText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = primaryColor,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DocumentMessageBubble(
+    media: MessageMediaUi.Document,
+    downloadState: FileDownloadStateUi?,
+    bubbleTextColor: Color,
+    strings: FluxStrings,
+    onClick: () -> Unit
+) {
+    val isDownloading = downloadState?.isDownloading == true
+    val localReady = !isDownloading && (
+        downloadState?.localPath?.takeIf { File(it).exists() } != null ||
+            media.localPath?.takeIf { it.isNotBlank() && File(it).exists() } != null
+        )
+    val effectiveTotal = maxOf(downloadState?.totalBytes ?: 0L, media.sizeBytes)
+    val downloaded = downloadState?.downloadedBytes ?: 0L
+    val rawProgress = if (effectiveTotal > 0L) {
+        (downloaded.toFloat() / effectiveTotal.toFloat()).coerceIn(0f, 1f)
+    } else {
+        -1f
+    }
+    val animatedProgress by animateFloatAsState(
+        targetValue = rawProgress.coerceAtLeast(0f),
+        animationSpec = tween(durationMillis = 120),
+        label = "doc_download_ring"
+    )
+    val primaryColor = MaterialTheme.colorScheme.primary
+
+    val subtitleText = when {
+        isDownloading && effectiveTotal > 0L -> {
+            val pct = ((downloaded.toFloat() / effectiveTotal.toFloat()) * 100f).toInt().coerceIn(0, 100)
+            "${MaxUiHelpers.formatFileSize(downloaded)} / ${MaxUiHelpers.formatFileSize(effectiveTotal)} • $pct%"
+        }
+        isDownloading -> "${MaxUiHelpers.formatFileSize(downloaded)} загружено…"
+        !downloadState?.error.isNullOrBlank() -> "Ошибка загрузки • Повторить"
+        localReady -> "${MaxUiHelpers.formatFileSize(effectiveTotal)} • Открыть"
+        else -> "${MaxUiHelpers.formatFileSize(media.sizeBytes)} • Скачать"
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.62f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier.size(44.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isDownloading) {
+                    Surface(
+                        shape = CircleShape,
+                        color = primaryColor.copy(alpha = 0.14f),
+                        modifier = Modifier.fillMaxSize()
+                    ) {}
+                    if (rawProgress >= 0f) {
+                        CircularProgressIndicator(
+                            progress = { animatedProgress.coerceAtLeast(0.03f) },
+                            color = primaryColor,
+                            trackColor = primaryColor.copy(alpha = 0.22f),
+                            strokeWidth = 3.dp,
+                            strokeCap = StrokeCap.Round,
+                            modifier = Modifier.size(42.dp)
+                        )
+                    } else {
+                        CircularProgressIndicator(
+                            color = primaryColor,
+                            trackColor = primaryColor.copy(alpha = 0.22f),
+                            strokeWidth = 3.dp,
+                            strokeCap = StrokeCap.Round,
+                            modifier = Modifier.size(42.dp)
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = strings.cancel,
+                        tint = primaryColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                } else {
+                    Surface(
+                        shape = CircleShape,
+                        color = primaryColor,
+                        modifier = Modifier.size(42.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (localReady) Icons.Rounded.Description else Icons.Rounded.Download,
+                                contentDescription = media.fileName.ifBlank { strings.documentLabel },
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = media.fileName.ifBlank { strings.documentLabel },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = bubbleTextColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitleText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isDownloading) primaryColor else bubbleTextColor.copy(alpha = 0.72f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
