@@ -56,6 +56,8 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,6 +65,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.rememberAsyncImagePainter
+import coil.request.ImageRequest
+import coil.size.Size
 import com.example.ui.theme.LocalFluxColors
 import com.example.ui.theme.LocalFluxVisualConfig
 import com.example.ui.theme.RubikFontFamily
@@ -191,7 +195,7 @@ fun FluxFlowEntrance(
 ) {
     val visual = LocalFluxVisualConfig.current
     val duration = visual.animationDurationMillis
-    if (duration <= 0) {
+    if (duration <= 0 || visual.lowPerformanceMode) {
         Box(modifier = modifier) { content() }
         return
     }
@@ -270,6 +274,7 @@ fun FluxWallpaperBackground(modifier: Modifier = Modifier) {
     val mintAccent = fluxColors.stripeMint
     val lavenderAccent = fluxColors.stripeLavender
 
+    val lowPerf = visualConfig.lowPerformanceMode
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -278,6 +283,11 @@ fun FluxWallpaperBackground(modifier: Modifier = Modifier) {
                 val h = size.height
                 if (w <= 0f || h <= 0f) {
                     onDrawBehind { }
+                } else if (lowPerf) {
+                    val bgBrush = Brush.verticalGradient(colors = colors)
+                    onDrawBehind {
+                        drawRect(brush = bgBrush)
+                    }
                 } else {
                     val bgBrush = Brush.verticalGradient(colors = colors)
                     val mintCenter = Offset(w * 0.16f, h * 0.18f)
@@ -543,6 +553,16 @@ fun FluxAvatar(
                 .background(if (isSavedMessages) MaterialTheme.colorScheme.primary else fallbackBg),
             contentAlignment = Alignment.Center
         ) {
+            val context = LocalContext.current
+            val density = LocalDensity.current
+            val px = remember(size, density) { with(density) { size.roundToPx() }.coerceIn(48, 256) }
+            val resolvedAvatarModel: Any? = remember(localPath) {
+                when {
+                    localPath.isNullOrBlank() -> null
+                    localPath.startsWith("http", ignoreCase = true) -> localPath
+                    else -> File(localPath).takeIf { it.exists() }
+                }
+            }
             when {
                 isSavedMessages -> {
                     Icon(
@@ -552,11 +572,16 @@ fun FluxAvatar(
                         modifier = Modifier.size(size * 0.48f)
                     )
                 }
-                !localPath.isNullOrBlank() && (localPath.startsWith("http") || File(localPath).exists()) -> {
+                resolvedAvatarModel != null -> {
+                    val avatarRequest = remember(resolvedAvatarModel, px) {
+                        ImageRequest.Builder(context)
+                            .data(resolvedAvatarModel)
+                            .size(Size(px, px))
+                            .crossfade(false)
+                            .build()
+                    }
                     Image(
-                        painter = rememberAsyncImagePainter(
-                            model = if (localPath.startsWith("http")) localPath else File(localPath)
-                        ),
+                        painter = rememberAsyncImagePainter(model = avatarRequest),
                         contentDescription = title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

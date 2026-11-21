@@ -418,7 +418,9 @@ object MaxMappers {
         for (match in tokenRegex.findAll(rawText)) {
             val range = match.range
             if (range.first < cursor) continue
-            out.append(rawText, cursor, range.first)
+            if (range.first > cursor) {
+                out.append(rawText.substring(cursor, range.first))
+            }
             val full = match.value
             val (kind, inner) = when {
                 full.startsWith("**") && full.endsWith("**") -> MaxTextEntityKind.BOLD to full.substring(2, full.length - 2)
@@ -438,7 +440,7 @@ object MaxMappers {
         }
         if (entities.isEmpty()) return rawText to emptyList()
         if (cursor < rawText.length) {
-            out.append(rawText, cursor, rawText.length)
+            out.append(rawText.substring(cursor))
         }
         return out.toString() to entities
     }

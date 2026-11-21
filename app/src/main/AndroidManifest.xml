@@ -15,6 +15,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
@@ -72,7 +73,7 @@
             android:name=".notifications.MaxBackgroundService"
             android:exported="false"
             android:stopWithTask="false"
-            android:foregroundServiceType="remoteMessaging|dataSync" />
+            android:foregroundServiceType="remoteMessaging|dataSync|microphone" />
 
         <receiver
             android:name=".notifications.FluxBootReceiver"

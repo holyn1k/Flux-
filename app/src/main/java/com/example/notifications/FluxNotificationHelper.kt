@@ -89,7 +89,7 @@ object FluxNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(context, CHANNEL_BACKGROUND_SYNC)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_stat_flux)
             .setContentTitle("flux • MAX")
             .setContentText(statusText)
             .setOngoing(true)
@@ -100,6 +100,37 @@ object FluxNotificationHelper {
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(pi)
             .addAction(0, "Скрыть", hidePi)
+            .build()
+    }
+
+    fun buildActiveCallNotification(
+        context: Context,
+        peerName: String,
+        statusText: String,
+        isVideo: Boolean
+    ): Notification {
+        ensureChannels(context)
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            BG_SYNC_NOTIFICATION_ID + 2,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val title = if (isVideo) "Видеозвонок • $peerName" else "Звонок • $peerName"
+        return NotificationCompat.Builder(context, CHANNEL_BACKGROUND_SYNC)
+            .setSmallIcon(R.drawable.ic_stat_flux)
+            .setContentTitle(title)
+            .setContentText(statusText)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setContentIntent(pi)
             .build()
     }
 
@@ -141,7 +172,7 @@ object FluxNotificationHelper {
         }
 
         val builder = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_stat_flux)
             .setContentTitle(chatTitle.ifBlank { "flux" })
             .setContentText(body.ifBlank { "Новое сообщение" })
             .setStyle(NotificationCompat.BigTextStyle().bigText(body.ifBlank { "Новое сообщение" }))
@@ -151,7 +182,7 @@ object FluxNotificationHelper {
 
         if (hideLockScreenPreview) {
             val publicVersion = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
-                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                .setSmallIcon(R.drawable.ic_stat_flux)
                 .setContentTitle("flux")
                 .setContentText("Новое сообщение")
                 .build()
@@ -185,7 +216,7 @@ object FluxNotificationHelper {
         )
         val title = if (isVideo) "Входящий видеозвонок MAX" else "Входящий звонок MAX"
         val notification = NotificationCompat.Builder(context, CHANNEL_CALLS)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_stat_flux)
             .setContentTitle(title)
             .setContentText(callerName.ifBlank { "Абонент MAX" })
             .setPriority(NotificationCompat.PRIORITY_HIGH)

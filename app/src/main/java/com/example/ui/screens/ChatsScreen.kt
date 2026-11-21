@@ -266,7 +266,6 @@ fun ChatsScreen(
                         .testTag("chats_list")
                 ) {
                     item(key = "statuses_header") {
-                        FluxFlowEntrance(delayMs = 40, offsetYDp = 16f) {
                         Column(modifier = Modifier.fillMaxWidth()) {
 
             // Statuses / Stories row ("Статусы:") matching Sketch 1 + "+ Моя история"
@@ -432,7 +431,6 @@ fun ChatsScreen(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                         }
-                        }
                     }
 
                     if (displayedChats.isEmpty()) {
@@ -478,7 +476,7 @@ fun ChatsScreen(
                             ChatRowItem(
                                 chat = chat,
                                 strings = strings,
-                                modifier = if (visual.animationDurationMillis > 0) {
+                                modifier = if (!visual.lowPerformanceMode && visual.animationDurationMillis > 0) {
                                     Modifier.animateItem(
                                         fadeInSpec = tween(animMs, easing = FastOutSlowInEasing),
                                         fadeOutSpec = tween((animMs * 0.72f).toInt().coerceAtLeast(1), easing = FastOutSlowInEasing),
@@ -1031,17 +1029,7 @@ private fun ChatRowItem(
                                     modifier = Modifier.size(14.dp)
                                 )
                             }
-                            val visual = LocalFluxVisualConfig.current
-                            AnimatedVisibility(
-                                visible = chat.unreadCount > 0,
-                                enter = scaleIn(
-                                    spring(
-                                        dampingRatio = visual.springDamping,
-                                        stiffness = visual.springStiffness
-                                    )
-                                ),
-                                exit = scaleOut(tween((visual.animationDurationMillis * 0.7f).toInt().coerceAtLeast(1)))
-                            ) {
+                            if (chat.unreadCount > 0) {
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = if (chat.isMuted) MaterialTheme.colorScheme.outline

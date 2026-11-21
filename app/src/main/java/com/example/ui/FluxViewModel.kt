@@ -7,7 +7,6 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.FluxApp
-import com.example.calls.MaxCallEngine
 import com.example.data.AccountSlotUi
 import com.example.data.ActiveCallUi
 import com.example.data.AuthUiState
@@ -66,7 +65,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -94,33 +95,45 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as FluxApp
     private val prefsRepo = app.preferencesRepository
     private val max = app.maxEngine
-    private val callEngine = MaxCallEngine(app, max)
+    private val callEngine = app.callEngine
+
+    val isLowEndDevice: Boolean = app.isLowEndDevice
+    val isBackgroundServiceRunning: StateFlow<Boolean> = MaxBackgroundService.isRunning
 
     val preferences: StateFlow<UserAppPreferences> = prefsRepo.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, UserAppPreferences())
 
     val authState: StateFlow<AuthUiState> = max.authStage
         .map { it.toUi() }
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, AuthUiState.Loading)
 
     val connectionState: StateFlow<ConnectionUiState> = max.connectionStatus
         .map { it.toUi() }
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, ConnectionUiState.CONNECTING)
 
     val chats: StateFlow<List<ChatItemUi>> = max.chats
         .map { list -> list.map { it.toUi() } }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val storyStatuses: StateFlow<List<StoryStatusUi>> = max.stories
         .map { list -> list.map { it.toUi() } }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val currentUser: StateFlow<UserProfileUi?> = max.currentUser
         .map { it?.toUi() }
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val chatFolders: StateFlow<List<ChatFolderUi>> = max.folders
         .map { list -> list.map { it.toUi() } }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val mappedMessagesCache = HashMap<Long, Pair<List<MaxMessage>, List<MessageItemUi>>>()
@@ -128,26 +141,32 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     val activeChatMessages: StateFlow<Map<Long, List<MessageItemUi>>> = max.messagesByChat
         .map { map ->
             val result = LinkedHashMap<Long, List<MessageItemUi>>(map.size)
-            for ((cid, list) in map) {
-                val cached = mappedMessagesCache[cid]
-                if (cached != null && cached.first === list) {
-                    result[cid] = cached.second
-                } else {
-                    val mapped = list.map { it.toUi() }
-                    mappedMessagesCache[cid] = list to mapped
-                    result[cid] = mapped
+            synchronized(mappedMessagesCache) {
+                for ((cid, list) in map) {
+                    val cached = mappedMessagesCache[cid]
+                    if (cached != null && cached.first === list) {
+                        result[cid] = cached.second
+                    } else {
+                        val mapped = list.map { it.toUi() }
+                        mappedMessagesCache[cid] = list to mapped
+                        result[cid] = mapped
+                    }
                 }
             }
             result
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     val activeCall: StateFlow<ActiveCallUi?> = max.activeCall
         .map { it?.toUi() }
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val callHistory: StateFlow<List<CallRecordUi>> = max.callHistory
         .map { list -> list.map { it.toUi() } }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _activeGroupCall = MutableStateFlow<GroupCallUi?>(null)
@@ -235,11 +254,6 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            max.activeCall.collect { call ->
-                callEngine.onCallStateUpdated(call)
-            }
-        }
-        viewModelScope.launch {
             max.incomingMessageAlerts.collect { msg ->
                 val curPrefs = prefsRepo.preferencesFlow.first()
                 // When foreground service banner is active, MaxBackgroundService posts notifications
@@ -301,7 +315,6 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
         fileDownloadJobs.values.forEach { it.cancel() }
         fileDownloadJobs.clear()
-        callEngine.release()
         runCatching { globalAudioPlayer?.release() }
         globalAudioPlayer = null
     }
@@ -967,16 +980,19 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppBackgrounded() {
         backgroundedAtMs = System.currentTimeMillis()
+        max.setAppInForeground(false)
         val p = preferences.value
         if (p.backgroundSyncEnabled && max.authStage.value is com.flux.shared.max.MaxAuthStage.Ready) {
             MaxSyncWorker.schedule(app)
-            if (p.showBackgroundNotification) {
+            if (p.showBackgroundNotification && !MaxBackgroundService.isRunning.value) {
                 MaxBackgroundService.start(app)
             }
         }
     }
 
     fun onAppResumed() {
+        max.setAppInForeground(true)
+        max.ensureConnectedNow()
         val p = preferences.value
         val mins = p.autoLockMinutes
         if (p.passcodeEnabled && p.passcodePin.isNotBlank() && mins > 0 && backgroundedAtMs > 0L) {
@@ -986,6 +1002,12 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         backgroundedAtMs = 0L
+        if (p.backgroundSyncEnabled && p.showBackgroundNotification &&
+            max.authStage.value is com.flux.shared.max.MaxAuthStage.Ready &&
+            !MaxBackgroundService.isRunning.value
+        ) {
+            MaxBackgroundService.start(app)
+        }
     }
 
     suspend fun fetchBlockedUsers(): List<BlockedUserUi> =
@@ -1210,6 +1232,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     fun setCallMicMuted(muted: Boolean) = callEngine.setMicMuted(muted)
     fun switchCallCamera() = callEngine.switchCamera()
     fun toggleCallVideo(enabled: Boolean) = callEngine.setVideoEnabled(enabled)
+    fun onCallPermissionsGranted() = callEngine.onPermissionsGranted()
     fun attachCallVideoSinks(local: VideoSink?, remote: VideoSink?) = callEngine.attachVideoSinks(local, remote)
     fun getCallEglContext(): EglBase.Context? = callEngine.eglBase?.eglBaseContext
 

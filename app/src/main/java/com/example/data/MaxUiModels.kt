@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import android.net.Uri
 import android.webkit.MimeTypeMap
+import androidx.compose.runtime.Immutable
 import com.example.localization.FluxStrings
 import com.flux.shared.SharedFormatting
 import com.flux.shared.gif.FluxGifItem
@@ -73,6 +74,7 @@ enum class TextEntityKind {
     BOLD, ITALIC, STRIKETHROUGH, UNDERLINE, CODE, SPOILER, URL
 }
 
+@Immutable
 data class TextEntityUi(
     val offset: Int,
     val length: Int,
@@ -84,6 +86,7 @@ enum class InlineButtonTypeKind {
     CALLBACK, URL, WEB_APP
 }
 
+@Immutable
 data class InlineButtonUi(
     val text: String,
     val kind: InlineButtonTypeKind = InlineButtonTypeKind.CALLBACK,
@@ -100,6 +103,7 @@ enum class StickerFormatKind {
     WEBP, TGS, WEBM
 }
 
+@Immutable
 data class ChatItemUi(
     val id: Long,
     val title: String,
@@ -122,17 +126,20 @@ data class ChatItemUi(
     val isVerified: Boolean = false
 )
 
+@Immutable
 data class MessageSenderUi(
     val isUser: Boolean,
     val id: Long
 )
 
+@Immutable
 data class ReactionBadgeUi(
     val emoji: String,
     val count: Int,
     val isChosen: Boolean
 )
 
+@Immutable
 data class PollOptionUi(
     val id: Int,
     val text: String,
@@ -141,6 +148,7 @@ data class PollOptionUi(
     val isChosen: Boolean
 )
 
+@Immutable
 sealed class MessageMediaUi {
     data object None : MessageMediaUi()
 
@@ -265,12 +273,14 @@ sealed class MessageMediaUi {
     data class Unsupported(val label: String) : MessageMediaUi()
 }
 
+@Immutable
 data class ReplyPreviewUi(
     val messageId: Long,
     val senderName: String,
     val snippet: String
 )
 
+@Immutable
 data class MessageItemUi(
     val id: Long,
     val chatId: Long,
@@ -296,12 +306,14 @@ data class MessageItemUi(
     val isDeletedByPeer: Boolean = false
 )
 
+@Immutable
 data class BirthdateUi(
     val day: Int,
     val month: Int,
     val year: Int
 )
 
+@Immutable
 data class UserProfileUi(
     val id: Long,
     val firstName: String,
@@ -380,6 +392,7 @@ data class SharedMediaItemUi(
     val remoteUrl: String? = null
 )
 
+@Immutable
 data class ChatFolderUi(
     val id: Int,
     val title: String,
@@ -391,11 +404,13 @@ data class ChatFolderUi(
     val includeBots: Boolean = true
 )
 
+@Immutable
 sealed class StoryContentUi {
     data class Photo(val fileId: Int, val localPath: String?, val remoteUrl: String? = null) : StoryContentUi()
     data class Video(val fileId: Int, val localPath: String?, val remoteUrl: String? = null, val durationSec: Int) : StoryContentUi()
 }
 
+@Immutable
 data class StoryStatusUi(
     val storyId: Int,
     val senderChatId: Long,
@@ -536,6 +551,7 @@ enum class CallUiPhase {
     ERROR
 }
 
+@Immutable
 data class ActiveCallUi(
     val callId: Int,
     val serverCallId: String,
@@ -553,6 +569,7 @@ data class ActiveCallUi(
     val endpointUrl: String? = null
 )
 
+@Immutable
 data class CallRecordUi(
     val id: String,
     val peerUserId: Long,

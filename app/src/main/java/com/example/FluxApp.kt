@@ -1,6 +1,8 @@
 package com.example
 
+import android.app.ActivityManager
 import android.app.Application
+import android.content.Context
 import android.os.Build
 import coil.ImageLoader
 import coil.ImageLoaderFactory
@@ -9,8 +11,10 @@ import coil.decode.ImageDecoderDecoder
 import coil.decode.SvgDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.example.calls.MaxCallEngine
 import com.example.data.FluxCacheManager
 import com.example.data.PreferencesRepository
+import com.example.notifications.MaxBackgroundService
 import com.example.notifications.MaxSyncWorker
 import com.flux.shared.AndroidSharedStorageHolder
 import com.flux.shared.badges.FluxBadgesService
@@ -27,13 +31,29 @@ class FluxApp : Application(), ImageLoaderFactory {
         private set
     lateinit var maxEngine: MaxClientEngine
         private set
+    lateinit var callEngine: MaxCallEngine
+        private set
+
+    var isLowEndDevice: Boolean = false
+        private set
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     @Volatile
     var isUiInForeground: Boolean = false
 
+    private fun detectLowEndDevice(): Boolean = runCatching {
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return@runCatching false
+        if (am.isLowRamDevice) return@runCatching true
+        val memInfo = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(memInfo)
+        val totalRamGb = memInfo.totalMem / (1024.0 * 1024.0 * 1024.0)
+        val cpuCores = Runtime.getRuntime().availableProcessors()
+        totalRamGb <= 4.2 || cpuCores <= 4
+    }.getOrDefault(false)
+
     override fun newImageLoader(): ImageLoader {
+        val lowEnd = isLowEndDevice
         return ImageLoader.Builder(this)
             .callFactory { request ->
                 com.flux.shared.max.platformMaxOkHttpClient().newCall(request)
@@ -48,32 +68,46 @@ class FluxApp : Application(), ImageLoaderFactory {
             }
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.15)
+                    .maxSizePercent(if (lowEnd) 0.10 else 0.15)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(File(cacheDir, "image_cache"))
-                    .maxSizeBytes(50L * 1024L * 1024L)
+                    .maxSizeBytes(if (lowEnd) 35L * 1024L * 1024L else 55L * 1024L * 1024L)
                     .build()
             }
+            .allowRgb565(true)
             .respectCacheHeaders(false)
-            .crossfade(true)
+            .crossfade(!lowEnd)
             .build()
     }
 
     override fun onCreate() {
         super.onCreate()
+        isLowEndDevice = detectLowEndDevice()
         AndroidSharedStorageHolder.init(this)
         preferencesRepository = PreferencesRepository(this)
         maxEngine = MaxClientEngine()
+        callEngine = MaxCallEngine(this, maxEngine)
         FluxBadgesService.startAutoRefresh()
+
+        // Keep WebRTC call engine subscribed to engine.activeCall across Activity lifecycles
+        appScope.launch {
+            maxEngine.activeCall.collect { call ->
+                callEngine.onCallStateUpdated(call)
+            }
+        }
+
         appScope.launch {
             val prefs = runCatching { preferencesRepository.preferencesFlow.first() }.getOrNull()
             maxEngine.setVpnBypassEnabled(prefs?.vpnBypassEnabled ?: true)
             maxEngine.setKeepDeletedMessages(prefs?.privacyKeepDeletedMessages ?: false)
             if (prefs?.backgroundSyncEnabled != false) {
                 MaxSyncWorker.schedule(this@FluxApp)
+                if (prefs?.showBackgroundNotification != false && maxEngine.hasSavedAuthToken()) {
+                    MaxBackgroundService.start(this@FluxApp)
+                }
             }
             if (prefs?.cacheAutoCleanEnabled != false) {
                 val maxMb = (prefs?.cacheMaxSizeMb ?: 100).coerceIn(30, 500)

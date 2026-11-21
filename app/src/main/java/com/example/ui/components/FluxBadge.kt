@@ -29,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,7 +48,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.rememberAsyncImagePainter
 import coil.decode.SvgDecoder
 import coil.request.ImageRequest
@@ -57,11 +57,17 @@ import com.flux.shared.badges.FluxResolvedBadge
 import java.nio.ByteBuffer
 
 /**
+ * Snapshot provided once at app root so individual chat/message rows never attach
+ * dozens of duplicate StateFlow collectors while scrolling.
+ */
+val LocalFluxBadgesSnapshot = compositionLocalOf { FluxBadgesService.snapshot.value }
+
+/**
  * Reusable custom SVG badge synced from https://flux-admin.holyn1k3.workers.dev/api/public.
  *
  * - Renders static SVGs via bounded-size Coil SvgDecoder for minimal overhead on weak devices.
  * - Renders animated SVGs (SMIL `<animate>` / CSS `@keyframes`) live via a lightweight
- *   transparent touch-passthrough WebView so animations play smoothly.
+ *   transparent touch-passthrough WebView that properly releases its Chromium resources on scroll.
  * - Clicking only activates when the user has a non-empty individual [FluxResolvedBadge.text].
  */
 @Composable
@@ -72,7 +78,7 @@ fun FluxBadge(
     modifier: Modifier = Modifier
 ) {
     if (userId == null || userId == 0L) return
-    val snapshot by FluxBadgesService.snapshot.collectAsStateWithLifecycle()
+    val snapshot = LocalFluxBadgesSnapshot.current
     val badge = remember(userId, snapshot.revision) {
         FluxBadgesService.badgeForUserId(userId)
     } ?: return
@@ -169,7 +175,7 @@ private fun AnimatedSvgWebView(
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
                 setBackgroundColor(AndroidColor.TRANSPARENT)
-                setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                setLayerType(View.LAYER_TYPE_NONE, null)
                 isVerticalScrollBarEnabled = false
                 isHorizontalScrollBarEnabled = false
                 overScrollMode = View.OVER_SCROLL_NEVER
@@ -182,6 +188,8 @@ private fun AnimatedSvgWebView(
                     allowFileAccess = false
                     allowContentAccess = false
                     cacheMode = WebSettings.LOAD_NO_CACHE
+                    blockNetworkLoads = true
+                    loadsImagesAutomatically = false
                     setSupportZoom(false)
                     displayZoomControls = false
                     builtInZoomControls = false
@@ -194,6 +202,15 @@ private fun AnimatedSvgWebView(
             if (webView.tag != htmlHash) {
                 webView.tag = htmlHash
                 webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+            }
+        },
+        onRelease = { webView ->
+            runCatching {
+                webView.stopLoading()
+                webView.onPause()
+                webView.loadUrl("about:blank")
+                webView.removeAllViews()
+                webView.destroy()
             }
         },
         modifier = modifier.size(size)

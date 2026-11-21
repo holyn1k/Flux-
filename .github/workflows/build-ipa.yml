@@ -37,7 +37,13 @@ jobs:
           gradle-version: "9.3.1"
 
       - name: Build KMP FluxShared.xcframework
-        run: gradle :shared:assembleFluxSharedReleaseXCFramework -PskipAndroidApp=true -PiosOnly=true --no-daemon --no-configuration-cache --stacktrace -Dorg.gradle.jvmargs="-Xmx5g -XX:MaxMetaspaceSize=1g"
+        run: |
+          set -o pipefail
+          if ! gradle :shared:assembleFluxSharedReleaseXCFramework -PskipAndroidApp=true -PiosOnly=true --no-daemon --no-configuration-cache --console=plain -Dorg.gradle.jvmargs="-Xmx5g -XX:MaxMetaspaceSize=1g" 2>&1 | tee build-kmp.log; then
+            echo "=== KMP COMPILER DIAGNOSTICS ==="
+            grep -nE "^e: |Unresolved reference|Type mismatch|Cannot access|Caused by:|What went wrong" build-kmp.log | tail -n 80 || true
+            exit 1
+          fi
 
       - name: Verify XCFramework & iOS Assets
         run: |

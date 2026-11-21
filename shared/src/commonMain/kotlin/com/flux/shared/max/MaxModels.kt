@@ -321,16 +321,24 @@ data class MaxResolvedLink(
 )
 
 @Serializable
+data class MaxIceCandidateDto(
+    val candidate: String,
+    val sdpMid: String = "",
+    val sdpMLineIndex: Int = 0
+)
+
+@Serializable
 data class MaxCallSignal(
     val callId: String,
     val fromUserId: Long = 0L,
-    val kind: String, // "OFFER", "ANSWER", "ICE", "HANGUP", "RINGING"
+    val kind: String, // "OFFER", "ANSWER", "ICE", "ICE_BATCH", "HANGUP", "RINGING"
     val isVideo: Boolean = false,
     val sdp: String = "",
     val iceCandidate: String = "",
     val iceSdpMid: String = "",
     val iceSdpMLineIndex: Int = 0,
-    val callerName: String = ""
+    val callerName: String = "",
+    val iceBatch: List<MaxIceCandidateDto> = emptyList()
 )
 
 enum class MaxCallPhase {

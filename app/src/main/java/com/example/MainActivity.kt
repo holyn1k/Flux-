@@ -27,6 +27,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -76,8 +77,10 @@ import com.example.ui.screens.SettingsSection
 import com.example.ui.screens.SharedMediaScreen
 import com.example.ui.screens.StorageCacheSettingsScreen
 import com.example.ui.screens.WelcomeScreen
+import com.example.ui.components.LocalFluxBadgesSnapshot
 import com.example.ui.theme.FluxTheme
 import com.example.ui.theme.FluxVisualConfig
+import com.flux.shared.badges.FluxBadgesService
 import kotlinx.coroutines.launch
 
 const val ROUTE_LOADING = "loading"
@@ -121,13 +124,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        (applicationContext as? FluxApp)?.isUiInForeground = true
+        (applicationContext as? FluxApp)?.let { fluxApp ->
+            fluxApp.isUiInForeground = true
+            fluxApp.maxEngine.setAppInForeground(true)
+        }
         lifecycleResumeTick.value++
     }
 
     override fun onStop() {
         super.onStop()
-        (applicationContext as? FluxApp)?.isUiInForeground = false
+        (applicationContext as? FluxApp)?.let { fluxApp ->
+            fluxApp.isUiInForeground = false
+            fluxApp.maxEngine.setAppInForeground(false)
+        }
         lifecycleBackgroundTick.value++
     }
 
@@ -165,31 +174,12 @@ fun FluxRootApp(
 
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val authState by viewModel.authState.collectAsStateWithLifecycle()
-    val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
-    val chats by viewModel.chats.collectAsStateWithLifecycle()
-    val storyStatuses by viewModel.storyStatuses.collectAsStateWithLifecycle()
-    val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
-    val chatFolders by viewModel.chatFolders.collectAsStateWithLifecycle()
-    val activeMessages by viewModel.activeChatMessages.collectAsStateWithLifecycle()
-    val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
-    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-    val globalSearchResults by viewModel.globalSearchResults.collectAsStateWithLifecycle()
-    val authBusy by viewModel.authBusy.collectAsStateWithLifecycle()
-    val authError by viewModel.authError.collectAsStateWithLifecycle()
     val isLocked by viewModel.isPasscodeLocked.collectAsStateWithLifecycle()
-    val activeCall by viewModel.activeCall.collectAsStateWithLifecycle()
-    val activeGroupCall by viewModel.activeGroupCall.collectAsStateWithLifecycle()
-    val callMediaConnected by viewModel.callMediaConnected.collectAsStateWithLifecycle()
-    val callHasRemoteVideo by viewModel.callHasRemoteVideo.collectAsStateWithLifecycle()
-    val callTransportStatus by viewModel.callTransportStatus.collectAsStateWithLifecycle()
-    val selectedFolderId by viewModel.selectedFolderId.collectAsStateWithLifecycle()
-    val playingAudio by viewModel.playingAudio.collectAsStateWithLifecycle()
-    val fileDownloads by viewModel.fileDownloads.collectAsStateWithLifecycle()
-    val callHistory by viewModel.callHistory.collectAsStateWithLifecycle()
+    val badgesSnapshot by FluxBadgesService.snapshot.collectAsStateWithLifecycle()
 
     var showGroupCallSheet by remember { mutableStateOf(false) }
 
-    val strings = stringsFor(prefs.language)
+    val strings = remember(prefs.language) { stringsFor(prefs.language) }
     val navController = rememberNavController()
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -326,24 +316,47 @@ fun FluxRootApp(
         }
     }
 
-    val visualConfig = FluxVisualConfig(
-        wallpaper = prefs.wallpaperPreset,
-        bubbleCornerDp = prefs.bubbleCornerDp,
-        compactMode = prefs.compactMode,
-        animationsEnabled = prefs.animationsEnabled,
-        glassHeaderEnabled = prefs.glassHeaderEnabled,
-        animationSpeed = prefs.animationSpeed,
-        material3Expressive = prefs.material3Expressive,
-        customColorsEnabled = prefs.customColorsEnabled,
-        customPrimaryHex = prefs.customPrimaryHex,
-        customOutgoingBubbleHex = prefs.customOutgoingBubbleHex,
-        customIncomingBubbleHex = prefs.customIncomingBubbleHex,
-        customWallpaperTopHex = prefs.customWallpaperTopHex,
-        customWallpaperBottomHex = prefs.customWallpaperBottomHex
-    )
-    val navAnimMs = visualConfig.animationDurationMillis
+    val visualConfig = remember(
+        prefs.wallpaperPreset,
+        prefs.bubbleCornerDp,
+        prefs.compactMode,
+        prefs.animationsEnabled,
+        prefs.glassHeaderEnabled,
+        prefs.animationSpeed,
+        prefs.material3Expressive,
+        prefs.customColorsEnabled,
+        prefs.customPrimaryHex,
+        prefs.customOutgoingBubbleHex,
+        prefs.customIncomingBubbleHex,
+        prefs.customWallpaperTopHex,
+        prefs.customWallpaperBottomHex,
+        viewModel.isLowEndDevice
+    ) {
+        FluxVisualConfig(
+            wallpaper = prefs.wallpaperPreset,
+            bubbleCornerDp = prefs.bubbleCornerDp,
+            compactMode = prefs.compactMode,
+            animationsEnabled = prefs.animationsEnabled,
+            glassHeaderEnabled = prefs.glassHeaderEnabled,
+            animationSpeed = prefs.animationSpeed,
+            material3Expressive = prefs.material3Expressive,
+            customColorsEnabled = prefs.customColorsEnabled,
+            customPrimaryHex = prefs.customPrimaryHex,
+            customOutgoingBubbleHex = prefs.customOutgoingBubbleHex,
+            customIncomingBubbleHex = prefs.customIncomingBubbleHex,
+            customWallpaperTopHex = prefs.customWallpaperTopHex,
+            customWallpaperBottomHex = prefs.customWallpaperBottomHex,
+            lowPerformanceMode = viewModel.isLowEndDevice
+        )
+    }
+    val navAnimMs = if (visualConfig.lowPerformanceMode) {
+        visualConfig.animationDurationMillis.coerceAtMost(180)
+    } else {
+        visualConfig.animationDurationMillis
+    }
     val navExitMs = (navAnimMs * 0.85f).toInt()
 
+    CompositionLocalProvider(LocalFluxBadgesSnapshot provides badgesSnapshot) {
     FluxTheme(
         themeMode = prefs.themeMode,
         accentPreset = prefs.accentPreset,
@@ -382,6 +395,9 @@ fun FluxRootApp(
                 }
 
                 composable(ROUTE_PHONE) {
+                    val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
+                    val authBusy by viewModel.authBusy.collectAsStateWithLifecycle()
+                    val authError by viewModel.authError.collectAsStateWithLifecycle()
                     PhoneAuthScreen(
                         strings = strings,
                         language = prefs.language,
@@ -400,6 +416,8 @@ fun FluxRootApp(
                 composable(ROUTE_CODE) {
                     val codeState = authState as? AuthUiState.WaitCode
                     if (codeState != null) {
+                        val authBusy by viewModel.authBusy.collectAsStateWithLifecycle()
+                        val authError by viewModel.authError.collectAsStateWithLifecycle()
                         CodeAuthScreen(
                             state = codeState,
                             strings = strings,
@@ -429,6 +447,8 @@ fun FluxRootApp(
                 composable(ROUTE_PASSWORD) {
                     val pwdState = authState as? AuthUiState.WaitPassword
                     if (pwdState != null) {
+                        val authBusy by viewModel.authBusy.collectAsStateWithLifecycle()
+                        val authError by viewModel.authError.collectAsStateWithLifecycle()
                         PasswordAuthScreen(
                             state = pwdState,
                             strings = strings,
@@ -440,6 +460,8 @@ fun FluxRootApp(
                 }
 
                 composable(ROUTE_REGISTER) {
+                    val authBusy by viewModel.authBusy.collectAsStateWithLifecycle()
+                    val authError by viewModel.authError.collectAsStateWithLifecycle()
                     RegistrationAuthScreen(
                         strings = strings,
                         busy = authBusy,
@@ -461,10 +483,20 @@ fun FluxRootApp(
 
                     HorizontalPager(
                         state = pagerState,
-                        beyondViewportPageCount = 1,
+                        beyondViewportPageCount = 0,
                         modifier = Modifier.fillMaxSize()
                     ) { page ->
                         if (page == 0) {
+                            val chats by viewModel.chats.collectAsStateWithLifecycle()
+                            val storyStatuses by viewModel.storyStatuses.collectAsStateWithLifecycle()
+                            val chatFolders by viewModel.chatFolders.collectAsStateWithLifecycle()
+                            val selectedFolderId by viewModel.selectedFolderId.collectAsStateWithLifecycle()
+                            val playingAudio by viewModel.playingAudio.collectAsStateWithLifecycle()
+                            val activeGroupCall by viewModel.activeGroupCall.collectAsStateWithLifecycle()
+                            val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
+                            val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
+                            val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+                            val globalSearchResults by viewModel.globalSearchResults.collectAsStateWithLifecycle()
                             ChatsScreen(
                                 strings = strings,
                                 chats = chats,
@@ -517,6 +549,7 @@ fun FluxRootApp(
                                 onLoadStory = { cid, sid -> viewModel.loadStory(cid, sid) }
                             )
                         } else {
+                            val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
                             SettingsScreen(
                                 strings = strings,
                                 currentUser = currentUser,
@@ -540,6 +573,7 @@ fun FluxRootApp(
                 }
 
                 composable(route = ROUTE_SETTINGS) {
+                    val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
                     SettingsScreen(
                         strings = strings,
                         currentUser = currentUser,
@@ -582,7 +616,14 @@ fun FluxRootApp(
                     }
                 ) { backStackEntry ->
                     val chatId = backStackEntry.arguments?.getLong("chatId") ?: 0L
-                    val chat = chats.firstOrNull { it.id == chatId } ?: viewModel.getChatById(chatId)
+                    val chats by viewModel.chats.collectAsStateWithLifecycle()
+                    val activeMessages by viewModel.activeChatMessages.collectAsStateWithLifecycle()
+                    val activeGroupCall by viewModel.activeGroupCall.collectAsStateWithLifecycle()
+                    val playingAudio by viewModel.playingAudio.collectAsStateWithLifecycle()
+                    val fileDownloads by viewModel.fileDownloads.collectAsStateWithLifecycle()
+                    val chat = remember(chats, chatId) {
+                        chats.firstOrNull { it.id == chatId } ?: viewModel.getChatById(chatId)
+                    }
                     val msgs = activeMessages[chatId].orEmpty()
 
                     ChatDetailScreen(
@@ -754,15 +795,18 @@ fun FluxRootApp(
                     val onBack: () -> Unit = { navController.popBackStack() }
 
                     when (section) {
-                        SettingsSection.PROFILE -> ProfileEditScreen(
-                            strings = strings,
-                            user = currentUser,
-                            onBack = onBack,
-                            onSaveProfile = { f, l, b, u -> viewModel.updateProfile(f, l, b, u) },
-                            onSaveBirthdate = { d, m, y -> viewModel.setMyBirthdate(d, m, y) },
-                            onUpdatePhotoUri = { uri -> viewModel.updateProfilePhotoUri(uri) },
-                            onLogOut = { viewModel.logOut() }
-                        )
+                        SettingsSection.PROFILE -> {
+                            val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
+                            ProfileEditScreen(
+                                strings = strings,
+                                user = currentUser,
+                                onBack = onBack,
+                                onSaveProfile = { f, l, b, u -> viewModel.updateProfile(f, l, b, u) },
+                                onSaveBirthdate = { d, m, y -> viewModel.setMyBirthdate(d, m, y) },
+                                onUpdatePhotoUri = { uri -> viewModel.updateProfilePhotoUri(uri) },
+                                onLogOut = { viewModel.logOut() }
+                            )
+                        }
 
                         SettingsSection.ACCOUNTS -> AccountsSettingsScreen(
                             strings = strings,
@@ -806,16 +850,20 @@ fun FluxRootApp(
                             onResetCustomColors = { viewModel.resetCustomColors() }
                         )
 
-                        SettingsSection.NOTIFICATIONS -> NotificationsSettingsScreen(
-                            strings = strings,
-                            onBack = onBack,
-                            onFetchScopes = { viewModel.fetchNotificationScopes() },
-                            onUpdateScope = { idx, muted, preview -> viewModel.updateNotificationScope(idx, muted, preview) },
-                            backgroundSyncEnabled = prefs.backgroundSyncEnabled,
-                            onToggleBackgroundSync = { viewModel.setBackgroundSyncEnabled(it) },
-                            showBackgroundNotification = prefs.showBackgroundNotification,
-                            onToggleShowBackgroundNotification = { viewModel.setShowBackgroundNotification(it) }
-                        )
+                        SettingsSection.NOTIFICATIONS -> {
+                            val bgRunning by viewModel.isBackgroundServiceRunning.collectAsStateWithLifecycle()
+                            NotificationsSettingsScreen(
+                                strings = strings,
+                                onBack = onBack,
+                                onFetchScopes = { viewModel.fetchNotificationScopes() },
+                                onUpdateScope = { idx, muted, preview -> viewModel.updateNotificationScope(idx, muted, preview) },
+                                backgroundSyncEnabled = prefs.backgroundSyncEnabled,
+                                onToggleBackgroundSync = { viewModel.setBackgroundSyncEnabled(it) },
+                                showBackgroundNotification = prefs.showBackgroundNotification,
+                                onToggleShowBackgroundNotification = { viewModel.setShowBackgroundNotification(it) },
+                                isBackgroundServiceRunning = bgRunning
+                            )
+                        }
 
                         SettingsSection.PRIVACY -> PrivacySettingsScreen(
                             strings = strings,
@@ -846,22 +894,25 @@ fun FluxRootApp(
                             onSelectLanguage = { viewModel.setLanguage(it) }
                         )
 
-                        SettingsSection.BUSINESS -> BusinessToolsScreen(
-                            strings = strings,
-                            folders = chatFolders,
-                            quickReplies = prefs.quickReplies,
-                            onBack = onBack,
-                            onSaveQuickReplies = { viewModel.saveQuickReplies(it) },
-                            onCreateFolder = { t, grp, ch, cnt, bots -> viewModel.createChatFolder(t, grp, ch, cnt, bots) },
-                            onOpenSavedMessages = {
-                                scope.launch {
-                                    val cid = viewModel.openSavedMessages()
-                                    if (cid != null) {
-                                        navController.navigate("chat/$cid")
+                        SettingsSection.BUSINESS -> {
+                            val chatFolders by viewModel.chatFolders.collectAsStateWithLifecycle()
+                            BusinessToolsScreen(
+                                strings = strings,
+                                folders = chatFolders,
+                                quickReplies = prefs.quickReplies,
+                                onBack = onBack,
+                                onSaveQuickReplies = { viewModel.saveQuickReplies(it) },
+                                onCreateFolder = { t, grp, ch, cnt, bots -> viewModel.createChatFolder(t, grp, ch, cnt, bots) },
+                                onOpenSavedMessages = {
+                                    scope.launch {
+                                        val cid = viewModel.openSavedMessages()
+                                        if (cid != null) {
+                                            navController.navigate("chat/$cid")
+                                        }
                                     }
                                 }
-                            }
-                        )
+                            )
+                        }
 
                         SettingsSection.HELP -> HelpAboutScreen(
                             isAbout = false,
@@ -878,6 +929,7 @@ fun FluxRootApp(
                 }
 
                 composable(route = ROUTE_CALLS) {
+                    val callHistory by viewModel.callHistory.collectAsStateWithLifecycle()
                     CallsHistoryScreen(
                         strings = strings,
                         callHistory = callHistory,
@@ -888,6 +940,9 @@ fun FluxRootApp(
                 }
 
                 composable(route = ROUTE_DISCOVERY) {
+                    val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
+                    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+                    val globalSearchResults by viewModel.globalSearchResults.collectAsStateWithLifecycle()
                     DiscoveryAndQrScreen(
                         strings = strings,
                         currentUser = currentUser,
@@ -908,7 +963,11 @@ fun FluxRootApp(
                     arguments = listOf(navArgument("chatId") { type = NavType.LongType })
                 ) { backStackEntry ->
                     val cid = backStackEntry.arguments?.getLong("chatId") ?: 0L
-                    val chat = chats.firstOrNull { it.id == cid } ?: viewModel.getChatById(cid)
+                    val chats by viewModel.chats.collectAsStateWithLifecycle()
+                    val activeMessages by viewModel.activeChatMessages.collectAsStateWithLifecycle()
+                    val chat = remember(chats, cid) {
+                        chats.firstOrNull { it.id == cid } ?: viewModel.getChatById(cid)
+                    }
                     val msgs = activeMessages[cid].orEmpty()
                     SharedMediaScreen(
                         chatId = cid,
@@ -923,46 +982,12 @@ fun FluxRootApp(
                 }
             }
 
-            if (showGroupCallSheet) {
-                val gc = activeGroupCall
-                if (gc != null) {
-                    GroupCallBottomSheet(
-                        groupCall = gc,
-                        strings = strings,
-                        onDismiss = { showGroupCallSheet = false },
-                        onToggleMyMute = { muted -> viewModel.toggleGroupCallMyMute(gc.callId, muted) },
-                        onLeave = {
-                            viewModel.leaveGroupCall(gc.callId)
-                            showGroupCallSheet = false
-                        },
-                        onEndCall = {
-                            viewModel.endGroupCall(gc.callId)
-                            showGroupCallSheet = false
-                        }
-                    )
-                } else {
-                    showGroupCallSheet = false
-                }
-            }
-
-            activeCall?.let { call ->
-                CallOverlay(
-                    call = call,
-                    strings = strings,
-                    isMediaConnected = callMediaConnected,
-                    hasRemoteVideo = callHasRemoteVideo,
-                    transportStatus = callTransportStatus,
-                    eglContext = viewModel.getCallEglContext(),
-                    onAttachVideoSinks = { local, remote -> viewModel.attachCallVideoSinks(local, remote) },
-                    onToggleMicMuted = { muted -> viewModel.setCallMicMuted(muted) },
-                    onToggleVideo = { enabled -> viewModel.toggleCallVideo(enabled) },
-                    onSwitchCamera = { viewModel.switchCallCamera() },
-                    onAccept = { callId -> viewModel.acceptCall(callId) },
-                    onHangup = { callId, dur, isVid -> viewModel.discardCall(callId, dur, isVid) },
-                    onRateCall = { callId, stars, comment -> viewModel.sendCallRating(callId, stars, comment) },
-                    onDismissEnded = { viewModel.dismissEndedCall() }
-                )
-            }
+            FluxCallOverlaysHost(
+                viewModel = viewModel,
+                strings = strings,
+                showGroupCallSheet = showGroupCallSheet,
+                onDismissGroupCallSheet = { showGroupCallSheet = false }
+            )
 
             if (isLocked) {
                 PasscodeLockOverlay(
@@ -971,5 +996,61 @@ fun FluxRootApp(
                 )
             }
         }
+    }
+    }
+}
+
+@Composable
+private fun FluxCallOverlaysHost(
+    viewModel: FluxViewModel,
+    strings: com.example.localization.FluxStrings,
+    showGroupCallSheet: Boolean,
+    onDismissGroupCallSheet: () -> Unit
+) {
+    if (showGroupCallSheet) {
+        val activeGroupCall by viewModel.activeGroupCall.collectAsStateWithLifecycle()
+        val gc = activeGroupCall
+        if (gc != null) {
+            GroupCallBottomSheet(
+                groupCall = gc,
+                strings = strings,
+                onDismiss = onDismissGroupCallSheet,
+                onToggleMyMute = { muted -> viewModel.toggleGroupCallMyMute(gc.callId, muted) },
+                onLeave = {
+                    viewModel.leaveGroupCall(gc.callId)
+                    onDismissGroupCallSheet()
+                },
+                onEndCall = {
+                    viewModel.endGroupCall(gc.callId)
+                    onDismissGroupCallSheet()
+                }
+            )
+        } else {
+            onDismissGroupCallSheet()
+        }
+    }
+
+    val activeCall by viewModel.activeCall.collectAsStateWithLifecycle()
+    activeCall?.let { call ->
+        val callMediaConnected by viewModel.callMediaConnected.collectAsStateWithLifecycle()
+        val callHasRemoteVideo by viewModel.callHasRemoteVideo.collectAsStateWithLifecycle()
+        val callTransportStatus by viewModel.callTransportStatus.collectAsStateWithLifecycle()
+        CallOverlay(
+            call = call,
+            strings = strings,
+            isMediaConnected = callMediaConnected,
+            hasRemoteVideo = callHasRemoteVideo,
+            transportStatus = callTransportStatus,
+            eglContext = viewModel.getCallEglContext(),
+            onAttachVideoSinks = { local, remote -> viewModel.attachCallVideoSinks(local, remote) },
+            onToggleMicMuted = { muted -> viewModel.setCallMicMuted(muted) },
+            onToggleVideo = { enabled -> viewModel.toggleCallVideo(enabled) },
+            onSwitchCamera = { viewModel.switchCallCamera() },
+            onPermissionsGranted = { viewModel.onCallPermissionsGranted() },
+            onAccept = { callId -> viewModel.acceptCall(callId) },
+            onHangup = { callId, dur, isVid -> viewModel.discardCall(callId, dur, isVid) },
+            onRateCall = { callId, stars, comment -> viewModel.sendCallRating(callId, stars, comment) },
+            onDismissEnded = { viewModel.dismissEndedCall() }
+        )
     }
 }

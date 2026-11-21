@@ -142,6 +142,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -171,6 +172,8 @@ import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import coil.compose.rememberAsyncImagePainter
+import coil.request.ImageRequest
+import coil.size.Size
 import com.example.data.ChatItemUi
 import com.example.data.ChatKind
 import com.example.data.ForumTopicUi
@@ -1067,7 +1070,7 @@ fun ChatDetailScreen(
                             showSenderName = !msg.isOutgoing && (chat?.kind == ChatKind.GROUP || chat?.kind == ChatKind.SUPERGROUP),
                             isBotChat = chat?.isBot == true,
                             onOpenInAppLink = onOpenInAppLink,
-                            modifier = if (visual.animationDurationMillis > 0) {
+                            modifier = if (!visual.lowPerformanceMode && visual.animationDurationMillis > 0) {
                                 Modifier.animateItem(
                                     fadeInSpec = tween(animMs, easing = FastOutSlowInEasing),
                                     fadeOutSpec = tween((animMs * 0.7f).toInt().coerceAtLeast(1), easing = FastOutSlowInEasing),
@@ -2125,7 +2128,7 @@ private fun MessageBubbleRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 52.dp)
-                .offset { IntOffset(swipeOffset.value.roundToInt(), 0) }
+                .graphicsLayer { translationX = swipeOffset.value }
                 .combinedClickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -2266,14 +2269,23 @@ private fun MessageBubbleRow(
 
                     when (val media = message.media) {
                         is MessageMediaUi.Photo -> {
-                            val localOk = !media.localPath.isNullOrBlank() && File(media.localPath).exists()
-                            val photoModel: Any? = when {
-                                localOk -> File(media.localPath!!)
-                                !media.remoteUrl.isNullOrBlank() -> media.remoteUrl
-                                else -> null
+                            val photoContext = LocalContext.current
+                            val photoModel: Any? = remember(media.localPath, media.remoteUrl) {
+                                when {
+                                    !media.localPath.isNullOrBlank() && File(media.localPath).exists() -> File(media.localPath)
+                                    !media.remoteUrl.isNullOrBlank() -> media.remoteUrl
+                                    else -> null
+                                }
                             }
                             if (photoModel != null) {
                                 val hideSpoiler = media.hasSpoiler && !mediaSpoilerRevealed
+                                val photoRequest = remember(photoModel) {
+                                    ImageRequest.Builder(photoContext)
+                                        .data(photoModel)
+                                        .size(Size(720, 720))
+                                        .crossfade(false)
+                                        .build()
+                                }
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -2282,13 +2294,13 @@ private fun MessageBubbleRow(
                                         .clickable {
                                             if (hideSpoiler) mediaSpoilerRevealed = true
                                             else {
-                                                val target = media.localPath?.takeIf { File(it).exists() } ?: media.remoteUrl
+                                                val target = (photoModel as? File)?.absolutePath ?: media.remoteUrl
                                                 if (!target.isNullOrBlank()) onPhotoClick(target)
                                             }
                                         }
                                 ) {
                                     Image(
-                                        painter = rememberAsyncImagePainter(model = photoModel),
+                                        painter = rememberAsyncImagePainter(model = photoRequest),
                                         contentDescription = strings.photoLabel,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
@@ -2347,9 +2359,12 @@ private fun MessageBubbleRow(
                         }
 
                         is MessageMediaUi.Animation -> {
-                            if (!media.localPath.isNullOrBlank() && File(media.localPath).exists()) {
+                            val hasLocalAnim = remember(media.localPath) {
+                                !media.localPath.isNullOrBlank() && File(media.localPath).exists()
+                            }
+                            if (hasLocalAnim) {
                                 InlineLoopingVideoBox(
-                                    path = media.localPath,
+                                    path = media.localPath!!,
                                     muted = true,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -2377,7 +2392,9 @@ private fun MessageBubbleRow(
                         }
 
                         is MessageMediaUi.Audio -> {
-                            val audioSource = media.localPath?.takeIf { File(it).exists() } ?: media.remoteUrl
+                            val audioSource = remember(media.localPath, media.remoteUrl) {
+                                media.localPath?.takeIf { File(it).exists() } ?: media.remoteUrl
+                            }
                             AudioTrackBubble(
                                 audio = media,
                                 isPlaying = playingAudioPath != null && audioSource != null && playingAudioPath == audioSource,
@@ -2432,9 +2449,13 @@ private fun MessageBubbleRow(
                         }
 
                         is MessageMediaUi.Video -> {
+                            val videoContext = LocalContext.current
                             var resolvedVideoUrl by remember(message.id, media.remoteId) { mutableStateOf<String?>(null) }
                             var resolvingVideo by remember(message.id, media.remoteId) { mutableStateOf(false) }
-                            val videoSource = media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+                            val localVideoPath = remember(media.localPath) {
+                                media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+                            }
+                            val videoSource = localVideoPath
                                 ?: media.remoteUrl?.takeIf { it.isNotBlank() }
                                 ?: resolvedVideoUrl
                             val hideSpoiler = media.hasSpoiler && !mediaSpoilerRevealed
@@ -2465,16 +2486,25 @@ private fun MessageBubbleRow(
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
-                                val thumb = media.thumbnailPath?.takeIf { it.isNotBlank() }
-                                val thumbModel: Any? = when {
-                                    thumb == null -> null
-                                    thumb.startsWith("http", ignoreCase = true) -> thumb
-                                    File(thumb).exists() -> File(thumb)
-                                    else -> null
+                                val thumbModel: Any? = remember(media.thumbnailPath) {
+                                    val thumb = media.thumbnailPath?.takeIf { it.isNotBlank() }
+                                    when {
+                                        thumb == null -> null
+                                        thumb.startsWith("http", ignoreCase = true) -> thumb
+                                        File(thumb).exists() -> File(thumb)
+                                        else -> null
+                                    }
                                 }
                                 if (thumbModel != null && !hideSpoiler) {
+                                    val thumbRequest = remember(thumbModel) {
+                                        ImageRequest.Builder(videoContext)
+                                            .data(thumbModel)
+                                            .size(Size(720, 720))
+                                            .crossfade(false)
+                                            .build()
+                                    }
                                     Image(
-                                        painter = rememberAsyncImagePainter(model = thumbModel),
+                                        painter = rememberAsyncImagePainter(model = thumbRequest),
                                         contentDescription = strings.videoLabel,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()

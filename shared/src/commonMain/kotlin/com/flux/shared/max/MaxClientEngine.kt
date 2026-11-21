@@ -134,6 +134,66 @@ class MaxClientEngine {
     private var privacyGhostRead: Boolean = false
     private var privacyKeepDeletedMessages: Boolean = false
     private var openChatId: Long? = null
+    private var isAppInForeground: Boolean = true
+
+    fun setAppInForeground(inForeground: Boolean) {
+        val wasForeground = isAppInForeground
+        isAppInForeground = inForeground
+        if (inForeground && !wasForeground) {
+            ensureConnectedNow()
+            val cid = openChatId
+            if (cid != null && !privacyGhostRead) {
+                markChatRead(cid)
+            }
+        }
+    }
+
+    fun hasSavedAuthToken(): Boolean {
+        val t = storage.getString(slotKey(KEY_AUTH_TOKEN))
+        return !t.isNullOrBlank()
+    }
+
+    fun ensureConnectedNow() {
+        if (!started) return
+        scope.launch {
+            val idleMs = if (lastFrameReceivedMs > 0L) platformEpochMillis() - lastFrameReceivedMs else 0L
+            if (!isSocketOpen && !isConnecting) {
+                reconnectAttempt = 0
+                connectSocket()
+            } else if (isSocketOpen && handshakeCompleted && idleMs > 25_000L) {
+                val res = sendRequest(
+                    MaxOpcode.PING,
+                    buildJsonObject { put("interactive", JsonPrimitive(isAppInForeground)) }
+                )
+                if (res.isFailure) {
+                    closeActiveSockets()
+                    handleDisconnect("background resume ping failed")
+                }
+            }
+        }
+    }
+
+    fun keepAliveTick() {
+        if (!started) return
+        scope.launch {
+            if (!isSocketOpen && !isConnecting) {
+                reconnectAttempt = 0
+                connectSocket()
+            } else if (isSocketOpen && handshakeCompleted) {
+                val res = sendRequest(
+                    MaxOpcode.PING,
+                    buildJsonObject { put("interactive", JsonPrimitive(true)) }
+                )
+                if (res.isFailure) {
+                    val idleMs = if (lastFrameReceivedMs > 0L) platformEpochMillis() - lastFrameReceivedMs else 60_000L
+                    if (idleMs > 35_000L) {
+                        closeActiveSockets()
+                        handleDisconnect("background watchdog ping failed")
+                    }
+                }
+            }
+        }
+    }
 
     fun setVpnBypassEnabled(enabled: Boolean) {
         val prev = vpnBypassEnabledState
@@ -368,7 +428,11 @@ class MaxClientEngine {
             val map = _messagesByChat.value.toMutableMap()
             list.groupBy { it.chatId }.forEach { (cid, msgs) ->
                 val existing = map[cid].orEmpty().associateBy { it.id }.toMutableMap()
-                msgs.forEach { m -> existing.putIfAbsent(m.id, m) }
+                msgs.forEach { m ->
+                    if (!existing.containsKey(m.id)) {
+                        existing[m.id] = m
+                    }
+                }
                 map[cid] = existing.values.sortedBy { it.timestampMs.takeIf { ts -> ts > 0L } ?: (it.timestampSec * 1000L) }
             }
             _messagesByChat.value = map
@@ -853,7 +917,7 @@ class MaxClientEngine {
         pingJob = scope.launch {
             var failedPings = 0
             while (isSocketOpen && handshakeCompleted) {
-                delay(28_000L)
+                delay(20_000L)
                 if (isSocketOpen && handshakeCompleted) {
                     val res = sendRequest(
                         MaxOpcode.PING,
@@ -864,7 +928,7 @@ class MaxClientEngine {
                     } else if (isSocketOpen) {
                         failedPings++
                         val idleMs = platformEpochMillis() - lastFrameReceivedMs
-                        if (failedPings >= 2 && idleMs > 45_000L) {
+                        if (failedPings >= 2 && idleMs > 38_000L) {
                             closeActiveSockets()
                             handleDisconnect("ping timeout")
                             break
@@ -1099,9 +1163,11 @@ class MaxClientEngine {
                 scheduleSaveRecentMessages()
                 updateChatFromIncomingMessage(chatId, enriched)
                 if (!enriched.isOutgoing) {
-                    if (openChatId == chatId && !privacyGhostRead) {
-                        markChatRead(chatId)
-                    } else if (openChatId != chatId) {
+                    if (isAppInForeground && openChatId == chatId) {
+                        if (!privacyGhostRead) {
+                            markChatRead(chatId)
+                        }
+                    } else {
                         _incomingMessageAlerts.tryEmit(enriched)
                     }
                 }
@@ -4187,14 +4253,28 @@ class MaxClientEngine {
     }
 
     fun sendCallSignal(peerUserId: Long, signal: MaxCallSignal) {
-        if (peerUserId == 0L || !isSocketOpen || !handshakeCompleted) return
+        if (peerUserId == 0L) return
         scope.launch {
+            if (!isSocketOpen || !handshakeCompleted) {
+                waitUntilConnected(5_500L)
+            }
+            if (!isSocketOpen) {
+                if (signal.kind.equals("OFFER", ignoreCase = true) || signal.kind.equals("ANSWER", ignoreCase = true)) {
+                    _errors.tryEmit("Нет соединения с MAX для звонка")
+                }
+                return@launch
+            }
             val chatId = _chats.value.firstOrNull { it.peerUserId == peerUserId }?.id
                 ?: openOrCreateDialog(peerUserId)
-                ?: return@launch
+                ?: run {
+                    if (signal.kind.equals("OFFER", ignoreCase = true)) {
+                        _errors.tryEmit("Не удалось открыть чат для звонка")
+                    }
+                    return@launch
+                }
             val encoded = FLUX_CALL_SIGNAL_PREFIX + MaxPacketCodec.json.encodeToString(MaxCallSignal.serializer(), signal)
             val cid = -Random.nextLong(100_000L, 9_999_999_999L)
-            val res = sendRequest(
+            var res = sendRequest(
                 MaxOpcode.MSG_SEND,
                 buildJsonObject {
                     put("chatId", JsonPrimitive(chatId))
@@ -4204,14 +4284,38 @@ class MaxClientEngine {
                         put("elements", JsonArray(emptyList()))
                         put("attaches", JsonArray(emptyList()))
                     })
-                    put("notify", JsonPrimitive(signal.kind == "OFFER"))
+                    put("notify", JsonPrimitive(signal.kind.equals("OFFER", ignoreCase = true)))
                 }
             )
+            // Retry once after brief pause on transient flood/drop for critical OFFER/ANSWER packets
+            if (res.isFailure && (signal.kind.equals("OFFER", ignoreCase = true) || signal.kind.equals("ANSWER", ignoreCase = true))) {
+                delay(650L)
+                waitUntilConnected(3_500L)
+                val retryCid = -Random.nextLong(100_000L, 9_999_999_999L)
+                res = sendRequest(
+                    MaxOpcode.MSG_SEND,
+                    buildJsonObject {
+                        put("chatId", JsonPrimitive(chatId))
+                        put("message", buildJsonObject {
+                            put("text", JsonPrimitive(encoded))
+                            put("cid", JsonPrimitive(retryCid))
+                            put("elements", JsonArray(emptyList()))
+                            put("attaches", JsonArray(emptyList()))
+                        })
+                        put("notify", JsonPrimitive(signal.kind.equals("OFFER", ignoreCase = true)))
+                    }
+                )
+            }
+            res.onFailure { err ->
+                if (signal.kind.equals("OFFER", ignoreCase = true)) {
+                    _errors.tryEmit("Ошибка вызова: ${err.message ?: "сервер отклонил сигнал"}")
+                }
+            }
             // Self-clean signaling packet from sender's side so it never appears in chat history
             res.onSuccess { p ->
                 val sentMsgId = p.obj("message")?.longOrNull("id") ?: 0L
                 if (sentMsgId > 0L) {
-                    delay(1500L)
+                    delay(6_000L)
                     runCatching {
                         sendRequest(
                             MaxOpcode.MSG_DELETE,
@@ -4258,14 +4362,30 @@ class MaxClientEngine {
                 val cur = _activeCall.value
                 if (cur != null && cur.callId == signal.callId) {
                     _activeCall.value = cur.copy(
-                        phase = MaxCallPhase.ACTIVE,
-                        connectedAtMillis = platformEpochMillis()
+                        phase = if (cur.phase == MaxCallPhase.ACTIVE) MaxCallPhase.ACTIVE else MaxCallPhase.CONNECTING
                     )
                 }
                 _callSignals.tryEmit(signal)
             }
             "ICE" -> {
                 _callSignals.tryEmit(signal)
+            }
+            "ICE_BATCH" -> {
+                signal.iceBatch.forEach { ice ->
+                    if (ice.candidate.isNotBlank()) {
+                        _callSignals.tryEmit(
+                            MaxCallSignal(
+                                callId = signal.callId,
+                                fromUserId = signal.fromUserId,
+                                kind = "ICE",
+                                isVideo = signal.isVideo,
+                                iceCandidate = ice.candidate,
+                                iceSdpMid = ice.sdpMid,
+                                iceSdpMLineIndex = ice.sdpMLineIndex
+                            )
+                        )
+                    }
+                }
             }
             "HANGUP" -> {
                 val cur = _activeCall.value
@@ -4287,8 +4407,7 @@ class MaxClientEngine {
     fun acceptIncomingCall() {
         val current = _activeCall.value ?: return
         _activeCall.value = current.copy(
-            phase = MaxCallPhase.CONNECTING,
-            connectedAtMillis = platformEpochMillis()
+            phase = MaxCallPhase.CONNECTING
         )
         scope.launch {
             runCatching {
@@ -4330,10 +4449,14 @@ class MaxClientEngine {
     }
 
     fun markCallActiveLocal() {
-        _activeCall.value = _activeCall.value?.copy(
-            phase = MaxCallPhase.ACTIVE,
-            connectedAtMillis = platformEpochMillis()
-        )
+        val cur = _activeCall.value ?: return
+        val connectedAt = if (cur.connectedAtMillis > 0L) cur.connectedAtMillis else platformEpochMillis()
+        if (cur.phase != MaxCallPhase.ACTIVE || cur.connectedAtMillis == 0L) {
+            _activeCall.value = cur.copy(
+                phase = MaxCallPhase.ACTIVE,
+                connectedAtMillis = connectedAt
+            )
+        }
     }
 
     // --- Extended MAX Protocol Features (Pin, Clear, Auto-delete, Members, Media, Phone Lookup, Contacts, Block, QR Approve, Avatar) ---

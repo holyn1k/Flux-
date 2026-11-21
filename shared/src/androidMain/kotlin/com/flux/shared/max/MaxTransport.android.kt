@@ -596,7 +596,8 @@ actual class PlatformBinarySocket actual constructor() {
         }
         try {
             ssl.startHandshake()
-            ssl.soTimeout = 0
+            // Heartbeat pings every 20s; a 75s read timeout detects silent half-open TCP drops after Doze
+            ssl.soTimeout = 75_000
             return ssl
         } catch (t: Throwable) {
             runCatching { ssl.close() }

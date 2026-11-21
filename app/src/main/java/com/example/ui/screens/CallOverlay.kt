@@ -124,7 +124,8 @@ fun CallOverlay(
     onAccept: (Int) -> Unit,
     onHangup: (Int, Int, Boolean) -> Unit,
     onRateCall: (Int, Int, String) -> Unit,
-    onDismissEnded: () -> Unit
+    onDismissEnded: () -> Unit,
+    onPermissionsGranted: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val fluxColors = LocalFluxColors.current
@@ -151,6 +152,7 @@ fun CallOverlay(
             permissionWarning = strings.micPermissionNeeded
         } else {
             permissionWarning = null
+            onPermissionsGranted()
             if (latestCall.phase == CallUiPhase.INCOMING_RINGING) {
                 onAccept(latestCall.callId)
             }
@@ -158,6 +160,7 @@ fun CallOverlay(
         val camOk = grants[Manifest.permission.CAMERA] == true ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         if (camOk && latestVideoEnabled) {
+            onPermissionsGranted()
             onToggleVideo(true)
         } else if (!camOk && latestVideoEnabled) {
             videoEnabled = false
@@ -179,8 +182,15 @@ fun CallOverlay(
         }
     }
 
-    // Audio session & focus acquired ONCE per callId (prevents audio drop when toggling mute/speaker)
-    DisposableEffect(call.callId) {
+    // Audio session & focus acquired only when actively calling/connected (not during incoming ringtone)
+    val needsVoiceCommMode = call.phase == CallUiPhase.OUTGOING_RINGING ||
+        call.phase == CallUiPhase.EXCHANGING_KEYS ||
+        call.phase == CallUiPhase.ACTIVE
+
+    DisposableEffect(call.callId, needsVoiceCommMode) {
+        if (!needsVoiceCommMode) {
+            return@DisposableEffect onDispose { }
+        }
         val prevMode = audioManager.mode
         val prevMute = audioManager.isMicrophoneMute
         @Suppress("DEPRECATION")

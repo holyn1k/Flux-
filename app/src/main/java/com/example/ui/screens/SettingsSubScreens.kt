@@ -1,7 +1,10 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.ui.platform.LocalContext
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -1279,8 +1282,10 @@ fun NotificationsSettingsScreen(
     backgroundSyncEnabled: Boolean = true,
     onToggleBackgroundSync: (Boolean) -> Unit = {},
     showBackgroundNotification: Boolean = true,
-    onToggleShowBackgroundNotification: (Boolean) -> Unit = {}
+    onToggleShowBackgroundNotification: (Boolean) -> Unit = {},
+    isBackgroundServiceRunning: Boolean = false
 ) {
+    val context = LocalContext.current
     var priv by remember { mutableStateOf(ScopeNotificationUi(false, true)) }
     var grp by remember { mutableStateOf(ScopeNotificationUi(false, true)) }
     var ch by remember { mutableStateOf(ScopeNotificationUi(false, true)) }
@@ -1319,7 +1324,32 @@ fun NotificationsSettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                                Text(strings.backgroundSyncLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(strings.backgroundSyncLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (isBackgroundServiceRunning) {
+                                            Color(0xFF22C573).copy(alpha = 0.20f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant
+                                        }
+                                    ) {
+                                        Text(
+                                            text = if (isBackgroundServiceRunning) "Активна" else "Остановлена",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isBackgroundServiceRunning) {
+                                                Color(0xFF15803D)
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(strings.backgroundSyncDesc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
@@ -1344,7 +1374,7 @@ fun NotificationsSettingsScreen(
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
-                                        text = "Если скрыть, постоянное уведомление исчезнет, а периодическая фоновая синхронизация продолжит работать.",
+                                        text = "Рекомендуется оставить включённой — так система не усыпит соединение, уведомления и входящие звонки в фоне.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1354,6 +1384,31 @@ fun NotificationsSettingsScreen(
                                     onCheckedChange = onToggleShowBackgroundNotification,
                                     modifier = Modifier.testTag("show_bg_notif_switch")
                                 )
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.30f))
+                            OutlinedButton(
+                                onClick = {
+                                    val batteryIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    val opened = runCatching { context.startActivity(batteryIntent) }.isSuccess
+                                    if (!opened) {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(
+                                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                    Uri.parse("package:${context.packageName}")
+                                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            )
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("open_battery_settings_button")
+                            ) {
+                                Text("Настройки батареи (разрешить работу в фоне)")
                             }
                         }
                     }
