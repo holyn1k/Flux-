@@ -42,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -239,58 +240,74 @@ fun FluxFlowEntrance(
 fun FluxWallpaperBackground(modifier: Modifier = Modifier) {
     val visualConfig = LocalFluxVisualConfig.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.45f
-    val colors = if (visualConfig.customColorsEnabled &&
-        visualConfig.customWallpaperTopHex != null &&
-        visualConfig.customWallpaperBottomHex != null
+    val colors = remember(
+        visualConfig.customColorsEnabled,
+        visualConfig.customWallpaperTopHex,
+        visualConfig.customWallpaperBottomHex,
+        visualConfig.wallpaper,
+        dark
     ) {
-        val top = Color(visualConfig.customWallpaperTopHex.toInt())
-        val bottom = Color(visualConfig.customWallpaperBottomHex.toInt())
-        val mid = Color(
-            red = (top.red + bottom.red) / 2f,
-            green = (top.green + bottom.green) / 2f,
-            blue = (top.blue + bottom.blue) / 2f,
-            alpha = 1f
-        )
-        listOf(top, mid, bottom)
-    } else if (dark) {
-        visualConfig.wallpaper.darkColors
-    } else {
-        visualConfig.wallpaper.lightColors
+        if (visualConfig.customColorsEnabled &&
+            visualConfig.customWallpaperTopHex != null &&
+            visualConfig.customWallpaperBottomHex != null
+        ) {
+            val top = Color(visualConfig.customWallpaperTopHex.toInt())
+            val bottom = Color(visualConfig.customWallpaperBottomHex.toInt())
+            val mid = Color(
+                red = (top.red + bottom.red) / 2f,
+                green = (top.green + bottom.green) / 2f,
+                blue = (top.blue + bottom.blue) / 2f,
+                alpha = 1f
+            )
+            listOf(top, mid, bottom)
+        } else if (dark) {
+            visualConfig.wallpaper.darkColors
+        } else {
+            visualConfig.wallpaper.lightColors
+        }
     }
     val fluxColors = LocalFluxColors.current
+    val mintAccent = fluxColors.stripeMint
+    val lavenderAccent = fluxColors.stripeLavender
 
-    Canvas(modifier = modifier.fillMaxSize()) {
-        val w = size.width
-        val h = size.height
-        if (w <= 0f || h <= 0f) return@Canvas
-        drawRect(
-            brush = Brush.verticalGradient(colors = colors)
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    fluxColors.stripeMint.copy(alpha = if (dark) 0.14f else 0.24f),
-                    Color.Transparent
-                ),
-                center = Offset(w * 0.16f, h * 0.18f),
-                radius = w * 0.72f
-            ),
-            radius = w * 0.72f,
-            center = Offset(w * 0.16f, h * 0.18f)
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    fluxColors.stripeLavender.copy(alpha = if (dark) 0.15f else 0.24f),
-                    Color.Transparent
-                ),
-                center = Offset(w * 0.86f, h * 0.76f),
-                radius = w * 0.75f
-            ),
-            radius = w * 0.75f,
-            center = Offset(w * 0.86f, h * 0.76f)
-        )
-    }
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                if (w <= 0f || h <= 0f) {
+                    onDrawBehind { }
+                } else {
+                    val bgBrush = Brush.verticalGradient(colors = colors)
+                    val mintCenter = Offset(w * 0.16f, h * 0.18f)
+                    val mintRadius = (w * 0.72f).coerceAtLeast(1f)
+                    val mintBrush = Brush.radialGradient(
+                        colors = listOf(
+                            mintAccent.copy(alpha = if (dark) 0.14f else 0.24f),
+                            Color.Transparent
+                        ),
+                        center = mintCenter,
+                        radius = mintRadius
+                    )
+                    val lavCenter = Offset(w * 0.86f, h * 0.76f)
+                    val lavRadius = (w * 0.75f).coerceAtLeast(1f)
+                    val lavBrush = Brush.radialGradient(
+                        colors = listOf(
+                            lavenderAccent.copy(alpha = if (dark) 0.15f else 0.24f),
+                            Color.Transparent
+                        ),
+                        center = lavCenter,
+                        radius = lavRadius
+                    )
+                    onDrawBehind {
+                        drawRect(brush = bgBrush)
+                        drawCircle(brush = mintBrush, radius = mintRadius, center = mintCenter)
+                        drawCircle(brush = lavBrush, radius = lavRadius, center = lavCenter)
+                    }
+                }
+            }
+    )
 }
 
 /**
@@ -309,62 +326,73 @@ fun FluxPastelBanner(
     val dividerColor = MaterialTheme.colorScheme.outline
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.45f
     val glassEnabled = visualConfig.glassHeaderEnabled
+    val expressive = visualConfig.material3Expressive
+
     Box(
         modifier = modifier
             .fillMaxWidth()
             .clipToBounds()
-    ) {
-        Canvas(modifier = Modifier.matchParentSize()) {
-            val w = size.width
-            val h = size.height
-            if (w <= 0f || h <= 0f) return@Canvas
-            clipRect {
-                if (!glassEnabled) {
-                    drawRect(color = surfaceBackdrop)
-                } else if (!dark) {
-                    val a = alphaScale.coerceIn(0.32f, 0.96f)
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0.0f to surfaceBackdrop.copy(alpha = (0.96f).coerceAtLeast(a)),
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                if (w <= 0f || h <= 0f) {
+                    onDrawBehind { }
+                } else {
+                    val vBrush = if (!glassEnabled) {
+                        null
+                    } else if (!dark) {
+                        val a = alphaScale.coerceIn(0.32f, 0.96f)
+                        Brush.verticalGradient(
+                            0.0f to surfaceBackdrop.copy(alpha = 0.96f.coerceAtLeast(a)),
                             0.85f to surfaceBackdrop.copy(alpha = 0.92f),
                             1.0f to surfaceBackdrop.copy(alpha = 0.86f)
                         )
-                    )
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(
-                                fluxColors.stripeMint.copy(alpha = if (visualConfig.material3Expressive) 0.45f else 0.30f),
-                                primaryTint.copy(alpha = 0.06f),
-                                fluxColors.stripeLavender.copy(alpha = if (visualConfig.material3Expressive) 0.45f else 0.30f)
-                            )
-                        )
-                    )
-                } else {
-                    val a = alphaScale.coerceIn(0.18f, 0.88f)
-                    drawRect(
-                        brush = Brush.verticalGradient(
+                    } else {
+                        val a = alphaScale.coerceIn(0.18f, 0.88f)
+                        Brush.verticalGradient(
                             0.0f to surfaceBackdrop.copy(alpha = (0.86f * a + 0.14f).coerceIn(0.55f, 0.92f)),
                             0.80f to surfaceBackdrop.copy(alpha = (0.72f * a + 0.12f).coerceIn(0.45f, 0.84f)),
                             1.0f to surfaceBackdrop.copy(alpha = 0.30f)
                         )
-                    )
-                    drawRect(
-                        brush = Brush.horizontalGradient(
+                    }
+                    val hBrush = if (!glassEnabled) {
+                        null
+                    } else if (!dark) {
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                fluxColors.stripeMint.copy(alpha = if (expressive) 0.45f else 0.30f),
+                                primaryTint.copy(alpha = 0.06f),
+                                fluxColors.stripeLavender.copy(alpha = if (expressive) 0.45f else 0.30f)
+                            )
+                        )
+                    } else {
+                        Brush.horizontalGradient(
                             colors = listOf(
                                 fluxColors.stripeMint.copy(alpha = 0.24f),
                                 fluxColors.stripeLavender.copy(alpha = 0.24f)
                             )
                         )
-                    )
+                    }
+                    val lineY = h - 0.8.dp.toPx()
+                    val lineStroke = 1.dp.toPx()
+                    val lineColor = dividerColor.copy(alpha = if (dark) 0.34f else 0.72f)
+                    onDrawBehind {
+                        if (vBrush == null) {
+                            drawRect(color = surfaceBackdrop)
+                        } else {
+                            drawRect(brush = vBrush)
+                            if (hBrush != null) drawRect(brush = hBrush)
+                        }
+                        drawLine(
+                            color = lineColor,
+                            start = Offset(0f, lineY),
+                            end = Offset(w, lineY),
+                            strokeWidth = lineStroke
+                        )
+                    }
                 }
-                drawLine(
-                    color = dividerColor.copy(alpha = if (dark) 0.34f else 0.72f),
-                    start = Offset(0f, h - 0.8.dp.toPx()),
-                    end = Offset(w, h - 0.8.dp.toPx()),
-                    strokeWidth = 1.dp.toPx()
-                )
             }
-        }
+    ) {
         content()
     }
 }
@@ -394,53 +422,53 @@ fun FluxEdgeRail(
             .fillMaxHeight()
             .clipToBounds()
             .clickable(onClick = onClick)
-            .testTag(testTag),
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            if (w <= 0f || h <= 0f) return@Canvas
-            clipRect {
-                drawRect(
-                    brush = Brush.verticalGradient(
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                if (w <= 0f || h <= 0f) {
+                    onDrawBehind { }
+                } else {
+                    val bgBrush = Brush.verticalGradient(
                         colors = listOf(
                             railBase,
                             stripeSecondary.copy(alpha = if (dark) 0.26f else 0.36f),
                             railBase
                         )
                     )
-                )
-                val step = 26.dp.toPx()
-                val strokeW = step * 0.42f
-                val pad = strokeW * 1.5f
-                var y = -w - pad
-                var idx = 0
-                while (y < h + w + pad) {
-                    drawLine(
-                        color = if (idx % 2 == 0) {
-                            stripePrimary.copy(alpha = if (dark) 0.34f else 0.36f)
-                        } else {
-                            stripeSecondary.copy(alpha = if (dark) 0.22f else 0.26f)
-                        },
-                        start = Offset(-pad, y - pad * 0.5f),
-                        end = Offset(w + pad, y + w * 0.85f + pad * 0.5f),
-                        strokeWidth = strokeW,
-                        cap = StrokeCap.Butt
-                    )
-                    y += step
-                    idx++
+                    val step = 26.dp.toPx()
+                    val strokeW = step * 0.42f
+                    val pad = strokeW * 1.5f
+                    val primaryStripeColor = stripePrimary.copy(alpha = if (dark) 0.34f else 0.36f)
+                    val secondaryStripeColor = stripeSecondary.copy(alpha = if (dark) 0.22f else 0.26f)
+                    val lineX = if (isLeftEdge) w - 1.dp.toPx() else 1.dp.toPx()
+                    val borderStroke = 1.6.dp.toPx()
+                    onDrawBehind {
+                        drawRect(brush = bgBrush)
+                        var y = -w - pad
+                        var idx = 0
+                        while (y < h + w + pad) {
+                            drawLine(
+                                color = if (idx % 2 == 0) primaryStripeColor else secondaryStripeColor,
+                                start = Offset(-pad, y - pad * 0.5f),
+                                end = Offset(w + pad, y + w * 0.85f + pad * 0.5f),
+                                strokeWidth = strokeW,
+                                cap = StrokeCap.Butt
+                            )
+                            y += step
+                            idx++
+                        }
+                        drawLine(
+                            color = accentBorder,
+                            start = Offset(lineX, 0f),
+                            end = Offset(lineX, h),
+                            strokeWidth = borderStroke
+                        )
+                    }
                 }
-                val lineX = if (isLeftEdge) w - 1.dp.toPx() else 1.dp.toPx()
-                drawLine(
-                    color = accentBorder,
-                    start = Offset(lineX, 0f),
-                    end = Offset(lineX, h),
-                    strokeWidth = 1.6.dp.toPx()
-                )
             }
-        }
-
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
         Box(
             modifier = Modifier
                 .graphicsLayer {
@@ -461,6 +489,16 @@ fun FluxEdgeRail(
     }
 }
 
+private val AVATAR_WHITESPACE_REGEX = Regex("\\s+")
+private val AVATAR_BG_PALETTE = listOf(
+    Color(0xFF4F8FF7),
+    Color(0xFF45B592),
+    Color(0xFF7D6DF0),
+    Color(0xFFE08C6D),
+    Color(0xFF4EAEC4),
+    Color(0xFFB578C9)
+)
+
 @Composable
 fun FluxAvatar(
     title: String,
@@ -472,23 +510,16 @@ fun FluxAvatar(
     modifier: Modifier = Modifier
 ) {
     val fluxColors = LocalFluxColors.current
-    val initials = title
-        .trim()
-        .split(Regex("\\s+"))
-        .filter { it.isNotEmpty() }
-        .take(2)
-        .joinToString("") { it.first().uppercaseChar().toString() }
-        .ifEmpty { "F" }
-
-    val bgPalette = listOf(
-        Color(0xFF4F8FF7),
-        Color(0xFF45B592),
-        Color(0xFF7D6DF0),
-        Color(0xFFE08C6D),
-        Color(0xFF4EAEC4),
-        Color(0xFFB578C9)
-    )
-    val fallbackBg = bgPalette[abs(title.hashCode()) % bgPalette.size]
+    val initials = remember(title) {
+        title
+            .trim()
+            .split(AVATAR_WHITESPACE_REGEX)
+            .filter { it.isNotEmpty() }
+            .take(2)
+            .joinToString("") { it.first().uppercaseChar().toString() }
+            .ifEmpty { "F" }
+    }
+    val fallbackBg = AVATAR_BG_PALETTE[abs(title.hashCode()) % AVATAR_BG_PALETTE.size]
 
     Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
         val ringModifier = if (hasUnreadStory) {

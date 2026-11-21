@@ -842,6 +842,7 @@ fun InlineVideoNoteRecorderOverlay(
     var elapsedSec by remember { mutableIntStateOf(0) }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
     var dropResult by remember { mutableStateOf(false) }
+    var pendingEarlyStop by remember { mutableStateOf(false) }
 
     val previewView = remember { PreviewView(context) }
 
@@ -861,8 +862,9 @@ fun InlineVideoNoteRecorderOverlay(
             runCatching {
                 provider.unbindAll()
                 provider.bindToLifecycle(lifecycleOwner, selector, preview, vc)
-                if (activeRecording == null) {
-                    val outFile = File(context.cacheDir, "vnote_inline_${System.currentTimeMillis()}.mp4")
+                if (activeRecording == null && !pendingEarlyStop && !dropResult) {
+                    val outDir = File(context.cacheDir, "flux_vnotes").apply { mkdirs() }
+                    val outFile = File(outDir, "vnote_inline_${System.currentTimeMillis()}.mp4")
                     val outputOptions = FileOutputOptions.Builder(outFile).build()
                     val rec = vc.output
                         .prepareRecording(context, outputOptions)
@@ -870,15 +872,20 @@ fun InlineVideoNoteRecorderOverlay(
                         .start(ContextCompat.getMainExecutor(context)) { event ->
                             if (event is VideoRecordEvent.Finalize) {
                                 activeRecording = null
-                                if (!dropResult && !event.hasError() && outFile.exists() && outFile.length() > 0L) {
+                                if (!dropResult && !event.hasError() && outFile.exists() && outFile.length() > 1024L) {
                                     onFinished(outFile.absolutePath, elapsedSec.coerceAtLeast(1))
                                 } else {
                                     runCatching { outFile.delete() }
+                                    if (!dropResult) onCancel()
                                 }
                             }
                         }
                     activeRecording = rec
+                } else if (pendingEarlyStop) {
+                    onCancel()
                 }
+            }.onFailure {
+                onCancel()
             }
         }, ContextCompat.getMainExecutor(context))
     }
@@ -893,15 +900,23 @@ fun InlineVideoNoteRecorderOverlay(
 
     LaunchedEffect(stopSignal) {
         if (stopSignal > 0) {
-            dropResult = false
-            activeRecording?.stop()
+            val rec = activeRecording
+            if (rec != null) {
+                dropResult = false
+                runCatching { rec.stop() }
+            } else {
+                pendingEarlyStop = true
+                dropResult = true
+                onCancel()
+            }
         }
     }
 
     LaunchedEffect(cancelSignal) {
         if (cancelSignal > 0) {
             dropResult = true
-            activeRecording?.stop()
+            pendingEarlyStop = true
+            runCatching { activeRecording?.stop() }
             onCancel()
         }
     }

@@ -244,7 +244,10 @@ data class FluxStrings(
     val scanQrCameraAction: String,
     val importContactsAction: String,
     val directLinksTitle: String
-)
+) {
+    /** Swift-safe alias for [copy] (avoids collision with NSObject.copy() -> Any). */
+    val copyLabel: String get() = copy
+}
 
 fun stringsFor(lang: AppLanguage): FluxStrings = when (lang) {
     AppLanguage.RU -> FluxStrings(

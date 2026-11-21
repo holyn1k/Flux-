@@ -6,11 +6,17 @@ import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import com.flux.shared.max.MaxActiveCall
 import com.flux.shared.max.MaxCallPhase
+import com.flux.shared.max.MaxCallSignal
 import com.flux.shared.max.MaxClientEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.Camera2Enumerator
@@ -42,14 +48,16 @@ data class MaxMediaState(
 )
 
 /**
- * WebRTC audio/video engine for MAX (OneMe) calls.
+ * Real WebRTC audio/video engine for MAX / Flux calls.
  * Manages hardware AEC/NS/AGC, Camera2 capture, EGL video renderers,
- * and standard ICE/SDP peer signaling via MAX call endpoints.
+ * and full end-to-end SDP Offer/Answer + ICE candidate signaling over MAX.
  */
 class MaxCallEngine(
     private val context: Context,
     private val maxEngine: MaxClientEngine
 ) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     private val _mediaState = MutableStateFlow(MaxMediaState())
     val mediaState: StateFlow<MaxMediaState> = _mediaState.asStateFlow()
 
@@ -69,22 +77,51 @@ class MaxCallEngine(
     private var localSink: VideoSink? = null
     private var remoteSink: VideoSink? = null
     private var activeCallId: String = ""
+    private var activePeerUserId: Long = 0L
+    private var activeIsVideo: Boolean = false
+    private var remoteDescriptionSet: Boolean = false
+    private var answeredIncomingOffer: Boolean = false
+    private val pendingRemoteIce = mutableListOf<IceCandidate>()
+
+    init {
+        scope.launch {
+            maxEngine.callSignals.collect { signal ->
+                handleIncomingSignal(signal)
+            }
+        }
+    }
 
     fun onCallStateUpdated(call: MaxActiveCall?) {
         if (call == null || call.phase == MaxCallPhase.ENDED) {
             teardown()
             return
         }
-        if (activeCallId != call.callId) {
+        val isNewCall = activeCallId != call.callId
+        if (isNewCall) {
             teardown()
             activeCallId = call.callId
+            activePeerUserId = call.peerUserId
+            activeIsVideo = call.isVideo
             preparePeerConnection(call)
+        } else {
+            activePeerUserId = call.peerUserId
+            activeIsVideo = call.isVideo
         }
+
+        // When user accepts an incoming call, process the queued SDP Offer and send Answer
+        if (!call.isOutgoing && call.phase == MaxCallPhase.CONNECTING && !answeredIncomingOffer) {
+            val offer = maxEngine.consumePendingOffer(call.callId)
+            if (offer != null && offer.sdp.isNotBlank()) {
+                answeredIncomingOffer = true
+                applyRemoteOfferAndAnswer(call, offer)
+            }
+        }
+
         if (call.phase == MaxCallPhase.ACTIVE) {
             _mediaState.update {
                 it.copy(
                     isMediaConnected = true,
-                    transportStatus = if (call.isVideo) "MAX Video HD" else "MAX Voice HD"
+                    transportStatus = if (call.isVideo) "Flux Video HD" else "Flux Voice HD"
                 )
             }
         } else {
@@ -94,11 +131,120 @@ class MaxCallEngine(
                     transportStatus = when (call.phase) {
                         MaxCallPhase.OUTGOING_RINGING -> "Вызов…"
                         MaxCallPhase.INCOMING_RINGING -> "Входящий…"
-                        MaxCallPhase.CONNECTING -> "WebRTC…"
+                        MaxCallPhase.CONNECTING -> "Соединение WebRTC…"
                         else -> ""
                     }
                 )
             }
+        }
+    }
+
+    private fun handleIncomingSignal(signal: MaxCallSignal) {
+        if (signal.callId.isBlank()) return
+        if (activeCallId.isNotBlank() && signal.callId != activeCallId) return
+
+        when (signal.kind.uppercase()) {
+            "OFFER" -> {
+                val curCall = maxEngine.activeCall.value
+                if (curCall != null && curCall.callId == signal.callId && !curCall.isOutgoing &&
+                    curCall.phase == MaxCallPhase.CONNECTING && !answeredIncomingOffer && signal.sdp.isNotBlank()
+                ) {
+                    answeredIncomingOffer = true
+                    maxEngine.consumePendingOffer(signal.callId)
+                    applyRemoteOfferAndAnswer(curCall, signal)
+                }
+            }
+            "ANSWER" -> {
+                val pc = peerConnection ?: return
+                if (signal.sdp.isBlank()) return
+                val remoteSdp = SessionDescription(SessionDescription.Type.ANSWER, signal.sdp)
+                pc.setRemoteDescription(object : SdpObserver {
+                    override fun onCreateSuccess(p0: SessionDescription?) {}
+                    override fun onSetSuccess() {
+                        remoteDescriptionSet = true
+                        flushPendingIceCandidates(pc)
+                    }
+                    override fun onCreateFailure(p0: String?) {}
+                    override fun onSetFailure(p0: String?) {}
+                }, remoteSdp)
+            }
+            "ICE" -> {
+                if (signal.iceCandidate.isBlank()) return
+                val candidate = IceCandidate(
+                    signal.iceSdpMid,
+                    signal.iceSdpMLineIndex,
+                    signal.iceCandidate
+                )
+                val pc = peerConnection
+                if (pc != null && remoteDescriptionSet) {
+                    runCatching { pc.addIceCandidate(candidate) }
+                } else {
+                    synchronized(pendingRemoteIce) {
+                        pendingRemoteIce.add(candidate)
+                    }
+                }
+            }
+            "HANGUP" -> {
+                if (signal.callId == activeCallId) {
+                    teardown()
+                }
+            }
+        }
+    }
+
+    private fun applyRemoteOfferAndAnswer(call: MaxActiveCall, offer: MaxCallSignal) {
+        val pc = peerConnection ?: return
+        val remoteOffer = SessionDescription(SessionDescription.Type.OFFER, offer.sdp)
+        pc.setRemoteDescription(object : SdpObserver {
+            override fun onCreateSuccess(p0: SessionDescription?) {}
+            override fun onSetSuccess() {
+                remoteDescriptionSet = true
+                flushPendingIceCandidates(pc)
+                val constraints = MediaConstraints().apply {
+                    mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
+                    mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", if (call.isVideo) "true" else "false"))
+                }
+                pc.createAnswer(object : SdpObserver {
+                    override fun onCreateSuccess(answerSdp: SessionDescription?) {
+                        if (answerSdp == null) return
+                        pc.setLocalDescription(object : SdpObserver {
+                            override fun onCreateSuccess(p0: SessionDescription?) {}
+                            override fun onSetSuccess() {
+                                val myId = maxEngine.currentUser.value?.id ?: 0L
+                                maxEngine.sendCallSignal(
+                                    peerUserId = call.peerUserId,
+                                    signal = MaxCallSignal(
+                                        callId = call.callId,
+                                        fromUserId = myId,
+                                        kind = "ANSWER",
+                                        isVideo = call.isVideo,
+                                        sdp = answerSdp.description
+                                    )
+                                )
+                                maxEngine.markCallActiveLocal()
+                            }
+                            override fun onCreateFailure(p0: String?) {}
+                            override fun onSetFailure(p0: String?) {}
+                        }, answerSdp)
+                    }
+                    override fun onSetSuccess() {}
+                    override fun onCreateFailure(p0: String?) {}
+                    override fun onSetFailure(p0: String?) {}
+                }, constraints)
+            }
+            override fun onCreateFailure(p0: String?) {}
+            override fun onSetFailure(p0: String?) {}
+        }, remoteOffer)
+    }
+
+    private fun flushPendingIceCandidates(pc: PeerConnection) {
+        val copy = synchronized(pendingRemoteIce) {
+            val list = pendingRemoteIce.toList()
+            pendingRemoteIce.clear()
+            list
+        }
+        copy.forEach { candidate ->
+            runCatching { pc.addIceCandidate(candidate) }
         }
     }
 
@@ -127,6 +273,8 @@ class MaxCallEngine(
         val pcf = ensureFactory() ?: return
         val iceServers = listOf(
             PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
+            PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
+            PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
             PeerConnection.IceServer.builder("stun:stun.oneme.ru:3478").createIceServer()
         )
         val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
@@ -135,12 +283,22 @@ class MaxCallEngine(
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
         }
 
+        val callIdSnapshot = call.callId
+        val peerIdSnapshot = call.peerUserId
+        val isVideoSnapshot = call.isVideo
+
         peerConnection = pcf.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
             override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
                 val connected = newState == PeerConnection.IceConnectionState.CONNECTED ||
                     newState == PeerConnection.IceConnectionState.COMPLETED
                 if (connected) {
-                    _mediaState.update { it.copy(isMediaConnected = true, transportStatus = "HD") }
+                    maxEngine.markCallActiveLocal()
+                    _mediaState.update {
+                        it.copy(
+                            isMediaConnected = true,
+                            transportStatus = if (activeIsVideo) "Flux Video HD" else "Flux Voice HD"
+                        )
+                    }
                 }
             }
 
@@ -153,10 +311,26 @@ class MaxCallEngine(
                 }
             }
 
+            override fun onIceCandidate(candidate: IceCandidate?) {
+                if (candidate == null || peerIdSnapshot == 0L || activeCallId != callIdSnapshot) return
+                val myId = maxEngine.currentUser.value?.id ?: 0L
+                maxEngine.sendCallSignal(
+                    peerUserId = peerIdSnapshot,
+                    signal = MaxCallSignal(
+                        callId = callIdSnapshot,
+                        fromUserId = myId,
+                        kind = "ICE",
+                        isVideo = isVideoSnapshot,
+                        iceCandidate = candidate.sdp,
+                        iceSdpMid = candidate.sdpMid.orEmpty(),
+                        iceSdpMLineIndex = candidate.sdpMLineIndex
+                    )
+                )
+            }
+
             override fun onSignalingChange(p0: PeerConnection.SignalingState?) {}
             override fun onIceConnectionReceivingChange(p0: Boolean) {}
             override fun onIceGatheringChange(p0: PeerConnection.IceGatheringState?) {}
-            override fun onIceCandidate(p0: IceCandidate?) {}
             override fun onIceCandidatesRemoved(p0: Array<out IceCandidate>?) {}
             override fun onAddStream(p0: MediaStream?) {}
             override fun onRemoveStream(p0: MediaStream?) {}
@@ -182,14 +356,37 @@ class MaxCallEngine(
         }
 
         if (call.isOutgoing) {
+            val offerConstraints = MediaConstraints().apply {
+                mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
+                mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", if (call.isVideo) "true" else "false"))
+            }
             peerConnection?.createOffer(object : SdpObserver {
                 override fun onCreateSuccess(sdp: SessionDescription?) {
-                    if (sdp != null) peerConnection?.setLocalDescription(NoOpSdpObserver, sdp)
+                    if (sdp == null) return
+                    peerConnection?.setLocalDescription(object : SdpObserver {
+                        override fun onCreateSuccess(p0: SessionDescription?) {}
+                        override fun onSetSuccess() {
+                            val me = maxEngine.currentUser.value
+                            maxEngine.sendCallSignal(
+                                peerUserId = call.peerUserId,
+                                signal = MaxCallSignal(
+                                    callId = call.callId,
+                                    fromUserId = me?.id ?: 0L,
+                                    kind = "OFFER",
+                                    isVideo = call.isVideo,
+                                    sdp = sdp.description,
+                                    callerName = me?.fullName.orEmpty()
+                                )
+                            )
+                        }
+                        override fun onCreateFailure(p0: String?) {}
+                        override fun onSetFailure(p0: String?) {}
+                    }, sdp)
                 }
                 override fun onSetSuccess() {}
                 override fun onCreateFailure(p0: String?) {}
                 override fun onSetFailure(p0: String?) {}
-            }, MediaConstraints())
+            }, offerConstraints)
         }
     }
 
@@ -251,6 +448,10 @@ class MaxCallEngine(
 
     fun teardown() {
         activeCallId = ""
+        activePeerUserId = 0L
+        remoteDescriptionSet = false
+        answeredIncomingOffer = false
+        synchronized(pendingRemoteIce) { pendingRemoteIce.clear() }
         runCatching { videoCapturer?.stopCapture() }
         runCatching { videoCapturer?.dispose() }
         videoCapturer = null
@@ -271,10 +472,8 @@ class MaxCallEngine(
         _mediaState.value = MaxMediaState()
     }
 
-    private object NoOpSdpObserver : SdpObserver {
-        override fun onCreateSuccess(p0: SessionDescription?) {}
-        override fun onSetSuccess() {}
-        override fun onCreateFailure(p0: String?) {}
-        override fun onSetFailure(p0: String?) {}
+    fun release() {
+        teardown()
+        scope.cancel()
     }
 }

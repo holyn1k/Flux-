@@ -41,7 +41,8 @@ data class FluxResolvedBadge(
     val name: String,
     val svg: String,
     val normalizedSvg: String,
-    val text: String
+    val text: String,
+    val isAnimated: Boolean = false
 )
 
 data class FluxBadgesSnapshot(
@@ -158,14 +159,27 @@ object FluxBadgesService {
         if (assignment.badgeId.isBlank()) return null
         val def = snap.badges[assignment.badgeId] ?: return null
         if (def.svg.isBlank()) return null
+        val normalized = normalizeSvg(def.svg)
         return FluxResolvedBadge(
             userId = key,
             badgeId = assignment.badgeId,
             name = def.name,
             svg = def.svg,
-            normalizedSvg = normalizeSvg(def.svg),
-            text = assignment.text
+            normalizedSvg = normalized,
+            text = assignment.text,
+            isAnimated = isSvgAnimated(def.svg)
         )
+    }
+
+    fun isSvgAnimated(svg: String): Boolean {
+        if (svg.isBlank()) return false
+        val lower = svg.lowercase()
+        return lower.contains("<animate") ||
+            lower.contains("<set ") ||
+            lower.contains("<set>") ||
+            lower.contains("@keyframes") ||
+            lower.contains("animation:") ||
+            lower.contains("animation-name:")
     }
 
     fun badgeForUserId(userId: Long): FluxResolvedBadge? {

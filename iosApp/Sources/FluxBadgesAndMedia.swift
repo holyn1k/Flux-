@@ -139,15 +139,55 @@ final class FluxSvgImageCache: NSObject, WKNavigationDelegate {
     }
 }
 
+struct FluxAnimatedSvgWebView: UIViewRepresentable {
+    let normalizedSvg: String
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.isOpaque = false
+        webView.backgroundColor = .clear
+        webView.scrollView.backgroundColor = .clear
+        webView.scrollView.isScrollEnabled = false
+        webView.isUserInteractionEnabled = false
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        if context.coordinator.loadedSvg == normalizedSvg { return }
+        context.coordinator.loadedSvg = normalizedSvg
+        let html = """
+        <!doctype html>
+        <html>
+        <head>
+        <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+        <style>
+        html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden;display:flex;align-items:center;justify-content:center;}
+        svg{width:100%!important;height:100%!important;display:block;}
+        </style>
+        </head>
+        <body>\(normalizedSvg)</body>
+        </html>
+        """
+        webView.loadHTMLString(html, baseURL: nil)
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    final class Coordinator { var loadedSvg: String = "" }
+}
+
 struct FluxSvgIconView: View {
     let normalizedSvg: String
     let size: CGFloat
+    var isAnimated: Bool = false
 
     @State private var renderedImage: UIImage? = nil
 
     var body: some View {
         Group {
-            if let img = renderedImage {
+            if isAnimated {
+                FluxAnimatedSvgWebView(normalizedSvg: normalizedSvg)
+            } else if let img = renderedImage {
                 Image(uiImage: img)
                     .resizable()
                     .interpolation(.high)
@@ -158,10 +198,10 @@ struct FluxSvgIconView: View {
         }
         .frame(width: size, height: size)
         .onAppear {
-            loadSvg()
+            if !isAnimated { loadSvg() }
         }
         .onChange(of: normalizedSvg) { _ in
-            loadSvg()
+            if !isAnimated { loadSvg() }
         }
     }
 
@@ -187,7 +227,7 @@ struct FluxBadgeView: View {
         if let badge = store.badge(for: userId) {
             let hasText = !badge.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             if hasText {
-                FluxSvgIconView(normalizedSvg: badge.normalizedSvg, size: size)
+                FluxSvgIconView(normalizedSvg: badge.normalizedSvg, size: size, isAnimated: badge.isAnimated)
                     .contentShape(Rectangle())
                     .highPriorityGesture(
                         TapGesture().onEnded {
@@ -204,7 +244,7 @@ struct FluxBadgeView: View {
                         .presentationDragIndicator(.visible)
                     }
             } else {
-                FluxSvgIconView(normalizedSvg: badge.normalizedSvg, size: size)
+                FluxSvgIconView(normalizedSvg: badge.normalizedSvg, size: size, isAnimated: badge.isAnimated)
             }
         }
     }
@@ -222,7 +262,7 @@ private struct FluxBadgeDetailSheet: View {
                 Circle()
                     .fill(palette.primary.opacity(0.14))
                     .frame(width: 72, height: 72)
-                FluxSvgIconView(normalizedSvg: badge.normalizedSvg, size: 48)
+                FluxSvgIconView(normalizedSvg: badge.normalizedSvg, size: 48, isAnimated: badge.isAnimated)
             }
             .padding(.top, 12)
 

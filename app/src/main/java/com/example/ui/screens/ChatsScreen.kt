@@ -470,18 +470,26 @@ fun ChatsScreen(
                             }
                         }
                     } else {
-                        items(displayedChats, key = { it.id }) { chat ->
+                        items(
+                            items = displayedChats,
+                            key = { it.id },
+                            contentType = { it.kind }
+                        ) { chat ->
                             ChatRowItem(
                                 chat = chat,
                                 strings = strings,
-                                modifier = Modifier.animateItem(
-                                    fadeInSpec = tween(animMs, easing = FastOutSlowInEasing),
-                                    fadeOutSpec = tween((animMs * 0.72f).toInt().coerceAtLeast(1), easing = FastOutSlowInEasing),
-                                    placementSpec = spring(
-                                        dampingRatio = visual.springDamping,
-                                        stiffness = visual.springStiffness
+                                modifier = if (visual.animationDurationMillis > 0) {
+                                    Modifier.animateItem(
+                                        fadeInSpec = tween(animMs, easing = FastOutSlowInEasing),
+                                        fadeOutSpec = tween((animMs * 0.72f).toInt().coerceAtLeast(1), easing = FastOutSlowInEasing),
+                                        placementSpec = spring(
+                                            dampingRatio = visual.springDamping,
+                                            stiffness = visual.springStiffness
+                                        )
                                     )
-                                ),
+                                } else {
+                                    Modifier
+                                },
                                 onClick = { onOpenChat(chat.id) },
                                 onPinToggle = { onTogglePin(chat.id, !chat.isPinned) },
                                 onMuteToggle = { onToggleMute(chat.id, !chat.isMuted) },
@@ -709,13 +717,36 @@ fun ChatsScreen(
     }
 
     activeStory?.let { story ->
+        val currentIdx = storyStatuses.indexOfFirst { it.storyId == story.storyId }
+        val hasPrev = currentIdx > 0
+        val hasNext = currentIdx >= 0 && currentIdx < storyStatuses.lastIndex
         StoryViewerDialog(
             story = story,
+            storyIndex = currentIdx.coerceAtLeast(0),
+            totalStories = storyStatuses.size.coerceAtLeast(1),
             strings = strings,
             onDismiss = { activeStory = null },
+            onPrev = if (hasPrev) {
+                {
+                    val prev = storyStatuses[currentIdx - 1]
+                    scope.launch {
+                        val loaded = onLoadStory(prev.senderChatId, prev.storyId)
+                        activeStory = if (loaded != null) prev.copy(content = loaded) else prev
+                    }
+                }
+            } else null,
+            onNext = if (hasNext) {
+                {
+                    val next = storyStatuses[currentIdx + 1]
+                    scope.launch {
+                        val loaded = onLoadStory(next.senderChatId, next.storyId)
+                        activeStory = if (loaded != null) next.copy(content = loaded) else next
+                    }
+                }
+            } else null,
             onOpenChat = {
                 activeStory = null
-                onOpenChat(story.senderChatId)
+                if (story.senderChatId != 0L) onOpenChat(story.senderChatId)
             }
         )
     }
@@ -1384,29 +1415,47 @@ private fun NewChatBottomSheet(
 @Composable
 private fun StoryViewerDialog(
     story: StoryStatusUi,
+    storyIndex: Int = 0,
+    totalStories: Int = 1,
     strings: FluxStrings,
     onDismiss: () -> Unit,
+    onPrev: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null,
     onOpenChat: () -> Unit
 ) {
     val isVideo = story.content is StoryContentUi.Video
-    val durationMs = if (isVideo) 15000 else 6000
+    val durationMs = if (isVideo) 15000 else 6500
     val progress = remember(story.storyId) { Animatable(0f) }
     LaunchedEffect(story.storyId) {
+        progress.snapTo(0f)
         progress.animateTo(1f, animationSpec = tween(durationMillis = durationMs, easing = LinearEasing))
-        onDismiss()
+        if (onNext != null) onNext() else onDismiss()
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                LinearProgressIndicator(
-                    progress = { progress.value },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .clip(CircleShape)
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val count = totalStories.coerceIn(1, 12)
+                    repeat(count) { idx ->
+                        val segProgress = when {
+                            idx < storyIndex -> 1f
+                            idx == storyIndex -> progress.value
+                            else -> 0f
+                        }
+                        LinearProgressIndicator(
+                            progress = { segProgress },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(3.dp)
+                                .clip(CircleShape)
+                        )
+                    }
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1435,35 +1484,55 @@ private fun StoryViewerDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                when (val content = story.content) {
-                    is StoryContentUi.Photo -> {
-                        val src = content.localPath?.takeIf { File(it).exists() } ?: content.remoteUrl
-                        if (!src.isNullOrBlank()) {
-                            Image(
-                                painter = rememberAsyncImagePainter(model = if (src.startsWith("http")) src else File(src)),
-                                contentDescription = story.senderName,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(280.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                            )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(300.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center
+                ) {
+                    when (val content = story.content) {
+                        is StoryContentUi.Photo -> {
+                            val src = content.localPath?.takeIf { File(it).exists() } ?: content.remoteUrl
+                            if (!src.isNullOrBlank()) {
+                                Image(
+                                    painter = rememberAsyncImagePainter(model = if (src.startsWith("http")) src else File(src)),
+                                    contentDescription = story.senderName,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Text(strings.photoLabel, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                        is StoryContentUi.Video -> {
+                            val src = content.localPath?.takeIf { File(it).exists() } ?: content.remoteUrl
+                            if (!src.isNullOrBlank()) {
+                                com.example.ui.components.InlineLoopingVideoBox(
+                                    path = src,
+                                    muted = false,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Text(strings.videoLabel, style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
                     }
-                    is StoryContentUi.Video -> {
-                        val src = content.localPath?.takeIf { File(it).exists() } ?: content.remoteUrl
-                        if (!src.isNullOrBlank()) {
-                            com.example.ui.components.InlineLoopingVideoBox(
-                                path = src,
-                                muted = false,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(280.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                            )
-                        } else {
-                            Text(strings.videoLabel, style = MaterialTheme.typography.bodyMedium)
-                        }
+                    // Left/Right tap zones for switching between stories
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clickable(enabled = onPrev != null) { onPrev?.invoke() }
+                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clickable { if (onNext != null) onNext() else onDismiss() }
+                        )
                     }
                 }
                 if (story.caption.isNotBlank()) {
@@ -1472,8 +1541,10 @@ private fun StoryViewerDialog(
             }
         },
         confirmButton = {
-            Button(onClick = onOpenChat) {
-                Text(strings.reply)
+            if (story.senderChatId != 0L) {
+                Button(onClick = onOpenChat) {
+                    Text(strings.reply)
+                }
             }
         },
         dismissButton = {

@@ -1,5 +1,11 @@
 package com.example.ui.components
 
+import android.annotation.SuppressLint
+import android.graphics.Color as AndroidColor
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebSettings
+import android.webkit.WebView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -33,11 +39,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.rememberAsyncImagePainter
@@ -51,9 +59,10 @@ import java.nio.ByteBuffer
 /**
  * Reusable custom SVG badge synced from https://flux-admin.holyn1k3.workers.dev/api/public.
  *
- * - Scales strictly inside [size] without stretching parent layouts.
- * - Clicking only activates when the user has a non-empty individual [FluxResolvedBadge.text],
- *   and consumes the tap so parent chat rows / headers do not open accidentally.
+ * - Renders static SVGs via bounded-size Coil SvgDecoder for minimal overhead on weak devices.
+ * - Renders animated SVGs (SMIL `<animate>` / CSS `@keyframes`) live via a lightweight
+ *   transparent touch-passthrough WebView so animations play smoothly.
+ * - Clicking only activates when the user has a non-empty individual [FluxResolvedBadge.text].
  */
 @Composable
 fun FluxBadge(
@@ -91,7 +100,8 @@ fun FluxBadge(
         FluxSvgIcon(
             svgMarkup = badge.normalizedSvg,
             contentDescription = badge.name.ifBlank { "Значок flux" },
-            size = size
+            size = size,
+            isAnimated = badge.isAnimated
         )
     }
 
@@ -109,22 +119,83 @@ fun FluxSvgIcon(
     svgMarkup: String,
     contentDescription: String?,
     size: Dp,
+    isAnimated: Boolean = FluxBadgesService.isSvgAnimated(svgMarkup),
     modifier: Modifier = Modifier
 ) {
+    if (isAnimated) {
+        AnimatedSvgWebView(
+            svgMarkup = svgMarkup,
+            size = size,
+            modifier = modifier
+        )
+        return
+    }
     val context = LocalContext.current
-    val request = remember(svgMarkup, size) {
+    val density = LocalDensity.current
+    val px = with(density) { size.roundToPx() }.coerceIn(32, 256)
+    val request = remember(svgMarkup, px) {
         val bytes = svgMarkup.toByteArray(Charsets.UTF_8)
         ImageRequest.Builder(context)
             .data(ByteBuffer.wrap(bytes))
             .decoderFactory(SvgDecoder.Factory())
-            .size(Size.ORIGINAL)
-            .memoryCacheKey("flux_svg_${svgMarkup.hashCode()}_${size.value.toInt()}")
+            .size(Size(px, px))
+            .memoryCacheKey("flux_svg_${svgMarkup.hashCode()}_$px")
             .build()
     }
     Image(
         painter = rememberAsyncImagePainter(model = request),
         contentDescription = contentDescription,
         contentScale = ContentScale.Fit,
+        modifier = modifier.size(size)
+    )
+}
+
+@SuppressLint("ClickableViewAccessibility")
+@Composable
+private fun AnimatedSvgWebView(
+    svgMarkup: String,
+    size: Dp,
+    modifier: Modifier = Modifier
+) {
+    val html = remember(svgMarkup) {
+        """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"><style>html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden;display:flex;align-items:center;justify-content:center;}svg{width:100%;height:100%;max-width:100%;max-height:100%;display:block;}</style></head><body>$svgMarkup</body></html>"""
+    }
+    val htmlHash = remember(html) { html.hashCode() }
+    AndroidView(
+        factory = { ctx ->
+            WebView(ctx).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                setBackgroundColor(AndroidColor.TRANSPARENT)
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                isVerticalScrollBarEnabled = false
+                isHorizontalScrollBarEnabled = false
+                overScrollMode = View.OVER_SCROLL_NEVER
+                isClickable = false
+                isFocusable = false
+                isFocusableInTouchMode = false
+                setOnTouchListener { _, _ -> false }
+                settings.apply {
+                    javaScriptEnabled = false
+                    allowFileAccess = false
+                    allowContentAccess = false
+                    cacheMode = WebSettings.LOAD_NO_CACHE
+                    setSupportZoom(false)
+                    displayZoomControls = false
+                    builtInZoomControls = false
+                }
+                tag = htmlHash
+                loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+            }
+        },
+        update = { webView ->
+            if (webView.tag != htmlHash) {
+                webView.tag = htmlHash
+                webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+            }
+        },
         modifier = modifier.size(size)
     )
 }
@@ -160,7 +231,8 @@ private fun FluxBadgeDetailDialog(
                         FluxSvgIcon(
                             svgMarkup = badge.normalizedSvg,
                             contentDescription = badge.name.ifBlank { "Значок flux" },
-                            size = 48.dp
+                            size = 48.dp,
+                            isAnimated = badge.isAnimated
                         )
                     }
                 }

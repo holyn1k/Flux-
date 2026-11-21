@@ -161,7 +161,9 @@ sealed class MessageMediaUi {
         val durationSec: Int,
         val width: Int,
         val height: Int,
-        val hasSpoiler: Boolean = false
+        val hasSpoiler: Boolean = false,
+        val remoteId: Long = 0L,
+        val token: String = ""
     ) : MessageMediaUi()
 
     data class Animation(
@@ -178,7 +180,9 @@ sealed class MessageMediaUi {
         val remoteUrl: String? = null,
         val title: String,
         val performer: String,
-        val durationSec: Int
+        val durationSec: Int,
+        val remoteId: Long = 0L,
+        val token: String = ""
     ) : MessageMediaUi()
 
     data class VoiceNote(
@@ -186,12 +190,22 @@ sealed class MessageMediaUi {
         val localPath: String?,
         val remoteUrl: String? = null,
         val durationSec: Int,
-        val waveform: ByteArray? = null
+        val waveform: ByteArray? = null,
+        val remoteId: Long = 0L,
+        val token: String = ""
     ) : MessageMediaUi() {
         override fun equals(other: Any?): Boolean =
-            this === other || (other is VoiceNote && fileId == other.fileId && localPath == other.localPath && durationSec == other.durationSec)
+            this === other || (
+                other is VoiceNote &&
+                    fileId == other.fileId &&
+                    localPath == other.localPath &&
+                    remoteUrl == other.remoteUrl &&
+                    durationSec == other.durationSec &&
+                    remoteId == other.remoteId
+                )
 
-        override fun hashCode(): Int = (fileId * 31 + (localPath?.hashCode() ?: 0)) * 31 + durationSec
+        override fun hashCode(): Int =
+            ((fileId * 31 + (localPath?.hashCode() ?: 0)) * 31 + (remoteUrl?.hashCode() ?: 0)) * 31 + durationSec
     }
 
     data class VideoNote(
@@ -199,7 +213,9 @@ sealed class MessageMediaUi {
         val localPath: String?,
         val remoteUrl: String? = null,
         val thumbnailPath: String? = null,
-        val durationSec: Int
+        val durationSec: Int,
+        val remoteId: Long = 0L,
+        val token: String = ""
     ) : MessageMediaUi()
 
     data class Document(
@@ -207,7 +223,9 @@ sealed class MessageMediaUi {
         val fileName: String,
         val sizeBytes: Long,
         val localPath: String?,
-        val remoteUrl: String? = null
+        val remoteUrl: String? = null,
+        val remoteId: Long = 0L,
+        val token: String = ""
     ) : MessageMediaUi()
 
     data class Sticker(
@@ -469,6 +487,21 @@ fun TextEntityUi.toMax(): MaxTextEntity = MaxTextEntity(
     url = url
 )
 
+fun MaxTextEntity.toUi(): TextEntityUi = TextEntityUi(
+    offset = offset,
+    length = length,
+    kind = when (kind) {
+        MaxTextEntityKind.BOLD -> TextEntityKind.BOLD
+        MaxTextEntityKind.ITALIC -> TextEntityKind.ITALIC
+        MaxTextEntityKind.STRIKETHROUGH -> TextEntityKind.STRIKETHROUGH
+        MaxTextEntityKind.UNDERLINE -> TextEntityKind.UNDERLINE
+        MaxTextEntityKind.CODE -> TextEntityKind.CODE
+        MaxTextEntityKind.SPOILER -> TextEntityKind.SPOILER
+        MaxTextEntityKind.URL -> TextEntityKind.URL
+    },
+    url = url
+)
+
 data class ForumTopicUi(
     val topicId: Int,
     val name: String,
@@ -640,7 +673,9 @@ fun MaxAttachment.toUi(): MessageMediaUi = when (this) {
             localPath = localPath,
             remoteUrl = url,
             thumbnailPath = thumbUrl,
-            durationSec = durationSec
+            durationSec = durationSec,
+            remoteId = videoId,
+            token = token
         )
     } else {
         MessageMediaUi.Video(
@@ -651,7 +686,9 @@ fun MaxAttachment.toUi(): MessageMediaUi = when (this) {
             durationSec = durationSec,
             width = width,
             height = height,
-            hasSpoiler = hasSpoiler
+            hasSpoiler = hasSpoiler,
+            remoteId = videoId,
+            token = token
         )
     }
     is MaxAttachment.Audio -> if (isVoice) {
@@ -660,7 +697,9 @@ fun MaxAttachment.toUi(): MessageMediaUi = when (this) {
             localPath = localPath,
             remoteUrl = url,
             durationSec = durationSec,
-            waveform = null
+            waveform = null,
+            remoteId = audioId,
+            token = token
         )
     } else {
         MessageMediaUi.Audio(
@@ -669,7 +708,9 @@ fun MaxAttachment.toUi(): MessageMediaUi = when (this) {
             remoteUrl = url,
             title = title,
             performer = performer,
-            durationSec = durationSec
+            durationSec = durationSec,
+            remoteId = audioId,
+            token = token
         )
     }
     is MaxAttachment.File -> MessageMediaUi.Document(
@@ -677,7 +718,9 @@ fun MaxAttachment.toUi(): MessageMediaUi = when (this) {
         fileName = fileName,
         sizeBytes = sizeBytes,
         localPath = localPath,
-        remoteUrl = url
+        remoteUrl = url,
+        remoteId = fileId,
+        token = token
     )
     is MaxAttachment.Sticker -> MessageMediaUi.Sticker(
         fileId = stickerId.toInt(),
@@ -742,6 +785,7 @@ fun MaxMessage.toUi(): MessageItemUi = MessageItemUi(
         ReactionBadgeUi(emoji = it.emoji, count = it.count, isChosen = it.isChosen)
     },
     isPinned = isPinned,
+    entities = entities.map { it.toUi() },
     inlineButtons = inlineButtons.map { row ->
         row.map { btn ->
             val btnType = btn.type.uppercase()

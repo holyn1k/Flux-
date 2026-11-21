@@ -601,25 +601,49 @@ actual suspend fun platformHttpUpload(
     bytes: ByteArray
 ): String? = withContext(Dispatchers.IO) {
     runCatching {
+        val client = SharedOkHttp.httpClientForCurrentRoute()
         val mediaType = mimeType.toMediaTypeOrNull()
-        val body = MultipartBody.Builder()
+        val safeName = fileName.replace("\"", "").ifBlank { "media.bin" }
+
+        // Primary attempt: multipart/form-data (used by MAX photo/file endpoints)
+        val multipartBody = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart(
                 fieldName,
-                fileName,
+                safeName,
                 bytes.toRequestBody(mediaType)
             )
             .build()
 
-        val request = Request.Builder()
+        val multipartReq = Request.Builder()
             .url(uploadUrl)
             .header("Origin", MaxEndpoints.ORIGIN)
             .header("User-Agent", MaxEndpoints.DEFAULT_MOBILE_USER_AGENT)
-            .post(body)
+            .post(multipartBody)
             .build()
 
-        SharedOkHttp.httpClientForCurrentRoute().newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) null else resp.body?.string()
+        val primaryResult = runCatching {
+            client.newCall(multipartReq).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string().orEmpty() else null
+            }
+        }.getOrNull()
+        if (primaryResult != null) return@runCatching primaryResult
+
+        // Fallback: MAX video/audio/resumable CDN endpoints (vu.mycdn.me / fu.mycdn.me) often expect
+        // raw binary POST with Content-Disposition & Content-Range headers.
+        val endByte = (bytes.size - 1).coerceAtLeast(0)
+        val rawReq = Request.Builder()
+            .url(uploadUrl)
+            .header("Origin", MaxEndpoints.ORIGIN)
+            .header("User-Agent", MaxEndpoints.DEFAULT_MOBILE_USER_AGENT)
+            .header("Content-Disposition", "attachment; filename=\"$safeName\"")
+            .header("Content-Range", "bytes 0-$endByte/${bytes.size}")
+            .header("X-File-Name", safeName)
+            .post(bytes.toRequestBody(mediaType ?: "application/octet-stream".toMediaTypeOrNull()))
+            .build()
+
+        client.newCall(rawReq).execute().use { resp ->
+            if (resp.isSuccessful) resp.body?.string().orEmpty() else null
         }
     }.getOrNull()
 }

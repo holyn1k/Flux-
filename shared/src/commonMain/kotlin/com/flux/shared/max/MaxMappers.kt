@@ -215,6 +215,11 @@ object MaxMappers {
         }
     }
 
+    fun isMessageRemovedStatus(obj: JsonObject): Boolean {
+        val status = obj.str("status")?.uppercase().orEmpty()
+        return status == "REMOVED" || status == "DELETED"
+    }
+
     fun parseMessage(
         obj: JsonObject,
         fallbackChatId: Long,
@@ -229,13 +234,19 @@ object MaxMappers {
             ?: senderUser?.fullName
             ?: if (senderId == myUserId && myUserId != 0L) "Вы" else "Пользователь"
 
-        val timeSec = normalizeTimestampSec(obj.longOrNull("time") ?: obj.longOrNull("createdAt") ?: 0L)
-        val text = obj.str("text").orEmpty()
+        val rawTime = obj.longOrNull("time") ?: obj.longOrNull("createdAt") ?: 0L
+        val timeSec = normalizeTimestampSec(rawTime)
+        val timeMs = when {
+            rawTime <= 0L -> 0L
+            rawTime > 10_000_000_000L -> rawTime
+            else -> rawTime * 1000L
+        }
+        var text = obj.str("text").orEmpty()
         val status = obj.str("status")?.uppercase().orEmpty()
         val isEdited = status == "EDITED" || (obj.longOrNull("updateTime") ?: 0L) > 0L
 
-        val entities = parseEntities(obj.arr("elements"))
-        val (attachments, inlineButtons) = parseAttachmentsAndButtons(obj.arr("attaches"))
+        var entities = parseEntities(obj.arr("elements"))
+        var (attachments, inlineButtons) = parseAttachmentsAndButtons(obj.arr("attaches"))
 
         var replyPreview: MaxReplyPreview? = null
         var forwardedFrom: String? = null
@@ -243,13 +254,64 @@ object MaxMappers {
         if (linkObj != null) {
             val linkType = linkObj.str("type")?.uppercase().orEmpty()
             val linkedMsg = linkObj.obj("message")
-            val linkedSenderId = linkObj.longOrNull("sender") ?: linkedMsg?.longOrNull("sender") ?: 0L
-            val linkedSenderName = usersById[linkedSenderId]?.fullName ?: "Пользователь"
+            val linkedSenderId = linkObj.longOrNull("sender")
+                ?: linkedMsg?.longOrNull("sender")
+                ?: linkedMsg?.longOrNull("fromId")
+                ?: 0L
+            val linkedSenderName = linkedMsg?.str("senderName")
+                ?: linkObj.str("senderName")
+                ?: usersById[linkedSenderId]?.fullName
+                ?: linkObj.str("chatTitle")
+                ?: linkObj.str("title")
+                ?: "Пользователь"
             if (linkType == "FORWARD") {
                 forwardedFrom = linkedSenderName
+                // Unwrap forwarded message content (including nested forwards) so forwarded messages are fully readable
+                var sourceMsg = linkedMsg
+                var depth = 0
+                while (sourceMsg != null && depth < 3) {
+                    val nestedLink = sourceMsg.obj("link")
+                    val nestedForward = nestedLink?.takeIf { it.str("type")?.equals("FORWARD", ignoreCase = true) == true }?.obj("message")
+                    val hasOwnContent = !sourceMsg.str("text").isNullOrBlank() || !sourceMsg.arr("attaches").isNullOrEmpty()
+                    if (!hasOwnContent && nestedForward != null) {
+                        sourceMsg = nestedForward
+                        depth++
+                    } else {
+                        break
+                    }
+                }
+                if (sourceMsg != null) {
+                    val fwdText = sourceMsg.str("text").orEmpty()
+                    val fwdEntities = parseEntities(sourceMsg.arr("elements"))
+                    val (fwdAttaches, fwdButtons) = parseAttachmentsAndButtons(sourceMsg.arr("attaches"))
+                    if (text.isBlank()) {
+                        text = fwdText
+                        if (entities.isEmpty()) entities = fwdEntities
+                    } else if (fwdText.isNotBlank() && fwdText != text) {
+                        val prefix = "$fwdText\n\n"
+                        val shiftedOuter = entities.map { it.copy(offset = it.offset + prefix.length) }
+                        text = prefix + text
+                        entities = fwdEntities + shiftedOuter
+                    }
+                    if (attachments.isEmpty() && fwdAttaches.isNotEmpty()) {
+                        attachments = fwdAttaches
+                    }
+                    if (inlineButtons.isEmpty() && fwdButtons.isNotEmpty()) {
+                        inlineButtons = fwdButtons
+                    }
+                }
             } else if (linkType == "REPLY") {
                 val linkedId = linkedMsg?.longOrNull("id") ?: linkObj.longOrNull("messageId") ?: 0L
-                val snippet = linkedMsg?.str("text")?.ifBlank { "Медиа" } ?: "Сообщение"
+                val linkedAttaches = linkedMsg?.arr("attaches")
+                val fallbackMediaLabel = when (linkedAttaches?.firstOrNull()?.asObjOrNull()?.let { it.str("_type") ?: it.str("type") }?.uppercase()) {
+                    "PHOTO" -> "Фото"
+                    "VIDEO" -> "Видео"
+                    "AUDIO" -> "Голосовое сообщение"
+                    "FILE" -> "Файл"
+                    "STICKER" -> "Стикер"
+                    else -> "Медиа"
+                }
+                val snippet = linkedMsg?.str("text")?.ifBlank { fallbackMediaLabel } ?: "Сообщение"
                 replyPreview = MaxReplyPreview(
                     messageId = linkedId,
                     senderName = linkedSenderName,
@@ -279,7 +341,8 @@ object MaxMappers {
             attachments = attachments,
             reactions = reactions,
             entities = entities,
-            inlineButtons = inlineButtons
+            inlineButtons = inlineButtons,
+            timestampMs = timeMs
         )
     }
 
@@ -411,10 +474,22 @@ object MaxMappers {
                         vType == "CIRCLE" ||
                         (obj.boolOrNull("asCircle") ?: false) ||
                         (obj.boolOrNull("isCircle") ?: false)
+                    val embeddedUrl = obj.str("url")
+                        ?: obj.str("mp4Url")
+                        ?: obj.str("mp4_720")
+                        ?: obj.str("mp4_480")
+                        ?: obj.str("mp4_360")
+                        ?: obj.str("baseUrl")
+                        ?: obj.str("externalUrl")
+                        ?: obj.obj("urls")?.let { uObj ->
+                            uObj.str("MP4_720") ?: uObj.str("MP4_480") ?: uObj.str("MP4_360")
+                                ?: uObj.str("MP4_1080") ?: uObj.str("HLS")
+                                ?: uObj.values.firstOrNull()?.let { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }
+                        }
                     attaches.add(
                         MaxAttachment.Video(
                             videoId = obj.longOrNull("videoId") ?: obj.longOrNull("id") ?: 0L,
-                            url = obj.str("url") ?: obj.str("baseUrl") ?: obj.str("mp4Url"),
+                            url = embeddedUrl,
                             thumbUrl = obj.str("thumbnail") ?: obj.str("previewUrl") ?: obj.str("baseThumbUrl"),
                             durationSec = ((obj.longOrNull("duration") ?: 0L).let {
                                 if (it > 10_000L) it / 1000L else it
@@ -422,21 +497,23 @@ object MaxMappers {
                             width = obj.intOrNull("width") ?: 0,
                             height = obj.intOrNull("height") ?: 0,
                             isVideoNote = isCircle,
-                            hasSpoiler = obj.boolOrNull("spoiler") ?: false
+                            hasSpoiler = obj.boolOrNull("spoiler") ?: false,
+                            token = obj.str("token").orEmpty()
                         )
                     )
                 }
                 "AUDIO" -> {
                     attaches.add(
                         MaxAttachment.Audio(
-                            audioId = obj.longOrNull("audioId") ?: obj.longOrNull("id") ?: 0L,
-                            url = obj.str("url"),
+                            audioId = obj.longOrNull("audioId") ?: obj.longOrNull("id") ?: obj.longOrNull("fileId") ?: 0L,
+                            url = obj.str("url") ?: obj.str("audioUrl") ?: obj.str("mp3Url") ?: obj.str("baseUrl"),
                             durationSec = ((obj.longOrNull("duration") ?: 0L).let {
                                 if (it > 10_000L) it / 1000L else it
                             }).toInt(),
                             isVoice = (obj.str("audioType")?.uppercase() != "MUSIC"),
                             title = obj.str("title").orEmpty(),
-                            performer = obj.str("artist").orEmpty()
+                            performer = obj.str("artist").orEmpty(),
+                            token = obj.str("token").orEmpty()
                         )
                     )
                 }
@@ -444,9 +521,10 @@ object MaxMappers {
                     attaches.add(
                         MaxAttachment.File(
                             fileId = obj.longOrNull("fileId") ?: obj.longOrNull("id") ?: 0L,
-                            url = obj.str("url"),
+                            url = obj.str("url") ?: obj.str("downloadUrl"),
                             fileName = obj.str("name") ?: "file",
-                            sizeBytes = obj.longOrNull("size") ?: 0L
+                            sizeBytes = obj.longOrNull("size") ?: 0L,
+                            token = obj.str("token").orEmpty()
                         )
                     )
                 }
@@ -555,11 +633,15 @@ object MaxMappers {
         return attaches to buttonRows
     }
 
-    fun parseReactions(obj: JsonObject?): List<MaxReaction> {
+    fun parseReactions(
+        obj: JsonObject?,
+        previousChosenEmojis: Set<String> = emptySet()
+    ): List<MaxReaction> {
         if (obj == null) return emptyList()
         val info = obj.obj("reactionInfo") ?: obj
+        val hasYourField = info.containsKey("yourReaction")
         val chosenId = info.obj("yourReaction")?.str("id") ?: info.str("yourReaction")
-        val counters = info.arr("counters") ?: return emptyList()
+        val counters = info.arr("counters") ?: info.arr("reactions") ?: return emptyList()
         return counters.mapNotNull { el ->
             val cObj = el.asObjOrNull() ?: return@mapNotNull null
             val emoji = cObj.obj("reaction")?.str("id")
@@ -568,10 +650,15 @@ object MaxMappers {
                 ?: return@mapNotNull null
             val count = cObj.intOrNull("count") ?: 0
             if (count <= 0) return@mapNotNull null
+            val isChosen = if (hasYourField) {
+                emoji == chosenId
+            } else {
+                emoji in previousChosenEmojis
+            }
             MaxReaction(
                 emoji = emoji,
                 count = count,
-                isChosen = emoji == chosenId
+                isChosen = isChosen
             )
         }
     }

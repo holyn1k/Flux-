@@ -663,6 +663,7 @@ fun FluxRootApp(
                         onClearChatHistory = { cid, forAll -> viewModel.clearChatHistory(cid, forAll) },
                         onStartCall = { uid, isVideo -> viewModel.startCall(uid, isVideo) },
                         onSearchMessages = { cid, q -> viewModel.searchChatMessages(cid, q) },
+                        onResolveMediaUrl = { cid, mid, media -> viewModel.resolveMediaUrl(cid, mid, media) },
                         onOpenInAppLink = openLinkInFlux
                     )
                 }

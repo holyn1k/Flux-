@@ -150,7 +150,8 @@ sealed interface MaxAttachment {
         val width: Int = 0,
         val height: Int = 0,
         val isVideoNote: Boolean = false,
-        val hasSpoiler: Boolean = false
+        val hasSpoiler: Boolean = false,
+        val token: String = ""
     ) : MaxAttachment
 
     @Serializable
@@ -161,7 +162,8 @@ sealed interface MaxAttachment {
         val durationSec: Int = 0,
         val isVoice: Boolean = true,
         val title: String = "",
-        val performer: String = ""
+        val performer: String = "",
+        val token: String = ""
     ) : MaxAttachment
 
     @Serializable
@@ -170,7 +172,8 @@ sealed interface MaxAttachment {
         val url: String? = null,
         val localPath: String? = null,
         val fileName: String = "file",
-        val sizeBytes: Long = 0L
+        val sizeBytes: Long = 0L,
+        val token: String = ""
     ) : MaxAttachment
 
     @Serializable
@@ -269,7 +272,8 @@ data class MaxMessage(
     val inlineButtons: List<List<MaxInlineButton>> = emptyList(),
     val replyCount: Int = 0,
     val isScheduled: Boolean = false,
-    val scheduledAtSec: Long = 0L
+    val scheduledAtSec: Long = 0L,
+    val timestampMs: Long = timestampSec * 1000L
 )
 
 @Serializable
@@ -314,6 +318,19 @@ data class MaxResolvedLink(
     val userId: Long? = null,
     val url: String = "",
     val title: String = ""
+)
+
+@Serializable
+data class MaxCallSignal(
+    val callId: String,
+    val fromUserId: Long = 0L,
+    val kind: String, // "OFFER", "ANSWER", "ICE", "HANGUP", "RINGING"
+    val isVideo: Boolean = false,
+    val sdp: String = "",
+    val iceCandidate: String = "",
+    val iceSdpMid: String = "",
+    val iceSdpMLineIndex: Int = 0,
+    val callerName: String = ""
 )
 
 enum class MaxCallPhase {

@@ -69,6 +69,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -89,6 +90,7 @@ import kotlinx.coroutines.launch
 fun ChatFormattingToolbar(
     entitiesCount: Int,
     activeKinds: Set<TextEntityKind> = emptySet(),
+    hasSelection: Boolean = false,
     showSchedule: Boolean = true,
     onApplyFormat: (TextEntityKind) -> Unit,
     onClearFormats: () -> Unit,
@@ -96,33 +98,51 @@ fun ChatFormattingToolbar(
     strings: FluxStrings
 ) {
     val formatItems = listOf(
-        Triple(TextEntityKind.BOLD, Icons.Rounded.FormatBold, "Bold"),
-        Triple(TextEntityKind.ITALIC, Icons.Rounded.FormatItalic, "Italic"),
-        Triple(TextEntityKind.UNDERLINE, Icons.Rounded.FormatUnderlined, "Underline"),
-        Triple(TextEntityKind.STRIKETHROUGH, Icons.Rounded.FormatStrikethrough, "Strike"),
-        Triple(TextEntityKind.CODE, Icons.Rounded.Code, "Code"),
+        Triple(TextEntityKind.BOLD, Icons.Rounded.FormatBold, "Жирный"),
+        Triple(TextEntityKind.ITALIC, Icons.Rounded.FormatItalic, "Курсив"),
+        Triple(TextEntityKind.UNDERLINE, Icons.Rounded.FormatUnderlined, "Подчёркнутый"),
+        Triple(TextEntityKind.STRIKETHROUGH, Icons.Rounded.FormatStrikethrough, "Зачёркнутый"),
+        Triple(TextEntityKind.CODE, Icons.Rounded.Code, "Код"),
         Triple(TextEntityKind.SPOILER, Icons.Rounded.HideSource, strings.spoilerLabel)
     )
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .focusProperties { canFocus = false }
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+        if (hasSelection) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+            ) {
+                Text(
+                    text = "Выделено",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                )
+            }
+        }
         formatItems.forEach { (kind, icon, label) ->
             val isActive = kind in activeKinds
             Surface(
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = if (isActive) {
-                    MaterialTheme.colorScheme.primaryContainer
+                    MaterialTheme.colorScheme.primary
+                } else if (hasSelection) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
                 } else {
-                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
                 },
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .size(40.dp)
+                    .focusProperties { canFocus = false }
+                    .clip(RoundedCornerShape(12.dp))
                     .clickable { onApplyFormat(kind) }
                     .testTag("format_btn_${kind.name.lowercase()}")
             ) {
@@ -131,48 +151,53 @@ fun ChatFormattingToolbar(
                         imageVector = icon,
                         contentDescription = label,
                         tint = if (isActive) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else if (hasSelection) {
                             MaterialTheme.colorScheme.onPrimaryContainer
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
         }
         if (entitiesCount > 0) {
             Surface(
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
+                    .focusProperties { canFocus = false }
+                    .clip(RoundedCornerShape(12.dp))
                     .clickable(onClick = onClearFormats)
                     .testTag("format_clear_btn")
             ) {
                 Text(
                     text = "Aa ×$entitiesCount",
                     style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                 )
             }
         }
         if (showSchedule) {
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(4.dp))
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
                 modifier = Modifier
+                    .focusProperties { canFocus = false }
                     .clip(RoundedCornerShape(12.dp))
                     .clickable(onClick = onOpenScheduleDialog)
                     .testTag("chat_schedule_button")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(Icons.Rounded.Schedule, contentDescription = strings.scheduleMessage, modifier = Modifier.size(15.dp))
+                    Icon(Icons.Rounded.Schedule, contentDescription = strings.scheduleMessage, modifier = Modifier.size(16.dp))
                     Text(strings.scheduleMessage, style = MaterialTheme.typography.labelSmall)
                 }
             }

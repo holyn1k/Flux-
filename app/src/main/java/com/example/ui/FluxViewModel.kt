@@ -27,6 +27,7 @@ import com.example.data.GifItemUi
 import com.example.data.GroupCallUi
 import com.example.data.MaxUiHelpers
 import com.example.data.MessageItemUi
+import com.example.data.MessageMediaUi
 import com.example.data.PrivacyOption
 import com.example.data.ScopeNotificationUi
 import com.example.data.SessionItemUi
@@ -54,6 +55,7 @@ import com.flux.shared.gif.FluxGifItem
 import com.flux.shared.gif.FluxGifProtocol
 import com.flux.shared.gif.FluxGifService
 import com.flux.shared.max.MaxChatKind
+import com.flux.shared.max.MaxMessage
 import com.flux.shared.max.MaxResolvedLink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -113,8 +115,23 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         .map { list -> list.map { it.toUi() } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    private val mappedMessagesCache = HashMap<Long, Pair<List<MaxMessage>, List<MessageItemUi>>>()
+
     val activeChatMessages: StateFlow<Map<Long, List<MessageItemUi>>> = max.messagesByChat
-        .map { map -> map.mapValues { (_, list) -> list.map { it.toUi() } } }
+        .map { map ->
+            val result = LinkedHashMap<Long, List<MessageItemUi>>(map.size)
+            for ((cid, list) in map) {
+                val cached = mappedMessagesCache[cid]
+                if (cached != null && cached.first === list) {
+                    result[cid] = cached.second
+                } else {
+                    val mapped = list.map { it.toUi() }
+                    mappedMessagesCache[cid] = list to mapped
+                    result[cid] = mapped
+                }
+            }
+            result
+        }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     val activeCall: StateFlow<ActiveCallUi?> = max.activeCall
@@ -270,7 +287,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
-        callEngine.teardown()
+        callEngine.release()
         runCatching { globalAudioPlayer?.release() }
         globalAudioPlayer = null
     }
@@ -419,23 +436,24 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     fun sendVoiceFile(chatId: Long, path: String, durationSec: Int) {
         viewModelScope.launch(Dispatchers.IO) {
             val f = File(path)
-            if (f.exists()) {
-                try {
-                    max.sendAttachmentBytesWithDuration(
-                        chatId = chatId,
-                        kind = "AUDIO",
-                        fileName = f.name,
-                        mimeType = "audio/mp4",
-                        bytes = f.readBytes(),
-                        caption = "",
-                        isVideoNote = false,
-                        replyToMessageId = null,
-                        durationSec = durationSec
-                    )
-                } finally {
-                    FluxCacheManager.deleteTempFileQuietly(f)
-                }
+            if (!f.exists() || f.length() <= 0L) {
+                _toastMessage.tryEmit("Голосовое сообщение слишком короткое")
+                return@launch
             }
+            val bytes = runCatching { f.readBytes() }.getOrNull() ?: return@launch
+            if (bytes.isEmpty()) return@launch
+            max.sendAttachmentBytesWithDuration(
+                chatId = chatId,
+                kind = "AUDIO",
+                fileName = f.name,
+                mimeType = "audio/mp4",
+                bytes = bytes,
+                caption = "",
+                isVideoNote = false,
+                replyToMessageId = null,
+                durationSec = durationSec.coerceAtLeast(1),
+                localPath = f.absolutePath
+            )
         }
     }
 
@@ -471,7 +489,38 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun requestFileDownload(fileId: Int) {
-        // Remote URLs load seamlessly via Coil / Media3
+        // Triggered as fallback when no media metadata is provided
+    }
+
+    suspend fun resolveMediaUrl(chatId: Long, messageId: Long, media: MessageMediaUi): String? {
+        return when (media) {
+            is MessageMediaUi.Video -> {
+                media.localPath?.takeIf { File(it).exists() }
+                    ?: media.remoteUrl?.takeIf { it.isNotBlank() }
+                    ?: max.resolveVideoPlayUrl(chatId, messageId, media.remoteId, media.token)
+            }
+            is MessageMediaUi.VideoNote -> {
+                media.localPath?.takeIf { File(it).exists() }
+                    ?: media.remoteUrl?.takeIf { it.isNotBlank() }
+                    ?: max.resolveVideoPlayUrl(chatId, messageId, media.remoteId, media.token)
+            }
+            is MessageMediaUi.VoiceNote -> {
+                media.localPath?.takeIf { File(it).exists() }
+                    ?: media.remoteUrl?.takeIf { it.isNotBlank() }
+                    ?: max.resolveFileOrAudioUrl(chatId, messageId, media.remoteId, media.token, isAudio = true)
+            }
+            is MessageMediaUi.Audio -> {
+                media.localPath?.takeIf { File(it).exists() }
+                    ?: media.remoteUrl?.takeIf { it.isNotBlank() }
+                    ?: max.resolveFileOrAudioUrl(chatId, messageId, media.remoteId, media.token, isAudio = true)
+            }
+            is MessageMediaUi.Document -> {
+                media.localPath?.takeIf { File(it).exists() }
+                    ?: media.remoteUrl?.takeIf { it.isNotBlank() }
+                    ?: max.resolveFileOrAudioUrl(chatId, messageId, media.remoteId, media.token, isAudio = false)
+            }
+            else -> null
+        }
     }
 
     fun toggleChatPin(chatId: Long, pinned: Boolean) {
@@ -1006,23 +1055,24 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     fun sendVideoNoteFile(chatId: Long, path: String, durationSec: Int, forumTopicId: Int? = null) {
         viewModelScope.launch(Dispatchers.IO) {
             val f = File(path)
-            if (f.exists()) {
-                try {
-                    max.sendAttachmentBytesWithDuration(
-                        chatId = chatId,
-                        kind = "VIDEO",
-                        fileName = f.name,
-                        mimeType = "video/mp4",
-                        bytes = f.readBytes(),
-                        caption = "",
-                        isVideoNote = true,
-                        replyToMessageId = null,
-                        durationSec = durationSec
-                    )
-                } finally {
-                    FluxCacheManager.deleteTempFileQuietly(f)
-                }
+            if (!f.exists() || f.length() <= 0L) {
+                _toastMessage.tryEmit("Кружок слишком короткий")
+                return@launch
             }
+            val bytes = runCatching { f.readBytes() }.getOrNull() ?: return@launch
+            if (bytes.isEmpty()) return@launch
+            max.sendAttachmentBytesWithDuration(
+                chatId = chatId,
+                kind = "VIDEO",
+                fileName = f.name,
+                mimeType = "video/mp4",
+                bytes = bytes,
+                caption = "",
+                isVideoNote = true,
+                replyToMessageId = null,
+                durationSec = durationSec.coerceAtLeast(1),
+                localPath = f.absolutePath
+            )
         }
     }
 

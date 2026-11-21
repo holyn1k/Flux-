@@ -201,7 +201,7 @@ struct ChatDetailScreen: View {
                                 .foregroundStyle(palette.primary)
                         }
                     }
-                    Text(chat.typingText ?? (chat.isBot ? "Бот MAX" : (chat.isChannel ? strings.channels : (chat.isGroup ? strings.groups : (chat.isOnline ? strings.online : strings.connected)))))
+                    Text(chatHeaderSubtitle)
                         .font(.caption2)
                         .foregroundStyle(chat.typingText != nil || chat.isOnline ? palette.primary : .secondary)
                 }
@@ -244,6 +244,14 @@ struct ChatDetailScreen: View {
                 }
             }
         }
+    }
+
+    private var chatHeaderSubtitle: String {
+        if let typing = chat.typingText { return typing }
+        if chat.isBot { return "Бот MAX" }
+        if chat.isChannel { return strings.channels }
+        if chat.isGroup { return strings.groups }
+        return chat.isOnline ? strings.online : strings.connected
     }
 
     private var messagesScrollArea: some View {
@@ -338,7 +346,7 @@ struct ChatDetailScreen: View {
             Button {
                 UIPasteboard.general.string = msg.text
             } label: {
-                Label(strings.copy, systemImage: "doc.on.doc")
+                Label(strings.copyLabel, systemImage: "doc.on.doc")
             }
         }
         Button(role: .destructive) {

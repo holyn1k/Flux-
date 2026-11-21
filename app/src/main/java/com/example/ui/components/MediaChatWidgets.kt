@@ -63,6 +63,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,7 +88,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.rememberAsyncImagePainter
 import com.airbnb.lottie.compose.LottieAnimation
@@ -105,9 +108,12 @@ import com.example.data.TextEntityUi
 import com.example.localization.FluxStrings
 import com.example.ui.PlayingAudioUi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileInputStream
 import java.util.zip.GZIPInputStream
+
+private val FLUX_URL_REGEX = Regex("""(https?://[^\s]+|max://[^\s]+|flux://[^\s]+)""", RegexOption.IGNORE_CASE)
 
 private fun isFluxInAppMaxLink(url: String): Boolean {
     val lower = url.lowercase()
@@ -175,8 +181,7 @@ fun RichFormattedMessageText(
                 }
             }
             // Auto-link raw https://max.ru/... / max://... links even if server sent no URL entities
-            val urlRegex = Regex("""(https?://[^\s]+|max://[^\s]+|flux://[^\s]+)""", RegexOption.IGNORE_CASE)
-            urlRegex.findAll(text).forEach { match ->
+            FLUX_URL_REGEX.findAll(text).forEach { match ->
                 val start = match.range.first
                 val end = match.range.last + 1
                 val url = match.value.trimEnd('.', ',', ')', ']', ';')
@@ -288,27 +293,44 @@ fun StickerBubbleView(
     }
 }
 
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun VideoNoteBubble(
     videoNote: MessageMediaUi.VideoNote,
     strings: FluxStrings,
-    onDownloadFile: (Int) -> Unit
+    onDownloadFile: (Int) -> Unit,
+    onResolveUrl: (suspend () -> String?)? = null
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var resolvedUrl by remember(videoNote.fileId, videoNote.remoteId) { mutableStateOf<String?>(null) }
+    var resolving by remember(videoNote.fileId, videoNote.remoteId) { mutableStateOf(false) }
     val playableLocal = videoNote.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
-    val playableRemote = videoNote.remoteUrl?.takeIf { it.isNotBlank() }
+    val playableRemote = videoNote.remoteUrl?.takeIf { it.isNotBlank() } ?: resolvedUrl
     val playableSource = playableLocal ?: playableRemote
     var playing by remember(videoNote.fileId, playableSource) { mutableStateOf(false) }
 
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             modifier = Modifier
-                .size(188.dp)
+                .size(196.dp)
                 .clip(CircleShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .clickable {
                     if (playableSource != null) {
                         playing = !playing
+                    } else if (onResolveUrl != null && !resolving) {
+                        resolving = true
+                        scope.launch {
+                            val fetched = runCatching { onResolveUrl() }.getOrNull()
+                            resolving = false
+                            if (!fetched.isNullOrBlank()) {
+                                resolvedUrl = fetched
+                                playing = true
+                            } else {
+                                onDownloadFile(videoNote.fileId)
+                            }
+                        }
                     } else {
                         onDownloadFile(videoNote.fileId)
                     }
@@ -337,6 +359,7 @@ fun VideoNoteBubble(
                         PlayerView(ctx).apply {
                             this.player = player
                             useController = false
+                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                             layoutParams = FrameLayout.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -364,15 +387,23 @@ fun VideoNoteBubble(
                 Surface(
                     shape = CircleShape,
                     color = Color.Black.copy(alpha = 0.52f),
-                    modifier = Modifier.size(48.dp)
+                    modifier = Modifier.size(52.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (playableSource != null) Icons.Rounded.PlayArrow else Icons.Rounded.Download,
-                            contentDescription = strings.videoNoteLabel,
-                            tint = Color.White,
-                            modifier = Modifier.size(28.dp)
-                        )
+                        if (resolving) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (playableSource != null) Icons.Rounded.PlayArrow else Icons.Rounded.Download,
+                                contentDescription = strings.videoNoteLabel,
+                                tint = Color.White,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -431,10 +462,15 @@ fun AudioTrackBubble(
     isPlaying: Boolean,
     strings: FluxStrings,
     onPlayClick: (String) -> Unit,
-    onDownloadFile: (Int) -> Unit
+    onDownloadFile: (Int) -> Unit,
+    onResolveUrl: (suspend () -> String?)? = null
 ) {
+    val scope = rememberCoroutineScope()
+    var resolvedUrl by remember(audio.fileId, audio.remoteId) { mutableStateOf<String?>(null) }
+    var resolving by remember(audio.fileId, audio.remoteId) { mutableStateOf(false) }
     val playableSource = audio.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
         ?: audio.remoteUrl?.takeIf { it.isNotBlank() }
+        ?: resolvedUrl
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -444,6 +480,18 @@ fun AudioTrackBubble(
             .clickable {
                 if (playableSource != null) {
                     onPlayClick(playableSource)
+                } else if (onResolveUrl != null && !resolving) {
+                    resolving = true
+                    scope.launch {
+                        val fetched = runCatching { onResolveUrl() }.getOrNull()
+                        resolving = false
+                        if (!fetched.isNullOrBlank()) {
+                            resolvedUrl = fetched
+                            onPlayClick(fetched)
+                        } else {
+                            onDownloadFile(audio.fileId)
+                        }
+                    }
                 } else {
                     onDownloadFile(audio.fileId)
                 }
@@ -456,15 +504,23 @@ fun AudioTrackBubble(
             modifier = Modifier.size(40.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = when {
-                        playableSource == null -> Icons.Rounded.Download
-                        isPlaying -> Icons.Rounded.Pause
-                        else -> Icons.Rounded.PlayArrow
-                    },
-                    contentDescription = strings.audioLabel,
-                    tint = MaterialTheme.colorScheme.onPrimary
-                )
+                if (resolving) {
+                    CircularProgressIndicator(
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = when {
+                            playableSource == null -> Icons.Rounded.Download
+                            isPlaying -> Icons.Rounded.Pause
+                            else -> Icons.Rounded.PlayArrow
+                        },
+                        contentDescription = strings.audioLabel,
+                        tint = MaterialTheme.colorScheme.onPrimary
+                    )
+                }
             }
         }
         Column(modifier = Modifier.weight(1f)) {
