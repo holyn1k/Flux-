@@ -195,8 +195,12 @@ object MaxOpcode {
     const val AUTH_CONFIRM_TRACK = 23
     const val ASSETS_GET = 26
     const val ASSETS_SYNC = 27
+    const val ASSETS_UPDATE = 27
     const val ASSETS_GET_BY_IDS = 28
     const val ASSETS_ADD = 29
+    const val ASSETS_REMOVE = 259
+    const val ASSETS_MOVE = 260
+    const val ASSETS_LIST_MODIFY = 261
 
     const val CONTACT_INFO_BATCH = 32
     const val GET_CONTACTS = 32
@@ -206,6 +210,8 @@ object MaxOpcode {
     const val CONTACTS_PRESENCE = 36
     const val CONTACT_BLOCK = 37
     const val CONTACT_UNBLOCK = 38
+    const val CONTACT_PHOTOS = 39
+    const val REMOVE_CONTACT_PHOTO = 43
     const val CONTACT_INFO_BY_PHONE = 46
 
     const val CHAT_INFO = 48
@@ -229,6 +235,16 @@ object MaxOpcode {
     const val MSG_SEARCH = 73
     const val CHAT_PIN = 75
 
+    // Calls & Video (verified from Komet opcode_map)
+    const val VIDEO_CHAT_START = 76
+    const val VIDEO_CHAT_START_ACTIVE = 78
+    const val VIDEO_CHAT_HISTORY = 79
+    const val VIDEO_CHAT_CREATE_JOIN_LINK = 84
+    const val GET_INBOUND_CALLS = 103
+    const val VIDEO_CHAT_DELETE_HISTORY = 164
+    const val VIDEO_CHAT_JOIN_BY_LINK = 166
+    const val VIDEO_CHAT_MEMBERS = 195
+
     const val PHOTO_UPLOAD = 80
     const val STICKER_UPLOAD = 81
     const val VIDEO_UPLOAD = 82
@@ -251,10 +267,11 @@ object MaxOpcode {
     const val NOTIF_CHAT = 135
     const val NOTIF_CALL = 137
     const val NOTIF_MSG_DELETE = 142
+    const val NOTIF_ASSETS_UPDATE = 150
     const val NOTIF_REACTION = 156
     const val NOTIF_STORY = 157
 
-    // VoIP / WebRTC call signaling tokens
+    // Legacy VoIP fallback opcodes
     const val CALL_TOKEN = 158
     const val CALL_START = 159
     const val CALL_ANSWER = 160
@@ -268,10 +285,24 @@ object MaxOpcode {
     const val MSG_REACTIONS_GET = 180
     const val BOT_CALLBACK = 181
 
-    // Stories
-    const val STORIES_FEED = 201
-    const val STORY_POST = 202
-    const val STORY_VIEW = 203
+    // Stories (verified from Komet opcode_map)
+    const val STORIES_LIST = 208
+    const val STORIES_LIST_BY_OWNER = 209
+    const val STORIES_GET_BY_OWNER = 210
+    const val STORIES_GET_STATS = 211
+    const val STORIES_GET_DETAILED_STATS = 212
+    const val STORIES_REACT = 213
+    const val STORIES_MARK = 214
+    const val STORIES_SEND = 215
+    const val NOTIF_STORIES_UPDATE = 216
+    const val STORIES_EDIT = 217
+    const val STORIES_DELETE = 218
+    const val STORIES_GET_BY_STORY_ID = 220
+
+    // Legacy stories aliases
+    const val STORIES_FEED = 208
+    const val STORY_POST = 215
+    const val STORY_VIEW = 214
 
     // Chat folders
     const val FOLDERS_GET = 272

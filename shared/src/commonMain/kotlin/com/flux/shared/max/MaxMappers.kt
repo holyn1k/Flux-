@@ -767,14 +767,22 @@ object MaxMappers {
         )
     }
 
-    fun parseStory(obj: JsonObject, usersById: Map<Long, MaxUser>, fallbackAuthorId: Long = 0L): MaxStory? {
+    fun parseStory(
+        obj: JsonObject,
+        usersById: Map<Long, MaxUser>,
+        fallbackAuthorId: Long = 0L,
+        fallbackOwnerType: Int = 0
+    ): MaxStory? {
         val id = obj.longOrNull("id")
             ?: obj.longOrNull("storyId")
             ?: obj.longOrNull("momentId")
             ?: obj.str("id")?.toLongOrNull()
             ?: obj.str("storyId")?.toLongOrNull()
             ?: return null
-        val authorId = obj.longOrNull("authorId")
+        val ownerObj = obj.obj("owner")
+        val ownerType = ownerObj?.intOrNull("type") ?: fallbackOwnerType
+        val authorId = ownerObj?.longOrNull("ownerId")
+            ?: obj.longOrNull("authorId")
             ?: obj.longOrNull("ownerId")
             ?: obj.longOrNull("sender")
             ?: obj.longOrNull("userId")
@@ -787,7 +795,28 @@ object MaxMappers {
         val photoObj = obj.obj("photo") ?: obj.obj("image") ?: firstAttach?.obj("photo")
         val videoObj = obj.obj("video") ?: firstAttach?.obj("video")
         val mediaObj = obj.obj("media")
-        val mediaUrl = obj.str("url")
+        val mediaType = (mediaObj?.str("_type") ?: mediaObj?.str("type") ?: "").uppercase()
+        val mediaFromKometObj = when (mediaType) {
+            "PHOTO" -> mediaObj?.str("photoUrl")
+                ?: mediaObj?.str("baseUrl")
+                ?: mediaObj?.str("url")
+            "VIDEO" -> mediaObj?.str("mp4Url")
+                ?: mediaObj?.str("videoUrl")
+                ?: mediaObj?.str("MP4_1080")
+                ?: mediaObj?.str("MP4_720")
+                ?: mediaObj?.str("MP4_480")
+                ?: mediaObj?.str("baseUrl")
+                ?: mediaObj?.str("url")
+                ?: mediaObj?.str("thumbnail")
+            else -> mediaObj?.str("photoUrl")
+                ?: mediaObj?.str("mp4Url")
+                ?: mediaObj?.str("videoUrl")
+                ?: mediaObj?.str("MP4_1080")
+                ?: mediaObj?.str("baseUrl")
+                ?: mediaObj?.str("url")
+        }
+        val mediaUrl = mediaFromKometObj
+            ?: obj.str("url")
             ?: obj.str("mediaUrl")
             ?: obj.str("baseUrl")
             ?: obj.str("mp4Url")
@@ -798,15 +827,13 @@ object MaxMappers {
             ?: videoObj?.str("url")
             ?: videoObj?.str("externalUrl")
             ?: videoObj?.str("hls")
-            ?: mediaObj?.str("url")
-            ?: mediaObj?.str("baseUrl")
             ?: firstAttach?.str("mp4Url")
             ?: firstAttach?.str("baseUrl")
             ?: firstAttach?.str("url")
             ?: firstAttach?.str("previewUrl")
         val attachType = (firstAttach?.str("_type") ?: firstAttach?.str("type") ?: obj.str("type") ?: "").uppercase()
         val isVideo = obj.boolOrNull("isVideo")
-            ?: (videoObj != null || attachType == "VIDEO" || attachType == "STORY_VIDEO")
+            ?: (mediaType == "VIDEO" || videoObj != null || attachType == "VIDEO" || attachType == "STORY_VIDEO")
         val authorName = obj.str("authorName")
             ?: obj.obj("author")?.str("name")
             ?: author?.fullName
@@ -814,9 +841,10 @@ object MaxMappers {
         val authorAvatar = obj.str("authorAvatarUrl")
             ?: obj.obj("author")?.str("baseUrl")
             ?: author?.avatarUrl
-        val rawTime = obj.longOrNull("createdAt")
+        val rawTime = obj.longOrNull("time")
+            ?: obj.longOrNull("createdAt")
             ?: obj.longOrNull("createTime")
-            ?: obj.longOrNull("time")
+            ?: obj.longOrNull("updateTime")
             ?: obj.longOrNull("date")
             ?: (platformEpochMillis() / 1000L)
         return MaxStory(
@@ -830,25 +858,37 @@ object MaxMappers {
             caption = obj.str("caption") ?: obj.str("text") ?: obj.str("description").orEmpty(),
             createdAtSec = normalizeTimestampSec(rawTime),
             isViewed = obj.boolOrNull("viewed") ?: obj.boolOrNull("isViewed") ?: obj.boolOrNull("seen") ?: false,
-            isPublishedToServer = true
+            isPublishedToServer = true,
+            ownerType = ownerType
         )
     }
 
     fun extractStoriesFromContainer(payload: JsonObject, usersById: Map<Long, MaxUser>): List<MaxStory> {
         val result = mutableListOf<MaxStory>()
-        fun collectList(arr: JsonArray?, fallbackAuthorId: Long = 0L) {
+        fun collectList(arr: JsonArray?, fallbackAuthorId: Long = 0L, fallbackOwnerType: Int = 0) {
             arr?.forEach { el ->
                 val o = el.asObjOrNull() ?: return@forEach
-                val nestedAuthor = o.longOrNull("authorId")
+                val ownerObj = o.obj("owner")
+                val nestedOwnerType = ownerObj?.intOrNull("type") ?: fallbackOwnerType
+                val nestedAuthor = ownerObj?.longOrNull("ownerId")
+                    ?: o.longOrNull("authorId")
                     ?: o.longOrNull("ownerId")
                     ?: o.longOrNull("userId")
                     ?: o.longOrNull("contactId")
                     ?: fallbackAuthorId
-                parseStory(o, usersById, nestedAuthor)?.let { result.add(it) }
-                collectList(o.arr("stories"), nestedAuthor)
-                collectList(o.arr("items"), nestedAuthor)
-                collectList(o.arr("moments"), nestedAuthor)
+                parseStory(o, usersById, nestedAuthor, nestedOwnerType)?.let { result.add(it) }
+                collectList(o.arr("stories"), nestedAuthor, nestedOwnerType)
+                collectList(o.arr("items"), nestedAuthor, nestedOwnerType)
+                collectList(o.arr("moments"), nestedAuthor, nestedOwnerType)
             }
+        }
+        // Official MAX STORIES_GET_BY_OWNER (210) peerStories structure
+        payload.arr("peerStories")?.forEach { el ->
+            val peerObj = el.asObjOrNull() ?: return@forEach
+            val ownerObj = peerObj.obj("owner")
+            val ownerId = ownerObj?.longOrNull("ownerId") ?: peerObj.longOrNull("ownerId") ?: 0L
+            val ownerType = ownerObj?.intOrNull("type") ?: 0
+            collectList(peerObj.arr("stories"), ownerId, ownerType)
         }
         payload.obj("story")?.let { parseStory(it, usersById)?.let { s -> result.add(s) } }
         payload.obj("activeStory")?.let { parseStory(it, usersById)?.let { s -> result.add(s) } }

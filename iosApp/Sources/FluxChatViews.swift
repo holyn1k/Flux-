@@ -40,6 +40,9 @@ struct ChatDetailScreen: View {
     @State private var showClearAlert = false
     @State private var mediaMode: FluxComposerMediaMode = .voice
     @State private var activeBotMiniApp: FluxBotMiniAppLaunch? = nil
+    @State private var showProfilePhotosGallery = false
+    @State private var profilePhotoUrls: [String] = []
+    @State private var isLoadingProfilePhotos = false
 
     // Voice recorder state
     @StateObject private var audioRecorder = FluxIosAudioRecorder()
@@ -100,6 +103,15 @@ struct ChatDetailScreen: View {
         .onDisappear {
             audioRecorder.stopAndDiscard()
             maxClient.closeChat(chat.id)
+        }
+        .sheet(isPresented: $showProfilePhotosGallery) {
+            FluxProfilePhotosGallerySheet(
+                title: chat.title,
+                initials: chat.initials,
+                photoUrls: profilePhotoUrls,
+                isLoading: isLoadingProfilePhotos,
+                palette: palette
+            )
         }
         .sheet(isPresented: $showAttachSheet) {
             ChatAttachmentSheet(chatId: chat.id, strings: strings, palette: palette) {
@@ -191,37 +203,55 @@ struct ChatDetailScreen: View {
                         .frame(width: 36, height: 36)
                         .background(Color.primary.opacity(0.06), in: Circle())
                 }
-                Circle()
-                    .fill(palette.primary)
-                    .frame(width: 38, height: 38)
-                    .overlay(Text(chat.initials).font(.caption.bold()).foregroundStyle(.white))
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 4) {
-                        Text(chat.title)
-                            .font(.headline)
-                            .lineLimit(1)
-                        if chat.isVerified {
-                            FluxVerifiedBadgeView(size: 14)
-                        }
-                        FluxBadgeView(
-                            userId: chat.peerUserId,
-                            displayName: chat.title,
-                            size: 17,
-                            palette: palette
-                        )
-                        if chat.isBot {
-                            Text("BOT")
-                                .font(.system(size: 9, weight: .bold))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(palette.primary.opacity(0.16), in: Capsule())
-                                .foregroundStyle(palette.primary)
+                Button {
+                    if let uid = chat.peerUserId {
+                        showProfilePhotosGallery = true
+                        isLoadingProfilePhotos = true
+                        Task {
+                            let urls = await maxClient.fetchUserProfilePhotos(userId: uid)
+                            await MainActor.run {
+                                profilePhotoUrls = urls
+                                isLoadingProfilePhotos = false
+                            }
                         }
                     }
-                    Text(chatHeaderSubtitle)
-                        .font(.caption2)
-                        .foregroundStyle(chat.typingText != nil || chat.isOnline ? palette.primary : .secondary)
+                } label: {
+                    HStack(spacing: 10) {
+                        Circle()
+                            .fill(palette.primary)
+                            .frame(width: 38, height: 38)
+                            .overlay(Text(chat.initials).font(.caption.bold()).foregroundStyle(.white))
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 4) {
+                                Text(chat.title)
+                                    .font(.headline)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                if chat.isVerified {
+                                    FluxVerifiedBadgeView(size: 14)
+                                }
+                                FluxBadgeView(
+                                    userId: chat.peerUserId,
+                                    displayName: chat.title,
+                                    size: 17,
+                                    palette: palette
+                                )
+                                if chat.isBot {
+                                    Text("BOT")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(palette.primary.opacity(0.16), in: Capsule())
+                                        .foregroundStyle(palette.primary)
+                                }
+                            }
+                            Text(chatHeaderSubtitle)
+                                .font(.caption2)
+                                .foregroundStyle(chat.typingText != nil || chat.isOnline ? palette.primary : .secondary)
+                        }
+                    }
                 }
+                .buttonStyle(.plain)
                 Spacer()
                 if !(chat.webAppUrl ?? "").isEmpty {
                     Button {
@@ -1450,3 +1480,75 @@ private final class FluxIosAudioRecorder: ObservableObject {
         fileUrl = nil
     }
 }
+
+private struct FluxProfilePhotosGallerySheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let title: String
+    let initials: String
+    let photoUrls: [String]
+    let isLoading: Bool
+    let palette: FluxPalette
+    @State private var selectedIndex: Int = 0
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if isLoading && photoUrls.isEmpty {
+                    ProgressView()
+                        .tint(.white)
+                } else if photoUrls.isEmpty {
+                    VStack(spacing: 14) {
+                        Circle()
+                            .fill(palette.primary)
+                            .frame(width: 112, height: 112)
+                            .overlay(
+                                Text(initials)
+                                    .font(.largeTitle.bold())
+                                    .foregroundStyle(.white)
+                            )
+                        Text("Нет фотографий профиля")
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.75))
+                    }
+                } else {
+                    TabView(selection: $selectedIndex) {
+                        ForEach(Array(photoUrls.enumerated()), id: \.offset) { idx, rawUrl in
+                            if let url = URL(string: rawUrl) {
+                                AsyncImage(url: url) { phase in
+                                    switch phase {
+                                    case .success(let image):
+                                        image
+                                            .resizable()
+                                            .scaledToFit()
+                                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    case .failure:
+                                        Image(systemName: "photo")
+                                            .font(.largeTitle)
+                                            .foregroundStyle(.white.opacity(0.5))
+                                    default:
+                                        ProgressView().tint(.white)
+                                    }
+                                }
+                                .tag(idx)
+                            }
+                        }
+                    }
+                    .tabViewStyle(.page(indexDisplayMode: .automatic))
+                }
+            }
+            .navigationTitle(photoUrls.count > 1 ? "\(title) • \(selectedIndex + 1)/\(photoUrls.count)" : title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarBackground(Color.black.opacity(0.7), for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Закрыть") { dismiss() }
+                        .foregroundStyle(.white)
+                }
+            }
+        }
+    }
+}
+

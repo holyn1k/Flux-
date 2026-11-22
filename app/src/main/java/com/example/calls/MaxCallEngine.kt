@@ -132,18 +132,18 @@ class MaxCallEngine(
             activePeerUserId = call.peerUserId
             activeIsVideo = call.isVideo
             activeIsOutgoing = call.isOutgoing
-
-            // For outgoing calls, wait until MAX returns the native signaling endpointUrl + ICE servers
-            // so PeerConnection uses MAX's TURN/STUN servers and NEVER sends chat messages.
-            if (call.isOutgoing && call.endpointUrl.isNotBlank()) {
-                preparePeerConnection(call)
-            }
         } else {
             activePeerUserId = call.peerUserId
             activeIsVideo = call.isVideo
-            if (call.isOutgoing && peerConnection == null && call.endpointUrl.isNotBlank()) {
-                preparePeerConnection(call)
-            }
+        }
+
+        // For outgoing calls, wait until MAX ws2 delivers `connection` (ICE/TURN + peer callsUserId)
+        // and `accepted-call` (phase == CONNECTING + responderDeviceIdx) before sending the WebRTC offer.
+        if (call.isOutgoing && peerConnection == null &&
+            call.endpointUrl.isNotBlank() &&
+            (call.phase == MaxCallPhase.CONNECTING || call.phase == MaxCallPhase.ACTIVE)
+        ) {
+            preparePeerConnection(call)
         }
 
         if (!call.isOutgoing && call.phase == MaxCallPhase.CONNECTING && !answeredIncomingOffer) {
