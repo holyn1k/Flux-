@@ -676,7 +676,7 @@ struct FluxStoryStripView: View {
     }
 }
 
-private struct FluxPickedMovieFile: Transferable {
+struct FluxPickedMovieFile: Transferable {
     let url: URL
 
     static var transferRepresentation: some TransferRepresentation {

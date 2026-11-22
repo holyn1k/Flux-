@@ -1077,7 +1077,7 @@ final class FluxMaxClient: ObservableObject {
                 }
             } else if let vid = att as? MaxAttachmentVideo {
                 if !vid.isVideoNote {
-                    let u = vid.thumbnailUrl ?? vid.url ?? vid.localPath ?? ""
+                    let u = vid.url ?? vid.localPath ?? ""
                     mediaItems.append(FluxMediaItem(id: "\(m.id)_v_\(idx)", url: u, isVideo: true))
                 }
             }
