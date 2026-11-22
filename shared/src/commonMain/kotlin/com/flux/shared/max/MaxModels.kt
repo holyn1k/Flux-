@@ -293,6 +293,7 @@ data class MaxFolder(
 data class MaxStory(
     val id: Long,
     val chatId: Long,
+    val authorId: Long = 0L,
     val authorName: String,
     val authorAvatarUrl: String? = null,
     val mediaUrl: String? = null,
@@ -300,7 +301,8 @@ data class MaxStory(
     val isVideo: Boolean = false,
     val caption: String = "",
     val createdAtSec: Long = 0L,
-    val isViewed: Boolean = false
+    val isViewed: Boolean = false,
+    val isPublishedToServer: Boolean = false
 )
 
 @Serializable

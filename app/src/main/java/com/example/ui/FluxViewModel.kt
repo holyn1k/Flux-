@@ -822,9 +822,17 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         return max.chats.value.firstOrNull { it.title == title }?.id
     }
 
-    suspend fun loadStory(chatId: Long, storyId: Int): StoryContentUi? {
-        markStoryViewed(storyId.toLong())
+    suspend fun loadStory(chatId: Long, storyId: Long): StoryContentUi? {
+        markStoryViewed(storyId)
         return storyStatuses.value.firstOrNull { it.storyId == storyId }?.content
+    }
+
+    fun deleteStory(storyId: Long) {
+        max.deleteStory(storyId)
+    }
+
+    fun refreshStories() {
+        max.refreshStoriesAsync()
     }
 
     fun getChatById(chatId: Long): ChatItemUi? =
@@ -1401,7 +1409,11 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                 durationSec = 0
             )
             _toastMessage.tryEmit(
-                if (posted != null) "История опубликована" else "Не удалось опубликовать историю"
+                when {
+                    posted == null -> "Не удалось опубликовать историю"
+                    posted.isPublishedToServer -> "История опубликована в MAX"
+                    else -> "История сохранена локально (сервер MAX не принял публикацию)"
+                }
             )
         }
     }
@@ -1422,7 +1434,11 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                 durationSec = durationSec.toInt().coerceAtLeast(1)
             )
             _toastMessage.tryEmit(
-                if (posted != null) "Видеоистория опубликована" else "Не удалось опубликовать историю"
+                when {
+                    posted == null -> "Не удалось опубликовать историю"
+                    posted.isPublishedToServer -> "Видеоистория опубликована в MAX"
+                    else -> "Видеоистория сохранена локально (сервер MAX не принял публикацию)"
+                }
             )
         }
     }

@@ -46,11 +46,13 @@ import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -88,6 +90,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -181,7 +184,9 @@ fun ChatsScreen(
     onOpenSavedMessages: suspend () -> Long?,
     onCreateGroup: suspend (String, List<Long>) -> Long?,
     onCreateChannel: suspend (String, String) -> Long?,
-    onLoadStory: suspend (Long, Int) -> StoryContentUi?
+    onLoadStory: suspend (Long, Long) -> StoryContentUi?,
+    onDeleteStory: (Long) -> Unit = {},
+    onRefreshStories: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -332,6 +337,10 @@ fun ChatsScreen(
                     }
 
                     items(storyStatuses, key = { it.storyId }) { st ->
+                        val previewThumb = when (val c = st.content) {
+                            is StoryContentUi.Photo -> c.localPath?.takeIf { File(it).exists() } ?: c.remoteUrl
+                            is StoryContentUi.Video -> st.senderAvatarPath
+                        } ?: st.senderAvatarPath
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
@@ -347,7 +356,7 @@ fun ChatsScreen(
                         ) {
                             FluxAvatar(
                                 title = st.senderName,
-                                localPath = st.senderAvatarPath,
+                                localPath = previewThumb,
                                 size = 44.dp,
                                 hasUnreadStory = !st.isViewed
                             )
@@ -356,6 +365,37 @@ fun ChatsScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    item {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .width(48.dp)
+                                .clickable(onClick = onRefreshStories)
+                                .testTag("refresh_stories_button")
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Rounded.Refresh,
+                                        contentDescription = "Обновить истории",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Обнов.",
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -756,6 +796,10 @@ fun ChatsScreen(
             onOpenChat = {
                 activeStory = null
                 if (story.senderChatId != 0L) onOpenChat(story.senderChatId)
+            },
+            onDelete = {
+                activeStory = null
+                onDeleteStory(story.storyId)
             }
         )
     }
@@ -1420,7 +1464,8 @@ private fun StoryViewerDialog(
     onDismiss: () -> Unit,
     onPrev: (() -> Unit)? = null,
     onNext: (() -> Unit)? = null,
-    onOpenChat: () -> Unit
+    onOpenChat: () -> Unit,
+    onDelete: (() -> Unit)? = null
 ) {
     val isVideo = story.content is StoryContentUi.Video
     val durationMs = if (isVideo) 15000 else 6500
@@ -1431,10 +1476,76 @@ private fun StoryViewerDialog(
         if (onNext != null) onNext() else onDismiss()
     }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = true)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            // Fullscreen media content
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                when (val content = story.content) {
+                    is StoryContentUi.Photo -> {
+                        val src = content.localPath?.takeIf { File(it).exists() } ?: content.remoteUrl
+                        if (!src.isNullOrBlank()) {
+                            Image(
+                                painter = rememberAsyncImagePainter(model = if (src.startsWith("http")) src else File(src)),
+                                contentDescription = story.senderName,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Text(strings.photoLabel, style = MaterialTheme.typography.bodyLarge, color = Color.White)
+                        }
+                    }
+                    is StoryContentUi.Video -> {
+                        val src = content.localPath?.takeIf { File(it).exists() } ?: content.remoteUrl
+                        if (!src.isNullOrBlank()) {
+                            com.example.ui.components.InlineLoopingVideoBox(
+                                path = src,
+                                muted = false,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Text(strings.videoLabel, style = MaterialTheme.typography.bodyLarge, color = Color.White)
+                        }
+                    }
+                }
+            }
+
+            // Left / Right tap zones
+            Row(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clickable(enabled = onPrev != null) { onPrev?.invoke() }
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clickable { if (onNext != null) onNext() else onDismiss() }
+                )
+            }
+
+            // Top segmented progress + header
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1448,6 +1559,8 @@ private fun StoryViewerDialog(
                         }
                         LinearProgressIndicator(
                             progress = { segProgress },
+                            color = Color.White,
+                            trackColor = Color.White.copy(alpha = 0.3f),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(3.dp)
@@ -1456,101 +1569,95 @@ private fun StoryViewerDialog(
                     }
                 }
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    FluxAvatar(title = story.senderName, localPath = story.senderAvatarPath, size = 36.dp)
-                    Column {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Text(story.senderName, style = MaterialTheme.typography.titleMedium)
-                            FluxBadge(
-                                userId = story.senderChatId.takeIf { it > 0L },
-                                displayName = story.senderName,
-                                size = 17.dp
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        FluxAvatar(title = story.senderName, localPath = story.senderAvatarPath, size = 38.dp)
+                        Column {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(
+                                    story.senderName,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                FluxBadge(
+                                    userId = story.senderChatId.takeIf { it > 0L },
+                                    displayName = story.senderName,
+                                    size = 17.dp
+                                )
+                            }
+                            Text(
+                                text = buildString {
+                                    append(MaxUiHelpers.formatTimestamp(story.date))
+                                    if (!story.isPublishedToServer) append(" • Локально")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.78f)
                             )
                         }
-                        Text(
-                            MaxUiHelpers.formatTimestamp(story.date),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (onDelete != null) {
+                            IconButton(onClick = onDelete) {
+                                Icon(Icons.Rounded.Delete, contentDescription = strings.delete, tint = Color.White)
+                            }
+                        }
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Rounded.Close, contentDescription = strings.close, tint = Color.White)
+                        }
                     }
                 }
             }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(300.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                    contentAlignment = Alignment.Center
-                ) {
-                    when (val content = story.content) {
-                        is StoryContentUi.Photo -> {
-                            val src = content.localPath?.takeIf { File(it).exists() } ?: content.remoteUrl
-                            if (!src.isNullOrBlank()) {
-                                Image(
-                                    painter = rememberAsyncImagePainter(model = if (src.startsWith("http")) src else File(src)),
-                                    contentDescription = story.senderName,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Text(strings.photoLabel, style = MaterialTheme.typography.bodyMedium)
-                            }
-                        }
-                        is StoryContentUi.Video -> {
-                            val src = content.localPath?.takeIf { File(it).exists() } ?: content.remoteUrl
-                            if (!src.isNullOrBlank()) {
-                                com.example.ui.components.InlineLoopingVideoBox(
-                                    path = src,
-                                    muted = false,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Text(strings.videoLabel, style = MaterialTheme.typography.bodyMedium)
-                            }
-                        }
-                    }
-                    // Left/Right tap zones for switching between stories
-                    Row(modifier = Modifier.fillMaxSize()) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .clickable(enabled = onPrev != null) { onPrev?.invoke() }
-                        )
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .clickable { if (onNext != null) onNext() else onDismiss() }
-                        )
-                    }
-                }
+
+            // Bottom caption + reply bar
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.52f))
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
                 if (story.caption.isNotBlank()) {
-                    Text(story.caption, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = story.caption,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = Color.White,
+                        textAlign = TextAlign.Center
+                    )
                 }
-            }
-        },
-        confirmButton = {
-            if (story.senderChatId != 0L) {
-                Button(onClick = onOpenChat) {
-                    Text(strings.reply)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (story.senderChatId != 0L) {
+                        Button(
+                            onClick = onOpenChat,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(strings.reply)
+                        }
+                    }
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(if (story.senderChatId != 0L) 0.6f else 1f)
+                    ) {
+                        Text(strings.close, color = Color.White)
+                    }
                 }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
-                Text(" ${strings.close}")
             }
         }
-    )
+    }
 }

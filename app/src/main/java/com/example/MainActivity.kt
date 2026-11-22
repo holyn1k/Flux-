@@ -557,7 +557,9 @@ fun FluxRootApp(
                                 onOpenSavedMessages = { viewModel.openSavedMessages() },
                                 onCreateGroup = { title, ids -> viewModel.createGroup(title, ids) },
                                 onCreateChannel = { title, desc -> viewModel.createChannel(title, desc) },
-                                onLoadStory = { cid, sid -> viewModel.loadStory(cid, sid) }
+                                onLoadStory = { cid, sid -> viewModel.loadStory(cid, sid) },
+                                onDeleteStory = { sid -> viewModel.deleteStory(sid) },
+                                onRefreshStories = { viewModel.refreshStories() }
                             )
                         } else {
                             val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
@@ -1026,6 +1028,7 @@ fun FluxRootApp(
                         secondaryBgHex = colorToHex(cs.surfaceVariant),
                         textHex = colorToHex(cs.onBackground)
                     ),
+                    onOpenInAppLink = openLinkInFlux,
                     onDismiss = { globalMiniAppState = null }
                 )
             }

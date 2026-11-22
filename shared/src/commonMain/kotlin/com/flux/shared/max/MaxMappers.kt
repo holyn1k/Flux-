@@ -73,15 +73,17 @@ object MaxMappers {
             ?: obj.str("avatarUrl")
             ?: existing?.avatarUrl
 
-        val webAppUrl = obj.str("webApp")
-            ?: obj.str("webAppUrl")
-            ?: obj.str("appUrl")
-            ?: obj.obj("webApp")?.str("url")
-            ?: obj.obj("botInfo")?.str("webApp")
-            ?: obj.obj("botInfo")?.str("webAppUrl")
-            ?: obj.obj("menuButton")?.obj("webApp")?.str("url")
-            ?: obj.obj("menuButton")?.str("url")
-            ?: existing?.webAppUrl
+        val webAppUrl = sanitizeGenuineWebAppUrl(
+            obj.str("webApp")
+                ?: obj.str("webAppUrl")
+                ?: obj.str("appUrl")
+                ?: obj.obj("webApp")?.str("url")
+                ?: obj.obj("botInfo")?.str("webApp")
+                ?: obj.obj("botInfo")?.str("webAppUrl")
+                ?: obj.obj("menuButton")?.obj("webApp")?.str("url")
+                ?: obj.obj("menuButton")?.str("url")
+                ?: existing?.webAppUrl
+        )
 
         return MaxUser(
             id = id,
@@ -102,8 +104,24 @@ object MaxMappers {
                 "VERIFIED" in options ||
                 "TRUSTED" in options ||
                 (obj.boolOrNull("official") ?: obj.boolOrNull("verified") ?: obj.boolOrNull("isVerified") ?: existing?.isVerified ?: false),
-            webAppUrl = webAppUrl?.takeIf { it.isNotBlank() }
+            webAppUrl = webAppUrl
         )
+    }
+
+    private fun sanitizeGenuineWebAppUrl(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        val lower = trimmed.lowercase()
+        val normalized = when {
+            lower.startsWith("https://") -> trimmed
+            lower.startsWith("http://") -> "https://" + trimmed.substring(7)
+            else -> return null
+        }
+        val normLower = normalized.lowercase()
+        if (normLower.contains("webappdata=")) return normalized
+        val host = normLower.removePrefix("https://").substringBefore("/").substringBefore("?").substringBefore("#")
+        if (host == "max.ru" || host == "www.max.ru" || host == "web.max.ru") return null
+        return normalized
     }
 
     fun parseChat(
@@ -185,11 +203,13 @@ object MaxMappers {
             "TRUSTED" in chatOptions ||
             (obj.boolOrNull("official") ?: obj.boolOrNull("verified") ?: obj.boolOrNull("isVerified") ?: (peerUser?.isVerified == true))
 
-        val chatWebAppUrl = obj.str("webApp")
-            ?: obj.str("webAppUrl")
-            ?: obj.obj("webApp")?.str("url")
-            ?: obj.obj("botInfo")?.str("webApp")
-            ?: peerUser?.webAppUrl
+        val chatWebAppUrl = sanitizeGenuineWebAppUrl(
+            obj.str("webApp")
+                ?: obj.str("webAppUrl")
+                ?: obj.obj("webApp")?.str("url")
+                ?: obj.obj("botInfo")?.str("webApp")
+                ?: peerUser?.webAppUrl
+        )
 
         return MaxChat(
             id = id,
@@ -212,7 +232,7 @@ object MaxMappers {
             inviteLink = obj.str("link").orEmpty(),
             folderIds = folderIds,
             orderScore = lastTs,
-            webAppUrl = chatWebAppUrl?.takeIf { it.isNotBlank() }
+            webAppUrl = chatWebAppUrl
         )
     }
 
@@ -707,37 +727,117 @@ object MaxMappers {
         )
     }
 
-    fun parseStory(obj: JsonObject, usersById: Map<Long, MaxUser>): MaxStory? {
-        val id = obj.longOrNull("id") ?: obj.longOrNull("storyId") ?: return null
+    fun parseStory(obj: JsonObject, usersById: Map<Long, MaxUser>, fallbackAuthorId: Long = 0L): MaxStory? {
+        val id = obj.longOrNull("id")
+            ?: obj.longOrNull("storyId")
+            ?: obj.longOrNull("momentId")
+            ?: obj.str("id")?.toLongOrNull()
+            ?: obj.str("storyId")?.toLongOrNull()
+            ?: return null
         val authorId = obj.longOrNull("authorId")
             ?: obj.longOrNull("ownerId")
             ?: obj.longOrNull("sender")
             ?: obj.longOrNull("userId")
-            ?: 0L
+            ?: obj.longOrNull("contactId")
+            ?: obj.obj("author")?.longOrNull("id")
+            ?: fallbackAuthorId
         val author = usersById[authorId]
         val firstAttach = obj.arr("attaches")?.firstOrNull()?.asObjOrNull()
+            ?: obj.arr("attachments")?.firstOrNull()?.asObjOrNull()
+        val photoObj = obj.obj("photo") ?: obj.obj("image") ?: firstAttach?.obj("photo")
+        val videoObj = obj.obj("video") ?: firstAttach?.obj("video")
+        val mediaObj = obj.obj("media")
         val mediaUrl = obj.str("url")
             ?: obj.str("mediaUrl")
-            ?: obj.obj("photo")?.str("baseUrl")
-            ?: obj.obj("video")?.str("url")
+            ?: obj.str("baseUrl")
+            ?: obj.str("mp4Url")
+            ?: obj.str("hls")
+            ?: photoObj?.str("baseUrl")
+            ?: photoObj?.str("url")
+            ?: videoObj?.str("mp4Url")
+            ?: videoObj?.str("url")
+            ?: videoObj?.str("externalUrl")
+            ?: videoObj?.str("hls")
+            ?: mediaObj?.str("url")
+            ?: mediaObj?.str("baseUrl")
+            ?: firstAttach?.str("mp4Url")
             ?: firstAttach?.str("baseUrl")
             ?: firstAttach?.str("url")
+            ?: firstAttach?.str("previewUrl")
+        val attachType = (firstAttach?.str("_type") ?: firstAttach?.str("type") ?: obj.str("type") ?: "").uppercase()
         val isVideo = obj.boolOrNull("isVideo")
-            ?: (obj.obj("video") != null)
-            ?: (firstAttach?.str("_type")?.equals("VIDEO", ignoreCase = true) == true)
+            ?: (videoObj != null || attachType == "VIDEO" || attachType == "STORY_VIDEO")
+        val authorName = obj.str("authorName")
+            ?: obj.obj("author")?.str("name")
+            ?: author?.fullName
+            ?: "История"
+        val authorAvatar = obj.str("authorAvatarUrl")
+            ?: obj.obj("author")?.str("baseUrl")
+            ?: author?.avatarUrl
+        val rawTime = obj.longOrNull("createdAt")
+            ?: obj.longOrNull("createTime")
+            ?: obj.longOrNull("time")
+            ?: obj.longOrNull("date")
+            ?: (platformEpochMillis() / 1000L)
         return MaxStory(
             id = id,
             chatId = obj.longOrNull("chatId") ?: authorId,
-            authorName = obj.str("authorName") ?: author?.fullName ?: "История",
-            authorAvatarUrl = obj.str("authorAvatarUrl") ?: author?.avatarUrl,
+            authorId = authorId,
+            authorName = authorName,
+            authorAvatarUrl = authorAvatar,
             mediaUrl = mediaUrl,
             isVideo = isVideo,
-            caption = obj.str("caption") ?: obj.str("text").orEmpty(),
-            createdAtSec = normalizeTimestampSec(
-                obj.longOrNull("createdAt") ?: obj.longOrNull("time") ?: (platformEpochMillis() / 1000L)
-            ),
-            isViewed = obj.boolOrNull("viewed") ?: false
+            caption = obj.str("caption") ?: obj.str("text") ?: obj.str("description").orEmpty(),
+            createdAtSec = normalizeTimestampSec(rawTime),
+            isViewed = obj.boolOrNull("viewed") ?: obj.boolOrNull("isViewed") ?: obj.boolOrNull("seen") ?: false,
+            isPublishedToServer = true
         )
+    }
+
+    fun extractStoriesFromContainer(payload: JsonObject, usersById: Map<Long, MaxUser>): List<MaxStory> {
+        val result = mutableListOf<MaxStory>()
+        fun collectList(arr: JsonArray?, fallbackAuthorId: Long = 0L) {
+            arr?.forEach { el ->
+                val o = el.asObjOrNull() ?: return@forEach
+                val nestedAuthor = o.longOrNull("authorId")
+                    ?: o.longOrNull("ownerId")
+                    ?: o.longOrNull("userId")
+                    ?: o.longOrNull("contactId")
+                    ?: fallbackAuthorId
+                parseStory(o, usersById, nestedAuthor)?.let { result.add(it) }
+                collectList(o.arr("stories"), nestedAuthor)
+                collectList(o.arr("items"), nestedAuthor)
+                collectList(o.arr("moments"), nestedAuthor)
+            }
+        }
+        payload.obj("story")?.let { parseStory(it, usersById)?.let { s -> result.add(s) } }
+        payload.obj("activeStory")?.let { parseStory(it, usersById)?.let { s -> result.add(s) } }
+        payload.obj("lastStory")?.let { parseStory(it, usersById)?.let { s -> result.add(s) } }
+        collectList(payload.arr("stories"))
+        collectList(payload.arr("storyFeeds"))
+        collectList(payload.arr("feeds"))
+        collectList(payload.arr("feed"))
+        collectList(payload.arr("moments"))
+        collectList(payload.arr("statuses"))
+        collectList(payload.arr("contactStories"))
+        collectList(payload.arr("userStories"))
+        collectList(payload.arr("items"))
+        payload.arr("contacts")?.forEach { el ->
+            val c = el.asObjOrNull() ?: return@forEach
+            val uid = c.longOrNull("id") ?: 0L
+            c.obj("story")?.let { parseStory(it, usersById, uid)?.let { s -> result.add(s) } }
+            c.obj("activeStory")?.let { parseStory(it, usersById, uid)?.let { s -> result.add(s) } }
+            c.obj("lastStory")?.let { parseStory(it, usersById, uid)?.let { s -> result.add(s) } }
+            collectList(c.arr("stories"), uid)
+        }
+        payload.arr("chats")?.forEach { el ->
+            val ch = el.asObjOrNull() ?: return@forEach
+            val cid = ch.longOrNull("id") ?: 0L
+            ch.obj("story")?.let { parseStory(it, usersById, cid)?.let { s -> result.add(s) } }
+            ch.obj("activeStory")?.let { parseStory(it, usersById, cid)?.let { s -> result.add(s) } }
+            collectList(ch.arr("stories"), cid)
+        }
+        return result
     }
 
     fun parseSession(obj: JsonObject, index: Int = 0): MaxSession? {

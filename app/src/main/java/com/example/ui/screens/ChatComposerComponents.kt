@@ -432,8 +432,12 @@ fun EmojiStickersGifSheet(
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 items(activePack.stickers, key = { "${activePack.id}_${it.stickerId}_${it.fileId}" }) { st ->
+                                    val safeRemote = st.remoteUrl?.takeIf { u ->
+                                        val low = u.substringBefore("?").lowercase()
+                                        u.isNotBlank() && !low.endsWith(".json") && !low.endsWith(".tgs") && !low.endsWith(".lottie")
+                                    }
                                     val imgModel: Any? = when {
-                                        !st.remoteUrl.isNullOrBlank() -> st.remoteUrl
+                                        safeRemote != null -> safeRemote
                                         !st.localPath.isNullOrBlank() && File(st.localPath).exists() -> File(st.localPath)
                                         !st.thumbPath.isNullOrBlank() && st.thumbPath.startsWith("http") -> st.thumbPath
                                         !st.thumbPath.isNullOrBlank() && File(st.thumbPath).exists() -> File(st.thumbPath)

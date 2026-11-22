@@ -270,7 +270,12 @@ fun StickerBubbleView(
     val localPath = sticker.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
     val remoteUrl = sticker.remoteUrl?.takeIf { it.isNotBlank() }
 
-    if (localPath == null && remoteUrl != null) {
+    val isRasterRemote = remoteUrl != null && run {
+        val low = remoteUrl.substringBefore("?").lowercase()
+        !low.endsWith(".json") && !low.endsWith(".tgs") && !low.endsWith(".lottie")
+    }
+
+    if (localPath == null && isRasterRemote && remoteUrl != null) {
         Image(
             painter = rememberAsyncImagePainter(model = remoteUrl),
             contentDescription = sticker.emoji.ifBlank { "Sticker" },
@@ -1252,6 +1257,7 @@ fun MiniAppWebViewDialog(
     strings: FluxStrings,
     bridgeConfigJson: String = "{}",
     onSendDataToBot: ((String) -> Unit)? = null,
+    onOpenInAppLink: ((String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1378,19 +1384,6 @@ fun MiniAppWebViewDialog(
                     ) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Обновить")
                     }
-                    if (safeInitialUrl != null) {
-                        IconButton(
-                            onClick = {
-                                val target = sanitizeMiniAppUrl(currentUrl) ?: safeInitialUrl
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
-                                }
-                            },
-                            modifier = Modifier.testTag("miniapp_open_browser_button")
-                        ) {
-                            Icon(Icons.Rounded.OpenInBrowser, contentDescription = "Открыть в браузере")
-                        }
-                    }
                     IconButton(
                         onClick = onDismiss,
                         modifier = Modifier.testTag("miniapp_close_button")
@@ -1494,10 +1487,16 @@ fun MiniAppWebViewDialog(
                                                 }
                                                 "WebAppOpenLink", "web_app_open_link" -> {
                                                     val parsed = runCatching { org.json.JSONObject(dataStr) }.getOrNull()
-                                                    val link = sanitizeMiniAppUrl(parsed?.optString("url").orEmpty())
-                                                    if (link != null) {
-                                                        runCatching {
-                                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+                                                    val rawLink = parsed?.optString("url").orEmpty()
+                                                    if (isFluxInAppMaxLink(rawLink) && !rawLink.lowercase().contains("webappdata=")) {
+                                                        onDismiss()
+                                                        onOpenInAppLink?.invoke(rawLink)
+                                                    } else {
+                                                        val link = sanitizeMiniAppUrl(rawLink)
+                                                        if (link != null) {
+                                                            runCatching {
+                                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1533,11 +1532,17 @@ fun MiniAppWebViewDialog(
                                         request: WebResourceRequest?
                                     ): Boolean {
                                         val targetUri = request?.url ?: return true
+                                        val targetStr = targetUri.toString()
+                                        if (isFluxInAppMaxLink(targetStr) && !targetStr.lowercase().contains("webappdata=")) {
+                                            onDismiss()
+                                            onOpenInAppLink?.invoke(targetStr)
+                                            return true
+                                        }
                                         val scheme = targetUri.scheme?.lowercase().orEmpty()
                                         return when (scheme) {
-                                            "https" -> false // Stay inside WebApp
+                                            "https" -> false // Stay inside Mini App
                                             "http" -> {
-                                                val upgraded = "https://" + targetUri.toString().substring(7)
+                                                val upgraded = "https://" + targetStr.substring(7)
                                                 view?.loadUrl(upgraded)
                                                 true
                                             }

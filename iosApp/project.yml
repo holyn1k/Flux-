@@ -18,15 +18,17 @@ targets:
         CFBundleDisplayName: flux
         CFBundleName: flux
         CFBundleIconName: AppIcon
-        CFBundleShortVersionString: "1.0.0"
-        CFBundleVersion: "1"
+        CFBundleShortVersionString: "1.1"
+        CFBundleVersion: "2"
         ITSAppUsesNonExemptEncryption: false
         NSCameraUsageDescription: "Нужен доступ к камере для съемки фото, видеокружков и сканирования QR-кодов в MAX"
         NSMicrophoneUsageDescription: "Нужен доступ к микрофону для записи голосовых сообщений и звонков MAX"
         NSPhotoLibraryUsageDescription: "Нужен доступ к галерее для отправки фотографий и видео"
         NSPhotoLibraryAddUsageDescription: "Нужен доступ к галерее для сохранения медиа из чатов MAX"
         NSContactsUsageDescription: "Нужен доступ к контактам для поиска друзей в MAX"
-        NSLocationWhenInUseUsageDescription: "Нужен доступ к геолокации для отправки местоположения в чатах MAX"
+        NSLocationWhenInUseUsageDescription: "Доступ к геолокации нужен для отправки местоположения и поддержания фоновых уведомлений MAX на iPhone (координаты никуда не передаются)"
+        NSLocationAlwaysAndWhenInUseUsageDescription: "Постоянный доступ к геолокации («Всегда») с минимальной точностью (3 км) нужен исключительно для работы фоновых уведомлений на iPhone. Ваши координаты никуда не передаются и не сохраняются."
+        NSLocationAlwaysUsageDescription: "Постоянный доступ к геолокации («Всегда») с минимальной точностью (3 км) нужен исключительно для работы фоновых уведомлений на iPhone. Ваши координаты никуда не передаются и не сохраняются."
         CFBundleURLTypes:
           - CFBundleURLName: ru.flux.app.deeplink
             CFBundleURLSchemes:
@@ -41,15 +43,19 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         UIBackgroundModes:
           - fetch
+          - processing
           - remote-notification
+          - location
+        BGTaskSchedulerPermittedIdentifiers:
+          - ru.flux.app.refresh
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ru.flux.app
         PRODUCT_NAME: Flux
-        MARKETING_VERSION: "1.0.0"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "1.1"
+        CURRENT_PROJECT_VERSION: "2"
         SWIFT_VERSION: "5.9"
         SWIFT_STRICT_CONCURRENCY: minimal
         ENABLE_BITCODE: NO

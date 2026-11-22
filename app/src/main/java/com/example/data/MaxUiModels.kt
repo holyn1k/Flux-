@@ -413,13 +413,15 @@ sealed class StoryContentUi {
 
 @Immutable
 data class StoryStatusUi(
-    val storyId: Int,
+    val storyId: Long,
     val senderChatId: Long,
+    val authorId: Long = 0L,
     val senderName: String,
     val senderAvatarPath: String?,
     val caption: String,
     val date: Int,
     val isViewed: Boolean,
+    val isPublishedToServer: Boolean = false,
     val content: StoryContentUi
 )
 
@@ -898,13 +900,15 @@ fun MaxFolder.toUi(): ChatFolderUi = ChatFolderUi(
 )
 
 fun MaxStory.toUi(): StoryStatusUi = StoryStatusUi(
-    storyId = id.toInt(),
+    storyId = id,
     senderChatId = chatId,
+    authorId = authorId,
     senderName = authorName,
     senderAvatarPath = authorAvatarUrl,
     caption = caption,
     date = createdAtSec.toInt(),
     isViewed = isViewed,
+    isPublishedToServer = isPublishedToServer,
     content = if (isVideo) {
         StoryContentUi.Video(0, localPath, mediaUrl, 10)
     } else {

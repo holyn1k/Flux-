@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import UIKit
 import UserNotifications
 import FluxShared
 
@@ -125,6 +126,9 @@ struct FluxMessageItem: Identifiable {
     let isPinned: Bool
     let isDeletedByPeer: Bool
     let photoUrl: String?
+    let stickerUrl: String?
+    let isSticker: Bool
+    let isVideoNote: Bool
     let replySnippet: String?
     let mediaLabel: String?
     let reactions: [FluxReactionItem]
@@ -142,6 +146,7 @@ struct FluxStoryItem: Identifiable {
     let caption: String
     let createdAtSec: Int64
     let isViewed: Bool
+    var isPublishedToServer: Bool = false
 }
 
 struct FluxActiveCall: Identifiable {
@@ -210,10 +215,86 @@ final class FluxMaxClient: ObservableObject {
     @Published var pendingDeepLinkBanner: String? = nil
 
     private var activeChatId: Int64? = nil
+    private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
+    private var lastNotifiedTimestampByChat: [Int64: Int64] = [:]
+    private var isInBackground: Bool = false
 
     deinit {
         watchers.forEach { $0.cancel() }
         watchers.removeAll()
+    }
+
+    func onAppBecameActive() {
+        isInBackground = false
+        if bgTaskId != .invalid {
+            UIApplication.shared.endBackgroundTask(bgTaskId)
+            bgTaskId = .invalid
+        }
+        FluxIosBackgroundKeepAlive.shared.refreshStatus()
+        engine.setAppInForeground(inForeground: true)
+    }
+
+    func onAppEnteredBackground() {
+        isInBackground = true
+        engine.setAppInForeground(inForeground: false)
+        // Keep socket alive during the iOS background grace window (~25-30s) and continuously if location keep-alive is enabled
+        if bgTaskId != .invalid {
+            UIApplication.shared.endBackgroundTask(bgTaskId)
+            bgTaskId = .invalid
+        }
+        bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "FluxKeepAlive") { [weak self] in
+            guard let self else { return }
+            if self.bgTaskId != .invalid {
+                UIApplication.shared.endBackgroundTask(self.bgTaskId)
+                self.bgTaskId = .invalid
+            }
+        }
+    }
+
+    private func deliverLocalNotificationsIfNeeded(for updatedChats: [FluxChatItem]) {
+        for chat in updatedChats where !chat.isMuted && chat.unreadCount > 0 && !chat.isLastOutgoing {
+            let lastTs = chat.lastTimestamp
+            let prevNotified = lastNotifiedTimestampByChat[chat.id] ?? 0
+            if lastTs > prevNotified && activeChatId != chat.id {
+                lastNotifiedTimestampByChat[chat.id] = lastTs
+                let content = UNMutableNotificationContent()
+                content.title = chat.title.isEmpty ? "flux" : chat.title
+                content.body = chat.lastMessage.isEmpty ? "Новое сообщение в MAX" : chat.lastMessage
+                content.sound = .default
+                let req = UNNotificationRequest(
+                    identifier: "max_bg_\(chat.id)_\(lastTs)",
+                    content: content,
+                    trigger: nil
+                )
+                UNUserNotificationCenter.current().add(req)
+            }
+        }
+    }
+
+    func performBackgroundSync() async -> Bool {
+        if !started {
+            start()
+        }
+        let ok = (try? await engine.syncNowOnce().boolValue) ?? false
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        for chat in chats where !chat.isMuted && chat.unreadCount > 0 && !chat.isLastOutgoing {
+            let lastTs = chat.lastTimestamp
+            let prevNotified = lastNotifiedTimestampByChat[chat.id] ?? 0
+            if lastTs > prevNotified && activeChatId != chat.id {
+                lastNotifiedTimestampByChat[chat.id] = lastTs
+                let content = UNMutableNotificationContent()
+                content.title = chat.title.isEmpty ? "flux" : chat.title
+                content.body = chat.lastMessage.isEmpty ? "Новое сообщение в MAX" : chat.lastMessage
+                content.sound = .default
+                let req = UNNotificationRequest(
+                    identifier: "max_bg_\(chat.id)_\(lastTs)",
+                    content: content,
+                    trigger: nil
+                )
+                UNUserNotificationCenter.current().add(req)
+            }
+        }
+        return ok
     }
 
     func start() {
@@ -221,6 +302,15 @@ final class FluxMaxClient: ObservableObject {
         started = true
         requestLocalNotificationPermission()
         FluxBadgeStore.shared.start()
+
+        FluxIosBackgroundKeepAlive.shared.onHeartbeat = { [weak self] in
+            guard let self else { return }
+            self.engine.keepAliveTick()
+            if self.isInBackground {
+                self.deliverLocalNotificationsIfNeeded(for: self.chats)
+            }
+        }
+        FluxIosBackgroundKeepAlive.shared.refreshStatus()
 
         let savedBypass = UserDefaults.standard.object(forKey: "flux_vpn_bypass") as? Bool ?? true
         vpnBypassEnabled = savedBypass
@@ -263,7 +353,17 @@ final class FluxMaxClient: ObservableObject {
 
         watchers.append(engine.watchChats { [weak self] list in
             DispatchQueue.main.async {
-                self?.chats = list.map(Self.mapChat)
+                guard let self else { return }
+                let mapped = list.map(Self.mapChat)
+                let hadInitialChats = !self.chats.isEmpty
+                self.chats = mapped
+                if hadInitialChats && self.isInBackground {
+                    self.deliverLocalNotificationsIfNeeded(for: mapped)
+                } else if !hadInitialChats {
+                    for chat in mapped where chat.lastTimestamp > 0 {
+                        self.lastNotifiedTimestampByChat[chat.id] = max(self.lastNotifiedTimestampByChat[chat.id] ?? 0, chat.lastTimestamp)
+                    }
+                }
             }
         })
 
@@ -280,7 +380,8 @@ final class FluxMaxClient: ObservableObject {
                         isVideo: $0.isVideo,
                         caption: $0.caption,
                         createdAtSec: $0.createdAtSec,
-                        isViewed: $0.isViewed
+                        isViewed: $0.isViewed,
+                        isPublishedToServer: $0.isPublishedToServer
                     )
                 }
             }
@@ -684,6 +785,14 @@ final class FluxMaxClient: ObservableObject {
         engine.markStoryViewed(storyId: storyId)
     }
 
+    func deleteStory(storyId: Int64) {
+        engine.deleteStory(storyId: storyId)
+    }
+
+    func refreshStories() {
+        engine.refreshStoriesAsync(onDone: nil)
+    }
+
     private func persistStoryFile(data: Data, fileName: String) -> String? {
         let fm = FileManager.default
         guard let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
@@ -912,18 +1021,24 @@ final class FluxMaxClient: ObservableObject {
 
     private static func mapMessage(_ m: MaxMessage) -> FluxMessageItem {
         var photoUrl: String? = nil
+        var stickerUrl: String? = nil
+        var isSticker = false
+        var isVideoNote = false
         var mediaLabel: String? = nil
         if let first = m.attachments.first {
             if let photo = first as? MaxAttachmentPhoto {
                 photoUrl = photo.url ?? photo.localPath
                 mediaLabel = "📷 Фото"
             } else if let vid = first as? MaxAttachmentVideo {
+                isVideoNote = vid.isVideoNote
                 mediaLabel = vid.isVideoNote ? "⭕ Видеосообщение" : "🎬 Видео"
             } else if first is MaxAttachmentAudio {
                 mediaLabel = "🎤 Голосовое сообщение"
             } else if let file = first as? MaxAttachmentFile {
                 mediaLabel = "📎 \(file.fileName)"
             } else if let sticker = first as? MaxAttachmentSticker {
+                isSticker = true
+                stickerUrl = sticker.url
                 mediaLabel = sticker.emoji.isEmpty ? "🎨 Стикер" : sticker.emoji
             } else if first is MaxAttachmentLocation {
                 mediaLabel = "📍 Геолокация"
@@ -981,6 +1096,9 @@ final class FluxMaxClient: ObservableObject {
             isPinned: m.isPinned,
             isDeletedByPeer: m.isDeletedByPeer,
             photoUrl: photoUrl,
+            stickerUrl: stickerUrl,
+            isSticker: isSticker,
+            isVideoNote: isVideoNote,
             replySnippet: m.replyTo.map { "\($0.senderName): \($0.snippet)" },
             mediaLabel: mediaLabel,
             reactions: m.reactions.map {

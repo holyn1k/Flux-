@@ -138,7 +138,11 @@ struct ChatDetailScreen: View {
                 title: launch.title,
                 urlString: launch.urlString,
                 bridgeConfigJson: bridgeJson,
-                palette: palette
+                palette: palette,
+                onOpenInAppLink: { link in
+                    activeBotMiniApp = nil
+                    Task { await maxClient.handleDeepLink(url: link) }
+                }
             )
         }
         .alert(strings.clearHistoryConfirm, isPresented: $showClearAlert) {
@@ -218,7 +222,7 @@ struct ChatDetailScreen: View {
                         .foregroundStyle(chat.typingText != nil || chat.isOnline ? palette.primary : .secondary)
                 }
                 Spacer()
-                if chat.isBot || !(chat.webAppUrl ?? "").isEmpty {
+                if !(chat.webAppUrl ?? "").isEmpty {
                     Button {
                         let botUid = chat.peerUserId ?? chat.id
                         let targetUrl = maxClient.buildBotMiniAppUrl(
@@ -304,7 +308,12 @@ struct ChatDetailScreen: View {
 
     private var messagesLazyList: some View {
         LazyVStack(spacing: 9) {
-            ForEach(messages) { msg in
+            ForEach(Array(messages.enumerated()), id: \.element.id) { idx, msg in
+                let prevMsg: FluxMessageItem? = idx > 0 ? messages[idx - 1] : nil
+                let showDate = msg.date > 0 && (prevMsg == nil || prevMsg!.date <= 0 || fluxChatDayKey(msg.date) != fluxChatDayKey(prevMsg!.date))
+                if showDate {
+                    FluxChatDateSeparatorPill(timestampSec: msg.date)
+                }
                 messageRow(for: msg)
             }
         }
@@ -655,12 +664,20 @@ private struct MessageBubble: View {
         }
     }
 
+    private var isFramelessMedia: Bool {
+        (msg.isSticker || msg.isVideoNote) &&
+            msg.text.isEmpty &&
+            msg.replySnippet == nil &&
+            !msg.isDeletedByPeer &&
+            msg.inlineButtons.isEmpty
+    }
+
     private var bubbleCard: some View {
         VStack(alignment: .leading, spacing: 5) {
             if msg.isDeletedByPeer {
                 deletedBadge
             }
-            if !msg.isOutgoing && !msg.senderName.isEmpty {
+            if !isFramelessMedia && !msg.isOutgoing && !msg.senderName.isEmpty {
                 HStack(spacing: 4) {
                     Text(msg.senderName)
                         .font(.caption.bold())
@@ -688,16 +705,40 @@ private struct MessageBubble: View {
             if !msg.reactions.isEmpty {
                 reactionsRow
             }
-            footerRow
+            if isFramelessMedia {
+                HStack(spacing: 4) {
+                    Text(formatUnixTime(msg.date))
+                        .font(.caption2)
+                    if msg.isOutgoing {
+                        Image(systemName: outgoingStatusIcon)
+                            .font(.caption2)
+                    }
+                }
+                .foregroundStyle(Color.white.opacity(0.92))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Color.black.opacity(0.50), in: Capsule())
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            } else {
+                footerRow
+            }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(bubbleBackground, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .padding(.horizontal, isFramelessMedia ? 2 : 14)
+        .padding(.vertical, isFramelessMedia ? 2 : 10)
+        .background(
+            isFramelessMedia ? AnyShapeStyle(Color.clear) : bubbleBackground,
+            in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        )
         .overlay(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(msg.isDeletedByPeer ? Color.red.opacity(0.45) : Color.clear, lineWidth: 1.2)
+                .strokeBorder((!isFramelessMedia && msg.isDeletedByPeer) ? Color.red.opacity(0.45) : Color.clear, lineWidth: 1.2)
         )
-        .shadow(color: Color.black.opacity(msg.isOutgoing ? 0.12 : 0.05), radius: 7, x: 0, y: 3)
+        .shadow(
+            color: isFramelessMedia ? Color.clear : Color.black.opacity(msg.isOutgoing ? 0.12 : 0.05),
+            radius: isFramelessMedia ? 0 : 7,
+            x: 0,
+            y: isFramelessMedia ? 0 : 3
+        )
         .foregroundStyle(msg.isOutgoing ? Color.white : Color.primary)
         .opacity(msg.isDeletedByPeer ? 0.85 : 1.0)
     }
@@ -736,6 +777,37 @@ private struct MessageBubble: View {
     private var mediaBody: some View {
         if FluxGifProtocol.shared.extractGifUrl(text: msg.text) != nil {
             EmptyView()
+        } else if msg.isSticker {
+            if let sUrlStr = msg.stickerUrl,
+               let sUrl = URL(string: sUrlStr),
+               sUrlStr.hasPrefix("http"),
+               !sUrlStr.lowercased().hasSuffix(".json"),
+               !sUrlStr.lowercased().hasSuffix(".tgs") {
+                AsyncImage(url: sUrl) { phase in
+                    if let img = phase.image {
+                        img.resizable()
+                            .scaledToFit()
+                            .frame(width: 144, height: 144)
+                    } else {
+                        Text(msg.mediaLabel ?? "🙂")
+                            .font(.system(size: 64))
+                            .frame(width: 120, height: 120)
+                    }
+                }
+            } else {
+                Text(msg.mediaLabel ?? "🙂")
+                    .font(.system(size: 64))
+                    .frame(width: 120, height: 120)
+            }
+        } else if msg.isVideoNote {
+            ZStack {
+                Circle()
+                    .fill(Color.black.opacity(0.75))
+                    .frame(width: 188, height: 188)
+                Image(systemName: "play.circle.fill")
+                    .font(.system(size: 46))
+                    .foregroundStyle(.white.opacity(0.92))
+            }
         } else if let urlStr = msg.photoUrl, let url = URL(string: urlStr), urlStr.hasPrefix("http") {
             AsyncImage(url: url) { phase in
                 if let img = phase.image {
@@ -869,17 +941,31 @@ private func sanitizeIosMiniAppUrl(_ raw: String) -> URL? {
     return nil
 }
 
+private func isIosFluxInAppMaxLink(_ raw: String) -> Bool {
+    let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if lower.contains("webappdata=") { return false }
+    return lower.hasPrefix("https://max.ru/") ||
+        lower.hasPrefix("http://max.ru/") ||
+        lower.hasPrefix("https://www.max.ru/") ||
+        lower.hasPrefix("https://web.max.ru/") ||
+        lower.hasPrefix("max://") ||
+        lower.hasPrefix("flux://")
+}
+
 private struct FluxMiniAppWebView: UIViewRepresentable {
     let urlString: String
     let bridgeConfigJson: String
     let reloadToken: Int
+    let onOpenInAppLink: (String) -> Void
     let onClose: () -> Void
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var lastReloadToken: Int = 0
+        let onOpenInAppLink: (String) -> Void
         let onClose: () -> Void
 
-        init(onClose: @escaping () -> Void) {
+        init(onOpenInAppLink: @escaping (String) -> Void, onClose: @escaping () -> Void) {
+            self.onOpenInAppLink = onOpenInAppLink
             self.onClose = onClose
         }
 
@@ -892,10 +978,19 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
                 decisionHandler(.cancel)
                 return
             }
+            let absStr = url.absoluteString
+            if isIosFluxInAppMaxLink(absStr) {
+                DispatchQueue.main.async {
+                    self.onClose()
+                    self.onOpenInAppLink(absStr)
+                }
+                decisionHandler(.cancel)
+                return
+            }
             if scheme == "https" {
                 decisionHandler(.allow)
             } else if scheme == "http" {
-                if let upgraded = sanitizeIosMiniAppUrl(url.absoluteString) {
+                if let upgraded = sanitizeIosMiniAppUrl(absStr) {
                     webView.load(URLRequest(url: upgraded))
                 }
                 decisionHandler(.cancel)
@@ -916,15 +1011,21 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
                       let dataStr = dict["data"] as? String,
                       let data = dataStr.data(using: .utf8),
                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let linkStr = obj["url"] as? String,
-                      let safeUrl = sanitizeIosMiniAppUrl(linkStr) {
-                DispatchQueue.main.async { UIApplication.shared.open(safeUrl) }
+                      let linkStr = obj["url"] as? String {
+                if isIosFluxInAppMaxLink(linkStr) {
+                    DispatchQueue.main.async {
+                        self.onClose()
+                        self.onOpenInAppLink(linkStr)
+                    }
+                } else if let safeUrl = sanitizeIosMiniAppUrl(linkStr) {
+                    DispatchQueue.main.async { UIApplication.shared.open(safeUrl) }
+                }
             }
         }
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onClose: onClose)
+        Coordinator(onOpenInAppLink: onOpenInAppLink, onClose: onClose)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -999,6 +1100,7 @@ private struct FluxMiniAppWebViewSheet: View {
     let urlString: String
     let bridgeConfigJson: String
     let palette: FluxPalette
+    let onOpenInAppLink: (String) -> Void
     @State private var reloadToken = 0
 
     var body: some View {
@@ -1009,6 +1111,7 @@ private struct FluxMiniAppWebViewSheet: View {
                         urlString: urlString,
                         bridgeConfigJson: bridgeConfigJson,
                         reloadToken: reloadToken,
+                        onOpenInAppLink: onOpenInAppLink,
                         onClose: { dismiss() }
                     )
                     .ignoresSafeArea(edges: .bottom)
@@ -1040,6 +1143,43 @@ private struct FluxMiniAppWebViewSheet: View {
                 }
             }
         }
+    }
+}
+
+private func fluxChatDayKey(_ epochSec: Int64) -> Int {
+    let date = Date(timeIntervalSince1970: TimeInterval(epochSec))
+    let comps = Calendar.current.dateComponents([.year, .day, .month], from: date)
+    return (comps.year ?? 0) * 10000 + (comps.month ?? 0) * 100 + (comps.day ?? 0)
+}
+
+private func formatIosChatDateDivider(_ epochSec: Int64) -> String {
+    let date = Date(timeIntervalSince1970: TimeInterval(epochSec))
+    let cal = Calendar.current
+    if cal.isDateInToday(date) { return "Сегодня" }
+    if cal.isDateInYesterday(date) { return "Вчера" }
+    let monthsRu = [
+        "января", "февраля", "марта", "апреля", "мая", "июня",
+        "июля", "августа", "сентября", "октября", "ноября", "декабря"
+    ]
+    let comps = cal.dateComponents([.year, .month, .day], from: date)
+    let nowYear = cal.component(.year, from: Date())
+    let day = comps.day ?? 1
+    let monthIdx = max(0, min(11, (comps.month ?? 1) - 1))
+    let year = comps.year ?? nowYear
+    return year == nowYear ? "\(day) \(monthsRu[monthIdx])" : "\(day) \(monthsRu[monthIdx]) \(year)"
+}
+
+private struct FluxChatDateSeparatorPill: View {
+    let timestampSec: Int64
+
+    var body: some View {
+        Text(formatIosChatDateDivider(timestampSec))
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .background(.ultraThinMaterial, in: Capsule())
+            .padding(.vertical, 6)
     }
 }
 

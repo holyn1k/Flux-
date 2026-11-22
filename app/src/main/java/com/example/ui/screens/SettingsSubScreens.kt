@@ -2343,7 +2343,7 @@ fun HelpAboutScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             FluxLogo(size = 90.dp)
-            Text("flux v1.0", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text("flux v1.1", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Text(
                 text = if (isAbout) {
                     "Лёгкий и плавный клиент Макс на базе общего ядра Kotlin Multiplatform (Android & iOS). Токен сессии, чаты и оформление хранятся локально на устройстве без сторонних серверов."

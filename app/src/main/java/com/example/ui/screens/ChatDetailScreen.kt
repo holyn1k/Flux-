@@ -744,7 +744,7 @@ fun ChatDetailScreen(
                             )
                         }
                     } else {
-                        if (chat?.isBot == true || !chat?.webAppUrl.isNullOrBlank()) {
+                        if (!chat?.webAppUrl.isNullOrBlank()) {
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
                                 color = MaterialTheme.colorScheme.primaryContainer,
@@ -1093,12 +1093,23 @@ fun ChatDetailScreen(
                         .testTag("messages_list")
                 ) {
                     items(
-                        items = reversedMessages,
-                        key = { it.id },
-                        contentType = { it.media::class.simpleName ?: "text" }
-                    ) { msg ->
+                        count = reversedMessages.size,
+                        key = { reversedMessages[it].id },
+                        contentType = { reversedMessages[it].media::class.simpleName ?: "text" }
+                    ) { index ->
+                        val msg = reversedMessages[index]
+                        val olderMsg = reversedMessages.getOrNull(index + 1)
+                        val showDateHeader = msg.timestamp > 0 && (
+                            olderMsg == null ||
+                                olderMsg.timestamp <= 0 ||
+                                chatDayKey(msg.timestamp) != chatDayKey(olderMsg.timestamp)
+                            )
                         val isVoiceActive = playingMessageId == msg.id
-                        MessageBubbleRow(
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            if (showDateHeader) {
+                                ChatDateSeparatorPill(timestampSec = msg.timestamp)
+                            }
+                            MessageBubbleRow(
                             message = msg,
                             textSizeSp = textSizeSp,
                             strings = strings,
@@ -1333,6 +1344,7 @@ fun ChatDetailScreen(
                         onDelete = { forAll -> onDeleteMessage(chatId, msg.id, forAll) },
                         onToggleReaction = { emoji, chosen -> onToggleReaction(chatId, msg.id, emoji, chosen) }
                     )
+                    }
                 }
 
                 if (reversedMessages.isNotEmpty()) {
@@ -1467,7 +1479,7 @@ fun ChatDetailScreen(
                         }
                     }
 
-                    if (chat?.isBot == true || !chat?.webAppUrl.isNullOrBlank()) {
+                    if (!chat?.webAppUrl.isNullOrBlank()) {
                         IconButton(
                             onClick = {
                                 scope.launch {
@@ -1885,6 +1897,7 @@ fun ChatDetailScreen(
             strings = strings,
             bridgeConfigJson = bridgeConfig,
             onSendDataToBot = { payload -> onSendText(chatId, payload, null) },
+            onOpenInAppLink = onOpenInAppLink,
             onDismiss = { miniAppState = null }
         )
     }
@@ -2231,6 +2244,13 @@ private fun MessageBubbleRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box {
+                val isFramelessMedia = (message.media is MessageMediaUi.Sticker || message.media is MessageMediaUi.VideoNote) &&
+                    message.text.isBlank() &&
+                    message.replyTo == null &&
+                    message.forwardedFrom.isNullOrBlank() &&
+                    !message.isDeletedByPeer &&
+                    message.inlineButtons.isEmpty() &&
+                    message.commentCount == 0
                 val cornerDp = LocalFluxVisualConfig.current.bubbleCornerDp.coerceIn(10f, 26f)
                 val tailDp = (cornerDp * 0.3f).coerceAtLeast(4f)
                 val bubbleShape = RoundedCornerShape(
@@ -2241,8 +2261,9 @@ private fun MessageBubbleRow(
                 )
                 Surface(
                     shape = bubbleShape,
-                    color = bubbleBg,
+                    color = if (isFramelessMedia) Color.Transparent else bubbleBg,
                     border = when {
+                        isFramelessMedia -> null
                         message.isDeletedByPeer -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f))
                         !message.isOutgoing -> BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
                         else -> null
@@ -2258,7 +2279,12 @@ private fun MessageBubbleRow(
                             }
                         )
                 ) {
-                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Column(
+                    modifier = Modifier.padding(
+                        horizontal = if (isFramelessMedia) 2.dp else 14.dp,
+                        vertical = if (isFramelessMedia) 2.dp else 10.dp
+                    )
+                ) {
                     if (message.isDeletedByPeer) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
@@ -2856,38 +2882,74 @@ private fun MessageBubbleRow(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(2.dp))
-
-                    Row(
-                        modifier = Modifier.align(Alignment.End),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        if (message.isEdited) {
-                            Text(
-                                text = strings.editedLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = bubbleText.copy(alpha = 0.65f)
-                            )
+                    if (isFramelessMedia) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color.Black.copy(alpha = 0.50f),
+                            modifier = Modifier
+                                .align(Alignment.End)
+                                .padding(top = 4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = MaxUiHelpers.formatTimestamp(message.timestamp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.92f)
+                                )
+                                if (message.isOutgoing) {
+                                    Icon(
+                                        imageVector = when {
+                                            message.sendingStateFailed -> Icons.Rounded.ErrorOutline
+                                            message.isSending -> Icons.Rounded.Schedule
+                                            message.isRead -> Icons.Rounded.DoneAll
+                                            else -> Icons.Rounded.Done
+                                        },
+                                        contentDescription = null,
+                                        tint = if (message.sendingStateFailed) MaterialTheme.colorScheme.error
+                                        else Color.White,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
                         }
-                        Text(
-                            text = MaxUiHelpers.formatTimestamp(message.timestamp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = bubbleText.copy(alpha = 0.7f)
-                        )
-                        if (message.isOutgoing) {
-                            Icon(
-                                imageVector = when {
-                                    message.sendingStateFailed -> Icons.Rounded.ErrorOutline
-                                    message.isSending -> Icons.Rounded.Schedule
-                                    message.isRead -> Icons.Rounded.DoneAll
-                                    else -> Icons.Rounded.Done
-                                },
-                                contentDescription = null,
-                                tint = if (message.sendingStateFailed) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp)
+                    } else {
+                        Spacer(modifier = Modifier.height(2.dp))
+
+                        Row(
+                            modifier = Modifier.align(Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (message.isEdited) {
+                                Text(
+                                    text = strings.editedLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = bubbleText.copy(alpha = 0.65f)
+                                )
+                            }
+                            Text(
+                                text = MaxUiHelpers.formatTimestamp(message.timestamp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = bubbleText.copy(alpha = 0.7f)
                             )
+                            if (message.isOutgoing) {
+                                Icon(
+                                    imageVector = when {
+                                        message.sendingStateFailed -> Icons.Rounded.ErrorOutline
+                                        message.isSending -> Icons.Rounded.Schedule
+                                        message.isRead -> Icons.Rounded.DoneAll
+                                        else -> Icons.Rounded.Done
+                                    },
+                                    contentDescription = null,
+                                    tint = if (message.sendingStateFailed) MaterialTheme.colorScheme.error
+                                    else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -2943,3 +3005,59 @@ private fun MessageBubbleRow(
         }
     }
 }
+
+private fun chatDayKey(epochSec: Int): Int {
+    val cal = java.util.Calendar.getInstance().apply {
+        timeInMillis = epochSec.toLong() * 1000L
+    }
+    return cal.get(java.util.Calendar.YEAR) * 1000 + cal.get(java.util.Calendar.DAY_OF_YEAR)
+}
+
+private fun formatChatDateDivider(epochSec: Int): String {
+    val msgCal = java.util.Calendar.getInstance().apply {
+        timeInMillis = epochSec.toLong() * 1000L
+    }
+    val nowCal = java.util.Calendar.getInstance()
+    val msgYear = msgCal.get(java.util.Calendar.YEAR)
+    val msgDay = msgCal.get(java.util.Calendar.DAY_OF_YEAR)
+    val nowYear = nowCal.get(java.util.Calendar.YEAR)
+    val nowDay = nowCal.get(java.util.Calendar.DAY_OF_YEAR)
+    if (msgYear == nowYear && msgDay == nowDay) return "Сегодня"
+    val yestCal = java.util.Calendar.getInstance().apply { add(java.util.Calendar.DAY_OF_YEAR, -1) }
+    if (msgYear == yestCal.get(java.util.Calendar.YEAR) && msgDay == yestCal.get(java.util.Calendar.DAY_OF_YEAR)) {
+        return "Вчера"
+    }
+    val monthsRu = arrayOf(
+        "января", "февраля", "марта", "апреля", "мая", "июня",
+        "июля", "августа", "сентября", "октября", "ноября", "декабря"
+    )
+    val dayOfMonth = msgCal.get(java.util.Calendar.DAY_OF_MONTH)
+    val monthName = monthsRu[msgCal.get(java.util.Calendar.MONTH).coerceIn(0, 11)]
+    return if (msgYear == nowYear) "$dayOfMonth $monthName" else "$dayOfMonth $monthName $msgYear"
+}
+
+@Composable
+private fun ChatDateSeparatorPill(timestampSec: Int) {
+    val label = remember(timestampSec) { formatChatDateDivider(timestampSec) }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.82f),
+            shadowElevation = 0.dp
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+            )
+        }
+    }
+}
+

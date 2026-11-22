@@ -549,6 +549,7 @@ struct FluxStoryStripView: View {
     let palette: FluxPalette
     let onAddStory: () -> Void
     let onSelectStory: (FluxStoryItem) -> Void
+    var onRefreshStories: (() -> Void)? = nil
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -556,6 +557,26 @@ struct FluxStoryStripView: View {
                 addStoryBubble
                 ForEach(stories) { story in
                     storyItemBubble(story)
+                }
+                if let onRefreshStories {
+                    Button(action: onRefreshStories) {
+                        VStack(spacing: 4) {
+                            Circle()
+                                .fill(Color(.secondarySystemBackground))
+                                .frame(width: 56, height: 56)
+                                .overlay(
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.headline)
+                                        .foregroundStyle(.secondary)
+                                )
+                            Text("Обнов.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .frame(width: 56)
+                        }
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, 14)
@@ -655,6 +676,22 @@ struct FluxStoryStripView: View {
     }
 }
 
+private struct FluxPickedMovieFile: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .movie) { movie in
+            SentTransferredFile(movie.url)
+        } importing: { received in
+            let copy = FileManager.default.temporaryDirectory
+                .appendingPathComponent("flux_story_vid_\(UUID().uuidString).mp4")
+            try? FileManager.default.removeItem(at: copy)
+            try FileManager.default.copyItem(at: received.file, to: copy)
+            return Self(url: copy)
+        }
+    }
+}
+
 struct FluxStoryComposerSheet: View {
     @EnvironmentObject private var maxClient: FluxMaxClient
     @Environment(\.dismiss) private var dismiss
@@ -680,12 +717,15 @@ struct FluxStoryComposerSheet: View {
                         selectedImageData = nil
                         selectedVideoData = nil
                         let isVid = item.supportedContentTypes.contains { $0.conforms(to: .movie) || $0.conforms(to: .video) }
-                        if let data = try? await item.loadTransferable(type: Data.self) {
-                            if isVid {
+                        if isVid {
+                            if let movie = try? await item.loadTransferable(type: FluxPickedMovieFile.self),
+                               let data = try? Data(contentsOf: movie.url) {
                                 selectedVideoData = data
-                            } else {
-                                selectedImageData = data
+                            } else if let data = try? await item.loadTransferable(type: Data.self) {
+                                selectedVideoData = data
                             }
+                        } else if let data = try? await item.loadTransferable(type: Data.self) {
+                            selectedImageData = data
                         }
                     }
                 }
@@ -795,6 +835,9 @@ struct FluxStoryViewerSheet: View {
     let story: FluxStoryItem
     let palette: FluxPalette
     let onMarkViewed: () -> Void
+    var onPrev: (() -> Void)? = nil
+    var onNext: (() -> Void)? = nil
+    var onDelete: (() -> Void)? = nil
 
     @State private var progress: CGFloat = 0.0
     @State private var videoPlayer: AVPlayer? = nil
@@ -805,6 +848,20 @@ struct FluxStoryViewerSheet: View {
 
             storyMediaContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            HStack(spacing: 0) {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if let onPrev { onPrev() }
+                    }
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if let onNext { onNext() } else { dismiss() }
+                    }
+            }
+            .padding(.top, 90)
 
             VStack(spacing: 10) {
                 GeometryReader { geo in
@@ -839,13 +896,32 @@ struct FluxStoryViewerSheet: View {
                                 palette: palette
                             )
                         }
-                        if story.createdAtSec > 0 {
-                            Text(formatUnixTime(story.createdAtSec))
-                                .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.75))
+                        HStack(spacing: 4) {
+                            if story.createdAtSec > 0 {
+                                Text(formatUnixTime(story.createdAtSec))
+                                    .font(.caption2)
+                                    .foregroundStyle(.white.opacity(0.75))
+                            }
+                            if !story.isPublishedToServer {
+                                Text("• Локально")
+                                    .font(.caption2)
+                                    .foregroundStyle(.white.opacity(0.75))
+                            }
                         }
                     }
                     Spacer()
+                    if let onDelete {
+                        Button {
+                            onDelete()
+                            dismiss()
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.subheadline)
+                                .foregroundStyle(.white)
+                                .padding(8)
+                                .background(Color.white.opacity(0.18), in: Circle())
+                        }
+                    }
                     Button {
                         dismiss()
                     } label: {
@@ -875,27 +951,38 @@ struct FluxStoryViewerSheet: View {
                 }
             }
         }
+        .id(story.id)
         .onAppear {
-            onMarkViewed()
-            if story.isVideo {
-                if let local = story.localPath, FileManager.default.fileExists(atPath: local) {
-                    let player = AVPlayer(url: URL(fileURLWithPath: local))
-                    videoPlayer = player
-                    player.play()
-                } else if let remote = story.mediaUrl, let url = URL(string: remote) {
-                    let player = AVPlayer(url: url)
-                    videoPlayer = player
-                    player.play()
-                }
-            }
-            let duration = story.isVideo ? 15.0 : 7.0
-            withAnimation(.linear(duration: duration)) {
-                progress = 1.0
-            }
+            startStoryPlayback()
+        }
+        .onChange(of: story.id) { _ in
+            startStoryPlayback()
         }
         .onDisappear {
             videoPlayer?.pause()
             videoPlayer = nil
+        }
+    }
+
+    private func startStoryPlayback() {
+        onMarkViewed()
+        videoPlayer?.pause()
+        videoPlayer = nil
+        progress = 0.0
+        if story.isVideo {
+            if let local = story.localPath, FileManager.default.fileExists(atPath: local) {
+                let player = AVPlayer(url: URL(fileURLWithPath: local))
+                videoPlayer = player
+                player.play()
+            } else if let remote = story.mediaUrl, let url = URL(string: remote) {
+                let player = AVPlayer(url: url)
+                videoPlayer = player
+                player.play()
+            }
+        }
+        let duration = story.isVideo ? 15.0 : 7.0
+        withAnimation(.linear(duration: duration)) {
+            progress = 1.0
         }
     }
 

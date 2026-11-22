@@ -9,6 +9,7 @@ struct FluxRootView: View {
     @AppStorage("flux_theme_mode") private var themeMode: String = "system"
     @AppStorage("flux_palette_id") private var paletteId: String = "flux_pastel"
     @AppStorage("flux_accepted_terms") private var acceptedTerms: Bool = false
+    @AppStorage("flux_ios_bg_agreement_v11") private var acceptedBgAgreement: Bool = false
     @AppStorage("flux_m3_expressive") private var m3Expressive: Bool = false
     @AppStorage("flux_anim_speed") private var animSpeed: String = "slow"
     @AppStorage("flux_custom_colors_enabled") private var customColorsEnabled: Bool = false
@@ -57,6 +58,18 @@ struct FluxRootView: View {
                         }
                     }
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                } else if !acceptedBgAgreement {
+                    IosNotificationAgreementScreen(palette: palette, animSpeed: animSpeed) { enableKeepAlive in
+                        if enableKeepAlive {
+                            FluxIosBackgroundKeepAlive.shared.requestNotificationsAndAlwaysLocation()
+                        } else {
+                            FluxIosBackgroundKeepAlive.shared.setEnabled(false)
+                        }
+                        withAnimation(FluxMotion.flow(speed: animSpeed)) {
+                            acceptedBgAgreement = true
+                        }
+                    }
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 } else if maxClient.authStage != .ready {
                     AuthFlowScreen(strings: strings, palette: palette, animSpeed: animSpeed)
                         .transition(.opacity.combined(with: .move(edge: .trailing)))
@@ -66,6 +79,7 @@ struct FluxRootView: View {
                 }
             }
             .animation(FluxMotion.flow(speed: animSpeed), value: acceptedTerms)
+            .animation(FluxMotion.flow(speed: animSpeed), value: acceptedBgAgreement)
             .animation(FluxMotion.flow(speed: animSpeed), value: maxClient.authStage)
 
             if let call = maxClient.activeCall {
@@ -153,6 +167,104 @@ private struct WelcomeScreen: View {
             .padding(.bottom, 32)
             .scaleEffect(appeared ? 1.0 : 0.94)
             .opacity(appeared ? 1.0 : 0.0)
+        }
+        .onAppear {
+            withAnimation(FluxMotion.flow(speed: animSpeed)) {
+                appeared = true
+            }
+        }
+    }
+}
+
+// MARK: - Mandatory iOS-Only First-Launch Notification & Location Agreement
+
+private struct IosNotificationAgreementScreen: View {
+    let palette: FluxPalette
+    let animSpeed: String
+    let onFinish: (Bool) -> Void
+
+    @State private var appeared = false
+
+    var body: some View {
+        ZStack {
+            Color(.systemBackground).ignoresSafeArea()
+
+            ScrollView {
+                VStack(spacing: 18) {
+                    ZStack {
+                        Circle()
+                            .fill(palette.primary.opacity(0.15))
+                            .frame(width: 84, height: 84)
+                        Image(systemName: "bell.badge.fill")
+                            .font(.system(size: 38))
+                            .foregroundStyle(palette.primary)
+                    }
+                    .padding(.top, 28)
+
+                    Text("Пользовательское соглашение (iPhone)")
+                        .font(.title2.bold())
+                        .multilineTextAlignment(.center)
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                                .font(.title3)
+                            Text("РАЗРЕШИТЕ ПОСТОЯННЫЙ ДОСТУП К ГЕОЛОКАЦИИ («ВСЕГДА») ДЛЯ УВЕДОМЛЕНИЙ, ИНАЧЕ ВЫ НЕ СМОЖЕТЕ ПОЛУЧАТЬ УВЕДОМЛЕНИЯ!")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.primary)
+                        }
+
+                        Divider()
+
+                        Text("Почему это нужно на iPhone:")
+                            .font(.subheadline.bold())
+
+                        Text("• iOS автоматически останавливает сетевое соединение с MAX, когда приложение свёрнуто.\n• Чтобы Flux мог доставлять уведомления о новых сообщениях в фоне, используется геолокация с минимальной точностью (3 км).\n• Ваши координаты никуда не передаются, не сохраняются и не используются для отслеживания.\n• В статус-баре iPhone может отображаться синяя стрелка/индикатор геолокации.\n• Вы всегда сможете включить или отключить этот режим позже в Настройках приложения.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(16)
+                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .strokeBorder(palette.primary.opacity(0.35), lineWidth: 1.2)
+                    )
+
+                    VStack(spacing: 10) {
+                        Button {
+                            onFinish(true)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "location.fill")
+                                Text("Принять и разрешить («Всегда»)")
+                                    .font(.headline)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 15)
+                            .background(palette.primary, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .foregroundStyle(.white)
+                            .shadow(color: palette.primary.opacity(0.25), radius: 10, x: 0, y: 5)
+                        }
+
+                        Button {
+                            onFinish(false)
+                        } label: {
+                            Text("Продолжить без фоновых уведомлений")
+                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.top, 6)
+                    .padding(.bottom, 24)
+                }
+                .padding(.horizontal, 22)
+                .opacity(appeared ? 1.0 : 0.0)
+                .offset(y: appeared ? 0 : 14)
+            }
         }
         .onAppear {
             withAnimation(FluxMotion.flow(speed: animSpeed)) {
@@ -670,7 +782,8 @@ private struct ChatsTabView: View {
                                 meName: maxClient.me.fullName,
                                 palette: palette,
                                 onAddStory: { showStoryComposer = true },
-                                onSelectStory: { st in viewingStory = st }
+                                onSelectStory: { st in viewingStory = st },
+                                onRefreshStories: { maxClient.refreshStories() }
                             )
                             ForEach(visibleChats) { chat in
                                 NavigationLink(value: chat) {
@@ -700,6 +813,7 @@ private struct ChatsTabView: View {
                         .animation(FluxMotion.flow(speed: animSpeed), value: visibleChats.count)
                     }
                     .refreshable {
+                        maxClient.refreshStories()
                         await maxClient.loadMainChats()
                     }
                 }
@@ -710,9 +824,23 @@ private struct ChatsTabView: View {
                 .environmentObject(maxClient)
         }
         .fullScreenCover(item: $viewingStory) { story in
-            FluxStoryViewerSheet(story: story, palette: palette) {
-                maxClient.markStoryViewed(storyId: story.id)
-            }
+            let allStories = maxClient.stories
+            let currentIdx = allStories.firstIndex(where: { $0.id == story.id })
+            let prevStory: FluxStoryItem? = (currentIdx != nil && currentIdx! > 0) ? allStories[currentIdx! - 1] : nil
+            let nextStory: FluxStoryItem? = (currentIdx != nil && currentIdx! + 1 < allStories.count) ? allStories[currentIdx! + 1] : nil
+            FluxStoryViewerSheet(
+                story: story,
+                palette: palette,
+                onMarkViewed: {
+                    maxClient.markStoryViewed(storyId: story.id)
+                },
+                onPrev: prevStory.map { prev in { viewingStory = prev } },
+                onNext: nextStory.map { next in { viewingStory = next } },
+                onDelete: {
+                    maxClient.deleteStory(storyId: story.id)
+                    viewingStory = nil
+                }
+            )
         }
         .alert(strings.newChat, isPresented: $showNewChatAlert) {
             TextField("Название", text: $newGroupTitle)
@@ -1112,6 +1240,7 @@ private struct DiscoveryQrTabView: View {
 
 private struct SettingsScreen: View {
     @EnvironmentObject private var maxClient: FluxMaxClient
+    @ObservedObject private var bgKeepAlive = FluxIosBackgroundKeepAlive.shared
     @AppStorage("flux_language") private var langCode: String = "ru"
     @AppStorage("flux_theme_mode") private var themeMode: String = "system"
     @AppStorage("flux_palette_id") private var paletteId: String = "flux_pastel"
@@ -1149,6 +1278,7 @@ private struct SettingsScreen: View {
     var body: some View {
         List {
             profileSection
+            iosBackgroundNotificationsSection
             privacyAndCacheSection
             vpnSection
             sessionsSection
@@ -1158,6 +1288,7 @@ private struct SettingsScreen: View {
         }
         .navigationTitle(strings.settings)
         .onAppear {
+            bgKeepAlive.refreshStatus()
             maxClient.refreshNetworkRouteInfo()
             cacheSizeLabel = maxClient.cacheSizeDescription()
             if maxClient.sessions.isEmpty {
@@ -1233,6 +1364,47 @@ private struct SettingsScreen: View {
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var iosBackgroundNotificationsSection: some View {
+        Section {
+            Toggle(isOn: Binding(
+                get: { bgKeepAlive.isEnabled },
+                set: { bgKeepAlive.setEnabled($0) }
+            )) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Фоновые уведомления (геолокация)")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Держит соединение MAX в фоне с точностью 3 км. Координаты никуда не передаются.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .tint(palette.primary)
+
+            HStack {
+                Label("Статус доступа", systemImage: bgKeepAlive.isFullyAuthorized && bgKeepAlive.isEnabled ? "checkmark.circle.fill" : "location.circle")
+                    .font(.caption)
+                Spacer()
+                Text(bgKeepAlive.statusLabelRu)
+                    .font(.caption)
+                    .foregroundStyle(bgKeepAlive.isFullyAuthorized && bgKeepAlive.isEnabled ? Color.green : Color.orange)
+                    .multilineTextAlignment(.trailing)
+            }
+
+            if bgKeepAlive.isEnabled && !bgKeepAlive.isFullyAuthorized {
+                Button {
+                    bgKeepAlive.openSystemAppSettings()
+                } label: {
+                    Label("Открыть настройки iPhone → Геолокация → Всегда", systemImage: "arrow.up.forward.app")
+                        .font(.caption.bold())
+                        .foregroundStyle(palette.primary)
+                }
+            }
+        } header: {
+            Text("Уведомления на iPhone")
         }
     }
 
@@ -1520,6 +1692,13 @@ private struct SettingsScreen: View {
     @ViewBuilder
     private var aboutSection: some View {
         Section(strings.aboutApp) {
+            HStack {
+                Text("Версия")
+                Spacer()
+                Text("1.1")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(palette.primary)
+            }
             HStack {
                 Text("Идентификатор")
                 Spacer()
