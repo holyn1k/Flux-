@@ -260,7 +260,8 @@ object MaxOpcode {
     const val CALL_ANSWER = 160
     const val CALL_HANGUP = 161
 
-    // Polls, Reactions & Bot inline callbacks
+    // Polls, Reactions & Bot inline callbacks / Mini Apps
+    const val WEB_APP_INFO = 160
     const val POLL_VOTE = 176
     const val MSG_REACTION_SET = 178
     const val MSG_REACTION_REMOVE = 179

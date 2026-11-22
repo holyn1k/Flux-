@@ -103,6 +103,7 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -262,6 +263,7 @@ fun ChatDetailScreen(
     onLeaveGroupCall: (Int) -> Unit = {},
     onTriggerCallback: (Long, Long, ByteArray) -> Unit = { _, _, _ -> },
     onOpenMiniApp: suspend (Long, Long, String) -> String? = { _, _, _ -> null },
+    onBuildMiniAppBridgeConfig: (Long, Long, String, Boolean, String, String, String, String) -> String = { _, _, _, _, _, _, _, _ -> "{}" },
     onTranslateMessage: (Long, Long) -> Unit = { _, _ -> },
     onOpenUserChat: suspend (Long) -> Unit = {},
     onPlayAudioTrack: (String, String, String) -> Unit = { _, _, _ -> },
@@ -742,6 +744,47 @@ fun ChatDetailScreen(
                             )
                         }
                     } else {
+                        if (chat?.isBot == true || !chat?.webAppUrl.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .clickable {
+                                        scope.launch {
+                                            val resolvedUrl = onOpenMiniApp(
+                                                chatId,
+                                                chat?.peerUserId ?: 0L,
+                                                chat?.webAppUrl.orEmpty()
+                                            )
+                                            if (!resolvedUrl.isNullOrBlank()) {
+                                                miniAppState = (chat?.title ?: strings.openMiniApp) to resolvedUrl
+                                            }
+                                        }
+                                    }
+                                    .testTag("bot_composer_miniapp_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Widgets,
+                                        contentDescription = strings.openMiniApp,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "App",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            }
+                        }
                         IconButton(
                             onClick = { showAttachMenu = true },
                             modifier = Modifier
@@ -1258,12 +1301,10 @@ fun ChatDetailScreen(
                             onTriggerCallback(chatId, msg.id, data)
                         },
                         onWebAppClick = { btn ->
-                            if (chat?.isBot == true) {
-                                scope.launch {
-                                    val resolvedUrl = onOpenMiniApp(chatId, chat.peerUserId ?: 0L, btn.url) ?: btn.url
-                                    if (resolvedUrl.isNotBlank()) {
-                                        miniAppState = btn.text to resolvedUrl
-                                    }
+                            scope.launch {
+                                val resolvedUrl = onOpenMiniApp(chatId, chat?.peerUserId ?: 0L, btn.url) ?: btn.url
+                                if (resolvedUrl.isNotBlank()) {
+                                    miniAppState = btn.text.ifBlank { chat?.title ?: strings.openMiniApp } to resolvedUrl
                                 }
                             }
                         },
@@ -1426,7 +1467,31 @@ fun ChatDetailScreen(
                         }
                     }
 
-                    if (chat?.kind == ChatKind.PRIVATE && chat.peerUserId != null) {
+                    if (chat?.isBot == true || !chat?.webAppUrl.isNullOrBlank()) {
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    val resolvedUrl = onOpenMiniApp(
+                                        chatId,
+                                        chat?.peerUserId ?: 0L,
+                                        chat?.webAppUrl.orEmpty()
+                                    )
+                                    if (!resolvedUrl.isNullOrBlank()) {
+                                        miniAppState = (chat?.title ?: strings.openMiniApp) to resolvedUrl
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("chat_miniapp_header_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Widgets,
+                                contentDescription = strings.openMiniApp,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    } else if (chat?.kind == ChatKind.PRIVATE && chat.peerUserId != null) {
                         IconButton(
                             onClick = { startCallWithMicCheck(chat.peerUserId, false) },
                             modifier = Modifier
@@ -1794,10 +1859,32 @@ fun ChatDetailScreen(
     }
 
     miniAppState?.let { (title, url) ->
+        val cs = MaterialTheme.colorScheme
+        val isDarkScheme = (cs.background.red + cs.background.green + cs.background.blue) < 1.5f
+        fun colorToHex(c: Color): String {
+            val r = (c.red * 255f).toInt().coerceIn(0, 255)
+            val g = (c.green * 255f).toInt().coerceIn(0, 255)
+            val b = (c.blue * 255f).toInt().coerceIn(0, 255)
+            return "#%02X%02X%02X".format(r, g, b)
+        }
+        val bridgeConfig = remember(url, chatId, chat?.peerUserId, isDarkScheme) {
+            onBuildMiniAppBridgeConfig(
+                chat?.peerUserId ?: 0L,
+                chatId,
+                url,
+                isDarkScheme,
+                colorToHex(cs.primary),
+                colorToHex(cs.background),
+                colorToHex(cs.surfaceVariant),
+                colorToHex(cs.onBackground)
+            )
+        }
         MiniAppWebViewDialog(
             title = title,
             url = url,
             strings = strings,
+            bridgeConfigJson = bridgeConfig,
+            onSendDataToBot = { payload -> onSendText(chatId, payload, null) },
             onDismiss = { miniAppState = null }
         )
     }
@@ -2710,7 +2797,7 @@ private fun MessageBubbleRow(
                         }
                     }
 
-                    if (isBotChat && message.inlineButtons.isNotEmpty()) {
+                    if (message.inlineButtons.isNotEmpty()) {
                         InlineKeyboardMarkupView(
                             rows = message.inlineButtons,
                             onCallbackClick = onCallbackClick,

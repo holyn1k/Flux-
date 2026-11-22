@@ -61,7 +61,8 @@ data class MaxUser(
     val isVerified: Boolean = false,
     val birthDay: Int = 0,
     val birthMonth: Int = 0,
-    val birthYear: Int = 0
+    val birthYear: Int = 0,
+    val webAppUrl: String? = null
 ) {
     val fullName: String
         get() = listOf(firstName, lastName).filter { it.isNotBlank() }.joinToString(" ").ifBlank {
@@ -91,7 +92,8 @@ data class MaxChat(
     val description: String = "",
     val inviteLink: String = "",
     val folderIds: Set<String> = emptySet(),
-    val orderScore: Long = 0L
+    val orderScore: Long = 0L,
+    val webAppUrl: String? = null
 )
 
 @Serializable
@@ -180,7 +182,8 @@ sealed interface MaxAttachment {
     data class Sticker(
         val stickerId: Long = 0L,
         val url: String? = null,
-        val emoji: String = ""
+        val emoji: String = "",
+        val setId: Long = 0L
     ) : MaxAttachment
 
     @Serializable

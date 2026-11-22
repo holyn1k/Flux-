@@ -1,12 +1,29 @@
 package com.example.ui.components
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.view.HapticFeedbackConstants
 import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.JsResult
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -36,27 +53,33 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GifBox
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Widgets
-import androidx.compose.material.icons.rounded.Widgets
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -1102,18 +1125,192 @@ fun InlineKeyboardMarkupView(
     }
 }
 
+private fun sanitizeMiniAppUrl(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase() ?: return null
+    return when (scheme) {
+        "https" -> if (!uri.host.isNullOrBlank()) trimmed else null
+        "http" -> if (!uri.host.isNullOrBlank()) "https://" + trimmed.substring(7) else null
+        else -> null
+    }
+}
+
+private const val MAX_WEBAPP_BRIDGE_SHIM_JS = """
+(function() {
+  try {
+    if (window.__fluxBridgeInstalled) return;
+    window.__fluxBridgeInstalled = true;
+    var cfg = {};
+    try {
+      if (window.FluxMiniAppBridge && window.FluxMiniAppBridge.getInitConfigJson) {
+        cfg = JSON.parse(window.FluxMiniAppBridge.getInitConfigJson() || '{}');
+      }
+    } catch (e) { cfg = {}; }
+    var post = function(type, data) {
+      try {
+        if (window.WebViewHandler && window.WebViewHandler.postEvent) {
+          window.WebViewHandler.postEvent(String(type), typeof data === 'string' ? data : JSON.stringify(data || {}));
+        }
+      } catch (e) {}
+    };
+    var listeners = {};
+    var emit = function(ev, payload) {
+      var arr = listeners[ev] || [];
+      for (var i = 0; i < arr.length; i++) { try { arr[i](payload); } catch (e) {} }
+    };
+    window.__fluxEmitEvent = emit;
+    var backBtn = {
+      isVisible: false,
+      show: function() { this.isVisible = true; post('WebAppSetupBackButton', { is_visible: true }); },
+      hide: function() { this.isVisible = false; post('WebAppSetupBackButton', { is_visible: false }); },
+      onClick: function(cb) { listeners.backButtonClicked = listeners.backButtonClicked || []; listeners.backButtonClicked.push(cb); },
+      offClick: function(cb) { listeners.backButtonClicked = (listeners.backButtonClicked || []).filter(function(f){ return f !== cb; }); }
+    };
+    var mainBtn = {
+      text: 'Продолжить',
+      isVisible: false,
+      isActive: true,
+      setText: function(t) { this.text = String(t || ''); this._sync(); return this; },
+      show: function() { this.isVisible = true; this._sync(); return this; },
+      hide: function() { this.isVisible = false; this._sync(); return this; },
+      enable: function() { this.isActive = true; this._sync(); return this; },
+      disable: function() { this.isActive = false; this._sync(); return this; },
+      setParams: function(p) {
+        if (p && p.text !== undefined) this.text = String(p.text);
+        if (p && p.is_visible !== undefined) this.isVisible = !!p.is_visible;
+        if (p && p.is_active !== undefined) this.isActive = !!p.is_active;
+        this._sync();
+        return this;
+      },
+      _sync: function() { post('WebAppSetupMainButton', { is_visible: this.isVisible, is_active: this.isActive, text: this.text }); },
+      onClick: function(cb) { listeners.mainButtonClicked = listeners.mainButtonClicked || []; listeners.mainButtonClicked.push(cb); },
+      offClick: function(cb) { listeners.mainButtonClicked = (listeners.mainButtonClicked || []).filter(function(f){ return f !== cb; }); }
+    };
+    var haptic = {
+      impactOccurred: function(style) { post('WebAppHapticFeedback', { type: 'impact', impact_style: style || 'medium' }); },
+      notificationOccurred: function(type) { post('WebAppHapticFeedback', { type: 'notification', notification_type: type || 'success' }); },
+      selectionChanged: function() { post('WebAppHapticFeedback', { type: 'selection_change' }); }
+    };
+    var storage = {
+      setItem: function(k, v, cb) { try { localStorage.setItem('flux_wa_' + k, String(v)); if (cb) cb(null, true); } catch(e) { if (cb) cb(e); } },
+      getItem: function(k, cb) { try { var v = localStorage.getItem('flux_wa_' + k); if (cb) cb(null, v); return v; } catch(e) { if (cb) cb(e); return null; } },
+      removeItem: function(k, cb) { try { localStorage.removeItem('flux_wa_' + k); if (cb) cb(null, true); } catch(e) { if (cb) cb(e); } }
+    };
+    var initUnsafe = {
+      user: cfg.user || undefined,
+      chat: cfg.chat || undefined,
+      auth_date: cfg.auth_date || Math.floor(Date.now() / 1000),
+      start_param: cfg.start_param || ''
+    };
+    var api = {
+      initData: cfg.initData || '',
+      initDataUnsafe: initUnsafe,
+      platform: cfg.platform || 'android',
+      version: cfg.version || '7.10',
+      colorScheme: cfg.colorScheme || 'light',
+      themeParams: cfg.themeParams || {},
+      isExpanded: true,
+      viewportHeight: window.innerHeight,
+      viewportStableHeight: window.innerHeight,
+      BackButton: backBtn,
+      MainButton: mainBtn,
+      HapticFeedback: haptic,
+      DeviceStorage: storage,
+      CloudStorage: storage,
+      ready: function() { post('WebAppReady', {}); },
+      expand: function() { this.isExpanded = true; post('WebAppExpand', {}); },
+      close: function() { post('WebAppClose', {}); },
+      openLink: function(u) { post('WebAppOpenLink', { url: String(u || '') }); },
+      openMaxLink: function(u) { post('WebAppOpenLink', { url: String(u || '') }); },
+      sendData: function(d) { post('WebAppSendData', { data: String(d || '') }); },
+      onEvent: function(ev, cb) { listeners[ev] = listeners[ev] || []; listeners[ev].push(cb); },
+      offEvent: function(ev, cb) { listeners[ev] = (listeners[ev] || []).filter(function(f){ return f !== cb; }); }
+    };
+    if (!window.WebApp) {
+      window.WebApp = api;
+    } else {
+      if (!window.WebApp.initData && api.initData) window.WebApp.initData = api.initData;
+      if (!window.WebApp.initDataUnsafe || !window.WebApp.initDataUnsafe.user) window.WebApp.initDataUnsafe = api.initDataUnsafe;
+      if (!window.WebApp.themeParams) window.WebApp.themeParams = api.themeParams;
+      if (!window.WebApp.BackButton) window.WebApp.BackButton = backBtn;
+      if (!window.WebApp.MainButton) window.WebApp.MainButton = mainBtn;
+      if (!window.WebApp.HapticFeedback) window.WebApp.HapticFeedback = haptic;
+    }
+    window.Telegram = window.Telegram || {};
+    if (!window.Telegram.WebApp) window.Telegram.WebApp = window.WebApp;
+  } catch (e) {}
+})();
+"""
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun MiniAppWebViewDialog(
     title: String,
     url: String,
     strings: FluxStrings,
+    bridgeConfigJson: String = "{}",
+    onSendDataToBot: ((String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val safeInitialUrl = remember(url) { sanitizeMiniAppUrl(url) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var currentUrl by remember(url) { mutableStateOf(safeInitialUrl.orEmpty()) }
+    var pageTitle by remember(title) { mutableStateOf(title.ifBlank { strings.openMiniApp }) }
+    var loadProgress by remember { mutableStateOf(0) }
+    var canGoBack by remember { mutableStateOf(false) }
+    var jsBackButtonVisible by remember { mutableStateOf(false) }
+    var mainButtonVisible by remember { mutableStateOf(false) }
+    var mainButtonEnabled by remember { mutableStateOf(true) }
+    var mainButtonText by remember { mutableStateOf("") }
+    var pendingJsAlert by remember { mutableStateOf<Pair<String, JsResult>?>(null) }
+    var pendingJsConfirm by remember { mutableStateOf<Pair<String, JsResult>?>(null) }
+    var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        pendingFileCallback?.onReceiveValue(uris.toTypedArray())
+        pendingFileCallback = null
+    }
+
+    val handleBackNavigation: () -> Unit = {
+        val wv = webViewRef
+        when {
+            jsBackButtonVisible && wv != null -> {
+                wv.evaluateJavascript("window.__fluxEmitEvent && window.__fluxEmitEvent('backButtonClicked');", null)
+            }
+            wv != null && wv.canGoBack() -> {
+                wv.goBack()
+            }
+            else -> onDismiss()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            pendingFileCallback?.onReceiveValue(null)
+            pendingFileCallback = null
+            webViewRef?.apply {
+                stopLoading()
+                removeJavascriptInterface("WebViewHandler")
+                removeJavascriptInterface("FluxMiniAppBridge")
+                destroy()
+            }
+            webViewRef = null
+        }
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = false)
     ) {
+        BackHandler(onBack = handleBackNavigation)
+
         Surface(
             modifier = Modifier
                 .fillMaxSize()
@@ -1122,38 +1319,386 @@ fun MiniAppWebViewDialog(
             color = MaterialTheme.colorScheme.background
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
+                // Native Mini App Header
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = title.ifBlank { strings.openMiniApp },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    IconButton(onClick = onDismiss) {
+                    IconButton(
+                        onClick = handleBackNavigation,
+                        modifier = Modifier.testTag("miniapp_back_button")
+                    ) {
+                        Icon(
+                            imageVector = if (canGoBack || jsBackButtonVisible) Icons.AutoMirrored.Rounded.ArrowBack else Icons.Rounded.Close,
+                            contentDescription = if (canGoBack || jsBackButtonVisible) "Назад" else strings.close
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 4.dp)
+                    ) {
+                        Text(
+                            text = pageTitle.ifBlank { strings.openMiniApp },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val hostLabel = remember(currentUrl) {
+                            runCatching { Uri.parse(currentUrl).host.orEmpty() }.getOrDefault("")
+                        }
+                        if (hostLabel.isNotBlank()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Text(
+                                    text = hostLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                    IconButton(
+                        onClick = { webViewRef?.reload() },
+                        modifier = Modifier.testTag("miniapp_reload_button")
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Обновить")
+                    }
+                    if (safeInitialUrl != null) {
+                        IconButton(
+                            onClick = {
+                                val target = sanitizeMiniAppUrl(currentUrl) ?: safeInitialUrl
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+                                }
+                            },
+                            modifier = Modifier.testTag("miniapp_open_browser_button")
+                        ) {
+                            Icon(Icons.Rounded.OpenInBrowser, contentDescription = "Открыть в браузере")
+                        }
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("miniapp_close_button")
+                    ) {
                         Icon(Icons.Rounded.Close, contentDescription = strings.close)
                     }
                 }
-                AndroidView(
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            webViewClient = WebViewClient()
-                            loadUrl(url)
+
+                if (loadProgress in 1..99) {
+                    LinearProgressIndicator(
+                        progress = { loadProgress / 100f },
+                        modifier = Modifier.fillMaxWidth().height(2.5.dp)
+                    )
+                }
+
+                if (safeInitialUrl == null) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Widgets,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(48.dp)
+                            )
+                            Text(
+                                text = "Небезопасный или некорректный адрес мини-приложения",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Встроенный WebApp поддерживает только защищённые HTTPS-приложения.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(onClick = onDismiss) {
+                                Text(strings.close)
+                            }
                         }
-                    },
-                    modifier = Modifier.weight(1f).fillMaxWidth()
-                )
+                    }
+                } else {
+                    AndroidView(
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                                settings.apply {
+                                    javaScriptEnabled = true
+                                    domStorageEnabled = true
+                                    databaseEnabled = true
+                                    allowFileAccess = false
+                                    allowContentAccess = false
+                                    @Suppress("DEPRECATION")
+                                    allowFileAccessFromFileURLs = false
+                                    @Suppress("DEPRECATION")
+                                    allowUniversalAccessFromFileURLs = false
+                                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                    javaScriptCanOpenWindowsAutomatically = false
+                                    setSupportMultipleWindows(false)
+                                    useWideViewPort = true
+                                    loadWithOverviewMode = true
+                                    mediaPlaybackRequiresUserGesture = false
+                                    userAgentString = "$userAgentString MaxApp/26.37.1 Flux/1.0"
+                                }
+                                CookieManager.getInstance().setAcceptCookie(true)
+                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
+                                val nativeBridge = object {
+                                    @JavascriptInterface
+                                    fun getInitConfigJson(): String = bridgeConfigJson
+
+                                    @JavascriptInterface
+                                    fun postEvent(eventType: String?, eventData: String?) {
+                                        val ev = eventType?.trim().orEmpty()
+                                        val dataStr = eventData.orEmpty()
+                                        mainHandler.post {
+                                            when (ev) {
+                                                "WebAppClose", "web_app_close" -> onDismiss()
+                                                "WebAppSetupBackButton", "web_app_setup_back_button" -> {
+                                                    jsBackButtonVisible = dataStr.contains("\"is_visible\":true") ||
+                                                        dataStr.contains("\"is_visible\": true")
+                                                }
+                                                "WebAppSetupMainButton", "web_app_setup_main_button" -> {
+                                                    val parsed = runCatching { org.json.JSONObject(dataStr) }.getOrNull()
+                                                    if (parsed != null) {
+                                                        mainButtonVisible = parsed.optBoolean("is_visible", mainButtonVisible)
+                                                        mainButtonEnabled = parsed.optBoolean("is_active", true)
+                                                        val txt = parsed.optString("text", "")
+                                                        if (txt.isNotBlank()) mainButtonText = txt
+                                                    }
+                                                }
+                                                "WebAppOpenLink", "web_app_open_link" -> {
+                                                    val parsed = runCatching { org.json.JSONObject(dataStr) }.getOrNull()
+                                                    val link = sanitizeMiniAppUrl(parsed?.optString("url").orEmpty())
+                                                    if (link != null) {
+                                                        runCatching {
+                                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+                                                        }
+                                                    }
+                                                }
+                                                "WebAppHapticFeedback", "web_app_trigger_haptic_feedback" -> {
+                                                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                                }
+                                                "WebAppCopyText", "web_app_copy_text" -> {
+                                                    val parsed = runCatching { org.json.JSONObject(dataStr) }.getOrNull()
+                                                    val textToCopy = parsed?.optString("text").orEmpty()
+                                                    if (textToCopy.isNotBlank()) {
+                                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                        cm?.setPrimaryClip(ClipData.newPlainText("MiniApp", textToCopy))
+                                                    }
+                                                }
+                                                "WebAppSendData", "web_app_data_send" -> {
+                                                    val parsed = runCatching { org.json.JSONObject(dataStr) }.getOrNull()
+                                                    val payload = parsed?.optString("data").orEmpty()
+                                                    if (payload.isNotBlank()) {
+                                                        onSendDataToBot?.invoke(payload)
+                                                        onDismiss()
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                addJavascriptInterface(nativeBridge, "WebViewHandler")
+                                addJavascriptInterface(nativeBridge, "FluxMiniAppBridge")
+
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: WebResourceRequest?
+                                    ): Boolean {
+                                        val targetUri = request?.url ?: return true
+                                        val scheme = targetUri.scheme?.lowercase().orEmpty()
+                                        return when (scheme) {
+                                            "https" -> false // Stay inside WebApp
+                                            "http" -> {
+                                                val upgraded = "https://" + targetUri.toString().substring(7)
+                                                view?.loadUrl(upgraded)
+                                                true
+                                            }
+                                            "mailto", "tel" -> {
+                                                runCatching {
+                                                    context.startActivity(Intent(Intent.ACTION_VIEW, targetUri))
+                                                }
+                                                true
+                                            }
+                                            else -> true // Block file:, javascript:, content:, intent:
+                                        }
+                                    }
+
+                                    override fun onPageStarted(view: WebView?, pageUrl: String?, favicon: Bitmap?) {
+                                        super.onPageStarted(view, pageUrl, favicon)
+                                        if (!pageUrl.isNullOrBlank()) currentUrl = pageUrl
+                                        canGoBack = view?.canGoBack() == true
+                                        view?.evaluateJavascript(MAX_WEBAPP_BRIDGE_SHIM_JS, null)
+                                    }
+
+                                    override fun onPageFinished(view: WebView?, pageUrl: String?) {
+                                        super.onPageFinished(view, pageUrl)
+                                        if (!pageUrl.isNullOrBlank()) currentUrl = pageUrl
+                                        canGoBack = view?.canGoBack() == true
+                                        view?.evaluateJavascript(MAX_WEBAPP_BRIDGE_SHIM_JS, null)
+                                    }
+                                }
+
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                        loadProgress = newProgress
+                                    }
+
+                                    override fun onReceivedTitle(view: WebView?, receivedTitle: String?) {
+                                        if (!receivedTitle.isNullOrBlank() && !receivedTitle.startsWith("http")) {
+                                            pageTitle = receivedTitle
+                                        }
+                                    }
+
+                                    override fun onJsAlert(
+                                        view: WebView?,
+                                        url: String?,
+                                        message: String?,
+                                        result: JsResult?
+                                    ): Boolean {
+                                        if (result != null) {
+                                            pendingJsAlert = (message.orEmpty()) to result
+                                            return true
+                                        }
+                                        return false
+                                    }
+
+                                    override fun onJsConfirm(
+                                        view: WebView?,
+                                        url: String?,
+                                        message: String?,
+                                        result: JsResult?
+                                    ): Boolean {
+                                        if (result != null) {
+                                            pendingJsConfirm = (message.orEmpty()) to result
+                                            return true
+                                        }
+                                        return false
+                                    }
+
+                                    override fun onShowFileChooser(
+                                        webView: WebView?,
+                                        filePathCallback: ValueCallback<Array<Uri>>?,
+                                        fileChooserParams: FileChooserParams?
+                                    ): Boolean {
+                                        pendingFileCallback?.onReceiveValue(null)
+                                        pendingFileCallback = filePathCallback
+                                        val mimeTypes = fileChooserParams?.acceptTypes
+                                            ?.filter { it.isNotBlank() }
+                                            ?.ifEmpty { listOf("*/*") }
+                                            ?.toTypedArray()
+                                            ?: arrayOf("*/*")
+                                        return runCatching {
+                                            filePickerLauncher.launch(mimeTypes)
+                                            true
+                                        }.getOrDefault(false)
+                                    }
+                                }
+
+                                webViewRef = this
+                                loadUrl(safeInitialUrl)
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    )
+                }
+
+                if (mainButtonVisible && mainButtonText.isNotBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 4.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = {
+                                webViewRef?.evaluateJavascript(
+                                    "window.__fluxEmitEvent && window.__fluxEmitEvent('mainButtonClicked');",
+                                    null
+                                )
+                            },
+                            enabled = mainButtonEnabled,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .heightIn(min = 48.dp)
+                                .testTag("miniapp_main_button")
+                        ) {
+                            Text(mainButtonText, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
             }
         }
+    }
+
+    pendingJsAlert?.let { (msg, res) ->
+        AlertDialog(
+            onDismissRequest = {
+                res.cancel()
+                pendingJsAlert = null
+            },
+            title = { Text(pageTitle) },
+            text = { Text(msg) },
+            confirmButton = {
+                TextButton(onClick = {
+                    res.confirm()
+                    pendingJsAlert = null
+                }) { Text("OK") }
+            }
+        )
+    }
+
+    pendingJsConfirm?.let { (msg, res) ->
+        AlertDialog(
+            onDismissRequest = {
+                res.cancel()
+                pendingJsConfirm = null
+            },
+            title = { Text(pageTitle) },
+            text = { Text(msg) },
+            confirmButton = {
+                TextButton(onClick = {
+                    res.confirm()
+                    pendingJsConfirm = null
+                }) { Text("OK") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    res.cancel()
+                    pendingJsConfirm = null
+                }) { Text(strings.cancel) }
+            }
+        )
     }
 }
 

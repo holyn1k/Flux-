@@ -24,6 +24,7 @@ struct ChatDetailScreen: View {
     @AppStorage("flux_anim_speed") private var animSpeed: String = "slow"
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var colorScheme
 
     let chat: FluxChatItem
     let strings: FluxStrings
@@ -127,7 +128,18 @@ struct ChatDetailScreen: View {
                 .environmentObject(maxClient)
         }
         .sheet(item: $activeBotMiniApp) { launch in
-            FluxMiniAppWebViewSheet(title: launch.title, urlString: launch.urlString, palette: palette)
+            let bridgeJson = maxClient.buildMiniAppBridgeConfigJson(
+                botUserId: chat.peerUserId ?? chat.id,
+                chatId: chat.id,
+                url: launch.urlString,
+                isDark: colorScheme == .dark
+            )
+            FluxMiniAppWebViewSheet(
+                title: launch.title,
+                urlString: launch.urlString,
+                bridgeConfigJson: bridgeJson,
+                palette: palette
+            )
         }
         .alert(strings.clearHistoryConfirm, isPresented: $showClearAlert) {
             Button(strings.clearHistory, role: .destructive) {
@@ -138,8 +150,6 @@ struct ChatDetailScreen: View {
     }
 
     private func handleBotButtonTap(message: FluxMessageItem, button: FluxInlineButtonItem) {
-        // Strictly bots only!
-        guard chat.isBot else { return }
         let kind = button.kind.uppercased()
         if kind == "WEB_APP" || kind == "OPEN_APP" || kind == "MINI_APP" {
             let botUid = chat.peerUserId ?? chat.id
@@ -148,7 +158,9 @@ struct ChatDetailScreen: View {
                 chatId: chat.id,
                 rawUrl: button.url.isEmpty ? button.payload : button.url
             )
-            activeBotMiniApp = FluxBotMiniAppLaunch(title: button.text.isEmpty ? chat.title : button.text, urlString: targetUrl)
+            if !targetUrl.isEmpty {
+                activeBotMiniApp = FluxBotMiniAppLaunch(title: button.text.isEmpty ? chat.title : button.text, urlString: targetUrl)
+            }
         } else if kind == "URL" || kind == "LINK" || !button.url.isEmpty {
             let raw = button.url.isEmpty ? button.payload : button.url
             let lower = raw.lowercased()
@@ -206,7 +218,25 @@ struct ChatDetailScreen: View {
                         .foregroundStyle(chat.typingText != nil || chat.isOnline ? palette.primary : .secondary)
                 }
                 Spacer()
-                if let uid = chat.peerUserId, !chat.isBot {
+                if chat.isBot || !(chat.webAppUrl ?? "").isEmpty {
+                    Button {
+                        let botUid = chat.peerUserId ?? chat.id
+                        let targetUrl = maxClient.buildBotMiniAppUrl(
+                            botUserId: botUid,
+                            chatId: chat.id,
+                            rawUrl: chat.webAppUrl ?? ""
+                        )
+                        if !targetUrl.isEmpty {
+                            activeBotMiniApp = FluxBotMiniAppLaunch(title: chat.title, urlString: targetUrl)
+                        }
+                    } label: {
+                        Image(systemName: "square.grid.2x2.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.primary)
+                            .frame(width: 36, height: 36)
+                            .background(palette.primary.opacity(0.14), in: Circle())
+                    }
+                } else if let uid = chat.peerUserId {
                     Button {
                         Task { await maxClient.startCall(userId: uid, peerName: chat.title, isVideo: false) }
                     } label: {
@@ -352,7 +382,7 @@ struct ChatDetailScreen: View {
         Button(role: .destructive) {
             Task { await maxClient.deleteMessage(chatId: chat.id, messageId: msg.id, revoke: true) }
         } label: {
-            Label(strings.delete, systemImage: "trash")
+            Label(strings.deleteLabel, systemImage: "trash")
         }
     }
 
@@ -617,7 +647,7 @@ private struct MessageBubble: View {
             if msg.isOutgoing { Spacer(minLength: 48) }
             VStack(alignment: msg.isOutgoing ? .trailing : .leading, spacing: 6) {
                 bubbleCard
-                if isBotChat && !msg.inlineButtons.isEmpty {
+                if !msg.inlineButtons.isEmpty {
                     botButtonsSection
                 }
             }
@@ -824,41 +854,191 @@ private struct MessageBubble: View {
     }
 }
 
+private func sanitizeIosMiniAppUrl(_ raw: String) -> URL? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, let parsed = URL(string: trimmed), let scheme = parsed.scheme?.lowercased() else {
+        return nil
+    }
+    if scheme == "https", parsed.host != nil {
+        return parsed
+    }
+    if scheme == "http", parsed.host != nil {
+        let upgraded = "https://" + String(trimmed.dropFirst(7))
+        return URL(string: upgraded)
+    }
+    return nil
+}
+
 private struct FluxMiniAppWebView: UIViewRepresentable {
     let urlString: String
+    let bridgeConfigJson: String
+    let reloadToken: Int
+    let onClose: () -> Void
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        var lastReloadToken: Int = 0
+        let onClose: () -> Void
+
+        init(onClose: @escaping () -> Void) {
+            self.onClose = onClose
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+        ) {
+            guard let url = navigationAction.request.url, let scheme = url.scheme?.lowercased() else {
+                decisionHandler(.cancel)
+                return
+            }
+            if scheme == "https" {
+                decisionHandler(.allow)
+            } else if scheme == "http" {
+                if let upgraded = sanitizeIosMiniAppUrl(url.absoluteString) {
+                    webView.load(URLRequest(url: upgraded))
+                }
+                decisionHandler(.cancel)
+            } else if scheme == "mailto" || scheme == "tel" {
+                UIApplication.shared.open(url)
+                decisionHandler(.cancel)
+            } else {
+                decisionHandler(.cancel)
+            }
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard let dict = message.body as? [String: Any],
+                  let eventType = dict["type"] as? String else { return }
+            if eventType == "WebAppClose" || eventType == "web_app_close" {
+                DispatchQueue.main.async { self.onClose() }
+            } else if eventType == "WebAppOpenLink" || eventType == "web_app_open_link",
+                      let dataStr = dict["data"] as? String,
+                      let data = dataStr.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let linkStr = obj["url"] as? String,
+                      let safeUrl = sanitizeIosMiniAppUrl(linkStr) {
+                DispatchQueue.main.async { UIApplication.shared.open(safeUrl) }
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onClose: onClose)
+    }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
+        let controller = WKUserContentController()
+        controller.add(context.coordinator, name: "WebViewHandler")
+
+        let b64 = Data(bridgeConfigJson.utf8).base64EncodedString()
+        let bridgeScript = """
+        (function() {
+          try {
+            var cfg = {};
+            try { cfg = JSON.parse(decodeURIComponent(escape(atob('\(b64)')))); } catch(e) {}
+            var post = function(t, d) {
+              try {
+                if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.WebViewHandler) {
+                  window.webkit.messageHandlers.WebViewHandler.postMessage({ type: String(t), data: typeof d === 'string' ? d : JSON.stringify(d || {}) });
+                }
+              } catch(e) {}
+            };
+            window.WebViewHandler = window.WebViewHandler || { postEvent: post };
+            var api = {
+              initData: cfg.initData || '',
+              initDataUnsafe: { user: cfg.user, chat: cfg.chat, auth_date: cfg.auth_date || Math.floor(Date.now()/1000), start_param: cfg.start_param || '' },
+              platform: 'ios',
+              version: '7.10',
+              colorScheme: cfg.colorScheme || 'light',
+              themeParams: cfg.themeParams || {},
+              isExpanded: true,
+              ready: function() { post('WebAppReady', {}); },
+              expand: function() { post('WebAppExpand', {}); },
+              close: function() { post('WebAppClose', {}); },
+              openLink: function(u) { post('WebAppOpenLink', { url: String(u || '') }); },
+              openMaxLink: function(u) { post('WebAppOpenLink', { url: String(u || '') }); }
+            };
+            if (!window.WebApp) { window.WebApp = api; }
+            window.Telegram = window.Telegram || {};
+            if (!window.Telegram.WebApp) { window.Telegram.WebApp = window.WebApp; }
+          } catch(e) {}
+        })();
+        """
+        controller.addUserScript(WKUserScript(source: bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        config.userContentController = controller
+
         let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
-        if let url = URL(string: urlString) {
-            webView.load(URLRequest(url: url))
+        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MaxApp/26.37.1 Flux/1.0"
+        if let safeUrl = sanitizeIosMiniAppUrl(urlString) {
+            webView.load(URLRequest(url: safeUrl))
         }
         return webView
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        if context.coordinator.lastReloadToken != reloadToken {
+            context.coordinator.lastReloadToken = reloadToken
+            uiView.reload()
+        }
+    }
+
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "WebViewHandler")
+        uiView.stopLoading()
+    }
 }
 
 private struct FluxMiniAppWebViewSheet: View {
     @Environment(\.dismiss) private var dismiss
     let title: String
     let urlString: String
+    let bridgeConfigJson: String
     let palette: FluxPalette
+    @State private var reloadToken = 0
 
     var body: some View {
         NavigationStack {
-            FluxMiniAppWebView(urlString: urlString)
-                .ignoresSafeArea(edges: .bottom)
-                .navigationTitle(title)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        Button("Закрыть") { dismiss() }
-                            .foregroundStyle(palette.primary)
+            Group {
+                if sanitizeIosMiniAppUrl(urlString) != nil {
+                    FluxMiniAppWebView(
+                        urlString: urlString,
+                        bridgeConfigJson: bridgeConfigJson,
+                        reloadToken: reloadToken,
+                        onClose: { dismiss() }
+                    )
+                    .ignoresSafeArea(edges: .bottom)
+                } else {
+                    VStack(spacing: 12) {
+                        Image(systemName: "exclamationmark.shield.fill")
+                            .font(.largeTitle)
+                            .foregroundStyle(.red)
+                        Text("Поддерживаются только защищённые HTTPS-мини-приложения.")
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
                     }
                 }
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button {
+                        reloadToken += 1
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .foregroundStyle(palette.primary)
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Закрыть") { dismiss() }
+                        .foregroundStyle(palette.primary)
+                }
+            }
         }
     }
 }

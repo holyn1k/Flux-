@@ -73,6 +73,16 @@ object MaxMappers {
             ?: obj.str("avatarUrl")
             ?: existing?.avatarUrl
 
+        val webAppUrl = obj.str("webApp")
+            ?: obj.str("webAppUrl")
+            ?: obj.str("appUrl")
+            ?: obj.obj("webApp")?.str("url")
+            ?: obj.obj("botInfo")?.str("webApp")
+            ?: obj.obj("botInfo")?.str("webAppUrl")
+            ?: obj.obj("menuButton")?.obj("webApp")?.str("url")
+            ?: obj.obj("menuButton")?.str("url")
+            ?: existing?.webAppUrl
+
         return MaxUser(
             id = id,
             firstName = firstName.ifBlank { existing?.firstName.orEmpty() },
@@ -85,13 +95,14 @@ object MaxMappers {
             avatarUrl = avatar,
             isOnline = isOnline,
             lastSeenSeconds = if (lastSeenSec > 0L) lastSeenSec else existing?.lastSeenSeconds ?: 0L,
-            isBot = "BOT" in options || (obj.boolOrNull("bot") ?: existing?.isBot ?: false),
+            isBot = "BOT" in options || (obj.boolOrNull("bot") ?: existing?.isBot ?: false) || !webAppUrl.isNullOrBlank(),
             isContact = "CONTACT" in options || (obj.boolOrNull("contact") ?: existing?.isContact ?: false),
             isBlocked = "BLOCKED" in options || (obj.boolOrNull("blocked") ?: existing?.isBlocked ?: false),
             isVerified = "OFFICIAL" in options ||
                 "VERIFIED" in options ||
                 "TRUSTED" in options ||
-                (obj.boolOrNull("official") ?: obj.boolOrNull("verified") ?: obj.boolOrNull("isVerified") ?: existing?.isVerified ?: false)
+                (obj.boolOrNull("official") ?: obj.boolOrNull("verified") ?: obj.boolOrNull("isVerified") ?: existing?.isVerified ?: false),
+            webAppUrl = webAppUrl?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -174,6 +185,12 @@ object MaxMappers {
             "TRUSTED" in chatOptions ||
             (obj.boolOrNull("official") ?: obj.boolOrNull("verified") ?: obj.boolOrNull("isVerified") ?: (peerUser?.isVerified == true))
 
+        val chatWebAppUrl = obj.str("webApp")
+            ?: obj.str("webAppUrl")
+            ?: obj.obj("webApp")?.str("url")
+            ?: obj.obj("botInfo")?.str("webApp")
+            ?: peerUser?.webAppUrl
+
         return MaxChat(
             id = id,
             title = title,
@@ -194,7 +211,8 @@ object MaxMappers {
             description = obj.str("description").orEmpty(),
             inviteLink = obj.str("link").orEmpty(),
             folderIds = folderIds,
-            orderScore = lastTs
+            orderScore = lastTs,
+            webAppUrl = chatWebAppUrl?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -540,8 +558,13 @@ object MaxMappers {
                     attaches.add(
                         MaxAttachment.Sticker(
                             stickerId = obj.longOrNull("stickerId") ?: obj.longOrNull("id") ?: 0L,
-                            url = obj.str("url") ?: obj.str("lottieUrl"),
-                            emoji = obj.str("emoji").orEmpty()
+                            url = obj.str("url")
+                                ?: obj.str("baseUrl")
+                                ?: obj.str("staticUrl")
+                                ?: obj.str("previewUrl")
+                                ?: obj.str("lottieUrl"),
+                            emoji = obj.str("emoji").orEmpty(),
+                            setId = obj.longOrNull("setId") ?: obj.longOrNull("stickerSetId") ?: 0L
                         )
                     )
                 }

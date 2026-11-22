@@ -78,6 +78,7 @@ import com.example.ui.screens.SharedMediaScreen
 import com.example.ui.screens.StorageCacheSettingsScreen
 import com.example.ui.screens.WelcomeScreen
 import com.example.ui.components.LocalFluxBadgesSnapshot
+import com.example.ui.components.MiniAppWebViewDialog
 import com.example.ui.theme.FluxTheme
 import com.example.ui.theme.FluxVisualConfig
 import com.flux.shared.badges.FluxBadgesService
@@ -178,6 +179,7 @@ fun FluxRootApp(
     val badgesSnapshot by FluxBadgesService.snapshot.collectAsStateWithLifecycle()
 
     var showGroupCallSheet by remember { mutableStateOf(false) }
+    var globalMiniAppState by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val strings = remember(prefs.language) { stringsFor(prefs.language) }
     val navController = rememberNavController()
@@ -302,6 +304,10 @@ fun FluxRootApp(
                             err ?: strings.qrApprovedSuccess,
                             Toast.LENGTH_SHORT
                         ).show()
+                    }
+                    resolved?.kind == "WEB_APP" -> {
+                        val targetUrl = resolved.url.ifBlank { rawUrl }
+                        globalMiniAppState = (resolved.title.ifBlank { strings.openMiniApp }) to targetUrl
                     }
                     else -> {
                         runCatching {
@@ -682,6 +688,9 @@ fun FluxRootApp(
                         onLeaveGroupCall = { id -> viewModel.leaveGroupCall(id) },
                         onTriggerCallback = { cid, mid, data -> viewModel.triggerInlineCallback(cid, mid, data) },
                         onOpenMiniApp = { cid, bid, url -> viewModel.openMiniApp(cid, bid, url) },
+                        onBuildMiniAppBridgeConfig = { bid, cid, url, dark, prim, bg, secBg, txt ->
+                            viewModel.buildMiniAppBridgeConfig(bid, cid, url, dark, prim, bg, secBg, txt)
+                        },
                         onTranslateMessage = { cid, mid -> viewModel.translateMessage(cid, mid) },
                         onOpenUserChat = { uid ->
                             val targetCid = viewModel.openPrivateChat(uid)
@@ -993,6 +1002,33 @@ fun FluxRootApp(
                 showGroupCallSheet = showGroupCallSheet,
                 onDismissGroupCallSheet = { showGroupCallSheet = false }
             )
+
+            globalMiniAppState?.let { (waTitle, waUrl) ->
+                val cs = androidx.compose.material3.MaterialTheme.colorScheme
+                val isDarkScheme = (cs.background.red + cs.background.green + cs.background.blue) < 1.5f
+                fun colorToHex(c: androidx.compose.ui.graphics.Color): String {
+                    val r = (c.red * 255f).toInt().coerceIn(0, 255)
+                    val g = (c.green * 255f).toInt().coerceIn(0, 255)
+                    val b = (c.blue * 255f).toInt().coerceIn(0, 255)
+                    return "#%02X%02X%02X".format(r, g, b)
+                }
+                MiniAppWebViewDialog(
+                    title = waTitle,
+                    url = waUrl,
+                    strings = strings,
+                    bridgeConfigJson = viewModel.buildMiniAppBridgeConfig(
+                        botUserId = 0L,
+                        chatId = 0L,
+                        url = waUrl,
+                        isDark = isDarkScheme,
+                        primaryHex = colorToHex(cs.primary),
+                        bgHex = colorToHex(cs.background),
+                        secondaryBgHex = colorToHex(cs.surfaceVariant),
+                        textHex = colorToHex(cs.onBackground)
+                    ),
+                    onDismiss = { globalMiniAppState = null }
+                )
+            }
 
             if (isLocked) {
                 PasscodeLockOverlay(

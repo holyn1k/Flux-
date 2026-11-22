@@ -247,6 +247,8 @@ data class FluxStrings(
 ) {
     /** Swift-safe alias for [copy] (avoids collision with NSObject.copy() -> Any). */
     val copyLabel: String get() = copy
+    /** Swift-safe alias for [delete] (avoids Kotlin/Native ObjC/C++ keyword mangling `delete_`). */
+    val deleteLabel: String get() = delete
 }
 
 fun stringsFor(lang: AppLanguage): FluxStrings = when (lang) {

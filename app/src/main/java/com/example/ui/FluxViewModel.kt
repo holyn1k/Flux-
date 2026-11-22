@@ -1454,17 +1454,36 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun triggerInlineCallback(chatId: Long, messageId: Long, data: ByteArray) {
-        val chat = max.chats.value.firstOrNull { it.id == chatId }
-        if (chat != null && chat.kind != MaxChatKind.BOT) return
         max.sendBotCallback(chatId, messageId, data.decodeToString())
     }
 
     suspend fun openMiniApp(chatId: Long, botUserId: Long, url: String): String? {
         val chat = max.chats.value.firstOrNull { it.id == chatId }
-        if (chat != null && chat.kind != MaxChatKind.BOT) return null
-        val targetBotId = if (botUserId != 0L) botUserId else (chat?.peerUserId ?: chatId)
-        return max.buildBotMiniAppUrl(targetBotId, chatId, url)
+        val targetBotId = if (botUserId != 0L) botUserId else (chat?.peerUserId ?: 0L)
+        val resolved = max.requestBotMiniAppUrl(targetBotId, chatId, url)
+        return resolved.takeIf { it.isNotBlank() }
     }
+
+    fun buildMiniAppBridgeConfig(
+        botUserId: Long,
+        chatId: Long,
+        url: String,
+        isDark: Boolean,
+        primaryHex: String,
+        bgHex: String,
+        secondaryBgHex: String,
+        textHex: String
+    ): String = max.buildMiniAppBridgeConfigJson(
+        botUserId = botUserId,
+        chatId = chatId,
+        url = url,
+        isDark = isDark,
+        platform = "android",
+        primaryHex = primaryHex,
+        bgHex = bgHex,
+        secondaryBgHex = secondaryBgHex,
+        textHex = textHex
+    )
 
     fun translateMessage(chatId: Long, messageId: Long) {}
 

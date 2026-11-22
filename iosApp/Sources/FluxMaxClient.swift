@@ -59,6 +59,7 @@ struct FluxChatItem: Identifiable, Hashable {
     let isOnline: Bool
     let isVerified: Bool
     let memberCount: Int
+    var webAppUrl: String? = nil
 
     var initials: String {
         let parts = title.split(separator: " ").prefix(2)
@@ -485,12 +486,25 @@ final class FluxMaxClient: ObservableObject {
     // MARK: - Bot Inline Buttons & Bot-Only Mini Apps
 
     func sendBotCallback(chatId: Int64, messageId: Int64, payload: String) {
-        guard let target = chats.first(where: { $0.id == chatId }), target.isBot else { return }
         engine.sendBotCallback(chatId: chatId, messageId: messageId, callbackPayload: payload)
     }
 
     func buildBotMiniAppUrl(botUserId: Int64, chatId: Int64, rawUrl: String) -> String {
         engine.buildBotMiniAppUrl(botUserId: botUserId, chatId: chatId, rawUrl: rawUrl)
+    }
+
+    func buildMiniAppBridgeConfigJson(botUserId: Int64, chatId: Int64, url: String, isDark: Bool) -> String {
+        engine.buildMiniAppBridgeConfigJson(
+            botUserId: botUserId,
+            chatId: chatId,
+            url: url,
+            isDark: isDark,
+            platform: "ios",
+            primaryHex: "#6750A4",
+            bgHex: isDark ? "#121318" : "#FFFFFF",
+            secondaryBgHex: isDark ? "#1C1E26" : "#F4F5F8",
+            textHex: isDark ? "#F3F4F8" : "#121318"
+        )
     }
 
     // MARK: - Direct max.ru / max:// / flux:// Deep Links
@@ -891,7 +905,8 @@ final class FluxMaxClient: ObservableObject {
             peerUserId: c.peerUserId?.int64Value,
             isOnline: c.isOnline,
             isVerified: c.isVerified,
-            memberCount: Int(c.memberCount)
+            memberCount: Int(c.memberCount),
+            webAppUrl: c.webAppUrl
         )
     }
 
