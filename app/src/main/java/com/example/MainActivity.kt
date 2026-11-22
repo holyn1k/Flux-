@@ -660,6 +660,9 @@ fun FluxRootApp(
                             viewModel.sendFormattedMessage(cid, txt, ents, rep, silent, sched, online, topicId, threadId)
                         },
                         onSendPhotoUri = { cid, uri -> viewModel.sendPhotoUri(cid, uri) },
+                        onSendMediaAlbumUris = { cid, uris, cap, replyId ->
+                            viewModel.sendMediaAlbumUris(cid, uris, cap, replyId)
+                        },
                         onSendEditedPhotoFile = { cid, path, cap, spoiler, topicId ->
                             viewModel.sendEditedPhotoFile(cid, path, cap, spoiler, forumTopicId = topicId)
                         },

@@ -67,11 +67,50 @@ object MaxMappers {
         val phoneRaw = obj.str("phone") ?: obj.longOrNull("phone")?.toString()
         val phoneFormatted = formatPhoneDisplay(phoneRaw).ifBlank { existing?.phone.orEmpty() }
 
-        val avatar = obj.str("baseUrl")
-            ?: obj.str("baseRawUrl")
-            ?: obj.str("photoUrl")
-            ?: obj.str("avatarUrl")
-            ?: existing?.avatarUrl
+        val rawPhotoCandidates = buildList {
+            obj.str("baseUrl")?.takeIf { it.isNotBlank() }?.let { add(it) }
+            obj.str("baseRawUrl")?.takeIf { it.isNotBlank() }?.let { add(it) }
+            obj.str("photoUrl")?.takeIf { it.isNotBlank() }?.let { add(it) }
+            obj.str("avatarUrl")?.takeIf { it.isNotBlank() }?.let { add(it) }
+            listOfNotNull(
+                obj.arr("photos"),
+                obj.arr("avatars"),
+                obj.arr("profilePhotos"),
+                obj.arr("photoUrls")
+            ).forEach { arr ->
+                arr.forEach { el ->
+                    val prim = runCatching { el.jsonPrimitive.contentOrNull }.getOrNull()
+                    if (!prim.isNullOrBlank() && prim.startsWith("http", ignoreCase = true)) {
+                        add(prim)
+                    } else {
+                        el.asObjOrNull()?.let { pObj ->
+                            val u = pObj.str("baseUrl")
+                                ?: pObj.str("baseRawUrl")
+                                ?: pObj.str("url")
+                                ?: pObj.str("photoUrl")
+                                ?: pObj.str("originalUrl")
+                                ?: pObj.str("src")
+                            if (!u.isNullOrBlank()) add(u)
+                        }
+                    }
+                }
+            }
+            existing?.avatarUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+            existing?.photoUrls?.forEach { u -> if (u.isNotBlank()) add(u) }
+        }
+
+        val dedupPhotos = mutableListOf<String>()
+        val seenKeys = HashSet<String>()
+        for (url in rawPhotoCandidates) {
+            val clean = url.trim()
+            if (clean.isEmpty()) continue
+            val key = clean.substringBefore("&w=").substringBefore("&h=").substringBefore("&size=")
+            if (seenKeys.add(key)) {
+                dedupPhotos.add(clean)
+            }
+        }
+
+        val avatar = dedupPhotos.firstOrNull() ?: existing?.avatarUrl
 
         val webAppUrl = sanitizeGenuineWebAppUrl(
             obj.str("webApp")
@@ -95,6 +134,7 @@ object MaxMappers {
             phone = phoneFormatted,
             bio = obj.str("description") ?: obj.str("bio") ?: existing?.bio.orEmpty(),
             avatarUrl = avatar,
+            photoUrls = dedupPhotos,
             isOnline = isOnline,
             lastSeenSeconds = if (lastSeenSec > 0L) lastSeenSec else existing?.lastSeenSeconds ?: 0L,
             isBot = "BOT" in options || (obj.boolOrNull("bot") ?: existing?.isBot ?: false) || !webAppUrl.isNullOrBlank(),

@@ -294,6 +294,7 @@ data class MessageItemUi(
     val isEdited: Boolean,
     val isRead: Boolean,
     val media: MessageMediaUi = MessageMediaUi.None,
+    val attachments: List<MessageMediaUi> = emptyList(),
     val replyTo: ReplyPreviewUi? = null,
     val forwardedFrom: String? = null,
     val reactions: List<ReactionBadgeUi> = emptyList(),
@@ -323,6 +324,7 @@ data class UserProfileUi(
     val phoneNumber: String,
     val bio: String = "",
     val avatarLocalPath: String? = null,
+    val photoUrls: List<String> = emptyList(),
     val status: UserStatusUi = UserStatusUi.OFFLINE,
     val lastSeenSeconds: Int = 0,
     val isContact: Boolean = false,
@@ -345,6 +347,7 @@ data class UserFullProfileUi(
     val phoneNumber: String,
     val bio: String,
     val avatarLocalPath: String?,
+    val photoUrls: List<String> = emptyList(),
     val status: UserStatusUi,
     val lastSeenSeconds: Int = 0,
     val isContact: Boolean = false,
@@ -378,6 +381,7 @@ data class ChatFullProfileUi(
     val isMuted: Boolean = false,
     val members: List<ChatMemberUi> = emptyList(),
     val avatarLocalPath: String? = null,
+    val photoUrls: List<String> = emptyList(),
     val canEditInfo: Boolean = false,
     val isVerified: Boolean = false
 )
@@ -794,6 +798,7 @@ fun MaxMessage.toUi(): MessageItemUi = MessageItemUi(
     isEdited = isEdited,
     isRead = isRead,
     media = attachments.firstOrNull()?.toUi() ?: MessageMediaUi.None,
+    attachments = attachments.map { it.toUi() }.filter { it !is MessageMediaUi.None },
     replyTo = replyTo?.let {
         ReplyPreviewUi(
             messageId = it.messageId,
@@ -856,6 +861,7 @@ fun MaxUser.toUi(): UserProfileUi = UserProfileUi(
     phoneNumber = phone,
     bio = bio,
     avatarLocalPath = avatarUrl,
+    photoUrls = allPhotoUrls,
     status = when {
         isOnline -> UserStatusUi.ONLINE
         lastSeenSeconds > 0L -> UserStatusUi.OFFLINE
@@ -877,6 +883,7 @@ fun MaxUser.toFullProfileUi(): UserFullProfileUi = UserFullProfileUi(
     phoneNumber = phone,
     bio = bio,
     avatarLocalPath = avatarUrl,
+    photoUrls = allPhotoUrls,
     status = when {
         isOnline -> UserStatusUi.ONLINE
         lastSeenSeconds > 0L -> UserStatusUi.OFFLINE

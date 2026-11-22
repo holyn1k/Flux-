@@ -449,6 +449,45 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun sendMediaAlbumUris(
+        chatId: Long,
+        uris: List<Uri>,
+        caption: String = "",
+        replyToId: Long? = null
+    ) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val items = mutableListOf<com.flux.shared.max.MaxMediaUploadItem>()
+            for ((idx, uri) in uris.withIndex()) {
+                val mime = app.contentResolver.getType(uri).orEmpty().ifBlank { "image/jpeg" }
+                val isVideo = mime.startsWith("video/", ignoreCase = true)
+                val file = MaxUiHelpers.copyUriToTempFile(app, uri, if (isVideo) "album_vid_$idx" else "album_img_$idx")
+                    ?: continue
+                val bytes = runCatching { file.readBytes() }.getOrNull() ?: continue
+                if (bytes.isEmpty()) continue
+                items.add(
+                    com.flux.shared.max.MaxMediaUploadItem(
+                        kind = if (isVideo) "VIDEO" else "PHOTO",
+                        fileName = file.name,
+                        mimeType = mime,
+                        bytes = bytes,
+                        localPath = file.absolutePath
+                    )
+                )
+            }
+            if (items.isEmpty()) {
+                _toastMessage.tryEmit("Не удалось прочитать выбранные медиа")
+                return@launch
+            }
+            max.sendMediaAlbumBytes(
+                chatId = chatId,
+                items = items,
+                caption = caption,
+                replyToMessageId = replyToId
+            )
+        }
+    }
+
     fun sendDocumentUri(chatId: Long, uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             val file = MaxUiHelpers.copyUriToTempFile(app, uri, "doc") ?: return@launch
@@ -1173,14 +1212,24 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun fetchUserFullProfile(userId: Long): UserFullProfileUi? {
-        if (max.userById(userId) == null) {
-            max.hydrateUsersByIds(listOf(userId))
-        }
-        return max.userById(userId)?.toFullProfileUi()
+        val photos = max.fetchUserProfilePhotos(userId)
+        val user = max.userById(userId) ?: return null
+        val mergedPhotos = (photos + user.allPhotoUrls).distinct()
+        return user.toFullProfileUi().copy(
+            avatarLocalPath = mergedPhotos.firstOrNull() ?: user.avatarUrl,
+            photoUrls = mergedPhotos
+        )
     }
 
     suspend fun fetchChatFullProfile(chatId: Long): ChatFullProfileUi? {
         val c = max.chats.value.firstOrNull { it.id == chatId } ?: return null
+        val peerPhotos = c.peerUserId?.takeIf { it > 0L }?.let { uid ->
+            max.fetchUserProfilePhotos(uid)
+        }.orEmpty()
+        val allPhotos = buildList {
+            c.avatarUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+            peerPhotos.forEach { if (it.isNotBlank() && it !in this) add(it) }
+        }
         return ChatFullProfileUi(
             chatId = c.id,
             title = c.title,
@@ -1188,7 +1237,8 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             peerUserId = c.peerUserId,
             memberCount = c.memberCount,
             isMuted = c.isMuted,
-            avatarLocalPath = c.avatarUrl,
+            avatarLocalPath = allPhotos.firstOrNull() ?: c.avatarUrl,
+            photoUrls = allPhotos,
             isVerified = c.isVerified
         )
     }

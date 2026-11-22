@@ -110,6 +110,12 @@ struct FluxTextEntityItem: Hashable {
     let url: String
 }
 
+struct FluxMediaItem: Hashable, Identifiable {
+    let id: String
+    let url: String
+    let isVideo: Bool
+}
+
 struct FluxMessageItem: Identifiable {
     let id: Int64
     let chatId: Int64
@@ -126,6 +132,7 @@ struct FluxMessageItem: Identifiable {
     let isPinned: Bool
     let isDeletedByPeer: Bool
     let photoUrl: String?
+    let mediaItems: [FluxMediaItem]
     let stickerUrl: String?
     let isSticker: Bool
     let isVideoNote: Bool
@@ -266,7 +273,7 @@ final class FluxMaxClient: ObservableObject {
                     content: content,
                     trigger: nil
                 )
-                UNUserNotificationCenter.current().add(req)
+                UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
             }
         }
     }
@@ -291,7 +298,7 @@ final class FluxMaxClient: ObservableObject {
                     content: content,
                     trigger: nil
                 )
-                UNUserNotificationCenter.current().add(req)
+                try? await UNUserNotificationCenter.current().add(req)
             }
         }
         return ok
@@ -492,7 +499,7 @@ final class FluxMaxClient: ObservableObject {
             content: content,
             trigger: nil
         )
-        UNUserNotificationCenter.current().add(req)
+        UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
     }
 
     // MARK: - VPN Bypass & Network Route
@@ -821,6 +828,40 @@ final class FluxMaxClient: ObservableObject {
         )
     }
 
+    func sendMediaAlbum(
+        chatId: Int64,
+        items: [(kind: String, fileName: String, mimeType: String, data: Data)],
+        caption: String = ""
+    ) async {
+        let uploadItems: [MaxMediaUploadItem] = items.compactMap { item in
+            guard !item.data.isEmpty else { return nil }
+            return MaxMediaUploadItem(
+                kind: item.kind,
+                fileName: item.fileName,
+                mimeType: item.mimeType,
+                bytes: Self.toKotlinBytes(item.data),
+                localPath: nil,
+                durationSec: 0
+            )
+        }
+        guard !uploadItems.isEmpty else { return }
+        engine.sendMediaAlbumBytes(
+            chatId: chatId,
+            items: uploadItems,
+            caption: caption,
+            replyToMessageId: nil
+        )
+    }
+
+    func fetchUserProfilePhotos(userId: Int64) async -> [String] {
+        guard userId > 0 else { return [] }
+        return await withCheckedContinuation { cont in
+            engine.fetchUserProfilePhotosAsync(userId: userId) { urls in
+                cont.resume(returning: urls)
+            }
+        }
+    }
+
     func sendPhoto(chatId: Int64, imageData: Data, caption: String = "") async {
         await sendAttachment(
             chatId: chatId,
@@ -1025,13 +1066,30 @@ final class FluxMaxClient: ObservableObject {
         var isSticker = false
         var isVideoNote = false
         var mediaLabel: String? = nil
+        var mediaItems: [FluxMediaItem] = []
+
+        for (idx, att) in m.attachments.enumerated() {
+            if let photo = att as? MaxAttachmentPhoto {
+                let u = photo.url ?? photo.localPath
+                if photoUrl == nil { photoUrl = u }
+                if let u, !u.isEmpty {
+                    mediaItems.append(FluxMediaItem(id: "\(m.id)_p_\(idx)", url: u, isVideo: false))
+                }
+            } else if let vid = att as? MaxAttachmentVideo {
+                if !vid.isVideoNote {
+                    let u = vid.thumbnailUrl ?? vid.url ?? vid.localPath ?? ""
+                    mediaItems.append(FluxMediaItem(id: "\(m.id)_v_\(idx)", url: u, isVideo: true))
+                }
+            }
+        }
+
         if let first = m.attachments.first {
             if let photo = first as? MaxAttachmentPhoto {
                 photoUrl = photo.url ?? photo.localPath
-                mediaLabel = "📷 Фото"
+                mediaLabel = mediaItems.count > 1 ? "📷 Фото (\(mediaItems.count))" : "📷 Фото"
             } else if let vid = first as? MaxAttachmentVideo {
                 isVideoNote = vid.isVideoNote
-                mediaLabel = vid.isVideoNote ? "⭕ Видеосообщение" : "🎬 Видео"
+                mediaLabel = vid.isVideoNote ? "⭕ Видеосообщение" : (mediaItems.count > 1 ? "🎬 Медиа (\(mediaItems.count))" : "🎬 Видео")
             } else if first is MaxAttachmentAudio {
                 mediaLabel = "🎤 Голосовое сообщение"
             } else if let file = first as? MaxAttachmentFile {
@@ -1096,6 +1154,7 @@ final class FluxMaxClient: ObservableObject {
             isPinned: m.isPinned,
             isDeletedByPeer: m.isDeletedByPeer,
             photoUrl: photoUrl,
+            mediaItems: mediaItems,
             stickerUrl: stickerUrl,
             isSticker: isSticker,
             isVideoNote: isVideoNote,

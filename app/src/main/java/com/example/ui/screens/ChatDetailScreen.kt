@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -241,6 +244,7 @@ fun ChatDetailScreen(
     onSendText: (Long, String, Long?) -> Unit,
     onSendFormatted: (Long, String, List<TextEntityUi>, Long?, Boolean, Int?, Boolean, Int?, Long?) -> Unit = { cid, txt, _, rep, _, _, _, _, _ -> onSendText(cid, txt, rep) },
     onSendPhotoUri: (Long, android.net.Uri) -> Unit,
+    onSendMediaAlbumUris: (Long, List<android.net.Uri>, String, Long?) -> Unit = { _, _, _, _ -> },
     onSendEditedPhotoFile: (Long, String, String, Boolean, Int?) -> Unit = { _, _, _, _, _ -> },
     onSendEditedVideoFile: (Long, String, String, Boolean, Int, Int?) -> Unit = { _, _, _, _, _, _ -> },
     onSendVideoNoteFile: (Long, String, Int, Int?) -> Unit = { _, _, _, _ -> },
@@ -516,10 +520,14 @@ fun ChatDetailScreen(
         }
     }
 
+    var pendingAlbumUris by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
+    var pendingAlbumCaption by remember { mutableStateOf("") }
+
     val mediaPickerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
+        ActivityResultContracts.PickMultipleVisualMedia(10)
+    ) { uris ->
+        if (uris.size == 1) {
+            val uri = uris.first()
             scope.launch {
                 val mime = context.contentResolver.getType(uri).orEmpty()
                 val isVideo = mime.startsWith("video/")
@@ -534,6 +542,9 @@ fun ChatDetailScreen(
                     }
                 }
             }
+        } else if (uris.size > 1) {
+            pendingAlbumUris = uris
+            pendingAlbumCaption = ""
         }
     }
 
@@ -553,8 +564,13 @@ fun ChatDetailScreen(
     val listState = rememberLazyListState()
     val reversedMessages = remember(effectiveMessages) { effectiveMessages.asReversed() }
     val allChatPhotoPaths = remember(effectiveMessages) {
-        effectiveMessages.mapNotNull { m ->
-            (m.media as? MessageMediaUi.Photo)?.localPath?.takeIf { File(it).exists() }
+        effectiveMessages.flatMap { m ->
+            val list = if (m.attachments.isNotEmpty()) m.attachments else listOf(m.media)
+            list.mapNotNull { att ->
+                (att as? MessageMediaUi.Photo)?.let { p ->
+                    p.localPath?.takeIf { File(it).exists() } ?: p.remoteUrl?.takeIf { it.isNotBlank() }
+                }
+            }
         }
     }
     val pinnedMessage = remember(effectiveMessages) { effectiveMessages.lastOrNull { it.isPinned } }
@@ -1750,6 +1766,103 @@ fun ChatDetailScreen(
         }
     }
 
+    if (pendingAlbumUris.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { pendingAlbumUris = emptyList() },
+            title = {
+                Text(
+                    text = "Отправить медиа (${pendingAlbumUris.size})",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        pendingAlbumUris.forEachIndexed { idx, uri ->
+                            val isVid = context.contentResolver.getType(uri).orEmpty().startsWith("video/")
+                            Box(
+                                modifier = Modifier
+                                    .size(92.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                            ) {
+                                Image(
+                                    painter = rememberAsyncImagePainter(model = uri),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                if (isVid) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(4.dp)
+                                            .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                                    ) {
+                                        Text("Видео", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(4.dp)
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.65f))
+                                        .clickable {
+                                            pendingAlbumUris = pendingAlbumUris.toMutableList().also { it.removeAt(idx) }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Удалить",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = pendingAlbumCaption,
+                        onValueChange = { pendingAlbumCaption = it },
+                        placeholder = { Text("Подпись к медиа...") },
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val toSend = pendingAlbumUris
+                        val cap = pendingAlbumCaption.trim()
+                        val repId = replyingTo?.id
+                        pendingAlbumUris = emptyList()
+                        pendingAlbumCaption = ""
+                        replyingTo = null
+                        onSendMediaAlbumUris(chatId, toSend, cap, repId)
+                    },
+                    modifier = Modifier.testTag("send_multi_media_button")
+                ) {
+                    Text("Отправить (${pendingAlbumUris.size})")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingAlbumUris = emptyList() }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
+    }
+
     activeMediaEditor?.let { mediaInput ->
         InAppMediaViewerAndEditor(
             input = mediaInput,
@@ -2385,7 +2498,74 @@ private fun MessageBubbleRow(
                         FluxGifProtocol.extractGifUrl(message.text)
                     }
 
-                    if (fluxGifUrl == null) when (val media = message.media) {
+                    val visualAlbumItems = remember(message.attachments) {
+                        message.attachments.filter { it is MessageMediaUi.Photo || it is MessageMediaUi.Video }
+                    }
+                    if (fluxGifUrl == null && visualAlbumItems.size > 1) {
+                        val photoContext = LocalContext.current
+                        val hasOddLead = visualAlbumItems.size % 2 == 1
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                        ) {
+                            var cursor = 0
+                            if (hasOddLead) {
+                                val lead = visualAlbumItems[0]
+                                AlbumMediaTile(
+                                    media = lead,
+                                    photoContext = photoContext,
+                                    strings = strings,
+                                    onPhotoClick = onPhotoClick,
+                                    onVideoClick = onVideoClick,
+                                    onDownloadFile = onDownloadFile,
+                                    onResolveMediaUrl = onResolveMediaUrl,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(176.dp)
+                                )
+                                cursor = 1
+                            }
+                            while (cursor < visualAlbumItems.size) {
+                                val leftItem = visualAlbumItems[cursor]
+                                val rightItem = visualAlbumItems.getOrNull(cursor + 1)
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    AlbumMediaTile(
+                                        media = leftItem,
+                                        photoContext = photoContext,
+                                        strings = strings,
+                                        onPhotoClick = onPhotoClick,
+                                        onVideoClick = onVideoClick,
+                                        onDownloadFile = onDownloadFile,
+                                        onResolveMediaUrl = onResolveMediaUrl,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(132.dp)
+                                    )
+                                    if (rightItem != null) {
+                                        AlbumMediaTile(
+                                            media = rightItem,
+                                            photoContext = photoContext,
+                                            strings = strings,
+                                            onPhotoClick = onPhotoClick,
+                                            onVideoClick = onVideoClick,
+                                            onDownloadFile = onDownloadFile,
+                                            onResolveMediaUrl = onResolveMediaUrl,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(132.dp)
+                                        )
+                                    }
+                                }
+                                cursor += 2
+                            }
+                        }
+                        if (message.text.isNotBlank()) Spacer(modifier = Modifier.height(6.dp))
+                    } else if (fluxGifUrl == null) when (val media = message.media) {
                         is MessageMediaUi.Photo -> {
                             val photoContext = LocalContext.current
                             val photoModel: Any? = remember(media.localPath, media.remoteUrl) {
@@ -3058,6 +3238,128 @@ private fun ChatDateSeparatorPill(timestampSec: Int) {
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
             )
         }
+    }
+}
+
+@Composable
+private fun AlbumMediaTile(
+    media: MessageMediaUi,
+    photoContext: android.content.Context,
+    strings: FluxStrings,
+    onPhotoClick: (String) -> Unit,
+    onVideoClick: (String) -> Unit,
+    onDownloadFile: (Int) -> Unit,
+    onResolveMediaUrl: suspend (MessageMediaUi) -> String?,
+    modifier: Modifier = Modifier
+) {
+    val scope = rememberCoroutineScope()
+    when (media) {
+        is MessageMediaUi.Photo -> {
+            val model: Any? = remember(media.localPath, media.remoteUrl) {
+                when {
+                    !media.localPath.isNullOrBlank() && File(media.localPath).exists() -> File(media.localPath)
+                    !media.remoteUrl.isNullOrBlank() -> media.remoteUrl
+                    else -> null
+                }
+            }
+            if (model != null) {
+                val request = remember(model) {
+                    ImageRequest.Builder(photoContext)
+                        .data(model)
+                        .size(Size(540, 540))
+                        .crossfade(false)
+                        .build()
+                }
+                Box(
+                    modifier = modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable {
+                            val target = (model as? File)?.absolutePath ?: media.remoteUrl
+                            if (!target.isNullOrBlank()) onPhotoClick(target)
+                        }
+                ) {
+                    Image(
+                        painter = rememberAsyncImagePainter(model = request),
+                        contentDescription = strings.photoLabel,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            } else {
+                Box(
+                    modifier = modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable { onDownloadFile(media.fileId) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.Download, contentDescription = strings.photoLabel)
+                }
+            }
+        }
+        is MessageMediaUi.Video -> {
+            val thumbModel: Any? = remember(media.localPath) {
+                media.localPath?.takeIf { File(it).exists() }?.let { File(it) }
+            }
+            Box(
+                modifier = modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF141822))
+                    .clickable {
+                        val existing = media.localPath?.takeIf { File(it).exists() }
+                            ?: media.remoteUrl?.takeIf { it.isNotBlank() }
+                        if (!existing.isNullOrBlank()) {
+                            onVideoClick(existing)
+                        } else {
+                            scope.launch {
+                                val resolved = onResolveMediaUrl(media)
+                                if (!resolved.isNullOrBlank()) onVideoClick(resolved)
+                                else onDownloadFile(media.fileId)
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                if (thumbModel != null) {
+                    Image(
+                        painter = rememberAsyncImagePainter(model = thumbModel),
+                        contentDescription = strings.videoLabel,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.58f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = strings.videoLabel,
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                if (media.durationSec > 0) {
+                    val mm = media.durationSec / 60
+                    val ss = media.durationSec % 60
+                    Text(
+                        text = "$mm:${ss.toString().padStart(2, '0')}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(6.dp)
+                            .background(Color.Black.copy(alpha = 0.62f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+        else -> Unit
     }
 }
 

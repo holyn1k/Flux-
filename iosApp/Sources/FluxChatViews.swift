@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import PhotosUI
+import UniformTypeIdentifiers
 import AVFoundation
 import WebKit
 import FluxShared
@@ -808,6 +809,40 @@ private struct MessageBubble: View {
                     .font(.system(size: 46))
                     .foregroundStyle(.white.opacity(0.92))
             }
+        } else if msg.mediaItems.count > 1 {
+            LazyVGrid(
+                columns: [GridItem(.flexible(), spacing: 3), GridItem(.flexible(), spacing: 3)],
+                spacing: 3
+            ) {
+                ForEach(msg.mediaItems) { item in
+                    ZStack {
+                        if let url = URL(string: item.url), item.url.hasPrefix("http") {
+                            AsyncImage(url: url) { phase in
+                                if let img = phase.image {
+                                    img.resizable()
+                                        .scaledToFill()
+                                        .frame(width: 112, height: 112)
+                                        .clipped()
+                                } else {
+                                    Color.secondary.opacity(0.18)
+                                        .frame(width: 112, height: 112)
+                                }
+                            }
+                        } else {
+                            Color.black.opacity(0.7)
+                                .frame(width: 112, height: 112)
+                        }
+                        if item.isVideo {
+                            Image(systemName: "play.circle.fill")
+                                .font(.title2)
+                                .foregroundStyle(.white.opacity(0.92))
+                        }
+                    }
+                    .frame(width: 112, height: 112)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                }
+            }
+            .frame(maxWidth: 230)
         } else if let urlStr = msg.photoUrl, let url = URL(string: urlStr), urlStr.hasPrefix("http") {
             AsyncImage(url: url) { phase in
                 if let img = phase.image {
@@ -1191,21 +1226,40 @@ private struct ChatAttachmentSheet: View {
     let palette: FluxPalette
     let onOpenVideoNote: () -> Void
 
-    @State private var pickedPhoto: PhotosPickerItem? = nil
+    @State private var pickedPhotos: [PhotosPickerItem] = []
 
     var body: some View {
         NavigationStack {
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
-                PhotosPicker(selection: $pickedPhoto, matching: .any(of: [.images, .videos])) {
+                PhotosPicker(selection: $pickedPhotos, maxSelectionCount: 10, matching: .any(of: [.images, .videos])) {
                     attachTile(icon: "photo.on.rectangle.angled", title: strings.sendPhoto, color: palette.primary)
                 }
-                .onChange(of: pickedPhoto) { item in
-                    guard let item else { return }
+                .onChange(of: pickedPhotos) { items in
+                    guard !items.isEmpty else { return }
                     Task {
-                        if let data = try? await item.loadTransferable(type: Data.self) {
-                            await maxClient.sendPhoto(chatId: chatId, imageData: data)
+                        var payload: [(kind: String, fileName: String, mimeType: String, data: Data)] = []
+                        let ts = Int(Date().timeIntervalSince1970)
+                        for (idx, item) in items.enumerated() {
+                            let isMovie = item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) })
+                            if isMovie, let mov = try? await item.loadTransferable(type: FluxPickedMovieFile.self),
+                               let data = try? Data(contentsOf: mov.url), !data.isEmpty {
+                                payload.append((kind: "VIDEO", fileName: "vid_\(ts)_\(idx).mp4", mimeType: "video/mp4", data: data))
+                            } else if let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty {
+                                payload.append((kind: "PHOTO", fileName: "img_\(ts)_\(idx).jpg", mimeType: "image/jpeg", data: data))
+                            }
                         }
-                        pickedPhoto = nil
+                        if payload.count == 1, let first = payload.first {
+                            await maxClient.sendAttachment(
+                                chatId: chatId,
+                                kind: first.kind,
+                                fileName: first.fileName,
+                                mimeType: first.mimeType,
+                                data: first.data
+                            )
+                        } else if payload.count > 1 {
+                            await maxClient.sendMediaAlbum(chatId: chatId, items: payload)
+                        }
+                        pickedPhotos = []
                         dismiss()
                     }
                 }

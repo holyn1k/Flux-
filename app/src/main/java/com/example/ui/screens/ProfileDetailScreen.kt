@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -69,8 +72,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -274,16 +279,40 @@ fun ProfileDetailScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         val isUserOnline = up?.status == UserStatusUi.ONLINE
-                        FluxAvatar(
-                            title = cp?.title ?: strings.profile,
-                            localPath = cp?.avatarLocalPath,
-                            size = 92.dp,
-                            isOnline = isUserOnline,
-                            isSavedMessages = cp?.kind == ChatKind.SAVED_MESSAGES,
-                            modifier = Modifier.clickable(enabled = !cp?.avatarLocalPath.isNullOrBlank()) {
-                                showAvatarPreview = true
+                        val heroPhotos = remember(up?.photoUrls, up?.avatarLocalPath, cp?.photoUrls, cp?.avatarLocalPath) {
+                            buildList {
+                                up?.photoUrls?.forEach { if (it.isNotBlank() && it !in this) add(it) }
+                                up?.avatarLocalPath?.takeIf { it.isNotBlank() && it !in this }?.let { add(it) }
+                                cp?.photoUrls?.forEach { if (it.isNotBlank() && it !in this) add(it) }
+                                cp?.avatarLocalPath?.takeIf { it.isNotBlank() && it !in this }?.let { add(it) }
                             }
-                        )
+                        }
+                        Box(contentAlignment = Alignment.BottomCenter) {
+                            FluxAvatar(
+                                title = cp?.title ?: strings.profile,
+                                localPath = heroPhotos.firstOrNull() ?: cp?.avatarLocalPath,
+                                size = 92.dp,
+                                isOnline = isUserOnline,
+                                isSavedMessages = cp?.kind == ChatKind.SAVED_MESSAGES,
+                                modifier = Modifier.clickable(enabled = heroPhotos.isNotEmpty()) {
+                                    showAvatarPreview = true
+                                }
+                            )
+                            if (heroPhotos.size > 1) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                ) {
+                                    Text(
+                                        text = "${heroPhotos.size} фото",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
                         Spacer(modifier = Modifier.height(10.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -662,18 +691,107 @@ fun ProfileDetailScreen(
         }
     }
 
-    if (showAvatarPreview && !chatProfile?.avatarLocalPath.isNullOrBlank()) {
-        val src = chatProfile!!.avatarLocalPath!!
-        Dialog(onDismissRequest = { showAvatarPreview = false }) {
-            Surface(shape = RoundedCornerShape(20.dp)) {
-                Image(
-                    painter = rememberAsyncImagePainter(model = if (src.startsWith("http")) src else File(src)),
-                    contentDescription = chatProfile?.title,
-                    contentScale = ContentScale.Crop,
+    val allProfilePhotos = remember(userProfile?.photoUrls, userProfile?.avatarLocalPath, chatProfile?.photoUrls, chatProfile?.avatarLocalPath) {
+        buildList {
+            userProfile?.photoUrls?.forEach { if (it.isNotBlank() && it !in this) add(it) }
+            userProfile?.avatarLocalPath?.takeIf { it.isNotBlank() && it !in this }?.let { add(it) }
+            chatProfile?.photoUrls?.forEach { if (it.isNotBlank() && it !in this) add(it) }
+            chatProfile?.avatarLocalPath?.takeIf { it.isNotBlank() && it !in this }?.let { add(it) }
+        }
+    }
+
+    if (showAvatarPreview && allProfilePhotos.isNotEmpty()) {
+        val pagerState = rememberPagerState(initialPage = 0, pageCount = { allProfilePhotos.size })
+        Dialog(
+            onDismissRequest = { showAvatarPreview = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+            ) {
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxSize()
+                ) { page ->
+                    val src = allProfilePhotos[page]
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable { showAvatarPreview = false },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = rememberAsyncImagePainter(model = if (src.startsWith("http")) src else File(src)),
+                            contentDescription = chatProfile?.title,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+
+                // Top bar: counter + title + close button
+                Row(
                     modifier = Modifier
-                        .size(300.dp)
-                        .clickable { showAvatarPreview = false }
-                )
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .align(Alignment.TopCenter),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = chatProfile?.title.orEmpty(),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${pagerState.currentPage + 1} / ${allProfilePhotos.size}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.78f)
+                        )
+                    }
+                    IconButton(
+                        onClick = { showAvatarPreview = false },
+                        modifier = Modifier.testTag("profile_photo_viewer_close")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Закрыть",
+                            tint = Color.White
+                        )
+                    }
+                }
+
+                // Bottom page dots indicator when user has multiple profile photos
+                if (allProfilePhotos.size > 1) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(bottom = 22.dp)
+                            .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        allProfilePhotos.indices.forEach { idx ->
+                            val selected = idx == pagerState.currentPage
+                            Box(
+                                modifier = Modifier
+                                    .size(if (selected) 8.dp else 6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (selected) Color.White else Color.White.copy(alpha = 0.4f))
+                            )
+                        }
+                    }
+                }
             }
         }
     }

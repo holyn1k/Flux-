@@ -53,6 +53,7 @@ data class MaxUser(
     val phone: String = "",
     val bio: String = "",
     val avatarUrl: String? = null,
+    val photoUrls: List<String> = emptyList(),
     val isOnline: Boolean = false,
     val lastSeenSeconds: Long = 0L,
     val isBot: Boolean = false,
@@ -68,7 +69,24 @@ data class MaxUser(
         get() = listOf(firstName, lastName).filter { it.isNotBlank() }.joinToString(" ").ifBlank {
             username.ifBlank { "Пользователь #$id" }
         }
+
+    val allPhotoUrls: List<String>
+        get() = buildList {
+            avatarUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+            photoUrls.forEach { u ->
+                if (u.isNotBlank() && none { it == u }) add(u)
+            }
+        }
 }
+
+data class MaxMediaUploadItem(
+    val kind: String, // "PHOTO" or "VIDEO"
+    val fileName: String,
+    val mimeType: String,
+    val bytes: ByteArray,
+    val localPath: String? = null,
+    val durationSec: Int = 0
+)
 
 @Serializable
 data class MaxChat(

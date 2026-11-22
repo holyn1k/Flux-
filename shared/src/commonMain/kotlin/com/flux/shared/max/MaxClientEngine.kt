@@ -2876,6 +2876,171 @@ class MaxClientEngine {
     }
 
     /**
+     * Uploads and sends up to 10 photos/videos as a single MAX multi-attachment album message
+     * (automatically splitting larger batches into chunks of 10).
+     */
+    fun sendMediaAlbumBytes(
+        chatId: Long,
+        items: List<MaxMediaUploadItem>,
+        caption: String = "",
+        replyToMessageId: Long? = null
+    ) {
+        val valid = items.filter { it.bytes.isNotEmpty() }
+        if (valid.isEmpty()) {
+            _errors.tryEmit("Не выбрано ни одного медиафайла")
+            return
+        }
+        if (valid.size == 1) {
+            val single = valid.first()
+            sendAttachmentBytesWithDuration(
+                chatId = chatId,
+                kind = single.kind,
+                fileName = single.fileName,
+                mimeType = single.mimeType,
+                bytes = single.bytes,
+                caption = caption,
+                isVideoNote = false,
+                replyToMessageId = replyToMessageId,
+                durationSec = single.durationSec,
+                localPath = single.localPath
+            )
+            return
+        }
+
+        val chunks = valid.chunked(10)
+        chunks.forEachIndexed { chunkIdx, batch ->
+            val batchCaption = if (chunkIdx == 0) caption else ""
+            val batchReplyId = if (chunkIdx == 0) replyToMessageId else null
+            val myId = _currentUser.value?.id ?: 0L
+            val nowMs = platformEpochMillis() + chunkIdx
+            val cid = -Random.nextLong(100_000L, 9_999_999_999L)
+            val optimisticAttaches = batch.map { item ->
+                if (item.kind == "VIDEO") {
+                    MaxAttachment.Video(localPath = item.localPath, durationSec = item.durationSec, isVideoNote = false)
+                } else {
+                    MaxAttachment.Photo(localPath = item.localPath)
+                }
+            }
+            val optimisticMsg = MaxMessage(
+                id = cid,
+                chatId = chatId,
+                senderId = myId,
+                senderName = _currentUser.value?.fullName ?: "Вы",
+                senderAvatarUrl = _currentUser.value?.avatarUrl,
+                isOutgoing = true,
+                text = batchCaption,
+                timestampSec = nowMs / 1000L,
+                timestampMs = nowMs,
+                isSending = true,
+                attachments = optimisticAttaches
+            )
+            upsertMessage(chatId, optimisticMsg)
+
+            scope.launch {
+                val uploadedAttaches = mutableListOf<JsonObject>()
+                val uploadedLocals = mutableListOf<String?>()
+
+                for (item in batch) {
+                    val isVideo = item.kind == "VIDEO"
+                    val initRes = if (isVideo) {
+                        sendRequest(MaxOpcode.VIDEO_UPLOAD, buildJsonObject { put("count", JsonPrimitive(1)) })
+                    } else {
+                        sendRequest(MaxOpcode.PHOTO_UPLOAD, buildJsonObject { put("count", JsonPrimitive(1)) })
+                    }
+                    val initPayload = initRes.getOrNull() ?: continue
+                    val infoObj = initPayload.arr("info")?.firstOrNull()?.asObjOrNull()
+                    val uploadUrl = initPayload.str("url") ?: infoObj?.str("url") ?: continue
+                    val uploadedBody = platformHttpUpload(
+                        uploadUrl = uploadUrl,
+                        fieldName = "file",
+                        fileName = item.fileName,
+                        mimeType = item.mimeType,
+                        bytes = item.bytes
+                    ) ?: continue
+                    val parsedUpload = runCatching {
+                        if (uploadedBody.trim().startsWith("{")) {
+                            MaxPacketCodec.json.decodeFromString(JsonObject.serializer(), uploadedBody)
+                        } else null
+                    }.getOrNull()
+
+                    val attachJson = if (isVideo) {
+                        buildJsonObject {
+                            put("_type", JsonPrimitive("VIDEO"))
+                            val vidId = infoObj?.longOrNull("videoId")
+                                ?: parsedUpload?.longOrNull("videoId")
+                                ?: infoObj?.longOrNull("id")
+                                ?: 0L
+                            put("videoId", JsonPrimitive(vidId))
+                            val token = infoObj?.str("token") ?: parsedUpload?.str("token").orEmpty()
+                            if (token.isNotBlank()) put("token", JsonPrimitive(token))
+                            if (item.durationSec > 0) put("duration", JsonPrimitive(item.durationSec * 1000L))
+                        }
+                    } else {
+                        val token = parsedUpload?.obj("photos")?.values?.firstOrNull()?.asObjOrNull()?.str("token")
+                            ?: parsedUpload?.str("token").orEmpty()
+                        if (token.isBlank()) continue
+                        buildJsonObject {
+                            put("_type", JsonPrimitive("PHOTO"))
+                            put("photoToken", JsonPrimitive(token))
+                        }
+                    }
+                    uploadedAttaches.add(attachJson)
+                    uploadedLocals.add(item.localPath)
+                }
+
+                if (uploadedAttaches.isEmpty()) {
+                    markOptimisticFailed(chatId, cid)
+                    _errors.tryEmit("Не удалось загрузить медиа на сервер MAX")
+                    return@launch
+                }
+
+                val msgObj = buildJsonObject {
+                    put("text", JsonPrimitive(batchCaption))
+                    put("cid", JsonPrimitive(cid))
+                    put("elements", JsonArray(emptyList()))
+                    put("attaches", buildJsonArray { uploadedAttaches.forEach { add(it) } })
+                    if (batchReplyId != null && batchReplyId > 0L) {
+                        put("link", buildJsonObject {
+                            put("type", JsonPrimitive("REPLY"))
+                            put("messageId", JsonPrimitive(batchReplyId.toString()))
+                        })
+                    }
+                }
+                val sendRes = sendRequest(
+                    MaxOpcode.MSG_SEND,
+                    buildJsonObject {
+                        put("chatId", JsonPrimitive(chatId))
+                        put("message", msgObj)
+                        put("notify", JsonPrimitive(true))
+                    }
+                )
+                sendRes.onSuccess { p ->
+                    val curMyId = _currentUser.value?.id ?: 0L
+                    val parsed = p.obj("message")?.let { MaxMappers.parseMessage(it, chatId, curMyId, usersById) }
+                    if (parsed != null) {
+                        val patched = parsed.attachments.mapIndexed { idx, att ->
+                            val lp = uploadedLocals.getOrNull(idx)
+                            when (att) {
+                                is MaxAttachment.Photo -> att.copy(localPath = lp ?: att.localPath)
+                                is MaxAttachment.Video -> att.copy(localPath = lp ?: att.localPath)
+                                else -> att
+                            }
+                        }
+                        val finalMsg = parsed.copy(attachments = patched.ifEmpty { optimisticAttaches })
+                        replaceOptimisticMessage(chatId, cid, finalMsg)
+                        updateChatFromIncomingMessage(chatId, finalMsg)
+                    } else {
+                        replaceOptimisticMessage(chatId, cid, optimisticMsg.copy(isSending = false))
+                    }
+                }.onFailure { err ->
+                    markOptimisticFailed(chatId, cid)
+                    _errors.tryEmit(err.message ?: "Ошибка отправки альбома")
+                }
+            }
+        }
+    }
+
+    /**
      * Resolves a fresh playable MP4/HLS URL for MAX videos & circular video notes via VIDEO_PLAY_URL (83),
      * and caches the resolved URL directly on the message in state.
      */
@@ -4119,7 +4284,12 @@ class MaxClientEngine {
             fun ingestInlineSet(sObj: JsonObject, pendingStickerIds: MutableSet<Long>) {
                 val sid = sObj.longOrNull("id") ?: sObj.longOrNull("setId") ?: return
                 val title = sObj.str("name") ?: sObj.str("title") ?: "Набор #$sid"
-                val stickersArr = sObj.arr("stickers") ?: sObj.arr("stickerIds") ?: sObj.arr("items") ?: JsonArray(emptyList())
+                val stickersArr = sObj.arr("stickers")
+                    ?: sObj.arr("stickerIds")
+                    ?: sObj.arr("animojiIds")
+                    ?: sObj.arr("animojis")
+                    ?: sObj.arr("items")
+                    ?: JsonArray(emptyList())
                 val entries = mutableListOf<Any>()
                 stickersArr.forEach { stEl ->
                     val stObj = stEl.asObjOrNull()
@@ -4151,17 +4321,17 @@ class MaxClientEngine {
                         return@forEach
                     }
                     val o = el.asObjOrNull() ?: return@forEach
-                    val nestedSticker = o.obj("sticker")
+                    val nestedSticker = o.obj("sticker") ?: o.obj("animoji")
                     if (nestedSticker != null) {
                         val st = ingestInlineSticker(nestedSticker)
                         if (st != null) targetIds.add(st.id)
                     }
-                    val nestedSet = o.obj("stickerSet") ?: o.obj("set")
+                    val nestedSet = o.obj("stickerSet") ?: o.obj("set") ?: o.obj("animojiSet")
                     if (nestedSet != null) {
                         ingestInlineSet(nestedSet, pendingStickerIds)
                         (nestedSet.longOrNull("id") ?: nestedSet.longOrNull("setId"))?.takeIf { it > 0L }?.let { targetIds.add(it) }
                     }
-                    if (expectSets && (o.arr("stickers") != null || o.arr("stickerIds") != null || o.str("name") != null || o.str("title") != null)) {
+                    if (expectSets && (o.arr("stickers") != null || o.arr("stickerIds") != null || o.arr("animojiIds") != null || o.str("name") != null || o.str("title") != null)) {
                         ingestInlineSet(o, pendingStickerIds)
                         (o.longOrNull("id") ?: o.longOrNull("setId"))?.takeIf { it > 0L }?.let { targetIds.add(it) }
                     } else if (!expectSets && (o.str("url") != null || o.str("baseUrl") != null || o.str("lottieUrl") != null || o.str("previewUrl") != null)) {
@@ -4187,6 +4357,7 @@ class MaxClientEngine {
                 extractIdsAndInlineFromArray(resp.arr("sets"), if (expectSets) targetIds else collectedSetIds, pendingStickerIds, expectSets = true)
                 extractIdsAndInlineFromArray(resp.arr("favoriteStickerSets"), collectedSetIds, pendingStickerIds, expectSets = true)
                 extractIdsAndInlineFromArray(resp.arr("animojiSets"), collectedAnimojiSetIds, pendingStickerIds, expectSets = true)
+                extractIdsAndInlineFromArray(resp.arr("animojis"), collectedFavIds, pendingStickerIds, expectSets = false)
                 extractIdsAndInlineFromArray(resp.arr("favoriteStickers"), collectedFavIds, pendingStickerIds, expectSets = false)
                 extractIdsAndInlineFromArray(resp.arr("recentStickers"), collectedRecentIds, pendingStickerIds, expectSets = false)
                 extractIdsAndInlineFromArray(resp.arr("stickers"), if (expectSets) collectedFavIds else targetIds, pendingStickerIds, expectSets = false)
@@ -4198,24 +4369,26 @@ class MaxClientEngine {
                     extractIdsAndInlineFromArray(assetsMap.arr("ANIMOJI_SET"), collectedAnimojiSetIds, pendingStickerIds, expectSets = true)
                     extractIdsAndInlineFromArray(assetsMap.arr("FAVORITE_STICKER"), collectedFavIds, pendingStickerIds, expectSets = false)
                     extractIdsAndInlineFromArray(assetsMap.arr("STICKER"), collectedFavIds, pendingStickerIds, expectSets = false)
+                    extractIdsAndInlineFromArray(assetsMap.arr("ANIMOJI"), collectedFavIds, pendingStickerIds, expectSets = false)
                     extractIdsAndInlineFromArray(assetsMap.arr("RECENT"), collectedRecentIds, pendingStickerIds, expectSets = false)
                 }
             }
 
-            // 1. Official MAX ASSETS_GET (opcode 26) with clean minimal {"type": ..., "sync": 0} (no conflicting count/from)
+            // 1. Official MAX ASSETS_GET (opcode 26) with clean {"type": ..., "sync": cursor} full cursor sweep
             suspend fun fetchCleanSyncedAssets(assetType: String, targetIds: MutableSet<Long>, expectSets: Boolean) {
                 var syncCursor = 0L
                 val seenCursors = HashSet<Long>()
-                for (page in 0 until 8) {
+                for (page in 0 until 24) {
                     val req = buildJsonObject {
                         put("type", JsonPrimitive(assetType))
                         put("sync", JsonPrimitive(syncCursor))
                     }
                     val resp = sendRequest(MaxOpcode.ASSETS_GET, req).getOrNull() ?: break
-                    val before = targetIds.size
+                    val beforeTotal = targetIds.size + rawSetInfosById.size + resolvedStickers.size
                     ingestAssetResponse(resp, targetIds, expectSets)
-                    val nextMarker = resp.longOrNull("marker") ?: 0L
-                    if (nextMarker > 0L && nextMarker != syncCursor && seenCursors.add(nextMarker) && targetIds.size > before) {
+                    val afterTotal = targetIds.size + rawSetInfosById.size + resolvedStickers.size
+                    val nextMarker = resp.longOrNull("marker") ?: resp.longOrNull("sync") ?: 0L
+                    if (nextMarker > 0L && nextMarker != syncCursor && seenCursors.add(nextMarker) && (afterTotal > beforeTotal || page == 0)) {
                         syncCursor = nextMarker
                     } else {
                         break
@@ -4392,32 +4565,41 @@ class MaxClientEngine {
                 }
 
                 for (chunk in missing.chunked(15)) {
-                    val got = fetchSetChunk(chunk)
-                    if (got == 0 && chunk.size > 3) {
-                        for (sub in chunk.chunked(3)) {
+                    fetchSetChunk(chunk)
+                    val stillMissingInChunk = chunk.filter { !rawSetInfosById.containsKey(it) }
+                    if (stillMissingInChunk.isNotEmpty() && chunk.size > 1) {
+                        for (sub in stillMissingInChunk.chunked(3)) {
                             fetchSetChunk(sub)
+                        }
+                        val lastMissing = stillMissingInChunk.filter { !rawSetInfosById.containsKey(it) }
+                        if (lastMissing.size <= 12) {
+                            for (singleId in lastMissing) {
+                                fetchSetChunk(listOf(singleId))
+                            }
                         }
                     }
                 }
             }
 
             resolveSetIds(collectedSetIds, "STICKER_SET")
+            val stillMissingSets = collectedSetIds.filter { !rawSetInfosById.containsKey(it) }
+            if (stillMissingSets.isNotEmpty()) {
+                resolveSetIds(stillMissingSets, "FAVORITE_STICKER_SET")
+            }
             if (collectedAnimojiSetIds.isNotEmpty()) {
                 resolveSetIds(collectedAnimojiSetIds, "ANIMOJI_SET")
-                // Fallback: some animoji sets are returned via STICKER_SET
                 val unresolvedAnimoji = collectedAnimojiSetIds.filter { !rawSetInfosById.containsKey(it) }
                 if (unresolvedAnimoji.isNotEmpty()) {
                     resolveSetIds(unresolvedAnimoji, "STICKER_SET")
                 }
             }
 
-            // 5. Resiliently resolve individual stickers in chunks of 35 (with sub-chunk fallback)
-            val unresolvedStickerIds = pendingStickerIds.filter { !resolvedStickers.containsKey(it) }
-            suspend fun fetchStickerChunk(chunk: List<Long>): Int {
+            // 5. Resiliently resolve individual stickers & animoji in chunks (with partial-miss retry!)
+            suspend fun fetchStickerChunk(chunk: List<Long>, assetType: String = "STICKER"): Int {
                 val stRes = sendRequest(
                     MaxOpcode.ASSETS_GET_BY_IDS,
                     buildJsonObject {
-                        put("type", JsonPrimitive("STICKER"))
+                        put("type", JsonPrimitive(assetType))
                         put("ids", buildJsonArray { chunk.forEach { add(JsonPrimitive(it)) } })
                     }
                 ).getOrNull() ?: return 0
@@ -4425,6 +4607,7 @@ class MaxClientEngine {
                 var parsedCount = 0
                 val stArrays = listOfNotNull(
                     stRes.arr("stickers"),
+                    stRes.arr("animojis"),
                     stRes.arr("assets"),
                     stRes.arr("items")
                 )
@@ -4435,6 +4618,7 @@ class MaxClientEngine {
                 }
                 val stMaps = listOfNotNull(
                     stRes.obj("stickers"),
+                    stRes.obj("animojis"),
                     stRes.obj("assets")
                 )
                 for (stMap in stMaps) {
@@ -4445,13 +4629,22 @@ class MaxClientEngine {
                 return parsedCount
             }
 
+            val unresolvedStickerIds = pendingStickerIds.filter { !resolvedStickers.containsKey(it) }
             if (unresolvedStickerIds.isNotEmpty()) {
-                for (chunk in unresolvedStickerIds.chunked(35)) {
-                    val got = fetchStickerChunk(chunk)
-                    if (got == 0 && chunk.size > 5) {
-                        for (sub in chunk.chunked(8)) {
-                            fetchStickerChunk(sub)
+                for (chunk in unresolvedStickerIds.chunked(30)) {
+                    fetchStickerChunk(chunk, "STICKER")
+                    val stillMissing = chunk.filter { !resolvedStickers.containsKey(it) }
+                    if (stillMissing.isNotEmpty() && chunk.size > 5) {
+                        for (sub in stillMissing.chunked(8)) {
+                            fetchStickerChunk(sub, "STICKER")
                         }
+                    }
+                }
+                // Second pass: resolve any remaining animated/animoji stickers via ANIMOJI type
+                val stillUnresolvedForAnimoji = pendingStickerIds.filter { !resolvedStickers.containsKey(it) }
+                if (stillUnresolvedForAnimoji.isNotEmpty()) {
+                    for (chunk in stillUnresolvedForAnimoji.chunked(25)) {
+                        fetchStickerChunk(chunk, "ANIMOJI")
                     }
                 }
             }
@@ -4502,15 +4695,21 @@ class MaxClientEngine {
             obj.str("imageUrl"),
             obj.str("previewUrl"),
             obj.str("thumbnailUrl"),
+            obj.str("preview"),
+            obj.str("thumbnail"),
+            obj.str("iconUrl"),
             obj.str("baseUrl"),
             obj.str("url"),
             obj.obj("photo")?.str("baseUrl"),
             obj.obj("photo")?.str("url"),
+            obj.obj("image")?.str("url"),
+            obj.str("mp4Url"),
+            obj.str("webmUrl"),
             obj.str("lottieUrl")
         ).filter { it.isNotBlank() }
         val rasterUrl = candidates.firstOrNull { cand ->
             val low = cand.substringBefore("?").lowercase()
-            !low.endsWith(".json") && !low.endsWith(".tgs") && !low.endsWith(".lottie")
+            !low.endsWith(".json") && !low.endsWith(".tgs") && !low.endsWith(".lottie") && !low.endsWith(".mp4") && !low.endsWith(".webm")
         }
         val url = rasterUrl ?: candidates.firstOrNull()
         val emoji = obj.str("emoji")
@@ -5271,23 +5470,36 @@ class MaxClientEngine {
             put("device_id", JsonPrimitive(devId))
             put("client_type", JsonPrimitive("SDK_ANDROID"))
             put("client_version", JsonPrimitive("1.1"))
-            put("version", JsonPrimitive(3))
+            put("version", JsonPrimitive(2))
             put("auth_token", JsonPrimitive(callToken))
             put("token", JsonPrimitive(callToken))
         }.toString()
 
-        // Step A: auth.anonymLogin with application_key + call_token
-        val loginParams = listOf(
-            "application_key" to applicationKey,
-            "method" to "auth.anonymLogin",
-            "format" to "JSON",
-            "session_data" to sessionDataJson,
-            "token" to callToken,
-            "device_id" to devId
-        )
-        val loginRaw = platformHttpPostJson(fbUrl, buildFormUrlEncoded(loginParams), headers)
-            ?: return NativeCallsStartResult(errorMessage = "Нет ответа от calls.okcdn.ru")
-        val loginObj = runCatching { MaxPacketCodec.json.parseToJsonElement(loginRaw).asObjOrNull() }.getOrNull()
+        // Step A: Prefer authenticated auth.loginByToken (required to ring a callee_id), fallback to auth.anonymLogin
+        suspend fun tryCallsAuth(methodName: String, targetUrl: String): JsonObject? {
+            val params = listOf(
+                "application_key" to applicationKey,
+                "method" to methodName,
+                "format" to "JSON",
+                "session_data" to sessionDataJson,
+                "token" to callToken,
+                "device_id" to devId
+            )
+            val raw = platformHttpPostJson(targetUrl, buildFormUrlEncoded(params), headers) ?: return null
+            return runCatching { MaxPacketCodec.json.parseToJsonElement(raw).asObjOrNull() }.getOrNull()
+        }
+
+        var activeFbUrl = fbUrl
+        var loginObj = tryCallsAuth("auth.loginByToken", activeFbUrl)
+        if (loginObj?.str("session_key").isNullOrBlank() && loginObj?.str("sessionKey").isNullOrBlank()) {
+            val anonObj = tryCallsAuth("auth.anonymLogin", activeFbUrl)
+            if (anonObj != null && (!anonObj.str("session_key").isNullOrBlank() || !anonObj.str("sessionKey").isNullOrBlank())) {
+                loginObj = anonObj
+            } else if (activeFbUrl != "https://calls.okcdn.ru/fb.do") {
+                activeFbUrl = "https://calls.okcdn.ru/fb.do"
+                loginObj = tryCallsAuth("auth.loginByToken", activeFbUrl) ?: tryCallsAuth("auth.anonymLogin", activeFbUrl) ?: loginObj
+            }
+        }
         val sessionKey = loginObj?.str("session_key")
             ?: loginObj?.str("sessionKey")
             ?: loginObj?.str("token")
@@ -5296,7 +5508,7 @@ class MaxClientEngine {
             ?: loginObj?.str("sessionSecretKey")
             ?: ""
         if (sessionKey.isBlank()) {
-            val errMsg = loginObj?.str("error_msg") ?: loginObj?.str("error_data") ?: "auth.anonymLogin rejected"
+            val errMsg = loginObj?.str("error_msg") ?: loginObj?.str("error_data") ?: "Нет ответа от сервера звонков MAX"
             return NativeCallsStartResult(errorMessage = errMsg)
         }
 
@@ -5307,30 +5519,41 @@ class MaxClientEngine {
             if (chatId != null) put("chatId", JsonPrimitive(chatId))
         }.toString()
 
-        suspend fun invokeStartConversation(includeSessionKeyInSig: Boolean): JsonObject? {
+        suspend fun invokeStartConversation(includeSessionKeyInSig: Boolean, includeCalleeVariants: Boolean): JsonObject? {
             val baseParams = mutableListOf(
                 "application_key" to applicationKey,
                 "format" to "JSON",
                 "method" to "vchat.startConversation",
                 "session_key" to sessionKey,
                 "conversation_id" to conversationId,
-                "callee_id" to peerUserId.toString(),
-                "opponent_id" to peerUserId.toString(),
                 "is_video" to if (isVideo) "true" else "false",
                 "payload" to startPayloadJson
             )
+            if (includeCalleeVariants) {
+                baseParams.add("callee_id" to peerUserId.toString())
+                baseParams.add("opponent_id" to peerUserId.toString())
+                if (chatId != null) baseParams.add("chat_id" to chatId.toString())
+            } else {
+                baseParams.add("callee_id" to peerUserId.toString())
+            }
             if (sessionSecretKey.isNotBlank()) {
                 val sig = computeOkApiSignature(baseParams, sessionSecretKey, includeSessionKey = includeSessionKeyInSig)
                 baseParams.add("sig" to sig)
             }
-            val raw = platformHttpPostJson(fbUrl, buildFormUrlEncoded(baseParams), headers) ?: return null
+            val raw = platformHttpPostJson(activeFbUrl, buildFormUrlEncoded(baseParams), headers) ?: return null
             return runCatching { MaxPacketCodec.json.parseToJsonElement(raw).asObjOrNull() }.getOrNull()
         }
 
-        var startObj = invokeStartConversation(includeSessionKeyInSig = false)
+        var startObj = invokeStartConversation(includeSessionKeyInSig = false, includeCalleeVariants = false)
             ?: return NativeCallsStartResult(errorMessage = "Нет ответа vchat.startConversation")
         if (startObj.intOrNull("error_code") == 104 && sessionSecretKey.isNotBlank()) {
-            startObj = invokeStartConversation(includeSessionKeyInSig = true) ?: startObj
+            startObj = invokeStartConversation(includeSessionKeyInSig = true, includeCalleeVariants = false) ?: startObj
+        }
+        if (startObj.str("endpoint").isNullOrBlank() && startObj.str("wssUrl").isNullOrBlank() && startObj.obj("conversation")?.str("endpoint").isNullOrBlank()) {
+            val altObj = invokeStartConversation(includeSessionKeyInSig = false, includeCalleeVariants = true)
+            if (altObj != null && (!altObj.str("endpoint").isNullOrBlank() || !altObj.str("wssUrl").isNullOrBlank())) {
+                startObj = altObj
+            }
         }
 
         val endpoint = startObj.str("endpoint")
@@ -5451,6 +5674,16 @@ class MaxClientEngine {
         val data = obj.obj("data") ?: obj
 
         when (notif) {
+            "ping" -> {
+                sendSignalingCommand(buildJsonObject { put("command", JsonPrimitive("pong")) }.toString())
+            }
+            "connection", "registered" -> {
+                val extraIce = extractIceServers(obj)
+                val cur = _activeCall.value
+                if (cur != null && cur.callId == callId && extraIce.isNotEmpty()) {
+                    _activeCall.value = cur.copy(iceServers = (cur.iceServers + extraIce).distinct())
+                }
+            }
             "accepted-call", "participant-joined" -> {
                 val cur = _activeCall.value
                 if (cur != null && cur.callId == callId && cur.phase == MaxCallPhase.OUTGOING_RINGING) {
@@ -6003,6 +6236,122 @@ class MaxClientEngine {
 
     fun findUserByPhoneAsync(phone: String, completion: (MaxUser?) -> Unit) {
         scope.launch { completion(findUserByPhone(phone)) }
+    }
+
+    /**
+     * Refreshes full user info via CONTACT_INFO_BATCH (32) and collects all distinct profile photos
+     * (from photos/avatars/profilePhotos/baseUrl/baseRawUrl/photoIds and cached history).
+     */
+    suspend fun fetchUserProfilePhotos(userId: Long): List<String> {
+        if (userId <= 0L) return emptyList()
+        val collected = LinkedHashSet<String>()
+        usersById[userId]?.allPhotoUrls?.forEach { collected.add(it) }
+        if (_currentUser.value?.id == userId) {
+            _currentUser.value?.allPhotoUrls?.forEach { collected.add(it) }
+        }
+
+        fun ingestPhotoObj(o: JsonObject) {
+            listOfNotNull(
+                o.str("baseUrl"),
+                o.str("baseRawUrl"),
+                o.str("photoUrl"),
+                o.str("avatarUrl"),
+                o.str("originalUrl"),
+                o.str("url")
+            ).forEach { u ->
+                if (u.startsWith("http", ignoreCase = true)) collected.add(u.trim())
+            }
+            listOfNotNull(
+                o.arr("photos"),
+                o.arr("avatars"),
+                o.arr("profilePhotos"),
+                o.arr("photoUrls")
+            ).forEach { arr ->
+                arr.forEach { el ->
+                    val prim = runCatching { el.jsonPrimitive.contentOrNull }.getOrNull()
+                    if (!prim.isNullOrBlank() && prim.startsWith("http", ignoreCase = true)) {
+                        collected.add(prim.trim())
+                    } else {
+                        el.asObjOrNull()?.let { p ->
+                            val u = p.str("baseUrl") ?: p.str("baseRawUrl") ?: p.str("url") ?: p.str("photoUrl")
+                            if (!u.isNullOrBlank() && u.startsWith("http", ignoreCase = true)) {
+                                collected.add(u.trim())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isSocketOpen && handshakeCompleted) {
+            val batchRes = sendRequest(
+                MaxOpcode.CONTACT_INFO_BATCH,
+                buildJsonObject {
+                    put("contactIds", buildJsonArray { add(JsonPrimitive(userId)) })
+                }
+            ).getOrNull()
+            batchRes?.arr("contacts")?.forEach { el ->
+                el.asObjOrNull()?.let { cObj ->
+                    val cid = cObj.longOrNull("id") ?: -1L
+                    if (cid == userId || batchRes.arr("contacts")?.size == 1) {
+                        ingestPhotoObj(cObj)
+                        MaxMappers.parseUser(cObj, usersById[userId])?.let { parsed ->
+                            parsed.allPhotoUrls.forEach { collected.add(it) }
+                            usersById[userId] = parsed
+                        }
+                    }
+                }
+            }
+            batchRes?.obj("contact")?.let { cObj ->
+                ingestPhotoObj(cObj)
+                MaxMappers.parseUser(cObj, usersById[userId])?.let { parsed ->
+                    parsed.allPhotoUrls.forEach { collected.add(it) }
+                    usersById[userId] = parsed
+                }
+            }
+            // Also try CONTACT_INFO (opcode 33) which on some MAX accounts returns extended profile photos
+            val extRes = sendRequest(
+                MaxOpcode.CONTACT_INFO,
+                buildJsonObject {
+                    put("contactId", JsonPrimitive(userId))
+                    put("userId", JsonPrimitive(userId))
+                }
+            ).getOrNull()
+            if (extRes != null) {
+                ingestPhotoObj(extRes)
+                extRes.obj("contact")?.let { cObj ->
+                    ingestPhotoObj(cObj)
+                    MaxMappers.parseUser(cObj, usersById[userId])?.let { parsed ->
+                        parsed.allPhotoUrls.forEach { collected.add(it) }
+                        usersById[userId] = parsed
+                    }
+                }
+                extRes.obj("profile")?.let { pObj -> ingestPhotoObj(pObj) }
+            }
+        }
+
+        // Deduplicate by canonical image key (ignoring resize query params)
+        val dedup = mutableListOf<String>()
+        val seenKeys = HashSet<String>()
+        for (url in collected) {
+            val key = url.substringBefore("&w=").substringBefore("&h=").substringBefore("&size=")
+            if (seenKeys.add(key)) dedup.add(url)
+        }
+        usersById[userId]?.let { existing ->
+            val merged = existing.copy(
+                avatarUrl = dedup.firstOrNull() ?: existing.avatarUrl,
+                photoUrls = dedup
+            )
+            usersById[userId] = merged
+            if (_currentUser.value?.id == userId) {
+                _currentUser.value = merged
+            }
+        }
+        return dedup
+    }
+
+    fun fetchUserProfilePhotosAsync(userId: Long, completion: (List<String>) -> Unit) {
+        scope.launch { completion(fetchUserProfilePhotos(userId)) }
     }
 
     suspend fun openOrCreateDialog(userId: Long): Long? {
