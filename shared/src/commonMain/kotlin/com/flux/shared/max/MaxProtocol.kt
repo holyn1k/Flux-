@@ -233,7 +233,9 @@ object MaxOpcode {
     const val MSG_DELETE = 66
     const val MSG_EDIT = 67
     const val MSG_SEARCH = 73
-    const val CHAT_PIN = 75
+    const val CHAT_SUBSCRIBE = 75
+    const val CHAT_PIN_SET_VISIBILITY = 86
+    const val CHAT_PIN = CHAT_UPDATE // 55: MAX pins/unpins messages via CHAT_UPDATE (pinMessageId)
 
     // Calls & Video (verified from Komet opcode_map)
     const val VIDEO_CHAT_START = 76
@@ -252,6 +254,8 @@ object MaxOpcode {
     const val VIDEO_PLAY_URL = 83
     const val FILE_UPLOAD = 87
     const val FILE_DOWNLOAD_URL = 88
+    const val AUDIO_TRANSCRIPTION = 202
+    const val AUDIO_PLAY = 301
 
     const val SESSIONS_INFO = 96
     const val SESSION_CLOSE = 97
@@ -268,6 +272,7 @@ object MaxOpcode {
     const val NOTIF_CALL = 137
     const val NOTIF_MSG_DELETE = 142
     const val NOTIF_ASSETS_UPDATE = 150
+    const val NOTIF_MSG_REACTIONS_CHANGED = 155
     const val NOTIF_REACTION = 156
     const val NOTIF_STORY = 157
 
@@ -279,11 +284,14 @@ object MaxOpcode {
 
     // Polls, Reactions & Bot inline callbacks / Mini Apps
     const val WEB_APP_INFO = 160
-    const val POLL_VOTE = 176
+    const val DRAFT_SAVE = 176
     const val MSG_REACTION_SET = 178
     const val MSG_REACTION_REMOVE = 179
     const val MSG_REACTIONS_GET = 180
     const val BOT_CALLBACK = 181
+    const val POLL_VOTE = 304
+    const val POLL_VOTERS_LIST = 305
+    const val POLL_GET_UPDATES = 306
 
     // Stories (verified from Komet opcode_map)
     const val STORIES_LIST = 208

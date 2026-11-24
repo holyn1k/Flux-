@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import AVFoundation
 import FluxShared
 
 struct FluxCallOverlayView: View {
@@ -142,21 +143,15 @@ struct FluxCallOverlayView: View {
                             .scaleEffect(pulse ? 1.12 : 0.98)
                     }
 
-                    Circle()
-                        .fill(
-                            LinearGradient(
-                                colors: [palette.primary, palette.secondary],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 118, height: 118)
-                        .overlay(
-                            Text(String(call.peerName.prefix(1)).uppercased())
-                                .font(.system(size: 46, weight: .bold, design: .rounded))
-                                .foregroundStyle(.white)
-                        )
-                        .shadow(color: palette.primary.opacity(0.4), radius: 20, x: 0, y: 10)
+                    let peerAvatar = maxClient.chats.first(where: { $0.peerUserId == call.peerUserId })?.avatarUrl
+                    FluxAvatarView(
+                        urlString: peerAvatar,
+                        initials: String(call.peerName.prefix(1)),
+                        size: 118,
+                        palette: palette,
+                        isOnline: call.phase == .active
+                    )
+                    .shadow(color: palette.primary.opacity(0.4), radius: 20, x: 0, y: 10)
                 }
                 .onAppear {
                     withAnimation(.easeInOut(duration: 1.35).repeatForever(autoreverses: true)) {
@@ -215,6 +210,9 @@ struct FluxCallOverlayView: View {
                             fg: isSpeaker ? .black : .white
                         ) {
                             isSpeaker.toggle()
+                            let session = AVAudioSession.sharedInstance()
+                            try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth, .defaultToSpeaker])
+                            try? session.overrideOutputAudioPort(isSpeaker ? .speaker : .none)
                         }
                         callControlButton(
                             icon: "phone.down.fill",

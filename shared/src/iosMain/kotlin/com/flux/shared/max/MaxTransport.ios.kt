@@ -263,6 +263,38 @@ actual class PlatformStorage actual constructor() {
     }
 }
 
+private fun isIosUploadBodyValid(body: String?, expectPhotoToken: Boolean): Boolean {
+    if (body == null) return false
+    val lower = body.trim().lowercase()
+    if (lower.contains("\"error_code\"") || lower.contains("\"error_msg\"") || lower.contains("\"error\":")) {
+        return false
+    }
+    if (expectPhotoToken && !lower.contains("token") && !lower.contains("photos")) {
+        return false
+    }
+    return true
+}
+
+@OptIn(BetaInteropApi::class)
+private suspend fun executeIosHttpRequest(request: NSURLRequest): String? = suspendCancellableCoroutine { cont ->
+    val session = NSURLSession.sessionWithConfiguration(makeIosSessionConfig())
+    val dataTask: NSURLSessionDataTask = session.dataTaskWithRequest(request) { data: NSData?, resp: NSURLResponse?, error: NSError? ->
+        val statusCode = (resp as? NSHTTPURLResponse)?.statusCode ?: 0L
+        if (error != null || data == null || statusCode !in 200L..299L) {
+            if (cont.isActive) cont.resume(null)
+        } else {
+            val text = NSString.create(data = data, encoding = NSUTF8StringEncoding)?.toString().orEmpty()
+            if (cont.isActive) cont.resume(text)
+        }
+        session.finishTasksAndInvalidate()
+    }
+    cont.invokeOnCancellation {
+        dataTask.cancel()
+        session.invalidateAndCancel()
+    }
+    dataTask.resume()
+}
+
 @OptIn(BetaInteropApi::class)
 actual suspend fun platformHttpUpload(
     uploadUrl: String,
@@ -270,39 +302,65 @@ actual suspend fun platformHttpUpload(
     fileName: String,
     mimeType: String,
     bytes: ByteArray
-): String? = suspendCancellableCoroutine { cont ->
-    val url = NSURL.URLWithString(uploadUrl)
-    if (url == null) {
-        cont.resume(null)
-        return@suspendCancellableCoroutine
-    }
-    val boundary = "FluxBoundary${NSUUID().UUIDString}"
-    val body = NSMutableData()
-    val headerPart = "--$boundary\r\n" +
-        "Content-Disposition: form-data; name=\"$fieldName\"; filename=\"$fileName\"\r\n" +
-        "Content-Type: $mimeType\r\n\r\n"
-    val footerPart = "\r\n--$boundary--\r\n"
-    body.appendData(headerPart.encodeToByteArray().toNSData())
-    body.appendData(bytes.toNSData())
-    body.appendData(footerPart.encodeToByteArray().toNSData())
+): String? {
+    val url = NSURL.URLWithString(uploadUrl) ?: return null
+    val safeName = fileName.replace("\"", "").ifBlank { "media.bin" }
+    val isImage = mimeType.startsWith("image/", ignoreCase = true) &&
+        !uploadUrl.contains("vu.", ignoreCase = true) &&
+        !uploadUrl.contains("fu.", ignoreCase = true)
 
-    val request = NSMutableURLRequest.requestWithURL(url)
-    request.setHTTPMethod("POST")
-    request.setValue("multipart/form-data; boundary=$boundary", forHTTPHeaderField = "Content-Type")
-    request.setValue(MaxEndpoints.ORIGIN, forHTTPHeaderField = "Origin")
-    request.setValue(MaxEndpoints.DEFAULT_MOBILE_USER_AGENT, forHTTPHeaderField = "User-Agent")
-    request.setHTTPBody(body)
+    suspend fun tryMultipart(): String? {
+        val boundary = "FluxBoundary${NSUUID().UUIDString}"
+        val body = NSMutableData()
+        val headerPart = "--$boundary\r\n" +
+            "Content-Disposition: form-data; name=\"$fieldName\"; filename=\"$safeName\"\r\n" +
+            "Content-Type: $mimeType\r\n\r\n"
+        val footerPart = "\r\n--$boundary--\r\n"
+        body.appendData(headerPart.encodeToByteArray().toNSData())
+        body.appendData(bytes.toNSData())
+        body.appendData(footerPart.encodeToByteArray().toNSData())
 
-    val dataTask: NSURLSessionDataTask = NSURLSession.sharedSession.dataTaskWithRequest(request) { data: NSData?, _: NSURLResponse?, error: NSError? ->
-        if (error != null || data == null) {
-            if (cont.isActive) cont.resume(null)
-        } else {
-            val text = NSString.create(data = data, encoding = NSUTF8StringEncoding)?.toString()
-            if (cont.isActive) cont.resume(text)
-        }
+        val request = NSMutableURLRequest.requestWithURL(url)
+        request.setHTTPMethod("POST")
+        request.setTimeoutInterval(90.0)
+        request.setValue("multipart/form-data; boundary=$boundary", forHTTPHeaderField = "Content-Type")
+        request.setValue(MaxEndpoints.ORIGIN, forHTTPHeaderField = "Origin")
+        request.setValue(MaxEndpoints.DEFAULT_MOBILE_USER_AGENT, forHTTPHeaderField = "User-Agent")
+        request.setValue("close", forHTTPHeaderField = "Connection")
+        request.setHTTPBody(body)
+        return executeIosHttpRequest(request)
     }
-    cont.invokeOnCancellation { dataTask.cancel() }
-    dataTask.resume()
+
+    suspend fun tryRawBinary(): String? {
+        val endByte = (bytes.size - 1).coerceAtLeast(0)
+        val request = NSMutableURLRequest.requestWithURL(url)
+        request.setHTTPMethod("POST")
+        request.setTimeoutInterval(90.0)
+        request.setValue("application/octet-stream", forHTTPHeaderField = "Content-Type")
+        request.setValue("attachment; filename=\"$safeName\"", forHTTPHeaderField = "Content-Disposition")
+        request.setValue("bytes 0-$endByte/${bytes.size}", forHTTPHeaderField = "Content-Range")
+        request.setValue(safeName, forHTTPHeaderField = "X-File-Name")
+        request.setValue(MaxEndpoints.ORIGIN, forHTTPHeaderField = "Origin")
+        request.setValue(MaxEndpoints.DEFAULT_MOBILE_USER_AGENT, forHTTPHeaderField = "User-Agent")
+        request.setValue("close", forHTTPHeaderField = "Connection")
+        request.setHTTPBody(bytes.toNSData())
+        return executeIosHttpRequest(request)
+    }
+
+    return if (isImage) {
+        val mp = tryMultipart()
+        if (isIosUploadBodyValid(mp, expectPhotoToken = true)) return mp
+        val raw = tryRawBinary()
+        if (isIosUploadBodyValid(raw, expectPhotoToken = false)) return raw
+        mp ?: raw
+    } else {
+        // Komet / kolibri protocol: raw binary POST FIRST for voice, video notes, videos, and files
+        val raw = tryRawBinary()
+        if (isIosUploadBodyValid(raw, expectPhotoToken = false)) return raw
+        val mp = tryMultipart()
+        if (isIosUploadBodyValid(mp, expectPhotoToken = false)) return mp
+        raw ?: mp
+    }
 }
 
 @OptIn(BetaInteropApi::class)
@@ -313,15 +371,22 @@ actual suspend fun platformHttpDownload(url: String): ByteArray? = suspendCancel
         return@suspendCancellableCoroutine
     }
     val request = NSMutableURLRequest.requestWithURL(nsUrl)
+    request.setTimeoutInterval(45.0)
     request.setValue(MaxEndpoints.DEFAULT_MOBILE_USER_AGENT, forHTTPHeaderField = "User-Agent")
-    val dataTask = NSURLSession.sharedSession.dataTaskWithRequest(request) { data: NSData?, _: NSURLResponse?, error: NSError? ->
-        if (error != null || data == null) {
+    val session = NSURLSession.sessionWithConfiguration(makeIosSessionConfig())
+    val dataTask = session.dataTaskWithRequest(request) { data: NSData?, resp: NSURLResponse?, error: NSError? ->
+        val statusCode = (resp as? NSHTTPURLResponse)?.statusCode ?: 200L
+        if (error != null || data == null || statusCode !in 200L..299L) {
             if (cont.isActive) cont.resume(null)
         } else {
             if (cont.isActive) cont.resume(data.toByteArray())
         }
+        session.finishTasksAndInvalidate()
     }
-    cont.invokeOnCancellation { dataTask.cancel() }
+    cont.invokeOnCancellation {
+        dataTask.cancel()
+        session.invalidateAndCancel()
+    }
     dataTask.resume()
 }
 

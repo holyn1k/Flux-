@@ -762,43 +762,70 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
      */
     suspend fun ensureVoiceLocalFile(messageId: Long, source: String): String? =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
-            if (!source.startsWith("http", ignoreCase = true)) {
-                return@withContext source.takeIf { File(it).exists() }
+            if (source.isNotBlank() && !source.startsWith("http", ignoreCase = true)) {
+                val local = File(source)
+                if (local.exists() && local.length() > 0L) return@withContext local.absolutePath
             }
             val dir = File(app.cacheDir, "flux_voice_cache").apply { mkdirs() }
             val target = File(dir, "voice_${messageId}.m4a")
             if (target.exists() && target.length() > 256L) {
                 return@withContext target.absolutePath
             }
-            val part = File(target.absolutePath + ".part")
-            runCatching {
-                val client = com.flux.shared.max.platformMaxOkHttpClient()
-                val req = okhttp3.Request.Builder()
-                    .url(source)
-                    .header("User-Agent", com.flux.shared.max.MaxEndpoints.DEFAULT_MOBILE_USER_AGENT)
-                    .get()
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@runCatching null
-                    val body = resp.body ?: return@runCatching null
-                    body.byteStream().use { input ->
-                        java.io.FileOutputStream(part).use { out ->
-                            input.copyTo(out)
-                            out.flush()
+
+            suspend fun downloadToTarget(url: String): String? {
+                if (!url.startsWith("http", ignoreCase = true)) return null
+                val part = File(target.absolutePath + ".part")
+                return runCatching {
+                    val client = com.flux.shared.max.platformMaxOkHttpClient()
+                    val req = okhttp3.Request.Builder()
+                        .url(url)
+                        .header("User-Agent", com.flux.shared.max.MaxEndpoints.DEFAULT_MOBILE_USER_AGENT)
+                        .get()
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@runCatching null
+                        val body = resp.body ?: return@runCatching null
+                        body.byteStream().use { input ->
+                            java.io.FileOutputStream(part).use { out ->
+                                input.copyTo(out)
+                                out.flush()
+                            }
                         }
                     }
+                    if (part.exists() && part.length() > 0L) {
+                        if (target.exists()) target.delete()
+                        if (!part.renameTo(target)) {
+                            part.copyTo(target, overwrite = true)
+                            part.delete()
+                        }
+                        target.absolutePath
+                    } else null
+                }.getOrNull()
+            }
+
+            if (source.startsWith("http", ignoreCase = true)) {
+                downloadToTarget(source)?.let { return@withContext it }
+            }
+
+            // If direct URL was empty or expired (403/404), resolve fresh URL via Komet AUDIO_PLAY (301)
+            val located = max.messagesByChat.value.entries.firstNotNullOfOrNull { (cid, msgs) ->
+                msgs.firstOrNull { it.id == messageId }?.let { cid to it }
+            }
+            val audioAttach = located?.second?.attachments?.filterIsInstance<com.flux.shared.max.MaxAttachment.Audio>()?.firstOrNull()
+            if (located != null && audioAttach != null) {
+                val freshUrl = max.resolveFileOrAudioUrl(
+                    chatId = located.first,
+                    messageId = messageId,
+                    mediaId = audioAttach.audioId,
+                    token = audioAttach.token,
+                    isAudio = true
+                )
+                if (!freshUrl.isNullOrBlank()) {
+                    downloadToTarget(freshUrl)?.let { return@withContext it }
+                    return@withContext freshUrl
                 }
-                if (part.exists() && part.length() > 0L) {
-                    if (target.exists()) target.delete()
-                    if (!part.renameTo(target)) {
-                        part.copyTo(target, overwrite = true)
-                        part.delete()
-                    }
-                    target.absolutePath
-                } else {
-                    null
-                }
-            }.getOrNull()
+            }
+            null
         }
 
     fun toggleChatPin(chatId: Long, pinned: Boolean) {
@@ -1459,11 +1486,8 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                 durationSec = 0
             )
             _toastMessage.tryEmit(
-                when {
-                    posted == null -> "Не удалось опубликовать историю"
-                    posted.isPublishedToServer -> "История опубликована в MAX"
-                    else -> "История сохранена локально (сервер MAX не принял публикацию)"
-                }
+                if (posted != null) "История опубликована в MAX"
+                else "Не удалось опубликовать историю на сервере MAX"
             )
         }
     }
@@ -1484,11 +1508,8 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                 durationSec = durationSec.toInt().coerceAtLeast(1)
             )
             _toastMessage.tryEmit(
-                when {
-                    posted == null -> "Не удалось опубликовать историю"
-                    posted.isPublishedToServer -> "Видеоистория опубликована в MAX"
-                    else -> "Видеоистория сохранена локально (сервер MAX не принял публикацию)"
-                }
+                if (posted != null) "Видеоистория опубликована в MAX"
+                else "Не удалось опубликовать видеоисторию на сервере MAX"
             )
         }
     }

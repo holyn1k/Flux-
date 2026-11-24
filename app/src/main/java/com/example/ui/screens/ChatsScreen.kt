@@ -1598,10 +1598,7 @@ private fun StoryViewerDialog(
                                 )
                             }
                             Text(
-                                text = buildString {
-                                    append(MaxUiHelpers.formatTimestamp(story.date))
-                                    if (!story.isPublishedToServer) append(" • Локально")
-                                },
+                                text = MaxUiHelpers.formatTimestamp(story.date),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White.copy(alpha = 0.78f)
                             )

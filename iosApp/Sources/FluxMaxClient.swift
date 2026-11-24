@@ -61,6 +61,8 @@ struct FluxChatItem: Identifiable, Hashable {
     let isVerified: Bool
     let memberCount: Int
     var webAppUrl: String? = nil
+    var isArchived: Bool = false
+    var inviteLink: String = ""
 
     var initials: String {
         let parts = title.split(separator: " ").prefix(2)
@@ -116,6 +118,44 @@ struct FluxMediaItem: Hashable, Identifiable {
     let isVideo: Bool
 }
 
+struct FluxPollOptionItem: Hashable, Identifiable {
+    let id: Int
+    let text: String
+    let votes: Int
+    let percent: Int
+    let isChosen: Bool
+}
+
+struct FluxFolderItem: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let chatIds: Set<Int64>
+}
+
+struct FluxStickerItem: Identifiable, Hashable {
+    let id: Int64
+    let emoji: String
+    let url: String?
+    let setId: Int64
+}
+
+struct FluxStickerSetItem: Identifiable, Hashable {
+    let id: Int64
+    let title: String
+    let iconUrl: String?
+    let stickers: [FluxStickerItem]
+}
+
+struct FluxSharedMediaItem: Identifiable, Hashable {
+    let id: String
+    let messageId: Int64
+    let kind: String
+    let url: String?
+    let thumbUrl: String?
+    let title: String
+    let timestampSec: Int64
+}
+
 struct FluxMessageItem: Identifiable {
     let id: Int64
     let chatId: Int64
@@ -132,14 +172,35 @@ struct FluxMessageItem: Identifiable {
     let isPinned: Bool
     let isDeletedByPeer: Bool
     let photoUrl: String?
+    let photoLocalPath: String?
     let mediaItems: [FluxMediaItem]
     let stickerUrl: String?
     let isSticker: Bool
     let isVideoNote: Bool
+    let isAudio: Bool
+    let audioId: Int64
+    let audioUrl: String?
+    let audioLocalPath: String?
+    let audioToken: String
+    let audioDurationSec: Int
+    let videoId: Int64
+    let videoUrl: String?
+    let videoThumbUrl: String?
+    let videoLocalPath: String?
+    let videoToken: String
+    let videoDurationSec: Int
+    let pollQuestion: String?
+    let pollOptions: [FluxPollOptionItem]
     let replySnippet: String?
     let mediaLabel: String?
     let reactions: [FluxReactionItem]
     let inlineButtons: [[FluxInlineButtonItem]]
+    var locationLat: Double? = nil
+    var locationLon: Double? = nil
+    var contactName: String? = nil
+    var contactPhone: String? = nil
+    var contactUserId: Int64 = 0
+    var forwardedFrom: String? = nil
 }
 
 struct FluxStoryItem: Identifiable {
@@ -205,6 +266,13 @@ final class FluxMaxClient: ObservableObject {
         isVerified: false
     )
     @Published var chats: [FluxChatItem] = []
+    @Published var folders: [FluxFolderItem] = []
+    @Published var contacts: [FluxUserItem] = []
+    @Published var accountSlots: [FluxAccountSlot] = []
+    @Published var activeAccountSlotId: String = "default"
+    @Published var ghostReadEnabled: Bool = UserDefaults.standard.bool(forKey: "flux_ghost_read")
+    @Published var hideTypingEnabled: Bool = UserDefaults.standard.bool(forKey: "flux_hide_typing")
+    @Published var stickerSets: [FluxStickerSetItem] = []
     @Published var searchResults: [FluxChatItem] = []
     @Published var stories: [FluxStoryItem] = []
     @Published var contacts: [FluxUserItem] = []
@@ -218,6 +286,8 @@ final class FluxMaxClient: ObservableObject {
     @Published var vpnActiveDetected: Bool = false
     @Published var networkRouteText: String = "Прямой маршрут"
     @Published var keepDeletedMessages: Bool = false
+    @Published var hideTyping: Bool = false
+    @Published var ghostRead: Bool = false
     @Published var pendingDeepLinkChat: FluxChatItem? = nil
     @Published var pendingDeepLinkBanner: String? = nil
 
@@ -353,6 +423,7 @@ final class FluxMaxClient: ObservableObject {
                 let mapped = Self.mapUser(user)
                 self.me = mapped
                 if mapped.id != 0 {
+                    self.syncCurrentUserIntoActiveSlot(mapped)
                     FluxBadgesService.shared.pingUserIfNeeded(userId: mapped.id, name: mapped.fullName)
                 }
             }
@@ -374,9 +445,27 @@ final class FluxMaxClient: ObservableObject {
             }
         })
 
+        watchers.append(engine.watchFolders { [weak self] list in
+            DispatchQueue.main.async {
+                self?.folders = list.map { f in
+                    FluxFolderItem(
+                        id: f.id,
+                        title: f.title,
+                        chatIds: Set(f.includedChatIds.map { $0.int64Value })
+                    )
+                }
+            }
+        })
+
+        watchers.append(engine.watchStickerSets { [weak self] list in
+            DispatchQueue.main.async {
+                self?.stickerSets = list.map(Self.mapStickerSet)
+            }
+        })
+
         watchers.append(engine.watchStories { [weak self] list in
             DispatchQueue.main.async {
-                self?.stories = list.map {
+                self?.stories = list.filter { $0.isPublishedToServer }.map {
                     FluxStoryItem(
                         id: $0.id,
                         chatId: $0.chatId,
@@ -456,13 +545,100 @@ final class FluxMaxClient: ObservableObject {
             }
         })
 
+        watchers.append(engine.watchContacts { [weak self] list in
+            DispatchQueue.main.async {
+                self?.contacts = list.map(Self.mapUser)
+            }
+        })
+
         watchers.append(engine.watchIncomingAlerts { [weak self] msg in
             DispatchQueue.main.async {
                 self?.postLocalNotification(msg: msg)
             }
         })
 
-        engine.start(accountSlotId: "default")
+        loadSavedAccountSlots()
+        engine.start(accountSlotId: activeAccountSlotId)
+    }
+
+    // MARK: - Multi-Account Slots
+
+    private static let accountsStorageKey = "flux_ios_account_slots_v1"
+    private static let activeAccountStorageKey = "flux_ios_active_account_slot_v1"
+
+    private func loadSavedAccountSlots() {
+        let savedActive = UserDefaults.standard.string(forKey: Self.activeAccountStorageKey) ?? "default"
+        activeAccountSlotId = savedActive
+        if let raw = UserDefaults.standard.data(forKey: Self.accountsStorageKey),
+           let decoded = try? JSONDecoder().decode([FluxAccountSlot].self, from: raw),
+           !decoded.isEmpty {
+            accountSlots = decoded
+        } else {
+            accountSlots = [
+                FluxAccountSlot(id: "default", userId: 0, displayName: "Основной аккаунт", phone: "", username: "", avatarUrl: nil)
+            ]
+        }
+    }
+
+    private func persistAccountSlots() {
+        UserDefaults.standard.set(activeAccountSlotId, forKey: Self.activeAccountStorageKey)
+        if let encoded = try? JSONEncoder().encode(accountSlots) {
+            UserDefaults.standard.set(encoded, forKey: Self.accountsStorageKey)
+        }
+    }
+
+    func syncCurrentUserIntoActiveSlot(_ user: FluxUserItem) {
+        guard user.id != 0 else { return }
+        if let idx = accountSlots.firstIndex(where: { $0.id == activeAccountSlotId }) {
+            accountSlots[idx].userId = user.id
+            accountSlots[idx].displayName = user.fullName
+            accountSlots[idx].phone = user.phone
+            accountSlots[idx].username = user.username
+            accountSlots[idx].avatarUrl = user.avatarUrl
+        } else {
+            accountSlots.append(
+                FluxAccountSlot(
+                    id: activeAccountSlotId,
+                    userId: user.id,
+                    displayName: user.fullName,
+                    phone: user.phone,
+                    username: user.username,
+                    avatarUrl: user.avatarUrl
+                )
+            )
+        }
+        persistAccountSlots()
+    }
+
+    func switchAccount(slotId: String) {
+        guard slotId != activeAccountSlotId else { return }
+        activeAccountSlotId = slotId
+        persistAccountSlots()
+        chats = []
+        messagesByChat = [:]
+        activeChatId = nil
+        FluxBadgesService.shared.resetSessionPing()
+        engine.switchAccountSlot(accountSlotId: slotId)
+    }
+
+    func addNewAccountSlot() {
+        let newId = "acc_\(Int(Date().timeIntervalSince1970))"
+        accountSlots.append(
+            FluxAccountSlot(id: newId, userId: 0, displayName: "Новый аккаунт", phone: "", username: "", avatarUrl: nil)
+        )
+        activeAccountSlotId = newId
+        persistAccountSlots()
+        chats = []
+        messagesByChat = [:]
+        activeChatId = nil
+        FluxBadgesService.shared.resetSessionPing()
+        engine.switchAccountSlot(accountSlotId: newId)
+    }
+
+    func removeAccountSlot(_ slotId: String) {
+        guard slotId != activeAccountSlotId, accountSlots.count > 1 else { return }
+        accountSlots.removeAll { $0.id == slotId }
+        persistAccountSlots()
     }
 
     private func requestLocalNotificationPermission() {
@@ -522,6 +698,16 @@ final class FluxMaxClient: ObservableObject {
         keepDeletedMessages = enabled
         UserDefaults.standard.set(enabled, forKey: "flux_keep_deleted_messages")
         engine.setKeepDeletedMessages(enabled: enabled)
+    }
+
+    func setGhostReadEnabled(_ enabled: Bool) {
+        ghostReadEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "flux_ghost_read")
+    }
+
+    func setHideTypingEnabled(_ enabled: Bool) {
+        hideTypingEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "flux_hide_typing")
     }
 
     func cacheSizeDescription() -> String {
@@ -906,12 +1092,197 @@ final class FluxMaxClient: ObservableObject {
         engine.toggleMuteChat(chatId: chatId, muted: muted)
     }
 
+    func toggleArchive(chatId: Int64, archived: Bool) {
+        engine.toggleArchiveChat(chatId: chatId, archived: archived)
+    }
+
+    func markChatRead(chatId: Int64) {
+        guard !ghostReadEnabled else { return }
+        engine.markChatRead(chatId: chatId)
+    }
+
+    func deleteChat(chatId: Int64) {
+        engine.deleteChat(chatId: chatId)
+    }
+
+    func sendLocation(chatId: Int64, latitude: Double, longitude: Double, accuracy: Double = 15.0) {
+        engine.sendLocationAttachment(
+            chatId: chatId,
+            latitude: latitude,
+            longitude: longitude,
+            accuracy: accuracy,
+            replyToMessageId: nil
+        )
+    }
+
+    func sendContact(chatId: Int64, userId: Int64, firstName: String, lastName: String, phone: String) {
+        engine.sendContactAttachment(
+            chatId: chatId,
+            userId: userId,
+            firstName: firstName,
+            lastName: lastName,
+            phone: phone,
+            replyToMessageId: nil
+        )
+    }
+
+    func createPoll(chatId: Int64, question: String, options: [String], isAnonymous: Bool, allowMultiple: Bool) {
+        engine.sendPollAttachment(
+            chatId: chatId,
+            question: question,
+            options: options,
+            isAnonymous: isAnonymous,
+            allowMultiple: allowMultiple,
+            replyToMessageId: nil
+        )
+    }
+
     func createGroupOrChannel(title: String, isChannel: Bool) {
         engine.createGroupOrChannel(title: title, isChannel: isChannel, memberIds: [])
     }
 
     func updateProfile(firstName: String, lastName: String, bio: String) {
         engine.updateProfile(firstName: firstName, lastName: lastName, bio: bio)
+    }
+
+    func uploadProfileAvatar(data: Data) {
+        let kBytes = Self.toKotlinBytes(data)
+        engine.updateProfilePhotoBytes(
+            fileName: "avatar_\(Int(Date().timeIntervalSince1970)).jpg",
+            mimeType: "image/jpeg",
+            bytes: kBytes
+        )
+    }
+
+    func sendVoiceNote(chatId: Int64, data: Data, durationSec: Int, localPath: String?) {
+        let kBytes = Self.toKotlinBytes(data)
+        engine.sendVoiceNoteBytes(
+            chatId: chatId,
+            fileName: "voice_\(Int(Date().timeIntervalSince1970)).m4a",
+            mimeType: "audio/mp4",
+            bytes: kBytes,
+            durationSec: Int32(max(1, durationSec)),
+            localPath: localPath
+        )
+    }
+
+    func sendVideoNote(chatId: Int64, data: Data, durationSec: Int, localPath: String?) {
+        let kBytes = Self.toKotlinBytes(data)
+        engine.sendVideoNoteBytes(
+            chatId: chatId,
+            fileName: "vnote_\(Int(Date().timeIntervalSince1970)).mp4",
+            mimeType: "video/mp4",
+            bytes: kBytes,
+            durationSec: Int32(max(1, durationSec)),
+            localPath: localPath
+        )
+    }
+
+    func resolveAudioUrl(chatId: Int64, messageId: Int64, audioId: Int64, token: String) async -> String? {
+        await withCheckedContinuation { cont in
+            engine.resolveAudioPlayUrlAsync(chatId: chatId, messageId: messageId, audioId: audioId, token: token) { u in
+                cont.resume(returning: u)
+            }
+        }
+    }
+
+    func resolveVideoUrl(chatId: Int64, messageId: Int64, videoId: Int64, token: String) async -> String? {
+        await withCheckedContinuation { cont in
+            engine.resolveVideoPlayUrlAsync(chatId: chatId, messageId: messageId, videoId: videoId, token: token) { u in
+                cont.resume(returning: u)
+            }
+        }
+    }
+
+    func loadStickerSets() async {
+        let sets: [MaxStickerSet] = await withCheckedContinuation { cont in
+            engine.fetchStickerSetsAsync { list in
+                cont.resume(returning: list)
+            }
+        }
+        stickerSets = sets.map(Self.mapStickerSet)
+    }
+
+    func sendSticker(chatId: Int64, sticker: FluxStickerItem) {
+        engine.sendStickerSimple(
+            chatId: chatId,
+            stickerId: sticker.id,
+            emoji: sticker.emoji,
+            url: sticker.url,
+            setId: sticker.setId
+        )
+    }
+
+    func forwardMessage(fromChatId: Int64, toChatId: Int64, messageId: Int64) {
+        engine.forwardMessageById(fromChatId: fromChatId, toChatId: toChatId, messageId: messageId)
+    }
+
+    func createFolder(title: String) {
+        let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        engine.createFolder(title: t)
+    }
+
+    func deleteFolder(folderId: String) {
+        engine.deleteFolderById(folderId: folderId)
+    }
+
+    func deleteChat(chatId: Int64) {
+        engine.deleteChat(chatId: chatId)
+    }
+
+    func blockUser(userId: Int64, block: Bool) {
+        engine.blockUserById(userId: userId, block: block)
+    }
+
+    func votePoll(chatId: Int64, messageId: Int64, optionIndex: Int) {
+        engine.votePollSimple(chatId: chatId, messageId: messageId, optionIndex: Int32(optionIndex))
+    }
+
+    func fetchChatMedia(chatId: Int64, attachType: String) async -> [FluxSharedMediaItem] {
+        await withCheckedContinuation { cont in
+            engine.fetchChatMediaAsync(chatId: chatId, attachType: attachType) { list in
+                let mapped = list.enumerated().map { idx, item in
+                    FluxSharedMediaItem(
+                        id: "\(item.messageId)_\(idx)_\(item.kind)",
+                        messageId: item.messageId,
+                        kind: item.kind,
+                        url: item.url,
+                        thumbUrl: item.thumbUrl,
+                        title: item.title,
+                        timestampSec: item.timestampSec
+                    )
+                }
+                cont.resume(returning: mapped)
+            }
+        }
+    }
+
+    func openSavedMessagesChat() -> FluxChatItem {
+        if let existing = chats.first(where: { $0.isSaved || $0.id == 0 }) {
+            return existing
+        }
+        return FluxChatItem(
+            id: 0,
+            title: "Избранное",
+            lastMessage: "",
+            lastTimestamp: 0,
+            unreadCount: 0,
+            isPinned: false,
+            isMuted: false,
+            isGroup: false,
+            isChannel: false,
+            isBot: false,
+            isSaved: true,
+            isLastOutgoing: false,
+            isLastRead: false,
+            typingText: nil,
+            avatarUrl: me.avatarUrl,
+            peerUserId: me.id,
+            isOnline: true,
+            isVerified: false,
+            memberCount: 1
+        )
     }
 
     // MARK: - Discovery, QR, Members, Phone Lookup
@@ -1056,28 +1427,70 @@ final class FluxMaxClient: ObservableObject {
             isOnline: c.isOnline,
             isVerified: c.isVerified,
             memberCount: Int(c.memberCount),
-            webAppUrl: c.webAppUrl
+            webAppUrl: c.webAppUrl,
+            isArchived: c.isArchived,
+            inviteLink: c.inviteLink
+        )
+    }
+
+    private static func mapStickerSet(_ s: MaxStickerSet) -> FluxStickerSetItem {
+        FluxStickerSetItem(
+            id: s.id,
+            title: s.title,
+            iconUrl: s.iconUrl,
+            stickers: s.stickers.map { st in
+                FluxStickerItem(id: st.stickerId, emoji: st.emoji, url: st.url, setId: s.id)
+            }
         )
     }
 
     private static func mapMessage(_ m: MaxMessage) -> FluxMessageItem {
         var photoUrl: String? = nil
+        var photoLocalPath: String? = nil
         var stickerUrl: String? = nil
         var isSticker = false
         var isVideoNote = false
+        var isAudio = false
+        var audioId: Int64 = 0
+        var audioUrl: String? = nil
+        var audioLocalPath: String? = nil
+        var audioToken = ""
+        var audioDurationSec = 0
+        var videoId: Int64 = 0
+        var videoUrl: String? = nil
+        var videoThumbUrl: String? = nil
+        var videoLocalPath: String? = nil
+        var videoToken = ""
+        var videoDurationSec = 0
+        var pollQuestion: String? = nil
+        var pollOptions: [FluxPollOptionItem] = []
+        var locationLat: Double? = nil
+        var locationLon: Double? = nil
+        var contactName: String? = nil
+        var contactPhone: String? = nil
+        var contactUserId: Int64 = 0
         var mediaLabel: String? = nil
         var mediaItems: [FluxMediaItem] = []
 
         for (idx, att) in m.attachments.enumerated() {
             if let photo = att as? MaxAttachmentPhoto {
                 let u = photo.url ?? photo.localPath
-                if photoUrl == nil { photoUrl = u }
+                if photoUrl == nil { photoUrl = photo.url }
+                if photoLocalPath == nil { photoLocalPath = photo.localPath }
                 if let u, !u.isEmpty {
                     mediaItems.append(FluxMediaItem(id: "\(m.id)_p_\(idx)", url: u, isVideo: false))
                 }
             } else if let vid = att as? MaxAttachmentVideo {
+                if videoId == 0 {
+                    videoId = vid.videoId
+                    videoUrl = vid.url
+                    videoThumbUrl = vid.thumbUrl
+                    videoLocalPath = vid.localPath
+                    videoToken = vid.token
+                    videoDurationSec = Int(vid.durationSec)
+                }
                 if !vid.isVideoNote {
-                    let u = vid.url ?? vid.localPath ?? ""
+                    let u = vid.thumbUrl ?? vid.url ?? vid.localPath ?? ""
                     mediaItems.append(FluxMediaItem(id: "\(m.id)_v_\(idx)", url: u, isVideo: true))
                 }
             }
@@ -1086,11 +1499,24 @@ final class FluxMaxClient: ObservableObject {
         if let first = m.attachments.first {
             if let photo = first as? MaxAttachmentPhoto {
                 photoUrl = photo.url ?? photo.localPath
+                photoLocalPath = photo.localPath
                 mediaLabel = mediaItems.count > 1 ? "📷 Фото (\(mediaItems.count))" : "📷 Фото"
             } else if let vid = first as? MaxAttachmentVideo {
                 isVideoNote = vid.isVideoNote
+                videoId = vid.videoId
+                videoUrl = vid.url
+                videoThumbUrl = vid.thumbUrl
+                videoLocalPath = vid.localPath
+                videoToken = vid.token
+                videoDurationSec = Int(vid.durationSec)
                 mediaLabel = vid.isVideoNote ? "⭕ Видеосообщение" : (mediaItems.count > 1 ? "🎬 Медиа (\(mediaItems.count))" : "🎬 Видео")
-            } else if first is MaxAttachmentAudio {
+            } else if let aud = first as? MaxAttachmentAudio {
+                isAudio = true
+                audioId = aud.audioId
+                audioUrl = aud.url
+                audioLocalPath = aud.localPath
+                audioToken = aud.token
+                audioDurationSec = Int(aud.durationSec)
                 mediaLabel = "🎤 Голосовое сообщение"
             } else if let file = first as? MaxAttachmentFile {
                 mediaLabel = "📎 \(file.fileName)"
@@ -1098,13 +1524,28 @@ final class FluxMaxClient: ObservableObject {
                 isSticker = true
                 stickerUrl = sticker.url
                 mediaLabel = sticker.emoji.isEmpty ? "🎨 Стикер" : sticker.emoji
-            } else if first is MaxAttachmentLocation {
+            } else if let loc = first as? MaxAttachmentLocation {
+                locationLat = loc.latitude
+                locationLon = loc.longitude
                 mediaLabel = "📍 Геолокация"
             } else if let contact = first as? MaxAttachmentContact {
+                contactName = contact.name
+                contactPhone = contact.phone
+                contactUserId = contact.userId
                 mediaLabel = "👤 \(contact.name)"
             } else if let call = first as? MaxAttachmentCall {
                 mediaLabel = call.isVideo ? "📹 Видеозвонок MAX" : "📞 Звонок MAX"
             } else if let poll = first as? MaxAttachmentPoll {
+                pollQuestion = poll.question
+                pollOptions = poll.options.map { opt in
+                    FluxPollOptionItem(
+                        id: Int(opt.id),
+                        text: opt.text,
+                        votes: Int(opt.votes),
+                        percent: Int(opt.percent),
+                        isChosen: opt.isChosen
+                    )
+                }
                 mediaLabel = "📊 Опрос: \(poll.question)"
             }
         }
@@ -1154,16 +1595,37 @@ final class FluxMaxClient: ObservableObject {
             isPinned: m.isPinned,
             isDeletedByPeer: m.isDeletedByPeer,
             photoUrl: photoUrl,
+            photoLocalPath: photoLocalPath,
             mediaItems: mediaItems,
             stickerUrl: stickerUrl,
             isSticker: isSticker,
             isVideoNote: isVideoNote,
+            isAudio: isAudio,
+            audioId: audioId,
+            audioUrl: audioUrl,
+            audioLocalPath: audioLocalPath,
+            audioToken: audioToken,
+            audioDurationSec: audioDurationSec,
+            videoId: videoId,
+            videoUrl: videoUrl,
+            videoThumbUrl: videoThumbUrl,
+            videoLocalPath: videoLocalPath,
+            videoToken: videoToken,
+            videoDurationSec: videoDurationSec,
+            pollQuestion: pollQuestion,
+            pollOptions: pollOptions,
             replySnippet: m.replyTo.map { "\($0.senderName): \($0.snippet)" },
             mediaLabel: mediaLabel,
             reactions: m.reactions.map {
                 FluxReactionItem(emoji: $0.emoji, count: Int($0.count), isChosen: $0.isChosen)
             },
-            inlineButtons: buttons
+            inlineButtons: buttons,
+            locationLat: locationLat,
+            locationLon: locationLon,
+            contactName: contactName,
+            contactPhone: contactPhone,
+            contactUserId: contactUserId,
+            forwardedFrom: m.forwardedFrom
         )
     }
 }

@@ -1,0 +1,1293 @@
+import SwiftUI
+import UIKit
+import AVFoundation
+import Security
+import FluxShared
+
+// MARK: - MAX Media URLSession (Russian Trusted Root CA + Mobile User-Agent + Cache)
+
+final class FluxMediaSessionDelegate: NSObject, URLSessionDelegate {
+    private let russianRootCert: SecCertificate?
+
+    override init() {
+        let b64 = MaxEndpoints.shared.RUSSIAN_TRUSTED_ROOT_CA_BASE64
+        if let derData = Data(base64Encoded: b64) {
+            self.russianRootCert = SecCertificateCreateWithData(nil, derData as CFData)
+        } else {
+            self.russianRootCert = nil
+        }
+        super.init()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = challenge.protectionSpace.serverTrust else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+
+        // First try default Apple system trust
+        var err: CFError?
+        if SecTrustEvaluateWithError(trust, &err) {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+            return
+        }
+
+        // Fallback: trust Russian MinTsifry Root CA for MAX CDN hosts (oneme.ru / mycdn.me / okcdn.ru)
+        let host = challenge.protectionSpace.host.lowercased()
+        let isMaxCdn = host.hasSuffix("oneme.ru") ||
+            host.hasSuffix("max.ru") ||
+            host.hasSuffix("mycdn.me") ||
+            host.hasSuffix("okcdn.ru") ||
+            host.hasSuffix("ok.ru")
+
+        if isMaxCdn, let cert = russianRootCert {
+            SecTrustSetAnchorCertificates(trust, [cert] as CFArray)
+            SecTrustSetAnchorCertificatesOnly(trust, false)
+            var caErr: CFError?
+            if SecTrustEvaluateWithError(trust, &caErr) {
+                completionHandler(.useCredential, URLCredential(trust: trust))
+                return
+            }
+        }
+        completionHandler(.performDefaultHandling, nil)
+    }
+}
+
+final class FluxMediaSession {
+    static let shared = FluxMediaSession()
+
+    let session: URLSession
+    private let delegate = FluxMediaSessionDelegate()
+    private let imageCache = NSCache<NSString, UIImage>()
+    private let inFlightLock = NSLock()
+    private var inFlightImages: [String: [(UIImage?) -> Void]] = [:]
+
+    private init() {
+        imageCache.countLimit = 400
+        imageCache.totalCostLimit = 64 * 1024 * 1024
+
+        let config = URLSessionConfiguration.default
+        config.urlCache = URLCache(
+            memoryCapacity: 64 * 1024 * 1024,
+            diskCapacity: 200 * 1024 * 1024,
+            diskPath: "flux_media_url_cache"
+        )
+        config.requestCachePolicy = .returnCacheDataElseLoad
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 90
+        config.httpAdditionalHeaders = [
+            "User-Agent": MaxEndpoints.shared.DEFAULT_MOBILE_USER_AGENT
+        ]
+        self.session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    }
+
+    func cachedImage(for urlString: String) -> UIImage? {
+        imageCache.object(forKey: urlString as NSString)
+    }
+
+    func loadImage(urlString: String, completion: @escaping (UIImage?) -> Void) {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+        if let hit = imageCache.object(forKey: trimmed as NSString) {
+            DispatchQueue.main.async { completion(hit) }
+            return
+        }
+        if !trimmed.hasPrefix("http") {
+            let local = UIImage(contentsOfFile: trimmed)
+            if let local {
+                imageCache.setObject(local, forKey: trimmed as NSString)
+            }
+            DispatchQueue.main.async { completion(local) }
+            return
+        }
+        guard let url = URL(string: trimmed) else {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+
+        inFlightLock.lock()
+        if inFlightImages[trimmed] != nil {
+            inFlightImages[trimmed]?.append(completion)
+            inFlightLock.unlock()
+            return
+        }
+        inFlightImages[trimmed] = [completion]
+        inFlightLock.unlock()
+
+        var req = URLRequest(url: url)
+        req.setValue(MaxEndpoints.shared.DEFAULT_MOBILE_USER_AGENT, forHTTPHeaderField: "User-Agent")
+        session.dataTask(with: req) { [weak self] data, resp, _ in
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 200
+            let img: UIImage? = (code >= 200 && code < 300) ? data.flatMap { UIImage(data: $0) } : nil
+            if let img {
+                self?.imageCache.setObject(img, forKey: trimmed as NSString)
+            }
+            self?.inFlightLock.lock()
+            let callbacks = self?.inFlightImages.removeValue(forKey: trimmed) ?? []
+            self?.inFlightLock.unlock()
+            DispatchQueue.main.async {
+                callbacks.forEach { $0(img) }
+            }
+        }.resume()
+    }
+
+    func downloadData(urlString: String) async -> Data? {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed) else { return nil }
+        var req = URLRequest(url: url)
+        req.setValue(MaxEndpoints.shared.DEFAULT_MOBILE_USER_AGENT, forHTTPHeaderField: "User-Agent")
+        do {
+            let (data, resp) = try await session.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 200
+            guard code >= 200 && code < 300, !data.isEmpty else { return nil }
+            return data
+        } catch {
+            return nil
+        }
+    }
+
+    func downloadToCacheFile(urlString: String, cacheKey: String, fileExtension: String) async -> URL? {
+        let fm = FileManager.default
+        guard let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        let dir = caches.appendingPathComponent("flux_media_files", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let safeKey = cacheKey.replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
+        let target = dir.appendingPathComponent("\(safeKey).\(fileExtension)")
+        if fm.fileExists(atPath: target.path),
+           let attrs = try? fm.attributesOfItem(atPath: target.path),
+           let size = attrs[.size] as? NSNumber,
+           size.int64Value > 128 {
+            return target
+        }
+        guard let data = await downloadData(urlString: urlString), !data.isEmpty else { return nil }
+        do {
+            try data.write(to: target, options: .atomic)
+            return target
+        } catch {
+            return nil
+        }
+    }
+
+    func clearAllCache() -> Int64 {
+        imageCache.removeAllObjects()
+        session.configuration.urlCache?.removeAllCachedResponses()
+        var freed: Int64 = 0
+        let fm = FileManager.default
+        if let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            for folder in ["flux_media_files", "flux_stories", "flux_voice_rec"] {
+                let dir = caches.appendingPathComponent(folder, isDirectory: true)
+                if let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey]) {
+                    for u in items {
+                        let sz = (try? u.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                        freed += Int64(sz)
+                        try? fm.removeItem(at: u)
+                    }
+                }
+            }
+        }
+        return freed
+    }
+
+    func estimatedCacheBytes() -> Int64 {
+        var total = Int64(session.configuration.urlCache?.currentDiskUsage ?? 0)
+        let fm = FileManager.default
+        if let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            for folder in ["flux_media_files", "flux_stories", "flux_voice_rec"] {
+                let dir = caches.appendingPathComponent(folder, isDirectory: true)
+                if let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey]) {
+                    for u in items {
+                        let sz = (try? u.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                        total += Int64(sz)
+                    }
+                }
+            }
+        }
+        return total
+    }
+}
+
+// MARK: - Reusable Avatar & Remote Image Views (Replaces Broken AsyncImage Everywhere!)
+
+struct FluxAvatarView: View {
+    let urlString: String?
+    let initials: String
+    let size: CGFloat
+    let palette: FluxPalette
+    var isOnline: Bool = false
+
+    @State private var loadedImage: UIImage? = nil
+    @State private var loadedKey: String = ""
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            Group {
+                if let img = loadedImage {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Circle()
+                        .fill(
+                            LinearGradient(
+                                colors: [palette.primary, palette.secondary],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .overlay(
+                            Text(initials.isEmpty ? "F" : String(initials.prefix(2)).uppercased())
+                                .font(.system(size: max(12, size * 0.36), weight: .bold))
+                                .foregroundStyle(.white)
+                        )
+                }
+            }
+            .frame(width: size, height: size)
+            .clipShape(Circle())
+
+            if isOnline {
+                let dotSize = max(10, size * 0.25)
+                Circle()
+                    .fill(Color.green)
+                    .frame(width: dotSize, height: dotSize)
+                    .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 2))
+            }
+        }
+        .onAppear { loadIfNeeded() }
+        .onChange(of: urlString) { _ in loadIfNeeded() }
+    }
+
+    private func loadIfNeeded() {
+        let target = urlString?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if target.isEmpty {
+            loadedImage = nil
+            loadedKey = ""
+            return
+        }
+        if target == loadedKey && loadedImage != nil { return }
+        loadedKey = target
+        if let hit = FluxMediaSession.shared.cachedImage(for: target) {
+            loadedImage = hit
+            return
+        }
+        FluxMediaSession.shared.loadImage(urlString: target) { img in
+            if loadedKey == target {
+                loadedImage = img
+            }
+        }
+    }
+}
+
+struct FluxRemoteImageView: View {
+    let urlString: String?
+    var localPath: String? = nil
+    var contentMode: ContentMode = .fill
+    var placeholderColor: Color = Color.secondary.opacity(0.15)
+
+    @State private var image: UIImage? = nil
+    @State private var isLoading: Bool = true
+    @State private var failed: Bool = false
+    @State private var loadedSource: String = ""
+
+    private var effectiveSource: String {
+        if let local = localPath, !local.isEmpty, FileManager.default.fileExists(atPath: local) {
+            return local
+        }
+        return urlString?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    var body: some View {
+        ZStack {
+            if let image {
+                if contentMode == .fill {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                }
+            } else if isLoading {
+                placeholderColor
+                    .overlay(ProgressView().scaleEffect(0.85))
+            } else if failed {
+                placeholderColor
+                    .overlay(
+                        Button {
+                            loadedSource = ""
+                            loadImage()
+                        } label: {
+                            VStack(spacing: 4) {
+                                Image(systemName: "arrow.clockwise.circle.fill")
+                                    .font(.title2)
+                                    .foregroundStyle(.secondary)
+                                Text("Повторить")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    )
+            } else {
+                placeholderColor
+            }
+        }
+        .onAppear { loadImage() }
+        .onChange(of: effectiveSource) { _ in loadImage() }
+    }
+
+    private func loadImage() {
+        let src = effectiveSource
+        guard !src.isEmpty else {
+            isLoading = false
+            failed = false
+            image = nil
+            return
+        }
+        if src == loadedSource && image != nil { return }
+        loadedSource = src
+        failed = false
+        if let hit = FluxMediaSession.shared.cachedImage(for: src) {
+            image = hit
+            isLoading = false
+            return
+        }
+        isLoading = true
+        FluxMediaSession.shared.loadImage(urlString: src) { img in
+            guard loadedSource == src else { return }
+            isLoading = false
+            if let img {
+                image = img
+                failed = false
+            } else {
+                failed = true
+            }
+        }
+    }
+}
+
+// MARK: - Voice Message Player (AVAudioPlayer + Komet AUDIO_PLAY 301 Resolution)
+
+@MainActor
+final class FluxVoicePlayerManager: NSObject, ObservableObject, AVAudioPlayerDelegate {
+    static let shared = FluxVoicePlayerManager()
+
+    @Published var playingMessageId: Int64? = nil
+    @Published var isPlaying: Bool = false
+    @Published var isBuffering: Bool = false
+    @Published var progress: Double = 0.0
+    @Published var currentTimeSec: Double = 0.0
+    @Published var durationSec: Double = 0.0
+    @Published var playbackRate: Float = 1.0
+
+    private var audioPlayer: AVAudioPlayer? = nil
+    private var timer: Timer? = nil
+
+    func togglePlay(msg: FluxMessageItem, maxClient: FluxMaxClient) {
+        if playingMessageId == msg.id, let player = audioPlayer {
+            if player.isPlaying {
+                player.pause()
+                isPlaying = false
+                stopTimer()
+            } else {
+                player.enableRate = true
+                player.rate = playbackRate
+                player.play()
+                isPlaying = true
+                startTimer()
+            }
+            return
+        }
+
+        stop()
+        playingMessageId = msg.id
+        isBuffering = true
+        durationSec = Double(max(1, msg.audioDurationSec))
+
+        Task {
+            let localUrl = await resolveLocalAudioFile(msg: msg, maxClient: maxClient)
+            guard self.playingMessageId == msg.id else { return }
+            guard let localUrl else {
+                self.isBuffering = false
+                self.playingMessageId = nil
+                return
+            }
+            do {
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(.playback, mode: .default, options: [.duckOthers])
+                try session.setActive(true)
+                let player = try AVAudioPlayer(contentsOf: localUrl)
+                player.delegate = self
+                player.enableRate = true
+                player.rate = self.playbackRate
+                player.prepareToPlay()
+                self.audioPlayer = player
+                self.durationSec = player.duration > 0 ? player.duration : Double(max(1, msg.audioDurationSec))
+                self.isBuffering = false
+                self.isPlaying = player.play()
+                self.startTimer()
+            } catch {
+                self.isBuffering = false
+                self.isPlaying = false
+                self.playingMessageId = nil
+            }
+        }
+    }
+
+    func cycleRate() {
+        if playbackRate < 1.25 {
+            playbackRate = 1.5
+        } else if playbackRate < 1.75 {
+            playbackRate = 2.0
+        } else {
+            playbackRate = 1.0
+        }
+        if let player = audioPlayer, player.isPlaying {
+            player.enableRate = true
+            player.rate = playbackRate
+        }
+    }
+
+    func seek(to fraction: Double) {
+        guard let player = audioPlayer, player.duration > 0 else { return }
+        let clamped = min(max(fraction, 0.0), 1.0)
+        player.currentTime = player.duration * clamped
+        currentTimeSec = player.currentTime
+        progress = clamped
+    }
+
+    func stop() {
+        stopTimer()
+        audioPlayer?.stop()
+        audioPlayer = nil
+        playingMessageId = nil
+        isPlaying = false
+        isBuffering = false
+        progress = 0.0
+        currentTimeSec = 0.0
+    }
+
+    private func resolveLocalAudioFile(msg: FluxMessageItem, maxClient: FluxMaxClient) async -> URL? {
+        if let lp = msg.audioLocalPath, !lp.isEmpty, FileManager.default.fileExists(atPath: lp) {
+            return URL(fileURLWithPath: lp)
+        }
+        if let direct = msg.audioUrl, direct.hasPrefix("http") {
+            if let downloaded = await FluxMediaSession.shared.downloadToCacheFile(
+                urlString: direct,
+                cacheKey: "voice_\(msg.id)",
+                fileExtension: "m4a"
+            ) {
+                return downloaded
+            }
+        }
+        // Resolve fresh audio URL via Komet AUDIO_PLAY (301) / FILE_DOWNLOAD_URL (88) / VIDEO_PLAY_URL (83)
+        if let fresh = await maxClient.resolveAudioUrl(
+            chatId: msg.chatId,
+            messageId: msg.id,
+            audioId: msg.audioId,
+            token: msg.audioToken
+        ) {
+            return await FluxMediaSession.shared.downloadToCacheFile(
+                urlString: fresh,
+                cacheKey: "voice_\(msg.id)_resolved",
+                fileExtension: "m4a"
+            )
+        }
+        return nil
+    }
+
+    private func startTimer() {
+        stopTimer()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let player = self.audioPlayer else { return }
+                self.currentTimeSec = player.currentTime
+                if player.duration > 0 {
+                    self.durationSec = player.duration
+                    self.progress = player.currentTime / player.duration
+                }
+            }
+        }
+    }
+
+    private func stopTimer() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        Task { @MainActor in
+            self.isPlaying = false
+            self.progress = 0.0
+            self.currentTimeSec = 0.0
+            self.stopTimer()
+        }
+    }
+}
+
+struct FluxVoiceMessageBubble: View {
+    let msg: FluxMessageItem
+    let palette: FluxPalette
+    @EnvironmentObject private var maxClient: FluxMaxClient
+    @ObservedObject private var player = FluxVoicePlayerManager.shared
+
+    private var isActive: Bool { player.playingMessageId == msg.id }
+
+    private let bars: [CGFloat] = [
+        0.35, 0.65, 0.90, 0.50, 0.78, 0.42, 0.95, 0.60, 0.85, 0.48,
+        0.72, 0.36, 0.88, 0.64, 0.52, 0.92, 0.58, 0.76, 0.40, 0.68,
+        0.84, 0.46, 0.70, 0.34
+    ]
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button {
+                player.togglePlay(msg: msg, maxClient: maxClient)
+            } label: {
+                ZStack {
+                    Circle()
+                        .fill(msg.isOutgoing ? Color.white.opacity(0.24) : palette.primary.opacity(0.16))
+                        .frame(width: 42, height: 42)
+                    if isActive && player.isBuffering {
+                        ProgressView()
+                            .tint(msg.isOutgoing ? .white : palette.primary)
+                    } else {
+                        Image(systemName: (isActive && player.isPlaying) ? "pause.fill" : "play.fill")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(msg.isOutgoing ? .white : palette.primary)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+
+            VStack(alignment: .leading, spacing: 5) {
+                GeometryReader { geo in
+                    HStack(alignment: .center, spacing: 2.5) {
+                        ForEach(Array(bars.enumerated()), id: \.offset) { idx, amp in
+                            let ratio = Double(idx) / Double(bars.count)
+                            let filled = isActive && ratio <= player.progress
+                            Capsule()
+                                .fill(
+                                    filled
+                                        ? (msg.isOutgoing ? Color.white : palette.primary)
+                                        : (msg.isOutgoing ? Color.white.opacity(0.38) : palette.primary.opacity(0.28))
+                                )
+                                .frame(width: 3, height: max(5, 22 * amp))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onEnded { value in
+                                guard isActive, geo.size.width > 0 else { return }
+                                player.seek(to: Double(value.location.x / geo.size.width))
+                            }
+                    )
+                }
+                .frame(width: 146, height: 24)
+
+                HStack(spacing: 6) {
+                    let displaySec = isActive && (player.isPlaying || player.currentTimeSec > 0)
+                        ? Int(player.currentTimeSec)
+                        : max(0, msg.audioDurationSec)
+                    Text(String(format: "%d:%02d", displaySec / 60, displaySec % 60))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.85) : .secondary)
+
+                    if isActive {
+                        Button {
+                            player.cycleRate()
+                        } label: {
+                            let label = player.playbackRate == 1.5 ? "1.5×" : (player.playbackRate == 2.0 ? "2×" : "1×")
+                            Text(label)
+                                .font(.system(size: 10, weight: .bold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(
+                                    msg.isOutgoing ? Color.white.opacity(0.22) : palette.primary.opacity(0.16),
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(msg.isOutgoing ? .white : palette.primary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+// MARK: - Circular Video Note (Кружок) Inline Player
+
+private struct FluxAVPlayerLayerView: UIViewRepresentable {
+    let player: AVPlayer
+
+    func makeUIView(context: Context) -> PlayerContainerView {
+        let view = PlayerContainerView()
+        view.playerLayer.player = player
+        view.playerLayer.videoGravity = .resizeAspectFill
+        return view
+    }
+
+    func updateUIView(_ uiView: PlayerContainerView, context: Context) {
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player
+        }
+    }
+
+    final class PlayerContainerView: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    }
+}
+
+struct FluxVideoNoteBubble: View {
+    let msg: FluxMessageItem
+    let palette: FluxPalette
+    @EnvironmentObject private var maxClient: FluxMaxClient
+
+    @State private var avPlayer: AVPlayer? = nil
+    @State private var isPlaying: Bool = false
+    @State private var isLoading: Bool = false
+    @State private var isMuted: Bool = false
+    @State private var errorHint: String? = nil
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(Color.black.opacity(0.85))
+                .frame(width: 196, height: 196)
+
+            if let player = avPlayer {
+                FluxAVPlayerLayerView(player: player)
+                    .frame(width: 196, height: 196)
+                    .clipShape(Circle())
+            } else if let thumb = msg.videoThumbUrl ?? msg.photoUrl, !thumb.isEmpty {
+                FluxRemoteImageView(urlString: thumb, contentMode: .fill)
+                    .frame(width: 196, height: 196)
+                    .clipShape(Circle())
+            }
+
+            if isLoading {
+                Circle()
+                    .fill(Color.black.opacity(0.35))
+                    .frame(width: 196, height: 196)
+                    .overlay(ProgressView().tint(.white))
+            } else if !isPlaying {
+                Circle()
+                    .fill(Color.black.opacity(0.28))
+                    .frame(width: 196, height: 196)
+                    .overlay(
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 36))
+                            .foregroundStyle(.white.opacity(0.94))
+                            .padding(.leading, 4)
+                    )
+            }
+
+            VStack {
+                Spacer()
+                HStack {
+                    if msg.videoDurationSec > 0 {
+                        Text(String(format: "%d:%02d", msg.videoDurationSec / 60, msg.videoDurationSec % 60))
+                            .font(.system(size: 11, weight: .bold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.black.opacity(0.55), in: Capsule())
+                    }
+                    Spacer()
+                    if isPlaying {
+                        Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.caption2.bold())
+                            .foregroundStyle(.white)
+                            .padding(6)
+                            .background(Color.black.opacity(0.55), in: Circle())
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.bottom, 12)
+            }
+            .frame(width: 196, height: 196)
+        }
+        .overlay(
+            Circle()
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [palette.primary.opacity(0.85), palette.secondary.opacity(0.85)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: isPlaying ? 3.0 : 1.5
+                )
+        )
+        .onTapGesture {
+            togglePlayback()
+        }
+        .onDisappear {
+            avPlayer?.pause()
+            isPlaying = false
+        }
+    }
+
+    private func togglePlayback() {
+        if let player = avPlayer {
+            if isPlaying {
+                player.pause()
+                isPlaying = false
+            } else {
+                try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+                try? AVAudioSession.sharedInstance().setActive(true)
+                player.isMuted = false
+                isMuted = false
+                if let item = player.currentItem, item.currentTime() >= item.duration {
+                    player.seek(to: .zero)
+                }
+                player.play()
+                isPlaying = true
+            }
+            return
+        }
+
+        isLoading = true
+        errorHint = nil
+        Task {
+            let localUrl = await resolveVideoFile()
+            isLoading = false
+            guard let localUrl else {
+                errorHint = "Не удалось загрузить кружок"
+                return
+            }
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+            try? AVAudioSession.sharedInstance().setActive(true)
+            let p = AVPlayer(url: localUrl)
+            p.actionAtItemEnd = .none
+            NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime,
+                object: p.currentItem,
+                queue: .main
+            ) { _ in
+                p.seek(to: .zero)
+                p.pause()
+                self.isPlaying = false
+            }
+            avPlayer = p
+            p.play()
+            isPlaying = true
+        }
+    }
+
+    private func resolveVideoFile() async -> URL? {
+        if let lp = msg.videoLocalPath, !lp.isEmpty, FileManager.default.fileExists(atPath: lp) {
+            return URL(fileURLWithPath: lp)
+        }
+        if let direct = msg.videoUrl, direct.hasPrefix("http") {
+            if let file = await FluxMediaSession.shared.downloadToCacheFile(
+                urlString: direct,
+                cacheKey: "vnote_\(msg.id)",
+                fileExtension: "mp4"
+            ) {
+                return file
+            }
+        }
+        if let fresh = await maxClient.resolveVideoUrl(
+            chatId: msg.chatId,
+            messageId: msg.id,
+            videoId: msg.videoId,
+            token: msg.videoToken
+        ) {
+            if let file = await FluxMediaSession.shared.downloadToCacheFile(
+                urlString: fresh,
+                cacheKey: "vnote_\(msg.id)_res",
+                fileExtension: "mp4"
+            ) {
+                return file
+            }
+            return URL(string: fresh)
+        }
+        return nil
+    }
+}
+
+// MARK: - Voice Recorder Controller (Real AAC .m4a Recording)
+
+@MainActor
+final class FluxVoiceRecorderController: ObservableObject {
+    @Published var isRecording: Bool = false
+    @Published var elapsedSec: Int = 0
+    @Published var amplitude: CGFloat = 0.2
+
+    private var recorder: AVAudioRecorder? = nil
+    private var outputUrl: URL? = nil
+    private var timer: Timer? = nil
+    private var startDate: Date? = nil
+
+    func startRecording(onPermissionDenied: @escaping () -> Void) {
+        AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
+            Task { @MainActor in
+                guard let self else { return }
+                guard granted else {
+                    onPermissionDenied()
+                    return
+                }
+                self.beginSessionRecording()
+            }
+        }
+    }
+
+    private func beginSessionRecording() {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
+            try session.setActive(true)
+
+            let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+            let dir = caches.appendingPathComponent("flux_voice_rec", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent("voice_\(Int(Date().timeIntervalSince1970)).m4a")
+
+            let settings: [String: Any] = [
+                AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+                AVSampleRateKey: 24000,
+                AVNumberOfChannelsKey: 1,
+                AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
+                AVEncoderBitRateKey: 32000
+            ]
+            let rec = try AVAudioRecorder(url: url, settings: settings)
+            rec.isMeteringEnabled = true
+            rec.prepareToRecord()
+            rec.record()
+
+            recorder = rec
+            outputUrl = url
+            startDate = Date()
+            elapsedSec = 0
+            isRecording = true
+
+            timer?.invalidate()
+            timer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, let r = self.recorder, r.isRecording else { return }
+                    r.updateMeters()
+                    let db = r.averagePower(forChannel: 0)
+                    let norm = max(0.1, min(1.0, (db + 50.0) / 50.0))
+                    self.amplitude = CGFloat(norm)
+                    if let s = self.startDate {
+                        self.elapsedSec = max(0, Int(Date().timeIntervalSince(s)))
+                    }
+                }
+            }
+        } catch {
+            cancelRecording()
+        }
+    }
+
+    func stopAndCollect() -> (data: Data, durationSec: Int, localPath: String)? {
+        timer?.invalidate()
+        timer = nil
+        let dur = max(1, elapsedSec)
+        recorder?.stop()
+        recorder = nil
+        isRecording = false
+        elapsedSec = 0
+        amplitude = 0.2
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+
+        guard let url = outputUrl, let data = try? Data(contentsOf: url), !data.isEmpty else {
+            return nil
+        }
+        return (data, dur, url.path)
+    }
+
+    func cancelRecording() {
+        timer?.invalidate()
+        timer = nil
+        recorder?.stop()
+        recorder = nil
+        if let url = outputUrl {
+            try? FileManager.default.removeItem(at: url)
+        }
+        outputUrl = nil
+        isRecording = false
+        elapsedSec = 0
+        amplitude = 0.2
+    }
+}
+
+// MARK: - Circular Video Note (Кружок) Camera Recorder Sheet
+
+final class FluxCircleCameraController: NSObject, ObservableObject, AVCaptureFileOutputRecordingDelegate {
+    @Published var isRecording: Bool = false
+    @Published var elapsedSec: Int = 0
+    @Published var isFrontCamera: Bool = true
+    @Published var permissionError: String? = nil
+
+    let session = AVCaptureSession()
+    private let movieOutput = AVCaptureMovieFileOutput()
+    private let sessionQueue = DispatchQueue(label: "flux.vnote.camera")
+    private var timer: Timer? = nil
+    private var onFinished: ((Data, Int, String) -> Void)? = nil
+    private var recordedDuration: Int = 1
+
+    func startSession() {
+        AVCaptureDevice.requestAccess(for: .video) { [weak self] videoOk in
+            AVCaptureDevice.requestAccess(for: .audio) { audioOk in
+                DispatchQueue.main.async {
+                    if !videoOk || !audioOk {
+                        self?.permissionError = "Разрешите доступ к камере и микрофону в Настройках iPhone"
+                        return
+                    }
+                    self?.configureSession(front: true)
+                }
+            }
+        }
+    }
+
+    private func configureSession(front: Bool) {
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            self.session.beginConfiguration()
+            self.session.sessionPreset = .vga640x480
+            for inp in self.session.inputs { self.session.removeInput(inp) }
+            for out in self.session.outputs { self.session.removeOutput(out) }
+
+            let pos: AVCaptureDevice.Position = front ? .front : .back
+            if let cam = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: pos),
+               let vIn = try? AVCaptureDeviceInput(device: cam),
+               self.session.canAddInput(vIn) {
+                self.session.addInput(vIn)
+            }
+            if let mic = AVCaptureDevice.default(for: .audio),
+               let aIn = try? AVCaptureDeviceInput(device: mic),
+               self.session.canAddInput(aIn) {
+                self.session.addInput(aIn)
+            }
+            if self.session.canAddOutput(self.movieOutput) {
+                self.session.addOutput(self.movieOutput)
+                self.movieOutput.maxRecordedDuration = CMTime(seconds: 60, preferredTimescale: 600)
+            }
+            self.session.commitConfiguration()
+            if !self.session.isRunning {
+                self.session.startRunning()
+            }
+        }
+    }
+
+    func flipCamera() {
+        guard !isRecording else { return }
+        isFrontCamera.toggle()
+        configureSession(front: isFrontCamera)
+    }
+
+    func startRecording(onFinished: @escaping (Data, Int, String) -> Void) {
+        self.onFinished = onFinished
+        let dir = FileManager.default.temporaryDirectory
+        let outUrl = dir.appendingPathComponent("flux_vnote_\(Int(Date().timeIntervalSince1970)).mp4")
+        try? FileManager.default.removeItem(at: outUrl)
+
+        DispatchQueue.main.async {
+            self.isRecording = true
+            self.elapsedSec = 0
+            self.timer?.invalidate()
+            self.timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                self.elapsedSec += 1
+                self.recordedDuration = max(1, self.elapsedSec)
+                if self.elapsedSec >= 60 {
+                    self.stopRecording()
+                }
+            }
+        }
+        sessionQueue.async { [weak self] in
+            self?.movieOutput.startRecording(to: outUrl, recordingDelegate: self!)
+        }
+    }
+
+    func stopRecording() {
+        DispatchQueue.main.async {
+            self.timer?.invalidate()
+            self.timer = nil
+            self.recordedDuration = max(1, self.elapsedSec)
+        }
+        sessionQueue.async { [weak self] in
+            if self?.movieOutput.isRecording == true {
+                self?.movieOutput.stopRecording()
+            }
+        }
+    }
+
+    func stopSession() {
+        timer?.invalidate()
+        timer = nil
+        sessionQueue.async { [weak self] in
+            if self?.movieOutput.isRecording == true {
+                self?.movieOutput.stopRecording()
+            }
+            if self?.session.isRunning == true {
+                self?.session.stopRunning()
+            }
+        }
+    }
+
+    func fileOutput(
+        _ output: AVCaptureFileOutput,
+        didFinishRecordingTo outputFileURL: URL,
+        from connections: [AVCaptureConnection],
+        error: Error?
+    ) {
+        let dur = max(1, recordedDuration)
+        let data = try? Data(contentsOf: outputFileURL)
+        DispatchQueue.main.async {
+            self.isRecording = false
+            self.timer?.invalidate()
+            self.timer = nil
+            if let data, !data.isEmpty {
+                self.onFinished?(data, dur, outputFileURL.path)
+            }
+        }
+    }
+}
+
+private struct FluxCameraPreviewView: UIViewRepresentable {
+    let session: AVCaptureSession
+
+    func makeUIView(context: Context) -> PreviewView {
+        let v = PreviewView()
+        v.previewLayer.session = session
+        v.previewLayer.videoGravity = .resizeAspectFill
+        return v
+    }
+
+    func updateUIView(_ uiView: PreviewView, context: Context) {
+        if uiView.previewLayer.session !== session {
+            uiView.previewLayer.session = session
+        }
+    }
+
+    final class PreviewView: UIView {
+        override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
+        var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
+    }
+}
+
+struct FluxVideoNoteRecorderSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let palette: FluxPalette
+    let onRecorded: (Data, Int, String) -> Void
+
+    @StateObject private var camera = FluxCircleCameraController()
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 24) {
+                Spacer()
+
+                if let err = camera.permissionError {
+                    VStack(spacing: 12) {
+                        Image(systemName: "video.slash.fill")
+                            .font(.system(size: 48))
+                            .foregroundStyle(.secondary)
+                        Text(err)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                    }
+                } else {
+                    ZStack {
+                        FluxCameraPreviewView(session: camera.session)
+                            .frame(width: 268, height: 268)
+                            .clipShape(Circle())
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(
+                                        camera.isRecording ? Color.red : palette.primary,
+                                        lineWidth: camera.isRecording ? 4.5 : 3.0
+                                    )
+                            )
+                            .shadow(color: palette.primary.opacity(0.28), radius: 16, y: 6)
+
+                        if camera.isRecording {
+                            VStack {
+                                HStack(spacing: 6) {
+                                    Circle()
+                                        .fill(Color.red)
+                                        .frame(width: 9, height: 9)
+                                    Text(String(format: "%d:%02d", camera.elapsedSec / 60, camera.elapsedSec % 60))
+                                        .font(.caption.bold().monospacedDigit())
+                                        .foregroundStyle(.white)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(Color.black.opacity(0.6), in: Capsule())
+                                .padding(.top, 14)
+                                Spacer()
+                            }
+                            .frame(width: 268, height: 268)
+                        }
+                    }
+
+                    Text(camera.isRecording ? "Идёт запись кружка…" : "Нажмите кнопку ниже для записи видеокружка")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+
+                    HStack(spacing: 36) {
+                        Button {
+                            camera.flipCamera()
+                        } label: {
+                            Image(systemName: "arrow.triangle.2.circlepath.camera.fill")
+                                .font(.title2)
+                                .frame(width: 52, height: 52)
+                                .background(Color(.secondarySystemBackground), in: Circle())
+                                .foregroundStyle(.primary)
+                        }
+                        .disabled(camera.isRecording)
+
+                        Button {
+                            if camera.isRecording {
+                                camera.stopRecording()
+                            } else {
+                                camera.startRecording { data, dur, path in
+                                    onRecorded(data, dur, path)
+                                    dismiss()
+                                }
+                            }
+                        } label: {
+                            ZStack {
+                                Circle()
+                                    .strokeBorder(camera.isRecording ? Color.red : palette.primary, lineWidth: 4)
+                                    .frame(width: 76, height: 76)
+                                if camera.isRecording {
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(Color.red)
+                                        .frame(width: 30, height: 30)
+                                } else {
+                                    Circle()
+                                        .fill(Color.red)
+                                        .frame(width: 60, height: 60)
+                                }
+                            }
+                        }
+
+                        Color.clear.frame(width: 52, height: 52)
+                    }
+                }
+
+                Spacer()
+            }
+            .padding()
+            .navigationTitle("Видеокружок")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("Отмена") {
+                        camera.stopSession()
+                        dismiss()
+                    }
+                }
+            }
+            .onAppear { camera.startSession() }
+            .onDisappear { camera.stopSession() }
+        }
+    }
+}
+
+// MARK: - Full-Screen Photo Lightbox Viewer
+
+struct FluxPhotoLightboxSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let urls: [String]
+    let initialIndex: Int
+
+    @State private var currentIndex: Int
+    @State private var savedBanner: String? = nil
+
+    init(urls: [String], initialIndex: Int = 0) {
+        self.urls = urls
+        self.initialIndex = initialIndex
+        _currentIndex = State(initialValue: min(max(0, initialIndex), max(0, urls.count - 1)))
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.black.ignoresSafeArea()
+
+            TabView(selection: $currentIndex) {
+                ForEach(Array(urls.enumerated()), id: \.offset) { idx, urlStr in
+                    FluxRemoteImageView(urlString: urlStr, contentMode: .fit, placeholderColor: .black)
+                        .tag(idx)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: urls.count > 1 ? .automatic : .never))
+
+            HStack {
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.headline.bold())
+                        .foregroundStyle(.white)
+                        .frame(width: 38, height: 38)
+                        .background(Color.black.opacity(0.55), in: Circle())
+                }
+                Spacer()
+                if urls.count > 1 {
+                    Text("\(currentIndex + 1) / \(urls.count)")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.55), in: Capsule())
+                }
+                Spacer()
+                Button {
+                    saveCurrentPhoto()
+                } label: {
+                    Image(systemName: "square.and.arrow.down")
+                        .font(.headline.bold())
+                        .foregroundStyle(.white)
+                        .frame(width: 38, height: 38)
+                        .background(Color.black.opacity(0.55), in: Circle())
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+
+            if let savedBanner {
+                VStack {
+                    Spacer()
+                    Text(savedBanner)
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Color.black.opacity(0.75), in: Capsule())
+                        .padding(.bottom, 32)
+                }
+            }
+        }
+    }
+
+    private func saveCurrentPhoto() {
+        guard urls.indices.contains(currentIndex) else { return }
+        let u = urls[currentIndex]
+        FluxMediaSession.shared.loadImage(urlString: u) { img in
+            guard let img else { return }
+            UIImageWriteToSavedPhotosAlbum(img, nil, nil, nil)
+            savedBanner = "Сохранено в Фото"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                savedBanner = nil
+            }
+        }
+    }
+}

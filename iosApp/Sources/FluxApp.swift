@@ -23,6 +23,9 @@ final class FluxIosAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
             }
             self?.handleAppRefresh(task: refreshTask)
         }
+        Task { @MainActor in
+            FluxIosBackgroundKeepAlive.shared.restoreOnLaunch()
+        }
         return true
     }
 
@@ -75,8 +78,10 @@ struct FluxApp: App {
         .onChange(of: scenePhase) { newPhase in
             switch newPhase {
             case .active:
+                FluxIosBackgroundKeepAlive.shared.refreshStatus()
                 maxClient.onAppBecameActive()
             case .background:
+                FluxIosBackgroundKeepAlive.shared.ensureRunningInBackground()
                 maxClient.onAppEnteredBackground()
                 appDelegate.scheduleBackgroundRefresh()
             default:

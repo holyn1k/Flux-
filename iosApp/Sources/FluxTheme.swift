@@ -236,27 +236,26 @@ struct FluxTranslucentHeader<Content: View>: View {
                     Rectangle().fill(.ultraThinMaterial)
                     if isDark {
                         LinearGradient(
-                            colors: [palette.primary.opacity(0.14), palette.secondary.opacity(0.08)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
+                            colors: [Color.black.opacity(0.28), palette.primary.opacity(0.08)],
+                            startPoint: .top,
+                            endPoint: .bottom
                         )
                     } else {
-                        // Luminous crisp light frosted glass header
                         LinearGradient(
-                            colors: [Color.white.opacity(0.86), palette.primary.opacity(0.06)],
+                            colors: [Color.white.opacity(0.78), Color.white.opacity(0.52)],
                             startPoint: .top,
                             endPoint: .bottom
                         )
                     }
                 } else {
-                    Rectangle().fill(isDark ? Color(.systemBackground) : Color.white)
+                    Rectangle().fill(isDark ? Color(.systemBackground) : Color(.systemBackground))
                 }
             }
         )
         .overlay(
             Rectangle()
-                .frame(height: 0.6)
-                .foregroundStyle(isDark ? Color.white.opacity(0.08) : palette.primary.opacity(0.12)),
+                .frame(height: 0.33)
+                .foregroundStyle(isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.10)),
             alignment: .bottom
         )
     }
@@ -269,24 +268,24 @@ struct FluxCardModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         let isDark = colorScheme == .dark
-        let radius = m3Expressive ? max(cornerRadius, 26) : cornerRadius
+        let radius = m3Expressive ? max(cornerRadius, 24) : cornerRadius
         content
             .background(
-                isDark ? Color(.secondarySystemBackground) : Color.white,
+                isDark ? Color(.secondarySystemGroupedBackground) : Color(.systemBackground),
                 in: RoundedRectangle(cornerRadius: radius, style: .continuous)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .strokeBorder(
-                        isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06),
-                        lineWidth: 0.8
+                        isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05),
+                        lineWidth: 0.5
                     )
             )
             .shadow(
-                color: Color.black.opacity(isDark ? 0.18 : 0.05),
-                radius: m3Expressive ? 14 : 9,
+                color: Color.black.opacity(isDark ? 0.16 : 0.035),
+                radius: m3Expressive ? 12 : 6,
                 x: 0,
-                y: m3Expressive ? 6 : 3
+                y: m3Expressive ? 5 : 2
             )
     }
 }

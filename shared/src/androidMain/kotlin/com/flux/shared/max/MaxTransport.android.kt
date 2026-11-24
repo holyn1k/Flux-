@@ -775,6 +775,19 @@ actual class PlatformStorage actual constructor() {
     actual fun remove(key: String) = AndroidSharedStorageHolder.remove(key)
 }
 
+private fun isUploadBodyValid(body: String?, expectPhotoToken: Boolean): Boolean {
+    if (body == null) return false
+    val trimmed = body.trim()
+    val lower = trimmed.lowercase()
+    if (lower.contains("\"error_code\"") || lower.contains("\"error_msg\"") || lower.contains("\"error\":")) {
+        return false
+    }
+    if (expectPhotoToken && !lower.contains("token") && !lower.contains("photos")) {
+        return false
+    }
+    return true
+}
+
 actual suspend fun platformHttpUpload(
     uploadUrl: String,
     fieldName: String,
@@ -786,58 +799,85 @@ actual suspend fun platformHttpUpload(
         val client = SharedOkHttp.httpClientForCurrentRoute()
         val mediaType = mimeType.toMediaTypeOrNull()
         val safeName = fileName.replace("\"", "").ifBlank { "media.bin" }
+        val isImage = mimeType.startsWith("image/", ignoreCase = true) &&
+            !uploadUrl.contains("vu.", ignoreCase = true) &&
+            !uploadUrl.contains("fu.", ignoreCase = true)
 
-        // Primary attempt: multipart/form-data (used by MAX photo/file endpoints)
-        val multipartBody = MultipartBody.Builder()
-            .setType(MultipartBody.FORM)
-            .addFormDataPart(
-                fieldName,
-                safeName,
-                bytes.toRequestBody(mediaType)
-            )
-            .build()
+        fun tryMultipart(): String? {
+            val multipartBody = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart(
+                    fieldName,
+                    safeName,
+                    bytes.toRequestBody(mediaType)
+                )
+                .build()
+            val multipartReq = Request.Builder()
+                .url(uploadUrl)
+                .header("Origin", MaxEndpoints.ORIGIN)
+                .header("User-Agent", MaxEndpoints.DEFAULT_MOBILE_USER_AGENT)
+                .header("Connection", "close")
+                .post(multipartBody)
+                .build()
+            return runCatching {
+                client.newCall(multipartReq).execute().use { resp ->
+                    if (resp.isSuccessful) resp.body?.string().orEmpty() else null
+                }
+            }.getOrNull()
+        }
 
-        val multipartReq = Request.Builder()
-            .url(uploadUrl)
-            .header("Origin", MaxEndpoints.ORIGIN)
-            .header("User-Agent", MaxEndpoints.DEFAULT_MOBILE_USER_AGENT)
-            .post(multipartBody)
-            .build()
+        fun tryRawBinary(): String? {
+            // Komet / kolibri protocol for vu.mycdn.me & fu.mycdn.me (voice, video notes, videos, files):
+            // raw binary POST with Content-Disposition, Content-Range, application/octet-stream, Connection: close
+            val endByte = (bytes.size - 1).coerceAtLeast(0)
+            val rawReq = Request.Builder()
+                .url(uploadUrl)
+                .header("Origin", MaxEndpoints.ORIGIN)
+                .header("User-Agent", MaxEndpoints.DEFAULT_MOBILE_USER_AGENT)
+                .header("Content-Disposition", "attachment; filename=\"$safeName\"")
+                .header("Content-Range", "bytes 0-$endByte/${bytes.size}")
+                .header("X-File-Name", safeName)
+                .header("Connection", "close")
+                .post(bytes.toRequestBody("application/octet-stream".toMediaTypeOrNull()))
+                .build()
+            return runCatching {
+                client.newCall(rawReq).execute().use { resp ->
+                    if (resp.isSuccessful) resp.body?.string().orEmpty() else null
+                }
+            }.getOrNull()
+        }
 
-        val primaryResult = runCatching {
-            client.newCall(multipartReq).execute().use { resp ->
-                if (resp.isSuccessful) resp.body?.string().orEmpty() else null
-            }
-        }.getOrNull()
-        if (primaryResult != null) return@runCatching primaryResult
-
-        // Fallback: MAX video/audio/resumable CDN endpoints (vu.mycdn.me / fu.mycdn.me) often expect
-        // raw binary POST with Content-Disposition & Content-Range headers.
-        val endByte = (bytes.size - 1).coerceAtLeast(0)
-        val rawReq = Request.Builder()
-            .url(uploadUrl)
-            .header("Origin", MaxEndpoints.ORIGIN)
-            .header("User-Agent", MaxEndpoints.DEFAULT_MOBILE_USER_AGENT)
-            .header("Content-Disposition", "attachment; filename=\"$safeName\"")
-            .header("Content-Range", "bytes 0-$endByte/${bytes.size}")
-            .header("X-File-Name", safeName)
-            .post(bytes.toRequestBody(mediaType ?: "application/octet-stream".toMediaTypeOrNull()))
-            .build()
-
-        client.newCall(rawReq).execute().use { resp ->
-            if (resp.isSuccessful) resp.body?.string().orEmpty() else null
+        if (isImage) {
+            val mp = tryMultipart()
+            if (isUploadBodyValid(mp, expectPhotoToken = true)) return@runCatching mp
+            val raw = tryRawBinary()
+            if (isUploadBodyValid(raw, expectPhotoToken = false)) return@runCatching raw
+            mp ?: raw
+        } else {
+            // Voice, video notes, videos, files -> raw binary FIRST (matching Komet/kolibri!)
+            val raw = tryRawBinary()
+            if (isUploadBodyValid(raw, expectPhotoToken = false)) return@runCatching raw
+            val mp = tryMultipart()
+            if (isUploadBodyValid(mp, expectPhotoToken = false)) return@runCatching mp
+            raw ?: mp
         }
     }.getOrNull()
 }
 
 actual suspend fun platformHttpDownload(url: String): ByteArray? = withContext(Dispatchers.IO) {
-    runCatching {
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", MaxEndpoints.DEFAULT_MOBILE_USER_AGENT)
-            .get()
-            .build()
+    val request = Request.Builder()
+        .url(url)
+        .header("User-Agent", MaxEndpoints.DEFAULT_MOBILE_USER_AGENT)
+        .get()
+        .build()
+    val primary = runCatching {
         SharedOkHttp.httpClientForCurrentRoute().newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) null else resp.body?.bytes()
+        }
+    }.getOrNull()
+    if (primary != null && primary.isNotEmpty()) return@withContext primary
+    runCatching {
+        publicWebHttpClient.newCall(request).execute().use { resp ->
             if (!resp.isSuccessful) null else resp.body?.bytes()
         }
     }.getOrNull()

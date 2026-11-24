@@ -251,6 +251,16 @@ object MaxMappers {
                 ?: peerUser?.webAppUrl
         )
 
+        val pinnedMessageId = (
+            obj.obj("pinnedMessage")?.let { pm ->
+                pm.longOrNull("id") ?: pm.str("id")?.toLongOrNull()
+            }
+                ?: obj.longOrNull("pinnedMessageId")
+                ?: obj.str("pinnedMessageId")?.toLongOrNull()
+                ?: obj.longOrNull("pinnedMsgId")
+                ?: obj.str("pinnedMsgId")?.toLongOrNull()
+            )?.takeIf { it > 0L }
+
         return MaxChat(
             id = id,
             title = title,
@@ -272,7 +282,8 @@ object MaxMappers {
             inviteLink = obj.str("link").orEmpty(),
             folderIds = folderIds,
             orderScore = lastTs,
-            webAppUrl = chatWebAppUrl
+            webAppUrl = chatWebAppUrl,
+            pinnedMessageId = pinnedMessageId
         )
     }
 
@@ -658,9 +669,16 @@ object MaxMappers {
                         val aObj = aEl.asObjOrNull()
                         if (aObj != null) {
                             val optText = aObj.str("text") ?: aObj.str("title") ?: return@mapIndexedNotNull null
-                            val optId = aObj.intOrNull("id") ?: idx
-                            val votes = aObj.intOrNull("voters") ?: aObj.intOrNull("votes") ?: aObj.intOrNull("count") ?: 0
-                            val chosen = aObj.boolOrNull("voted") ?: aObj.boolOrNull("chosen") ?: aObj.boolOrNull("isChosen") ?: false
+                            val optId = aObj.intOrNull("answerId") ?: aObj.intOrNull("id") ?: idx
+                            val votes = aObj.intOrNull("voteCount")
+                                ?: aObj.intOrNull("voters")
+                                ?: aObj.intOrNull("votes")
+                                ?: aObj.intOrNull("count")
+                                ?: 0
+                            val chosen = aObj.boolOrNull("voted")
+                                ?: aObj.boolOrNull("chosen")
+                                ?: aObj.boolOrNull("isChosen")
+                                ?: false
                             MaxPollOption(id = optId, text = optText, votes = votes, isChosen = chosen)
                         } else {
                             val textPrim = runCatching { aEl.jsonPrimitive.contentOrNull }.getOrNull()
@@ -672,20 +690,25 @@ object MaxMappers {
                         val pct = if (total > 0) ((opt.votes * 100) / total).coerceIn(0, 100) else 0
                         opt.copy(percent = pct)
                     }
+                    // MAX poll settings bitmask (verified against Komet):
+                    // bit 0 (1) = multiple choice, bit 2 (4) = anonymous
                     val settingsFlags = obj.intOrNull("settings") ?: 0
-                    val isAnon = obj.boolOrNull("anonymous") ?: ((settingsFlags and 1) != 0 || settingsFlags == 0)
-                    val isMulti = obj.boolOrNull("multiple") ?: obj.boolOrNull("allowMultiple") ?: ((settingsFlags and 2) != 0)
-                    attaches.add(
-                        MaxAttachment.Poll(
-                            pollId = obj.longOrNull("pollId") ?: obj.longOrNull("id") ?: 0L,
-                            question = question,
-                            options = withPercent,
-                            totalVoters = total,
-                            isAnonymous = isAnon,
-                            allowMultiple = isMulti,
-                            isClosed = obj.boolOrNull("closed") ?: obj.boolOrNull("isClosed") ?: false
-                        )
+                    val isMulti = obj.boolOrNull("multiple")
+                        ?: obj.boolOrNull("allowMultiple")
+                        ?: ((settingsFlags and 1) != 0)
+                    val isAnon = obj.boolOrNull("anonymous")
+                        ?: ((settingsFlags and 4) != 0)
+                    val basePoll = MaxAttachment.Poll(
+                        pollId = obj.longOrNull("pollId") ?: obj.longOrNull("id") ?: 0L,
+                        question = question,
+                        options = withPercent,
+                        totalVoters = total,
+                        isAnonymous = isAnon,
+                        allowMultiple = isMulti,
+                        isClosed = obj.boolOrNull("closed") ?: obj.boolOrNull("isClosed") ?: false
                     )
+                    val stateObj = obj.obj("state")
+                    attaches.add(if (stateObj != null) applyPollState(basePoll, stateObj) else basePoll)
                 }
                 "INLINE_KEYBOARD" -> {
                     val keyboard = obj.obj("keyboard")?.arr("buttons") ?: obj.arr("buttons")
@@ -724,6 +747,51 @@ object MaxMappers {
         return attaches to buttonRows
     }
 
+    fun applyPollState(poll: MaxAttachment.Poll, stateObj: JsonObject): MaxAttachment.Poll {
+        val resultArr = stateObj.arr("result") ?: stateObj.arr("results") ?: stateObj.arr("answers")
+        val statsByAnswerId = HashMap<Int, Triple<Int, Int?, Boolean>>()
+        resultArr?.forEach { el ->
+            val rObj = el.asObjOrNull() ?: return@forEach
+            val answerId = rObj.intOrNull("answerId") ?: rObj.intOrNull("id") ?: return@forEach
+            val voteCount = rObj.intOrNull("voteCount")
+                ?: rObj.intOrNull("votes")
+                ?: rObj.intOrNull("count")
+                ?: 0
+            val rawRate = rObj.doubleOrNull("rate")
+            val ratePct = when {
+                rawRate == null -> null
+                rawRate in 0.0..1.0 && voteCount > 0 && rawRate < 1.0 -> (rawRate * 100.0).toInt().coerceIn(0, 100)
+                else -> rawRate.toInt().coerceIn(0, 100)
+            }
+            val optionsFlags = rObj.intOrNull("options") ?: 0
+            val isMine = rObj.boolOrNull("voted")
+                ?: rObj.boolOrNull("mine")
+                ?: rObj.boolOrNull("chosen")
+                ?: ((optionsFlags and 1) != 0)
+            statsByAnswerId[answerId] = Triple(voteCount.coerceAtLeast(0), ratePct, isMine)
+        }
+        val stateTotal = stateObj.intOrNull("total")
+            ?: stateObj.intOrNull("voters")
+            ?: stateObj.intOrNull("totalVoters")
+            ?: statsByAnswerId.values.sumOf { it.first }
+        val total = stateTotal.coerceAtLeast(0)
+        val updatedOptions = poll.options.map { opt ->
+            val stat = statsByAnswerId[opt.id]
+            val votes = stat?.first ?: 0
+            val pct = stat?.second ?: if (total > 0) ((votes * 100) / total).coerceIn(0, 100) else 0
+            val chosen = stat?.third ?: false
+            opt.copy(votes = votes, percent = pct, isChosen = chosen)
+        }
+        val isClosed = stateObj.boolOrNull("closed")
+            ?: stateObj.boolOrNull("isClosed")
+            ?: poll.isClosed
+        return poll.copy(
+            options = updatedOptions,
+            totalVoters = total,
+            isClosed = isClosed
+        )
+    }
+
     fun parseReactions(
         obj: JsonObject?,
         previousChosenEmojis: Set<String> = emptySet()
@@ -742,7 +810,7 @@ object MaxMappers {
             val count = cObj.intOrNull("count") ?: 0
             if (count <= 0) return@mapNotNull null
             val isChosen = if (hasYourField) {
-                emoji == chosenId
+                !chosenId.isNullOrBlank() && emoji == chosenId
             } else {
                 emoji in previousChosenEmojis
             }

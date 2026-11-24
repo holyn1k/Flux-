@@ -315,17 +315,23 @@ final class FluxGifImageCache {
     private let cache = NSCache<NSString, UIImage>()
 
     func loadAnimatedGif(urlString: String, completion: @escaping (UIImage?) -> Void) {
-        let key = urlString as NSString
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = trimmed as NSString
         if let hit = cache.object(forKey: key) {
-            completion(hit)
+            DispatchQueue.main.async { completion(hit) }
             return
         }
-        guard let url = URL(string: urlString) else {
-            completion(nil)
+        guard let url = URL(string: trimmed) else {
+            DispatchQueue.main.async { completion(nil) }
             return
         }
-        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
-            guard let data, let img = Self.decodeAnimatedGif(data: data) else {
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 20
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148", forHTTPHeaderField: "User-Agent")
+        FluxMediaSession.shared.session.dataTask(with: req) { [weak self] data, resp, _ in
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 200
+            guard code >= 200 && code < 300, let data, !data.isEmpty,
+                  let img = Self.decodeAnimatedGif(data: data) else {
                 DispatchQueue.main.async { completion(nil) }
                 return
             }
@@ -344,11 +350,17 @@ final class FluxGifImageCache {
         }
         var frames: [UIImage] = []
         var totalDuration: Double = 0
-        let maxFrames = min(count, 60)
+        let maxFrames = min(count, 48)
         let step = max(1, count / maxFrames)
+        let thumbOpts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 360,
+            kCGImageSourceCreateThumbnailWithTransform: true
+        ]
         var idx = 0
         while idx < count {
-            if let cg = CGImageSourceCreateImageAtIndex(source, idx, nil) {
+            if let cg = CGImageSourceCreateThumbnailAtIndex(source, idx, thumbOpts as CFDictionary)
+                ?? CGImageSourceCreateImageAtIndex(source, idx, nil) {
                 frames.append(UIImage(cgImage: cg))
                 totalDuration += frameDelay(source: source, index: idx) * Double(step)
             }
@@ -359,14 +371,22 @@ final class FluxGifImageCache {
     }
 
     private static func frameDelay(source: CGImageSource, index: Int) -> Double {
-        guard let props = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
-              let gifProps = props[kCGImagePropertyGIFDictionary] as? [CFString: Any] else {
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] else {
             return 0.1
         }
-        let unclamped = gifProps[kCGImagePropertyGIFUnclampedDelayTime] as? Double
-        let clamped = gifProps[kCGImagePropertyGIFDelayTime] as? Double
-        let delay = unclamped ?? clamped ?? 0.1
-        return delay < 0.02 ? 0.1 : delay
+        if let gifProps = props[kCGImagePropertyGIFDictionary] as? [CFString: Any] {
+            let unclamped = gifProps[kCGImagePropertyGIFUnclampedDelayTime] as? Double
+            let clamped = gifProps[kCGImagePropertyGIFDelayTime] as? Double
+            let delay = unclamped ?? clamped ?? 0.1
+            return delay < 0.02 ? 0.1 : delay
+        }
+        if let webpProps = props[kCGImagePropertyWebPDictionary] as? [CFString: Any] {
+            let unclamped = webpProps[kCGImagePropertyWebPUnclampedDelayTime] as? Double
+            let clamped = webpProps[kCGImagePropertyWebPDelayTime] as? Double
+            let delay = unclamped ?? clamped ?? 0.1
+            return delay < 0.02 ? 0.1 : delay
+        }
+        return 0.1
     }
 }
 
@@ -377,8 +397,17 @@ struct FluxAnimatedGifImageView: UIViewRepresentable {
         let iv = UIImageView()
         iv.contentMode = .scaleAspectFill
         iv.clipsToBounds = true
+        iv.isUserInteractionEnabled = false
         iv.backgroundColor = UIColor.secondarySystemBackground
+        iv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        iv.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        iv.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        iv.setContentHuggingPriority(.defaultLow, for: .vertical)
         return iv
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIImageView, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 120, height: proposal.height ?? 100)
     }
 
     func updateUIView(_ uiView: UIImageView, context: Context) {
@@ -407,6 +436,7 @@ struct FluxGifBubbleView: View {
         ZStack(alignment: .bottomTrailing) {
             FluxAnimatedGifImageView(urlString: urlString)
                 .frame(width: 224, height: 176)
+                .clipped()
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             Text("GIF")
                 .font(.system(size: 10, weight: .bold))
@@ -416,6 +446,7 @@ struct FluxGifBubbleView: View {
                 .background(Color.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 7))
                 .padding(7)
         }
+        .frame(width: 224, height: 176)
     }
 }
 
@@ -484,23 +515,25 @@ struct FluxGifPickerView: View {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 6) {
                         ForEach(gifs, id: \.gifUrl) { gif in
-                            Button {
-                                onSelect(gif)
-                            } label: {
-                                ZStack(alignment: .bottomTrailing) {
-                                    FluxAnimatedGifImageView(urlString: gif.previewUrl.isEmpty ? gif.gifUrl : gif.previewUrl)
-                                        .frame(height: 92)
-                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                    Text("GIF")
-                                        .font(.system(size: 8, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 4)
-                                        .padding(.vertical, 1)
-                                        .background(Color.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 4))
-                                        .padding(4)
-                                }
+                            ZStack(alignment: .bottomTrailing) {
+                                FluxAnimatedGifImageView(urlString: gif.previewUrl.isEmpty ? gif.gifUrl : gif.previewUrl)
+                                    .frame(minWidth: 0, maxWidth: .infinity)
+                                    .frame(height: 94)
+                                    .clipped()
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                Text("GIF")
+                                    .font(.system(size: 8, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(Color.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 4))
+                                    .padding(4)
                             }
-                            .buttonStyle(.plain)
+                            .frame(height: 94)
+                            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .onTapGesture {
+                                onSelect(gif)
+                            }
                         }
                     }
                     .padding(.horizontal, 14)
@@ -646,33 +679,13 @@ struct FluxStoryStripView: View {
 
     @ViewBuilder
     private func storyAvatar(_ story: FluxStoryItem) -> some View {
-        if let local = story.localPath, !story.isVideo, let img = UIImage(contentsOfFile: local) {
-            Image(uiImage: img)
-                .resizable()
-                .scaledToFill()
-        } else if let urlStr = story.authorAvatarUrl ?? (story.isVideo ? nil : story.mediaUrl),
-                  let url = URL(string: urlStr), urlStr.hasPrefix("http") {
-            AsyncImage(url: url) { phase in
-                if let img = phase.image {
-                    img.resizable().scaledToFill()
-                } else {
-                    storyInitialsCircle(story.authorName)
-                }
-            }
-        } else {
-            storyInitialsCircle(story.authorName)
-        }
-    }
-
-    private func storyInitialsCircle(_ name: String) -> some View {
-        let initial = String(name.prefix(1)).uppercased()
-        return Circle()
-            .fill(palette.primary.opacity(0.85))
-            .overlay(
-                Text(initial.isEmpty ? "S" : initial)
-                    .font(.headline.bold())
-                    .foregroundStyle(.white)
-            )
+        let previewUrl = story.authorAvatarUrl ?? (story.isVideo ? nil : story.mediaUrl)
+        FluxAvatarView(
+            urlString: previewUrl,
+            initials: String(story.authorName.prefix(1)).uppercased(),
+            size: 52,
+            palette: palette
+        )
     }
 }
 
@@ -824,7 +837,7 @@ struct FluxStoryComposerSheet: View {
             if ok {
                 dismiss()
             } else {
-                statusMessage = "Не удалось опубликовать историю"
+                statusMessage = maxClient.authError ?? "Сервер MAX отклонил публикацию истории"
             }
         }
     }
@@ -876,14 +889,12 @@ struct FluxStoryViewerSheet: View {
                 .frame(height: 3)
 
                 HStack(spacing: 10) {
-                    Circle()
-                        .fill(palette.primary)
-                        .frame(width: 34, height: 34)
-                        .overlay(
-                            Text(String(story.authorName.prefix(1)).uppercased())
-                                .font(.subheadline.bold())
-                                .foregroundStyle(.white)
-                        )
+                    FluxAvatarView(
+                        urlString: story.authorAvatarUrl,
+                        initials: String(story.authorName.prefix(1)).uppercased(),
+                        size: 34,
+                        palette: palette
+                    )
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 5) {
                             Text(story.authorName)
@@ -896,17 +907,10 @@ struct FluxStoryViewerSheet: View {
                                 palette: palette
                             )
                         }
-                        HStack(spacing: 4) {
-                            if story.createdAtSec > 0 {
-                                Text(formatUnixTime(story.createdAtSec))
-                                    .font(.caption2)
-                                    .foregroundStyle(.white.opacity(0.75))
-                            }
-                            if !story.isPublishedToServer {
-                                Text("• Локально")
-                                    .font(.caption2)
-                                    .foregroundStyle(.white.opacity(0.75))
-                            }
+                        if story.createdAtSec > 0 {
+                            Text(formatUnixTime(story.createdAtSec))
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.75))
                         }
                     }
                     Spacer()
@@ -974,10 +978,26 @@ struct FluxStoryViewerSheet: View {
                 let player = AVPlayer(url: URL(fileURLWithPath: local))
                 videoPlayer = player
                 player.play()
-            } else if let remote = story.mediaUrl, let url = URL(string: remote) {
-                let player = AVPlayer(url: url)
-                videoPlayer = player
-                player.play()
+            } else if let remote = story.mediaUrl, !remote.isEmpty {
+                Task {
+                    if let cached = await FluxMediaSession.shared.downloadToCacheFile(
+                        urlString: remote,
+                        cacheKey: "story_\(story.id)",
+                        fileExtension: "mp4"
+                    ) {
+                        await MainActor.run {
+                            let player = AVPlayer(url: cached)
+                            self.videoPlayer = player
+                            player.play()
+                        }
+                    } else if let url = URL(string: remote) {
+                        await MainActor.run {
+                            let player = AVPlayer(url: url)
+                            self.videoPlayer = player
+                            player.play()
+                        }
+                    }
+                }
             }
         }
         let duration = story.isVideo ? 15.0 : 7.0
@@ -991,18 +1011,15 @@ struct FluxStoryViewerSheet: View {
         if story.isVideo, let player = videoPlayer {
             VideoPlayer(player: player)
                 .ignoresSafeArea()
-        } else if let local = story.localPath, let img = UIImage(contentsOfFile: local) {
-            Image(uiImage: img)
-                .resizable()
-                .scaledToFit()
-        } else if let remote = story.mediaUrl, let url = URL(string: remote) {
-            AsyncImage(url: url) { phase in
-                if let img = phase.image {
-                    img.resizable().scaledToFit()
-                } else {
-                    ProgressView().tint(.white)
-                }
-            }
+        } else if story.isVideo {
+            ProgressView().tint(.white)
+        } else if (story.localPath != nil && !(story.localPath?.isEmpty ?? true)) || (story.mediaUrl != nil && !(story.mediaUrl?.isEmpty ?? true)) {
+            FluxRemoteImageView(
+                urlString: story.mediaUrl,
+                localPath: story.localPath,
+                contentMode: .fit,
+                placeholderColor: .black
+            )
         } else {
             Image(systemName: "sparkles")
                 .font(.system(size: 56))

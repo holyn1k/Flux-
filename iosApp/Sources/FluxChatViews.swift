@@ -17,6 +17,12 @@ struct FluxBotMiniAppLaunch: Identifiable {
     let urlString: String
 }
 
+struct FluxLightboxPayload: Identifiable {
+    let id = UUID()
+    let urls: [String]
+    let initialIndex: Int
+}
+
 struct ChatDetailScreen: View {
     @EnvironmentObject private var maxClient: FluxMaxClient
     @AppStorage("flux_wallpaper_id") private var wallpaperId: String = "pastel_breeze"
@@ -34,24 +40,41 @@ struct ChatDetailScreen: View {
     @State private var draftText = ""
     @State private var replyingTo: FluxMessageItem? = nil
     @State private var editingMessage: FluxMessageItem? = nil
+    @State private var forwardingMessage: FluxMessageItem? = nil
+    @State private var lightboxPayload: FluxLightboxPayload? = nil
     @State private var showAttachSheet = false
     @State private var showEmojiPopover = false
     @State private var showVideoNoteSheet = false
+    @State private var showLocationSheet = false
+    @State private var showContactSheet = false
+    @State private var showPollSheet = false
+    @State private var showFileImporter = false
     @State private var showClearAlert = false
+    @State private var isSearchingMessages = false
+    @State private var chatSearchQuery = ""
     @State private var mediaMode: FluxComposerMediaMode = .voice
     @State private var activeBotMiniApp: FluxBotMiniAppLaunch? = nil
-    @State private var showProfilePhotosGallery = false
-    @State private var profilePhotoUrls: [String] = []
-    @State private var isLoadingProfilePhotos = false
+    @State private var showProfileDetail = false
+    @State private var micPermissionAlert = false
 
-    // Voice recorder state
-    @StateObject private var audioRecorder = FluxIosAudioRecorder()
+    // Voice recorder state (real AAC .m4a with real durationSec + localPath)
+    @StateObject private var audioRecorder = FluxVoiceRecorderController()
     @State private var isHoldingRecord = false
     @State private var isLockedRecording = false
     @State private var dragOffset = CGSize.zero
 
-    private var messages: [FluxMessageItem] {
+    private var allMessages: [FluxMessageItem] {
         maxClient.messagesByChat[chat.id] ?? []
+    }
+
+    private var messages: [FluxMessageItem] {
+        let q = chatSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard isSearchingMessages && !q.isEmpty else { return allMessages }
+        return allMessages.filter {
+            $0.text.lowercased().contains(q) ||
+            $0.senderName.lowercased().contains(q) ||
+            ($0.mediaLabel?.lowercased().contains(q) ?? false)
+        }
     }
 
     var body: some View {
@@ -60,7 +83,29 @@ struct ChatDetailScreen: View {
 
             VStack(spacing: 0) {
                 chatHeader
-                if let pinned = messages.last(where: { $0.isPinned }) {
+                if isSearchingMessages {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(.secondary)
+                        TextField("Поиск по сообщениям…", text: $chatSearchQuery)
+                            .textFieldStyle(.plain)
+                        if !chatSearchQuery.isEmpty {
+                            Button { chatSearchQuery = "" } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            }
+                        }
+                        Button("Готово") {
+                            chatSearchQuery = ""
+                            isSearchingMessages = false
+                        }
+                        .font(.caption.bold())
+                        .foregroundStyle(palette.primary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.ultraThinMaterial)
+                }
+                if let pinned = allMessages.last(where: { $0.isPinned }) {
                     HStack(spacing: 8) {
                         Image(systemName: "pin.fill")
                             .font(.caption)
@@ -101,25 +146,75 @@ struct ChatDetailScreen: View {
             Task { await maxClient.openChat(chat.id) }
         }
         .onDisappear {
-            audioRecorder.stopAndDiscard()
+            audioRecorder.cancelRecording()
             maxClient.closeChat(chat.id)
         }
-        .sheet(isPresented: $showProfilePhotosGallery) {
-            FluxProfilePhotosGallerySheet(
-                title: chat.title,
-                initials: chat.initials,
-                photoUrls: profilePhotoUrls,
-                isLoading: isLoadingProfilePhotos,
-                palette: palette
-            )
+        .sheet(isPresented: $showProfileDetail) {
+            FluxProfileDetailSheet(chat: chat, strings: strings, palette: palette)
+                .environmentObject(maxClient)
         }
         .sheet(isPresented: $showAttachSheet) {
-            ChatAttachmentSheet(chatId: chat.id, strings: strings, palette: palette) {
-                showAttachSheet = false
-                showVideoNoteSheet = true
-            }
+            ChatAttachmentSheet(
+                chatId: chat.id,
+                strings: strings,
+                palette: palette,
+                onOpenVideoNote: {
+                    showAttachSheet = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { showVideoNoteSheet = true }
+                },
+                onOpenFile: {
+                    showAttachSheet = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { showFileImporter = true }
+                },
+                onOpenLocation: {
+                    showAttachSheet = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { showLocationSheet = true }
+                },
+                onOpenContact: {
+                    showAttachSheet = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { showContactSheet = true }
+                },
+                onOpenPoll: {
+                    showAttachSheet = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { showPollSheet = true }
+                }
+            )
             .environmentObject(maxClient)
             .presentationDetents([.medium])
+        }
+        .sheet(isPresented: $showLocationSheet) {
+            FluxLocationPickerSheet(palette: palette) { lat, lon, acc in
+                maxClient.sendLocation(chatId: chat.id, latitude: lat, longitude: lon, accuracy: acc)
+            }
+        }
+        .sheet(isPresented: $showContactSheet) {
+            FluxContactPickerSheet(palette: palette) { uid, first, last, phone in
+                maxClient.sendContact(chatId: chat.id, userId: uid, firstName: first, lastName: last, phone: phone)
+            }
+            .environmentObject(maxClient)
+        }
+        .sheet(isPresented: $showPollSheet) {
+            FluxPollCreatorSheet(palette: palette) { q, opts, anon, multi in
+                maxClient.createPoll(chatId: chat.id, question: q, options: opts, isAnonymous: anon, allowMultiple: multi)
+            }
+        }
+        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: false) { result in
+            if case .success(let urls) = result, let fileUrl = urls.first {
+                let accessed = fileUrl.startAccessingSecurityScopedResource()
+                defer { if accessed { fileUrl.stopAccessingSecurityScopedResource() } }
+                if let data = try? Data(contentsOf: fileUrl), !data.isEmpty {
+                    let name = fileUrl.lastPathComponent
+                    Task {
+                        await maxClient.sendAttachment(
+                            chatId: chat.id,
+                            kind: "FILE",
+                            fileName: name,
+                            mimeType: "application/octet-stream",
+                            data: data
+                        )
+                    }
+                }
+            }
         }
         .sheet(isPresented: $showEmojiPopover) {
             EmojiQuickPickerSheet(
@@ -129,16 +224,33 @@ struct ChatDetailScreen: View {
                     draftText += emoji
                     showEmojiPopover = false
                 },
+                onSelectSticker: { sticker in
+                    showEmojiPopover = false
+                    maxClient.sendSticker(chatId: chat.id, sticker: sticker)
+                },
                 onSelectGif: { gif in
                     showEmojiPopover = false
                     Task { await maxClient.sendGif(chatId: chat.id, gif: gif) }
                 }
             )
+            .environmentObject(maxClient)
             .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showVideoNoteSheet) {
-            VideoNotePickOrCaptureSheet(chatId: chat.id, strings: strings, palette: palette)
-                .environmentObject(maxClient)
+            FluxVideoNoteRecorderSheet(palette: palette) { data, dur, path in
+                maxClient.sendVideoNote(chatId: chat.id, data: data, durationSec: dur, localPath: path)
+            }
+        }
+        .sheet(item: $forwardingMessage) { msgToForward in
+            FluxForwardPickerSheet(
+                sourceChatId: chat.id,
+                message: msgToForward,
+                palette: palette
+            )
+            .environmentObject(maxClient)
+        }
+        .fullScreenCover(item: $lightboxPayload) { payload in
+            FluxPhotoLightboxSheet(urls: payload.urls, initialIndex: payload.initialIndex)
         }
         .sheet(item: $activeBotMiniApp) { launch in
             let bridgeJson = maxClient.buildMiniAppBridgeConfigJson(
@@ -163,6 +275,11 @@ struct ChatDetailScreen: View {
                 maxClient.clearChatHistory(chatId: chat.id, forAll: false)
             }
             Button(strings.cancel, role: .cancel) {}
+        }
+        .alert("Доступ к микрофону", isPresented: $micPermissionAlert) {
+            Button("ОК", role: .cancel) {}
+        } message: {
+            Text("Разрешите доступ к микрофону в Настройках iPhone, чтобы записывать голосовые сообщения.")
         }
     }
 
@@ -204,23 +321,16 @@ struct ChatDetailScreen: View {
                         .background(Color.primary.opacity(0.06), in: Circle())
                 }
                 Button {
-                    if let uid = chat.peerUserId {
-                        showProfilePhotosGallery = true
-                        isLoadingProfilePhotos = true
-                        Task {
-                            let urls = await maxClient.fetchUserProfilePhotos(userId: uid)
-                            await MainActor.run {
-                                profilePhotoUrls = urls
-                                isLoadingProfilePhotos = false
-                            }
-                        }
-                    }
+                    showProfileDetail = true
                 } label: {
                     HStack(spacing: 10) {
-                        Circle()
-                            .fill(palette.primary)
-                            .frame(width: 38, height: 38)
-                            .overlay(Text(chat.initials).font(.caption.bold()).foregroundStyle(.white))
+                        FluxAvatarView(
+                            urlString: chat.avatarUrl,
+                            initials: chat.initials,
+                            size: 38,
+                            palette: palette,
+                            isOnline: chat.isOnline
+                        )
                         VStack(alignment: .leading, spacing: 1) {
                             HStack(spacing: 4) {
                                 Text(chat.title)
@@ -292,6 +402,16 @@ struct ChatDetailScreen: View {
                     }
                 }
                 Menu {
+                    Button {
+                        showProfileDetail = true
+                    } label: {
+                        Label("Профиль и медиа", systemImage: "person.crop.circle")
+                    }
+                    Button {
+                        withAnimation { isSearchingMessages.toggle() }
+                    } label: {
+                        Label("Поиск по чату", systemImage: "magnifyingglass")
+                    }
                     Button(chat.isMuted ? strings.unmute : strings.mute) {
                         maxClient.toggleMute(chatId: chat.id, muted: !chat.isMuted)
                     }
@@ -366,6 +486,12 @@ struct ChatDetailScreen: View {
             },
             onBotButtonTap: { button in
                 handleBotButtonTap(message: msg, button: button)
+            },
+            onOpenPhotos: { urls, idx in
+                lightboxPayload = FluxLightboxPayload(urls: urls, initialIndex: idx)
+            },
+            onVotePoll: { optIdx in
+                maxClient.votePoll(chatId: chat.id, messageId: msg.id, optionIndex: optIdx)
             }
         )
         .id(msg.id)
@@ -377,26 +503,24 @@ struct ChatDetailScreen: View {
 
     @ViewBuilder
     private func messageContextMenu(for msg: FluxMessageItem) -> some View {
-        Button {
-            maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: "👍")
-        } label: {
-            Label("👍", systemImage: "hand.thumbsup")
+        ForEach(["👍", "❤️", "🔥", "😂", "😮", "😢"], id: \.self) { emoji in
+            Button {
+                maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: emoji)
+            } label: {
+                Text("Реакция \(emoji)")
+            }
         }
-        Button {
-            maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: "❤️")
-        } label: {
-            Label("❤️", systemImage: "heart")
-        }
-        Button {
-            maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: "🔥")
-        } label: {
-            Label("🔥", systemImage: "flame")
-        }
+        Divider()
         Button {
             replyingTo = msg
             editingMessage = nil
         } label: {
             Label(strings.reply, systemImage: "arrowshape.turn.up.left")
+        }
+        Button {
+            forwardingMessage = msg
+        } label: {
+            Label("Переслать", systemImage: "arrowshape.turn.up.right")
         }
         Button {
             maxClient.pinMessage(chatId: chat.id, messageId: msg.id, pin: !msg.isPinned)
@@ -419,10 +543,16 @@ struct ChatDetailScreen: View {
                 Label(strings.copyLabel, systemImage: "doc.on.doc")
             }
         }
+        Divider()
+        Button(role: .destructive) {
+            Task { await maxClient.deleteMessage(chatId: chat.id, messageId: msg.id, revoke: false) }
+        } label: {
+            Label("Удалить у меня", systemImage: "trash")
+        }
         Button(role: .destructive) {
             Task { await maxClient.deleteMessage(chatId: chat.id, messageId: msg.id, revoke: true) }
         } label: {
-            Label(strings.deleteLabel, systemImage: "trash")
+            Label("Удалить у всех", systemImage: "trash.fill")
         }
     }
 
@@ -463,7 +593,7 @@ struct ChatDetailScreen: View {
             Circle()
                 .fill(Color.red)
                 .frame(width: 10, height: 10)
-            Text(SharedFormatting.shared.formatDuration(seconds: Int32(audioRecorder.elapsedSeconds)))
+            Text(SharedFormatting.shared.formatDuration(seconds: Int32(audioRecorder.elapsedSec)))
                 .font(.headline)
                 .monospacedDigit()
                 .foregroundStyle(.red)
@@ -474,22 +604,14 @@ struct ChatDetailScreen: View {
             Button(strings.cancel) {
                 isLockedRecording = false
                 isHoldingRecord = false
-                audioRecorder.stopAndDiscard()
+                audioRecorder.cancelRecording()
             }
             .foregroundStyle(.red)
             Button {
                 isLockedRecording = false
                 isHoldingRecord = false
-                if let data = audioRecorder.stopAndReadData() {
-                    Task {
-                        await maxClient.sendAttachment(
-                            chatId: chat.id,
-                            kind: "AUDIO",
-                            fileName: "voice_\(Int(Date().timeIntervalSince1970)).m4a",
-                            mimeType: "audio/mp4",
-                            data: data
-                        )
-                    }
+                if let rec = audioRecorder.stopAndCollect() {
+                    maxClient.sendVoiceNote(chatId: chat.id, data: rec.data, durationSec: rec.durationSec, localPath: rec.localPath)
                 }
             } label: {
                 Image(systemName: "arrow.up.circle.fill")
@@ -631,26 +753,21 @@ struct ChatDetailScreen: View {
                 mediaMode = (mediaMode == .voice) ? .videoNote : .voice
             }
         }
-        .onLongPressGesture(minimumDuration: 0.22, maximumDistance: 80, pressing: { pressing in
+        .onLongPressGesture(minimumDuration: 0.20, maximumDistance: 80, pressing: { pressing in
             if pressing && !isHoldingRecord {
                 if mediaMode == .videoNote {
                     showVideoNoteSheet = true
                 } else {
                     isHoldingRecord = true
-                    audioRecorder.start()
+                    audioRecorder.startRecording {
+                        isHoldingRecord = false
+                        micPermissionAlert = true
+                    }
                 }
             } else if !pressing && isHoldingRecord && !isLockedRecording {
                 isHoldingRecord = false
-                if let data = audioRecorder.stopAndReadData() {
-                    Task {
-                        await maxClient.sendAttachment(
-                            chatId: chat.id,
-                            kind: "AUDIO",
-                            fileName: "voice_\(Int(Date().timeIntervalSince1970)).m4a",
-                            mimeType: "audio/mp4",
-                            data: data
-                        )
-                    }
+                if let rec = audioRecorder.stopAndCollect() {
+                    maxClient.sendVoiceNote(chatId: chat.id, data: rec.data, durationSec: rec.durationSec, localPath: rec.localPath)
                 }
             }
         }, perform: {})
@@ -665,7 +782,7 @@ struct ChatDetailScreen: View {
                     } else if value.translation.width < -90 {
                         isHoldingRecord = false
                         isLockedRecording = false
-                        audioRecorder.stopAndDiscard()
+                        audioRecorder.cancelRecording()
                     }
                 }
                 .onEnded { _ in dragOffset = .zero }
@@ -681,6 +798,8 @@ private struct MessageBubble: View {
     let cornerRadius: Double
     let onReaction: (String) -> Void
     let onBotButtonTap: (FluxInlineButtonItem) -> Void
+    let onOpenPhotos: ([String], Int) -> Void
+    let onVotePoll: (Int) -> Void
 
     var body: some View {
         HStack {
@@ -720,6 +839,16 @@ private struct MessageBubble: View {
                         palette: palette
                     )
                 }
+            }
+            if let forwarded = msg.forwardedFrom, !forwarded.isEmpty {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrowshape.turn.up.right.fill")
+                        .font(.caption2)
+                    Text("\(strings.forwardedFrom) \(forwarded)")
+                        .font(.caption2.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.88) : palette.primary)
             }
             if let reply = msg.replySnippet {
                 Text(reply)
@@ -810,58 +939,80 @@ private struct MessageBubble: View {
             EmptyView()
         } else if msg.isSticker {
             if let sUrlStr = msg.stickerUrl,
-               let sUrl = URL(string: sUrlStr),
                sUrlStr.hasPrefix("http"),
                !sUrlStr.lowercased().hasSuffix(".json"),
                !sUrlStr.lowercased().hasSuffix(".tgs") {
-                AsyncImage(url: sUrl) { phase in
-                    if let img = phase.image {
-                        img.resizable()
-                            .scaledToFit()
-                            .frame(width: 144, height: 144)
-                    } else {
-                        Text(msg.mediaLabel ?? "🙂")
-                            .font(.system(size: 64))
-                            .frame(width: 120, height: 120)
-                    }
-                }
+                FluxRemoteImageView(urlString: sUrlStr, contentMode: .fit, placeholderColor: .clear)
+                    .frame(width: 148, height: 148)
             } else {
                 Text(msg.mediaLabel ?? "🙂")
                     .font(.system(size: 64))
                     .frame(width: 120, height: 120)
             }
         } else if msg.isVideoNote {
-            ZStack {
-                Circle()
-                    .fill(Color.black.opacity(0.75))
-                    .frame(width: 188, height: 188)
-                Image(systemName: "play.circle.fill")
-                    .font(.system(size: 46))
-                    .foregroundStyle(.white.opacity(0.92))
+            FluxVideoNoteBubble(msg: msg, palette: palette)
+        } else if msg.isAudio {
+            FluxVoiceMessageBubble(msg: msg, palette: palette)
+        } else if let pollQ = msg.pollQuestion, !msg.pollOptions.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "chart.bar.fill")
+                        .font(.caption)
+                    Text(pollQ)
+                        .font(.subheadline.bold())
+                }
+                let totalVotes = msg.pollOptions.reduce(0) { $0 + $1.votes }
+                ForEach(msg.pollOptions) { opt in
+                    let pct = opt.percent > 0 ? opt.percent : (totalVotes > 0 ? Int(round(Double(opt.votes) * 100.0 / Double(totalVotes))) : 0)
+                    Button {
+                        onVotePoll(opt.id)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Image(systemName: opt.isChosen ? "checkmark.circle.fill" : "circle")
+                                    .font(.caption)
+                                Text(opt.text)
+                                    .font(.subheadline)
+                                Spacer()
+                                Text("\(pct)%")
+                                    .font(.caption2.bold())
+                            }
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Capsule()
+                                        .fill(msg.isOutgoing ? Color.white.opacity(0.18) : palette.primary.opacity(0.14))
+                                    Capsule()
+                                        .fill(msg.isOutgoing ? Color.white.opacity(0.85) : palette.primary)
+                                        .frame(width: max(0, geo.size.width * CGFloat(min(100, max(0, pct))) / 100.0))
+                                }
+                            }
+                            .frame(height: 4)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(
+                            (msg.isOutgoing ? Color.white.opacity(opt.isChosen ? 0.28 : 0.14) : palette.primary.opacity(opt.isChosen ? 0.22 : 0.10)),
+                            in: RoundedRectangle(cornerRadius: 10)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+                Text("\(totalVotes) \(strings.votesLabel)")
+                    .font(.caption2)
+                    .opacity(0.75)
             }
+            .frame(minWidth: 210)
         } else if msg.mediaItems.count > 1 {
+            let allUrls = msg.mediaItems.map { $0.url }.filter { !$0.isEmpty }
             LazyVGrid(
                 columns: [GridItem(.flexible(), spacing: 3), GridItem(.flexible(), spacing: 3)],
                 spacing: 3
             ) {
-                ForEach(msg.mediaItems) { item in
+                ForEach(Array(msg.mediaItems.enumerated()), id: \.element.id) { idx, item in
                     ZStack {
-                        if let url = URL(string: item.url), item.url.hasPrefix("http") {
-                            AsyncImage(url: url) { phase in
-                                if let img = phase.image {
-                                    img.resizable()
-                                        .scaledToFill()
-                                        .frame(width: 112, height: 112)
-                                        .clipped()
-                                } else {
-                                    Color.secondary.opacity(0.18)
-                                        .frame(width: 112, height: 112)
-                                }
-                            }
-                        } else {
-                            Color.black.opacity(0.7)
-                                .frame(width: 112, height: 112)
-                        }
+                        FluxRemoteImageView(urlString: item.url, contentMode: .fill)
+                            .frame(width: 112, height: 112)
+                            .clipped()
                         if item.isVideo {
                             Image(systemName: "play.circle.fill")
                                 .font(.title2)
@@ -870,18 +1021,39 @@ private struct MessageBubble: View {
                     }
                     .frame(width: 112, height: 112)
                     .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .onTapGesture {
+                        if !allUrls.isEmpty {
+                            onOpenPhotos(allUrls, idx)
+                        }
+                    }
                 }
             }
             .frame(maxWidth: 230)
-        } else if let urlStr = msg.photoUrl, let url = URL(string: urlStr), urlStr.hasPrefix("http") {
-            AsyncImage(url: url) { phase in
-                if let img = phase.image {
-                    img.resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: 230, maxHeight: 260)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+        } else if (msg.photoUrl != nil && !(msg.photoUrl?.isEmpty ?? true)) || (msg.photoLocalPath != nil && !(msg.photoLocalPath?.isEmpty ?? true)) {
+            let targetSrc = msg.photoUrl ?? msg.photoLocalPath ?? ""
+            FluxRemoteImageView(
+                urlString: msg.photoUrl,
+                localPath: msg.photoLocalPath,
+                contentMode: .fill
+            )
+            .frame(width: 230, height: 220)
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .onTapGesture {
+                if !targetSrc.isEmpty {
+                    onOpenPhotos([targetSrc], 0)
                 }
             }
+        } else if let lat = msg.locationLat, let lon = msg.locationLon {
+            FluxLocationMessageCard(lat: lat, lon: lon, isOutgoing: msg.isOutgoing, palette: palette)
+        } else if let cName = msg.contactName, !cName.isEmpty {
+            FluxContactMessageCard(
+                name: cName,
+                phone: msg.contactPhone ?? "",
+                userId: msg.contactUserId,
+                isOutgoing: msg.isOutgoing,
+                palette: palette
+            )
         } else if let mediaLabel = msg.mediaLabel, msg.text.isEmpty {
             Text(mediaLabel)
                 .font(.subheadline)
@@ -889,16 +1061,19 @@ private struct MessageBubble: View {
         }
     }
 
+    @AppStorage("flux_font_scale") private var fontScale: Double = 1.0
+
     @ViewBuilder
     private var messageTextOrGif: some View {
+        let scaledSize = max(13, min(24, 16.0 * fontScale))
         if let gifUrl = FluxGifProtocol.shared.extractGifUrl(text: msg.text) {
             FluxGifBubbleView(urlString: gifUrl)
         } else if !msg.entities.isEmpty {
             Text(fluxFormatAttributedText(text: msg.text, entities: msg.entities, isOutgoing: msg.isOutgoing))
-                .font(.body)
+                .font(.system(size: scaledSize))
         } else {
             Text(msg.text)
-                .font(.body)
+                .font(.system(size: scaledSize))
         }
     }
 
@@ -1255,14 +1430,22 @@ private struct ChatAttachmentSheet: View {
     let strings: FluxStrings
     let palette: FluxPalette
     let onOpenVideoNote: () -> Void
+    let onOpenFile: () -> Void
+    let onOpenLocation: () -> Void
+    let onOpenContact: () -> Void
+    let onOpenPoll: () -> Void
 
     @State private var pickedPhotos: [PhotosPickerItem] = []
 
     var body: some View {
         NavigationStack {
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
                 PhotosPicker(selection: $pickedPhotos, maxSelectionCount: 10, matching: .any(of: [.images, .videos])) {
-                    attachTile(icon: "photo.on.rectangle.angled", title: strings.sendPhoto, color: palette.primary)
+                    attachTile(
+                        icon: "photo.on.rectangle.angled",
+                        title: "Галерея",
+                        colors: [Color(red: 0.22, green: 0.56, blue: 0.98), Color(red: 0.36, green: 0.38, blue: 0.96)]
+                    )
                 }
                 .onChange(of: pickedPhotos) { items in
                     guard !items.isEmpty else { return }
@@ -1294,258 +1477,603 @@ private struct ChatAttachmentSheet: View {
                     }
                 }
 
-                Button {
-                    onOpenVideoNote()
-                } label: {
-                    attachTile(icon: "record.circle", title: strings.sendVideoNote, color: Color.purple)
+                Button { onOpenVideoNote() } label: {
+                    attachTile(
+                        icon: "record.circle",
+                        title: "Кружок",
+                        colors: [Color(red: 0.62, green: 0.32, blue: 0.96), Color(red: 0.86, green: 0.28, blue: 0.64)]
+                    )
+                }
+
+                Button { onOpenFile() } label: {
+                    attachTile(
+                        icon: "doc.fill",
+                        title: "Файл",
+                        colors: [Color(red: 0.16, green: 0.72, blue: 0.94), Color(red: 0.12, green: 0.52, blue: 0.90)]
+                    )
+                }
+
+                Button { onOpenLocation() } label: {
+                    attachTile(
+                        icon: "location.fill",
+                        title: "Геопозиция",
+                        colors: [Color(red: 0.18, green: 0.76, blue: 0.45), Color(red: 0.10, green: 0.60, blue: 0.38)]
+                    )
+                }
+
+                Button { onOpenContact() } label: {
+                    attachTile(
+                        icon: "person.crop.circle.fill",
+                        title: "Контакт",
+                        colors: [Color(red: 0.98, green: 0.56, blue: 0.18), Color(red: 0.94, green: 0.36, blue: 0.24)]
+                    )
+                }
+
+                Button { onOpenPoll() } label: {
+                    attachTile(
+                        icon: "chart.bar.fill",
+                        title: "Опрос",
+                        colors: [Color(red: 0.96, green: 0.72, blue: 0.14), Color(red: 0.94, green: 0.50, blue: 0.14)]
+                    )
                 }
             }
             .padding(20)
-            .navigationTitle(strings.sendFile)
+            .navigationTitle("Отправить")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Закрыть") { dismiss() }
+                }
+            }
         }
     }
 
-    private func attachTile(icon: String, title: String, color: Color) -> some View {
-        VStack(spacing: 10) {
-            Image(systemName: icon)
-                .font(.system(size: 28))
-                .foregroundStyle(.white)
-                .frame(width: 58, height: 58)
-                .background(color, in: Circle())
+    private func attachTile(icon: String, title: String, colors: [Color]) -> some View {
+        VStack(spacing: 8) {
+            ZStack {
+                Circle()
+                    .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: 56, height: 56)
+                Image(systemName: icon)
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
             Text(title)
-                .font(.subheadline.bold())
+                .font(.caption.weight(.semibold))
                 .foregroundStyle(.primary)
+                .lineLimit(1)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 16)
+        .padding(.vertical, 12)
         .fluxCard(cornerRadius: 18)
     }
 }
 
 private struct EmojiQuickPickerSheet: View {
+    @EnvironmentObject private var maxClient: FluxMaxClient
     let strings: FluxStrings
     let palette: FluxPalette
     let onSelectEmoji: (String) -> Void
+    let onSelectSticker: (FluxStickerItem) -> Void
     let onSelectGif: (FluxGifItem) -> Void
 
     @State private var activeTab = 0
-    private let emojis = ["😀", "😂", "❤️", "🔥", "👍", "👏", "🎉", "😍", "🤔", "🙏", "😢", "👌", "✨", "🚀", "💯", "🥳", "😎", "🤩", "🥰", "🤝", "⚡", "🎵", "🌙", "💎"]
+    @State private var selectedPackId: Int64 = 0
+    @State private var isLoadingStickers = false
+
+    private let emojis = [
+        "😀", "😂", "❤️", "🔥", "👍", "👏", "🎉", "😍",
+        "🤔", "🙏", "😢", "👌", "✨", "🚀", "💯", "🥳",
+        "😎", "🤩", "🥰", "🤝", "⚡", "🎵", "🌙", "💎",
+        "😭", "😡", "🤯", "🫡", "🫶", "😈", "💀", "👑"
+    ]
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
             Picker("", selection: $activeTab) {
                 Text(strings.emojiTab).tag(0)
-                Text("GIF").tag(1)
+                Text("Стикеры").tag(1)
+                Text("GIF").tag(2)
             }
             .pickerStyle(.segmented)
             .padding(.horizontal, 16)
             .padding(.top, 14)
 
             if activeTab == 0 {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 8), spacing: 12) {
-                    ForEach(emojis, id: \.self) { emoji in
-                        Button {
-                            onSelectEmoji(emoji)
-                        } label: {
-                            Text(emoji).font(.title)
+                ScrollView {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 8), spacing: 12) {
+                        ForEach(emojis, id: \.self) { emoji in
+                            Button {
+                                onSelectEmoji(emoji)
+                            } label: {
+                                Text(emoji).font(.title)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
                 }
-                .padding(.horizontal, 16)
-                Spacer()
+            } else if activeTab == 1 {
+                stickersTabView
             } else {
                 FluxGifPickerView(palette: palette, onSelect: onSelectGif)
             }
         }
+        .onChange(of: activeTab) { tab in
+            if tab == 1 && maxClient.stickerSets.isEmpty && !isLoadingStickers {
+                isLoadingStickers = true
+                Task {
+                    await maxClient.loadStickerSets()
+                    isLoadingStickers = false
+                    if selectedPackId == 0, let first = maxClient.stickerSets.first {
+                        selectedPackId = first.id
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var stickersTabView: some View {
+        if isLoadingStickers && maxClient.stickerSets.isEmpty {
+            Spacer()
+            ProgressView("Загрузка стикеров MAX…")
+            Spacer()
+        } else if maxClient.stickerSets.isEmpty {
+            Spacer()
+            VStack(spacing: 10) {
+                Image(systemName: "face.smiling")
+                    .font(.largeTitle)
+                    .foregroundStyle(.secondary)
+                Text("Стикеры ещё не загружены")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Button("Обновить наборы") {
+                    isLoadingStickers = true
+                    Task {
+                        await maxClient.loadStickerSets()
+                        isLoadingStickers = false
+                        selectedPackId = maxClient.stickerSets.first?.id ?? 0
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(palette.primary)
+            }
+            Spacer()
+        } else {
+            let activeSet = maxClient.stickerSets.first(where: { $0.id == selectedPackId }) ?? maxClient.stickerSets.first
+            VStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(maxClient.stickerSets) { pack in
+                            let selected = pack.id == activeSet?.id
+                            Button {
+                                selectedPackId = pack.id
+                            } label: {
+                                Text(pack.title.isEmpty ? "Набор" : pack.title)
+                                    .font(.caption.bold())
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(selected ? palette.primary : Color(.secondarySystemBackground), in: Capsule())
+                                    .foregroundStyle(selected ? Color.white : Color.primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                }
+
+                if let pack = activeSet {
+                    ScrollView {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 10) {
+                            ForEach(pack.stickers) { st in
+                                Button {
+                                    onSelectSticker(st)
+                                } label: {
+                                    if let u = st.url, u.hasPrefix("http"),
+                                       !u.lowercased().hasSuffix(".json"), !u.lowercased().hasSuffix(".tgs") {
+                                        FluxRemoteImageView(urlString: u, contentMode: .fit, placeholderColor: .clear)
+                                            .frame(width: 72, height: 72)
+                                    } else {
+                                        Text(st.emoji.isEmpty ? "🙂" : st.emoji)
+                                            .font(.system(size: 42))
+                                            .frame(width: 72, height: 72)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 12)
+                    }
+                }
+            }
+        }
     }
 }
 
-private struct VideoNotePickOrCaptureSheet: View {
+private struct FluxForwardPickerSheet: View {
     @EnvironmentObject private var maxClient: FluxMaxClient
     @Environment(\.dismiss) private var dismiss
-    let chatId: Int64
+    let sourceChatId: Int64
+    let message: FluxMessageItem
+    let palette: FluxPalette
+
+    @State private var query = ""
+
+    private var filtered: [FluxChatItem] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if q.isEmpty { return maxClient.chats }
+        return maxClient.chats.filter { $0.title.lowercased().contains(q) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List(filtered) { target in
+                Button {
+                    maxClient.forwardMessage(fromChatId: sourceChatId, toChatId: target.id, messageId: message.id)
+                    dismiss()
+                } label: {
+                    HStack(spacing: 12) {
+                        FluxAvatarView(urlString: target.avatarUrl, initials: target.initials, size: 40, palette: palette)
+                        Text(target.title)
+                            .font(.subheadline.bold())
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Image(systemName: "arrowshape.turn.up.right.fill")
+                            .foregroundStyle(palette.primary)
+                    }
+                }
+            }
+            .searchable(text: $query, prompt: "Выберите чат")
+            .navigationTitle("Переслать сообщение")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("Отмена") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+struct FluxProfileDetailSheet: View {
+    @EnvironmentObject private var maxClient: FluxMaxClient
+    @Environment(\.dismiss) private var dismiss
+    let chat: FluxChatItem
     let strings: FluxStrings
     let palette: FluxPalette
 
-    @State private var pickedVideo: PhotosPickerItem? = nil
+    @State private var photoUrls: [String] = []
+    @State private var selectedPhotoIndex = 0
+    @State private var selectedTab = 0 // 0=Фото, 1=Видео, 2=Файлы, 3=Аудио, 4=Участники
+    @State private var sharedPhotos: [FluxSharedMediaItem] = []
+    @State private var sharedVideos: [FluxSharedMediaItem] = []
+    @State private var sharedFiles: [FluxSharedMediaItem] = []
+    @State private var sharedAudio: [FluxSharedMediaItem] = []
+    @State private var members: [FluxChatMemberItem] = []
+    @State private var isLoadingMedia = false
+    @State private var lightbox: FluxLightboxPayload? = nil
+    @State private var isBlocked = false
+
+    private var peerUser: FluxUserItem? {
+        guard let uid = chat.peerUserId else { return nil }
+        return maxClient.contacts.first(where: { $0.id == uid })
+    }
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 18) {
-                Image(systemName: "record.circle.fill")
-                    .font(.system(size: 68))
-                    .foregroundStyle(palette.primary)
-                Text(strings.sendVideoNote)
-                    .font(.title3.bold())
-                PhotosPicker(selection: $pickedVideo, matching: .videos) {
-                    Text(strings.sendVideo)
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(palette.primary, in: RoundedRectangle(cornerRadius: 16))
-                        .foregroundStyle(.white)
-                }
-                .onChange(of: pickedVideo) { item in
-                    guard let item else { return }
-                    Task {
-                        if let data = try? await item.loadTransferable(type: Data.self) {
-                            await maxClient.sendAttachment(
-                                chatId: chatId,
-                                kind: "VIDEO",
-                                fileName: "vnote_\(Int(Date().timeIntervalSince1970)).mp4",
-                                mimeType: "video/mp4",
-                                data: data,
-                                isVideoNote: true
-                            )
-                        }
-                        dismiss()
-                    }
-                }
-            }
-            .padding(24)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button(strings.close) { dismiss() }
-                }
-            }
-        }
-    }
-}
-
-@MainActor
-private final class FluxIosAudioRecorder: ObservableObject {
-    @Published var isRecording = false
-    @Published var elapsedSeconds = 0
-
-    private var recorder: AVAudioRecorder?
-    private var fileUrl: URL?
-    private var timer: Timer?
-
-    func start() {
-        AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
-            guard granted else { return }
-            DispatchQueue.main.async {
-                self?.beginCapture()
-            }
-        }
-    }
-
-    private func beginCapture() {
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playAndRecord, mode: .default)
-        try? session.setActive(true)
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("voice_\(Int(Date().timeIntervalSince1970)).m4a")
-        let settings: [String: Any] = [
-            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
-            AVSampleRateKey: 44100,
-            AVNumberOfChannelsKey: 1,
-            AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
-        ]
-        if let rec = try? AVAudioRecorder(url: url, settings: settings) {
-            rec.record()
-            recorder = rec
-            fileUrl = url
-            elapsedSeconds = 0
-            isRecording = true
-            timer?.invalidate()
-            timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-                Task { @MainActor in
-                    self?.elapsedSeconds += 1
-                }
-            }
-        }
-    }
-
-    func stopAndReadData() -> Data? {
-        timer?.invalidate()
-        timer = nil
-        recorder?.stop()
-        recorder = nil
-        isRecording = false
-        guard let url = fileUrl else { return nil }
-        return try? Data(contentsOf: url)
-    }
-
-    func stopAndDiscard() {
-        timer?.invalidate()
-        timer = nil
-        recorder?.stop()
-        recorder = nil
-        isRecording = false
-        if let url = fileUrl {
-            try? FileManager.default.removeItem(at: url)
-        }
-        fileUrl = nil
-    }
-}
-
-private struct FluxProfilePhotosGallerySheet: View {
-    @Environment(\.dismiss) private var dismiss
-    let title: String
-    let initials: String
-    let photoUrls: [String]
-    let isLoading: Bool
-    let palette: FluxPalette
-    @State private var selectedIndex: Int = 0
-
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                Color.black.ignoresSafeArea()
-                if isLoading && photoUrls.isEmpty {
-                    ProgressView()
-                        .tint(.white)
-                } else if photoUrls.isEmpty {
-                    VStack(spacing: 14) {
-                        Circle()
-                            .fill(palette.primary)
-                            .frame(width: 112, height: 112)
-                            .overlay(
-                                Text(initials)
-                                    .font(.largeTitle.bold())
-                                    .foregroundStyle(.white)
-                            )
-                        Text("Нет фотографий профиля")
-                            .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.75))
-                    }
-                } else {
-                    TabView(selection: $selectedIndex) {
-                        ForEach(Array(photoUrls.enumerated()), id: \.offset) { idx, rawUrl in
-                            if let url = URL(string: rawUrl) {
-                                AsyncImage(url: url) { phase in
-                                    switch phase {
-                                    case .success(let image):
-                                        image
-                                            .resizable()
-                                            .scaledToFit()
-                                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                    case .failure:
-                                        Image(systemName: "photo")
-                                            .font(.largeTitle)
-                                            .foregroundStyle(.white.opacity(0.5))
-                                    default:
-                                        ProgressView().tint(.white)
-                                    }
+            ScrollView {
+                VStack(spacing: 16) {
+                    // Swipeable Profile Avatar Header
+                    ZStack(alignment: .bottom) {
+                        if photoUrls.count > 1 {
+                            TabView(selection: $selectedPhotoIndex) {
+                                ForEach(Array(photoUrls.enumerated()), id: \.offset) { idx, u in
+                                    FluxRemoteImageView(urlString: u, contentMode: .fill)
+                                        .frame(height: 280)
+                                        .clipped()
+                                        .onTapGesture { lightbox = FluxLightboxPayload(urls: photoUrls, initialIndex: idx) }
+                                        .tag(idx)
                                 }
-                                .tag(idx)
+                            }
+                            .frame(height: 280)
+                            .tabViewStyle(.page(indexDisplayMode: .automatic))
+                        } else if let first = photoUrls.first ?? chat.avatarUrl, first.hasPrefix("http") {
+                            FluxRemoteImageView(urlString: first, contentMode: .fill)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 260)
+                                .clipped()
+                                .onTapGesture { lightbox = FluxLightboxPayload(urls: [first], initialIndex: 0) }
+                        } else {
+                            VStack(spacing: 10) {
+                                FluxAvatarView(urlString: chat.avatarUrl, initials: chat.initials, size: 104, palette: palette, isOnline: chat.isOnline)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 28)
+                            .background(palette.primary.opacity(0.08))
+                        }
+                    }
+
+                    // Name & Status
+                    VStack(spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(chat.title)
+                                .font(.title2.bold())
+                            if chat.isVerified { FluxVerifiedBadgeView(size: 16) }
+                            FluxBadgeView(userId: chat.peerUserId, displayName: chat.title, size: 19, palette: palette)
+                        }
+                        if let u = peerUser, !u.username.isEmpty {
+                            Text("@\(u.username)")
+                                .font(.subheadline)
+                                .foregroundStyle(palette.primary)
+                        }
+                        Text(chat.isGroup ? "Участников: \(max(chat.memberCount, members.count))" : (chat.isOnline ? "В сети" : "MAX"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 16)
+
+                    // Quick Action Buttons
+                    HStack(spacing: 12) {
+                        if let uid = chat.peerUserId, !chat.isGroup && !chat.isChannel {
+                            profileActionPill(icon: "phone.fill", title: "Звонок") {
+                                dismiss()
+                                Task { await maxClient.startCall(userId: uid, peerName: chat.title, isVideo: false) }
+                            }
+                            profileActionPill(icon: "video.fill", title: "Видео") {
+                                dismiss()
+                                Task { await maxClient.startCall(userId: uid, peerName: chat.title, isVideo: true) }
+                            }
+                        }
+                        profileActionPill(icon: chat.isMuted ? "bell.fill" : "bell.slash.fill", title: chat.isMuted ? "Вкл. звук" : "Без звука") {
+                            maxClient.toggleMute(chatId: chat.id, muted: !chat.isMuted)
+                        }
+                        if let uid = chat.peerUserId, !chat.isGroup && !chat.isChannel {
+                            profileActionPill(icon: isBlocked ? "hand.raised.slash.fill" : "hand.raised.fill", title: isBlocked ? "Разблок." : "Блок", destructive: !isBlocked) {
+                                isBlocked.toggle()
+                                maxClient.blockUser(userId: uid, block: isBlocked)
                             }
                         }
                     }
-                    .tabViewStyle(.page(indexDisplayMode: .automatic))
+                    .padding(.horizontal, 16)
+
+                    // Info Card (Bio / Phone / Invite Link / Chat Management)
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let u = peerUser, !u.phone.isEmpty {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(u.phone).font(.body)
+                                Text("Телефон").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        if let u = peerUser, !u.bio.isEmpty {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(u.bio).font(.body)
+                                Text("О себе").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        if !chat.inviteLink.isEmpty {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(chat.inviteLink)
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(palette.primary)
+                                        .lineLimit(1)
+                                    Text("Пригласительная ссылка")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button {
+                                    UIPasteboard.general.string = chat.inviteLink
+                                } label: {
+                                    Image(systemName: "doc.on.doc")
+                                        .foregroundStyle(palette.primary)
+                                }
+                                if let url = URL(string: chat.inviteLink) {
+                                    ShareLink(item: url) {
+                                        Image(systemName: "square.and.arrow.up")
+                                            .foregroundStyle(palette.primary)
+                                    }
+                                }
+                            }
+                        }
+                        Divider()
+                        HStack(spacing: 12) {
+                            Button {
+                                maxClient.toggleArchive(chatId: chat.id, archived: !chat.isArchived)
+                                dismiss()
+                            } label: {
+                                Label(chat.isArchived ? "Из архива" : "В архив", systemImage: "archivebox")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(palette.primary)
+                            }
+                            Spacer()
+                            Button(role: .destructive) {
+                                maxClient.clearChatHistory(chatId: chat.id, forAll: false)
+                                dismiss()
+                            } label: {
+                                Label("Очистить", systemImage: "xmark.bin.fill")
+                                    .font(.caption.bold())
+                            }
+                            Button(role: .destructive) {
+                                maxClient.deleteChat(chatId: chat.id)
+                                dismiss()
+                            } label: {
+                                Label("Удалить", systemImage: "trash")
+                                    .font(.caption.bold())
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+                    .fluxCard(cornerRadius: 18)
+                    .padding(.horizontal, 16)
+
+                    // Shared Media & Members Tabs
+                    Picker("", selection: $selectedTab) {
+                        Text("Фото").tag(0)
+                        Text("Видео").tag(1)
+                        Text("Файлы").tag(2)
+                        Text("Аудио").tag(3)
+                        if chat.isGroup || chat.isChannel {
+                            Text("Участники").tag(4)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 16)
+
+                    sharedTabContent
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 24)
                 }
             }
-            .navigationTitle(photoUrls.count > 1 ? "\(title) • \(selectedIndex + 1)/\(photoUrls.count)" : title)
+            .background(Color(.systemGroupedBackground).ignoresSafeArea())
+            .navigationTitle("Информация")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(Color.black.opacity(0.7), for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Закрыть") { dismiss() }
-                        .foregroundStyle(.white)
+                    Button("Готово") { dismiss() }
+                        .foregroundStyle(palette.primary)
+                }
+            }
+            .fullScreenCover(item: $lightbox) { payload in
+                FluxPhotoLightboxSheet(urls: payload.urls, initialIndex: payload.initialIndex)
+            }
+            .task {
+                if let uid = chat.peerUserId {
+                    let urls = await maxClient.fetchUserProfilePhotos(userId: uid)
+                    if !urls.isEmpty { photoUrls = urls }
+                }
+                if chat.isGroup || chat.isChannel {
+                    members = await maxClient.loadChatMembers(chat.id)
+                }
+                isLoadingMedia = true
+                sharedPhotos = await maxClient.fetchChatMedia(chatId: chat.id, attachType: "PHOTO")
+                isLoadingMedia = false
+            }
+            .onChange(of: selectedTab) { tab in
+                Task {
+                    if tab == 1 && sharedVideos.isEmpty {
+                        sharedVideos = await maxClient.fetchChatMedia(chatId: chat.id, attachType: "VIDEO")
+                    } else if tab == 2 && sharedFiles.isEmpty {
+                        sharedFiles = await maxClient.fetchChatMedia(chatId: chat.id, attachType: "FILE")
+                    } else if tab == 3 && sharedAudio.isEmpty {
+                        sharedAudio = await maxClient.fetchChatMedia(chatId: chat.id, attachType: "AUDIO")
+                    }
+                }
+            }
+        }
+    }
+
+    private func profileActionPill(icon: String, title: String, destructive: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.headline)
+                Text(title)
+                    .font(.caption2.bold())
+                    .lineLimit(1)
+            }
+            .foregroundStyle(destructive ? Color.red : palette.primary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+            .fluxCard(cornerRadius: 16)
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var sharedTabContent: some View {
+        if selectedTab == 0 {
+            if isLoadingMedia && sharedPhotos.isEmpty {
+                ProgressView().padding(24)
+            } else if sharedPhotos.isEmpty {
+                Text("Нет общих фотографий").font(.caption).foregroundStyle(.secondary).padding(24)
+            } else {
+                let urls = sharedPhotos.compactMap { $0.url ?? $0.thumbUrl }.filter { !$0.isEmpty }
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)], spacing: 4) {
+                    ForEach(Array(sharedPhotos.enumerated()), id: \.element.id) { idx, item in
+                        FluxRemoteImageView(urlString: item.thumbUrl ?? item.url, contentMode: .fill)
+                            .frame(height: 108)
+                            .clipped()
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .onTapGesture {
+                                if !urls.isEmpty {
+                                    lightbox = FluxLightboxPayload(urls: urls, initialIndex: min(idx, urls.count - 1))
+                                }
+                            }
+                    }
+                }
+            }
+        } else if selectedTab == 1 {
+            if sharedVideos.isEmpty {
+                Text("Нет общих видео").font(.caption).foregroundStyle(.secondary).padding(24)
+            } else {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)], spacing: 4) {
+                    ForEach(sharedVideos) { item in
+                        ZStack {
+                            FluxRemoteImageView(urlString: item.thumbUrl ?? item.url, contentMode: .fill)
+                                .frame(height: 108)
+                                .clipped()
+                            Image(systemName: "play.circle.fill")
+                                .font(.title2)
+                                .foregroundStyle(.white.opacity(0.9))
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            }
+        } else if selectedTab == 2 {
+            if sharedFiles.isEmpty {
+                Text("Нет общих файлов").font(.caption).foregroundStyle(.secondary).padding(24)
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(sharedFiles) { item in
+                        HStack(spacing: 12) {
+                            Image(systemName: "doc.fill").foregroundStyle(palette.primary)
+                            Text(item.title.isEmpty ? "Файл" : item.title).font(.subheadline).lineLimit(1)
+                            Spacer()
+                            Text(formatUnixTime(item.timestampSec)).font(.caption2).foregroundStyle(.secondary)
+                        }
+                        .padding(12)
+                        .fluxCard(cornerRadius: 14)
+                    }
+                }
+            }
+        } else if selectedTab == 3 {
+            if sharedAudio.isEmpty {
+                Text("Нет общих аудио").font(.caption).foregroundStyle(.secondary).padding(24)
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(sharedAudio) { item in
+                        HStack(spacing: 12) {
+                            Image(systemName: "waveform").foregroundStyle(palette.primary)
+                            Text(item.title.isEmpty ? "Голосовое сообщение" : item.title).font(.subheadline).lineLimit(1)
+                            Spacer()
+                            Text(formatUnixTime(item.timestampSec)).font(.caption2).foregroundStyle(.secondary)
+                        }
+                        .padding(12)
+                        .fluxCard(cornerRadius: 14)
+                    }
+                }
+            }
+        } else {
+            VStack(spacing: 8) {
+                ForEach(members) { m in
+                    HStack(spacing: 12) {
+                        FluxAvatarView(urlString: m.user.avatarUrl, initials: String(m.user.fullName.prefix(1)), size: 40, palette: palette, isOnline: m.user.isOnline)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(m.user.fullName).font(.subheadline.bold())
+                            if m.isAdmin {
+                                Text("Администратор").font(.caption2).foregroundStyle(palette.primary)
+                            }
+                        }
+                        Spacer()
+                    }
+                    .padding(12)
+                    .fluxCard(cornerRadius: 14)
                 }
             }
         }

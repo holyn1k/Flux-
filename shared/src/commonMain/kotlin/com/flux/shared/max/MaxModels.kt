@@ -111,7 +111,8 @@ data class MaxChat(
     val inviteLink: String = "",
     val folderIds: Set<String> = emptySet(),
     val orderScore: Long = 0L,
-    val webAppUrl: String? = null
+    val webAppUrl: String? = null,
+    val pinnedMessageId: Long? = null
 )
 
 @Serializable
