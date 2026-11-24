@@ -47,6 +47,7 @@ class MaxClientEngine {
         private const val KEY_RECENT_MESSAGES = "recent_messages_v1"
         private const val KEY_LOCAL_STORIES = "local_stories_v1"
         private const val KEY_STICKER_SETS = "cached_sticker_sets_v1"
+        private const val KEY_MUTED_CHATS = "muted_chats_v1"
         private const val FLUX_CALL_SIGNAL_PREFIX = "\u2063FLUX_CALL:"
         private const val CALLS_API_URL = "https://calls.okcdn.ru/fb.do"
         private const val DEFAULT_CALLS_APP_KEY = "CBAFJIICABABABABA"
@@ -115,8 +116,10 @@ class MaxClientEngine {
 
     private val usersById = LinkedHashMap<Long, MaxUser>()
     private val chatParticipantIds = LinkedHashMap<Long, List<Long>>()
+    private val chatParticipantReadMarks = LinkedHashMap<Long, LinkedHashMap<Long, Long>>()
     private val chatPeerReadMarks = LinkedHashMap<Long, Long>()
     private val localReadMarkByChat = LinkedHashMap<Long, Long>()
+    private val localMutedOverrideByChat = LinkedHashMap<Long, Boolean>()
     private val deletedMessagesByChat = LinkedHashMap<Long, LinkedHashMap<Long, MaxMessage>>()
     private val pendingResponses = LinkedHashMap<Int, CompletableDeferred<Result<JsonObject>>>()
     private val pendingIncomingCallOffers = LinkedHashMap<String, MaxCallSignal>()
@@ -151,6 +154,8 @@ class MaxClientEngine {
     private var pendingQrAuthOnOpen = false
     private var lastConnectionError: String? = null
     private var pingJob: Job? = null
+    private var realtimeSyncJob: Job? = null
+    private var isRealtimeSyncInFlight: Boolean = false
     private var qrPollJob: Job? = null
     private var reconnectJob: Job? = null
     private var saveRecentMessagesJob: Job? = null
@@ -171,6 +176,9 @@ class MaxClientEngine {
         isAppInForeground = inForeground
         if (inForeground && !wasForeground) {
             ensureConnectedNow()
+            if (isSocketOpen && handshakeCompleted && _authStage.value == MaxAuthStage.Ready) {
+                startRealtimeSyncLoop()
+            }
             val cid = openChatId
             if (cid != null && !privacyGhostRead) {
                 markChatRead(cid)
@@ -381,6 +389,7 @@ class MaxClientEngine {
         started = false
         qrPollJob?.cancel()
         pingJob?.cancel()
+        realtimeSyncJob?.cancel()
         reconnectJob?.cancel()
         pendingQrAuthOnOpen = false
         closeActiveSockets()
@@ -393,6 +402,7 @@ class MaxClientEngine {
         if (activeSlotPrefix == accountSlotId && started) return
         qrPollJob?.cancel()
         pingJob?.cancel()
+        realtimeSyncJob?.cancel()
         reconnectJob?.cancel()
         pendingQrAuthOnOpen = false
         activeSlotPrefix = accountSlotId
@@ -420,6 +430,7 @@ class MaxClientEngine {
         restoreRecentMessages()
         restoreLocalStories()
         restoreCachedStickerSets()
+        restoreMutedChats()
         val raw = storage.getString(slotKey(KEY_SNAPSHOT)) ?: return
         runCatching {
             val snap = MaxPacketCodec.json.decodeFromString(MaxCachedSnapshot.serializer(), raw)
@@ -427,9 +438,34 @@ class MaxClientEngine {
                 _currentUser.value = snap.me
                 usersById[snap.me.id] = snap.me
             }
-            if (snap.chats.isNotEmpty()) _chats.value = sortChats(snap.chats)
+            if (snap.chats.isNotEmpty()) _chats.value = sortChats(snap.chats.map { applyLocalMuteOverride(it) })
             if (snap.folders.isNotEmpty()) _folders.value = snap.folders
         }
+    }
+
+    private fun restoreMutedChats() {
+        localMutedOverrideByChat.clear()
+        val raw = storage.getString(slotKey(KEY_MUTED_CHATS)) ?: return
+        raw.split(',').forEach { entry ->
+            val parts = entry.split(':')
+            if (parts.size == 2) {
+                val cid = parts[0].toLongOrNull()
+                val muted = parts[1] == "1"
+                if (cid != null) localMutedOverrideByChat[cid] = muted
+            }
+        }
+    }
+
+    private fun saveMutedChats() {
+        val serialized = localMutedOverrideByChat.entries.joinToString(",") { (cid, muted) ->
+            "$cid:${if (muted) 1 else 0}"
+        }
+        storage.putString(slotKey(KEY_MUTED_CHATS), serialized)
+    }
+
+    private fun applyLocalMuteOverride(chat: MaxChat): MaxChat {
+        val override = localMutedOverrideByChat[chat.id] ?: return chat
+        return if (chat.isMuted != override) chat.copy(isMuted = override) else chat
     }
 
     private fun restoreDeletedMessages() {
@@ -790,6 +826,8 @@ class MaxClientEngine {
         handshakeCompleted = false
         lastConnectionError = if (transient) "переподключение к MAX" else reason
         pingJob?.cancel()
+        realtimeSyncJob?.cancel()
+        isRealtimeSyncInFlight = false
         failAllPending(
             if (transient) "Соединение с MAX переподключается"
             else "Соединение разорвано: $reason"
@@ -964,6 +1002,34 @@ class MaxClientEngine {
                             break
                         }
                     }
+                }
+            }
+        }
+        startRealtimeSyncLoop()
+    }
+
+    private fun startRealtimeSyncLoop() {
+        realtimeSyncJob?.cancel()
+        realtimeSyncJob = scope.launch {
+            var tick = 0
+            while (started && isSocketOpen && handshakeCompleted) {
+                delay(5_000L)
+                if (!started || !isSocketOpen || !handshakeCompleted) break
+                if (!isAppInForeground || _authStage.value != MaxAuthStage.Ready) continue
+                if (isRealtimeSyncInFlight) continue
+                isRealtimeSyncInFlight = true
+                try {
+                    tick++
+                    val activeCid = openChatId
+                    if (activeCid != null) {
+                        runCatching { refreshChatHistory(activeCid) }
+                    }
+                    runCatching { refreshChats() }
+                    if (tick % 6 == 0) {
+                        runCatching { fetchStories() }
+                    }
+                } finally {
+                    isRealtimeSyncInFlight = false
                 }
             }
         }
@@ -1180,16 +1246,26 @@ class MaxClientEngine {
                             markChatRead(chatId)
                         }
                     } else {
-                        _incomingMessageAlerts.tryEmit(enriched)
+                        val chatMuted = _chats.value.firstOrNull { it.id == chatId }?.isMuted == true ||
+                            localMutedOverrideByChat[chatId] == true
+                        if (!chatMuted) {
+                            _incomingMessageAlerts.tryEmit(enriched)
+                        }
                     }
                 }
             }
             MaxOpcode.NOTIF_MARK -> {
                 val chatId = payload.longOrNull("chatId") ?: return
-                val markMs = payload.longOrNull("mark") ?: 0L
+                val rawMark = payload.longOrNull("mark") ?: 0L
+                val markMs = if (rawMark in 1L..9_999_999_999L) rawMark * 1000L else rawMark
                 val markUserId = payload.longOrNull("userId") ?: 0L
                 val unread = payload.intOrNull("unread")
                 val isPeerRead = markUserId != 0L && markUserId != myId
+                if (markUserId > 0L && markMs > 0L) {
+                    val perUser = chatParticipantReadMarks.getOrPut(chatId) { LinkedHashMap() }
+                    val prevUserMark = perUser[markUserId] ?: 0L
+                    if (markMs > prevUserMark) perUser[markUserId] = markMs
+                }
                 if (isPeerRead && markMs > 0L) {
                     val prevMark = chatPeerReadMarks[chatId] ?: 0L
                     if (markMs > prevMark) chatPeerReadMarks[chatId] = markMs
@@ -1208,10 +1284,12 @@ class MaxClientEngine {
                 }
                 _chats.value = _chats.value.map {
                     if (it.id == chatId) {
+                        val chatLastMs = it.lastMessageTimestampMs.takeIf { ms -> ms > 0L }
+                            ?: (it.lastMessageTimestampSec * 1000L)
                         val nextUnread = when {
                             chatId == openChatId && !privacyGhostRead -> 0
                             !isPeerRead && unread != null -> unread.coerceAtLeast(0)
-                            !isPeerRead && markMs > 0L && (it.lastMessageTimestampSec * 1000L) <= markMs -> 0
+                            !isPeerRead && markMs > 0L && chatLastMs <= markMs -> 0
                             else -> it.unreadCount
                         }
                         it.copy(
@@ -1280,7 +1358,7 @@ class MaxClientEngine {
                         }
                     }
                 }
-                val chat = adjustChatUnreadForLocalReadState(rawChat)
+                val chat = adjustChatUnreadForLocalReadState(applyLocalMuteOverride(rawChat))
                 upsertChat(chat)
                 if (chatObj.containsKey("pinnedMessage") || chatObj.containsKey("pinnedMessageId") || chatObj.containsKey("pinnedMsgId")) {
                     syncPinnedMessageInChat(chatId, rawChat.pinnedMessageId)
@@ -2163,6 +2241,7 @@ class MaxClientEngine {
 
             _authStage.value = MaxAuthStage.Ready
             _connectionStatus.value = MaxConnectionStatus.READY
+            startRealtimeSyncLoop()
             fetchStories()
             scope.launch {
                 hydrateMissingChatPeers()
@@ -2181,15 +2260,21 @@ class MaxClientEngine {
         val myId = _currentUser.value?.id ?: 0L
         val participantsObj = chatObj.obj("participants") ?: return
         val ids = mutableListOf<Long>()
+        val perUser = chatParticipantReadMarks.getOrPut(cid) { LinkedHashMap() }
         var bestPeerReadMark = chatPeerReadMarks[cid] ?: 0L
         for ((key, value) in participantsObj) {
             val uid = key.toLongOrNull() ?: continue
             ids.add(uid)
-            if (uid != myId) {
-                val markVal = runCatching { value.jsonPrimitive.longOrNull }.getOrNull() ?: 0L
-                if (markVal > bestPeerReadMark) {
-                    bestPeerReadMark = markVal
-                }
+            val rawMark = runCatching { value.jsonPrimitive.longOrNull }.getOrNull() ?: 0L
+            val markVal = if (rawMark in 1L..9_999_999_999L) rawMark * 1000L else rawMark
+            if (markVal > 0L) {
+                val prev = perUser[uid] ?: 0L
+                if (markVal > prev) perUser[uid] = markVal
+            } else if (!perUser.containsKey(uid)) {
+                perUser[uid] = 0L
+            }
+            if (uid != myId && markVal > bestPeerReadMark) {
+                bestPeerReadMark = markVal
             }
         }
         if (ids.isNotEmpty()) {
@@ -2222,7 +2307,9 @@ class MaxClientEngine {
         val parsedChats = payload.arr("chats")?.mapNotNull { el ->
             el.asObjOrNull()?.let { cObj ->
                 recordChatParticipants(cObj)
-                MaxMappers.parseChat(cObj, myId, usersById)
+                MaxMappers.parseChat(cObj, myId, usersById)?.let {
+                    adjustChatUnreadForLocalReadState(applyLocalMuteOverride(it))
+                }
             }
         }.orEmpty()
 
@@ -2378,13 +2465,18 @@ class MaxClientEngine {
     }
 
     fun logout() {
+        realtimeSyncJob?.cancel()
+        isRealtimeSyncInFlight = false
         scope.launch {
             runCatching { sendRequest(MaxOpcode.LOGOUT, buildJsonObject { }) }
             storage.remove(slotKey(KEY_AUTH_TOKEN))
             storage.remove(slotKey(KEY_AUTH_TRANSPORT))
             storage.remove(slotKey(KEY_SNAPSHOT))
+            storage.remove(slotKey(KEY_MUTED_CHATS))
             usersById.clear()
             chatParticipantIds.clear()
+            chatParticipantReadMarks.clear()
+            localMutedOverrideByChat.clear()
             _currentUser.value = null
             _chats.value = emptyList()
             _messagesByChat.value = emptyMap()
@@ -2404,8 +2496,18 @@ class MaxClientEngine {
     // --- Chats & Messages ---
 
     fun setOpenChat(chatId: Long?) {
+        val prevOpen = openChatId
+        if (prevOpen != null && prevOpen != chatId && !privacyGhostRead) {
+            // Ensure messages read while inside the chat are committed to MAX on exit too
+            markChatRead(prevOpen)
+        }
         openChatId = chatId
         if (chatId != null) {
+            if (!privacyGhostRead) {
+                _chats.value = _chats.value.map {
+                    if (it.id == chatId) it.copy(unreadCount = 0) else it
+                }
+            }
             scope.launch {
                 refreshChatHistory(chatId)
                 markChatRead(chatId)
@@ -2424,7 +2526,8 @@ class MaxClientEngine {
             return chat.copy(unreadCount = 0)
         }
         val localMark = localReadMarkByChat[chat.id] ?: 0L
-        val lastMsgMs = chat.lastMessageTimestampSec * 1000L
+        val lastMsgMs = chat.lastMessageTimestampMs.takeIf { it > 0L }
+            ?: (chat.lastMessageTimestampSec * 1000L)
         return if (localMark > 0L && lastMsgMs > 0L && lastMsgMs <= localMark + 999L && chat.unreadCount > 0) {
             chat.copy(unreadCount = 0)
         } else {
@@ -2462,13 +2565,20 @@ class MaxClientEngine {
                             }
                         }
                     }
-                    adjustChatUnreadForLocalReadState(parsedChat)
+                    val localDraft = _draftsByChat.value[parsedChat.id].orEmpty()
+                    val withDraft = if (parsedChat.draftText.isBlank() && localDraft.isNotBlank()) {
+                        parsedChat.copy(draftText = localDraft)
+                    } else parsedChat
+                    adjustChatUnreadForLocalReadState(applyLocalMuteOverride(withDraft))
                 }
             }.orEmpty()
             if (parsed.isNotEmpty()) {
-                _chats.value = sortChats(parsed)
-                saveCachedSnapshot()
-                scheduleSaveRecentMessages()
+                val sorted = sortChats(parsed)
+                if (sorted != _chats.value) {
+                    _chats.value = sorted
+                    saveCachedSnapshot()
+                    scheduleSaveRecentMessages()
+                }
                 scope.launch { hydrateMissingChatPeers() }
             }
         }
@@ -2551,9 +2661,9 @@ class MaxClientEngine {
             }.orEmpty()
 
             val byId = LinkedHashMap<Long, MaxMessage>()
-            // Preserve older already-loaded messages when paging or refreshing
+            // Preserve older already-loaded messages and in-flight optimistic messages when paging or refreshing
             previousList.forEach { prev ->
-                if (prev.id > 0L && !prev.isDeletedByPeer) {
+                if ((prev.id > 0L && !prev.isDeletedByPeer) || prev.isSending) {
                     byId[prev.id] = prev
                 }
             }
@@ -2609,10 +2719,15 @@ class MaxClientEngine {
                     if (chatPinnedId != null) m.copy(isPinned = m.id == chatPinnedId) else m
                 }
                 .sortedBy { it.timestampMs.takeIf { ts -> ts > 0L } ?: (it.timestampSec * 1000L) }
-            val map = _messagesByChat.value.toMutableMap()
-            map[chatId] = sortedMessages
-            _messagesByChat.value = map
-            scheduleSaveRecentMessages()
+            if (sortedMessages != previousList) {
+                val map = _messagesByChat.value.toMutableMap()
+                map[chatId] = sortedMessages
+                _messagesByChat.value = map
+                scheduleSaveRecentMessages()
+                if (chatId == openChatId && !privacyGhostRead && isLatestPage && sortedMessages.isNotEmpty()) {
+                    markChatRead(chatId)
+                }
+            }
 
             val pollRefs = parsed.mapNotNull { m ->
                 val poll = m.attachments.firstOrNull { it is MaxAttachment.Poll } as? MaxAttachment.Poll
@@ -2911,12 +3026,21 @@ class MaxClientEngine {
         upsertMessage(chatId, optimisticMsg)
 
         scope.launch {
+            if (!isSocketOpen || !handshakeCompleted) {
+                waitUntilConnected(4_500L)
+            }
+            fun hasUploadUrl(res: Result<JsonObject>): Boolean {
+                val p = res.getOrNull() ?: return false
+                val u = p.str("url") ?: p.arr("info")?.firstOrNull()?.asObjOrNull()?.str("url")
+                return !u.isNullOrBlank()
+            }
+
             var usedFileUploadForAudio = false
-            // Exact Komet upload init payloads (messages.dart):
+            // MAX upload init payloads with resilient fallbacks for voice & video notes:
             // - PHOTO: opcode 80 {count: 1}
-            // - VIDEO (regular): opcode 82 {uploaderType: 0, type: 0, count: 1}
-            // - VIDEO NOTE (кружок): opcode 82 {uploaderType: 1, type: 1, count: 1}
-            // - AUDIO (voice): opcode 82 {uploaderType: 1, type: 2, count: 1}
+            // - VIDEO (regular): opcode 82 {uploaderType: 0, type: 0, count: 1} -> {count: 1}
+            // - VIDEO NOTE (кружок): opcode 82 {uploaderType: 1, type: 1, count: 1} -> {count: 1, videoType: 1} -> {count: 1}
+            // - AUDIO (voice): opcode 82 {uploaderType: 1, type: 2, count: 1} -> opcode 81 {count: 1} -> opcode 82 {count: 1, audio: true} -> opcode 82 {count: 1} -> opcode 87 {count: 1}
             // - FILE: opcode 87 {count: 1}
             val initRes: Result<JsonObject> = when (kind) {
                 "PHOTO" -> sendRequest(MaxOpcode.PHOTO_UPLOAD, buildJsonObject { put("count", JsonPrimitive(1)) })
@@ -2929,13 +3053,22 @@ class MaxClientEngine {
                             put("count", JsonPrimitive(1))
                         }
                     )
-                    if (primary.isSuccess) primary else sendRequest(
-                        MaxOpcode.VIDEO_UPLOAD,
-                        buildJsonObject {
-                            put("count", JsonPrimitive(1))
-                            if (isVideoNote) put("videoType", JsonPrimitive(1))
+                    if (hasUploadUrl(primary)) {
+                        primary
+                    } else {
+                        val fallback1 = sendRequest(
+                            MaxOpcode.VIDEO_UPLOAD,
+                            buildJsonObject {
+                                put("count", JsonPrimitive(1))
+                                if (isVideoNote) put("videoType", JsonPrimitive(1))
+                            }
+                        )
+                        if (hasUploadUrl(fallback1)) {
+                            fallback1
+                        } else {
+                            sendRequest(MaxOpcode.VIDEO_UPLOAD, buildJsonObject { put("count", JsonPrimitive(1)) })
                         }
-                    )
+                    }
                 }
                 "AUDIO" -> {
                     val kometVoice = sendRequest(
@@ -2946,28 +3079,38 @@ class MaxClientEngine {
                             put("count", JsonPrimitive(1))
                         }
                     )
-                    val hasKometUrl = kometVoice.getOrNull()?.let {
-                        it.str("url") != null || it.arr("info")?.firstOrNull()?.asObjOrNull()?.str("url") != null
-                    } == true
-                    if (kometVoice.isSuccess && hasKometUrl) {
+                    if (hasUploadUrl(kometVoice)) {
                         kometVoice
                     } else {
-                        val legacyAudio = sendRequest(
-                            MaxOpcode.AUDIO_UPLOAD,
-                            buildJsonObject {
-                                put("count", JsonPrimitive(1))
-                                put("audio", JsonPrimitive(true))
-                            }
+                        val altAudio = sendRequest(
+                            MaxOpcode.AUDIO_UPLOAD_ALT,
+                            buildJsonObject { put("count", JsonPrimitive(1)) }
                         )
-                        val hasLegacyUrl = legacyAudio.getOrNull()?.let {
-                            it.str("url") != null || it.arr("info")?.firstOrNull()?.asObjOrNull()?.str("url") != null
-                        } == true
-                        if (legacyAudio.isSuccess && hasLegacyUrl) {
-                            legacyAudio
+                        if (hasUploadUrl(altAudio)) {
+                            altAudio
                         } else {
-                            val fileRes = sendRequest(MaxOpcode.FILE_UPLOAD, buildJsonObject { put("count", JsonPrimitive(1)) })
-                            if (fileRes.isSuccess) usedFileUploadForAudio = true
-                            fileRes
+                            val legacyAudio = sendRequest(
+                                MaxOpcode.AUDIO_UPLOAD,
+                                buildJsonObject {
+                                    put("count", JsonPrimitive(1))
+                                    put("audio", JsonPrimitive(true))
+                                }
+                            )
+                            if (hasUploadUrl(legacyAudio)) {
+                                legacyAudio
+                            } else {
+                                val plainVideoOp = sendRequest(
+                                    MaxOpcode.VIDEO_UPLOAD,
+                                    buildJsonObject { put("count", JsonPrimitive(1)) }
+                                )
+                                if (hasUploadUrl(plainVideoOp)) {
+                                    plainVideoOp
+                                } else {
+                                    val fileRes = sendRequest(MaxOpcode.FILE_UPLOAD, buildJsonObject { put("count", JsonPrimitive(1)) })
+                                    if (fileRes.isSuccess) usedFileUploadForAudio = true
+                                    fileRes
+                                }
+                            }
                         }
                     }
                 }
@@ -3000,15 +3143,19 @@ class MaxClientEngine {
             }
 
             val parsedUpload = runCatching {
-                if (uploadedBody.trim().startsWith("{")) {
-                    MaxPacketCodec.json.decodeFromString(JsonObject.serializer(), uploadedBody)
+                val trimmed = uploadedBody.trim()
+                if (trimmed.startsWith("{")) {
+                    MaxPacketCodec.json.decodeFromString(JsonObject.serializer(), trimmed)
                 } else null
             }.getOrNull()
 
             val attachJson = when (kind) {
                 "PHOTO" -> {
                     val token = parsedUpload?.obj("photos")?.values?.firstOrNull()?.asObjOrNull()?.str("token")
-                        ?: parsedUpload?.str("token").orEmpty()
+                        ?: parsedUpload?.str("photoToken")
+                        ?: parsedUpload?.str("token")
+                        ?: infoObj?.str("token")
+                        ?: initPayload.str("token").orEmpty()
                     if (token.isBlank()) {
                         markOptimisticFailed(chatId, cid)
                         _errors.tryEmit("Сервер MAX не вернул токен фотографии")
@@ -3023,11 +3170,19 @@ class MaxClientEngine {
                     put("_type", JsonPrimitive("VIDEO"))
                     put("videoType", JsonPrimitive(if (isVideoNote) 1 else 0))
                     val vidId = infoObj?.longOrNull("videoId")
+                        ?: initPayload.longOrNull("videoId")
                         ?: parsedUpload?.longOrNull("videoId")
                         ?: infoObj?.longOrNull("id")
+                        ?: initPayload.longOrNull("id")
+                        ?: parsedUpload?.longOrNull("id")
                         ?: 0L
                     if (vidId > 0L) put("videoId", JsonPrimitive(vidId))
-                    val token = infoObj?.str("token") ?: parsedUpload?.str("token").orEmpty()
+                    val token = infoObj?.str("token")
+                        ?: initPayload.str("token")
+                        ?: parsedUpload?.str("videoToken")
+                        ?: parsedUpload?.str("token")
+                        ?: parsedUpload?.obj("videos")?.values?.firstOrNull()?.asObjOrNull()?.str("token")
+                        ?: ""
                     if (token.isNotBlank()) put("token", JsonPrimitive(token))
                     val durMs = (if (durationSec > 0) durationSec else 1) * 1000L
                     if (isVideoNote || durationSec > 0) {
@@ -3036,12 +3191,23 @@ class MaxClientEngine {
                 }
                 "AUDIO" -> {
                     val audId = infoObj?.longOrNull("audioId")
-                        ?: infoObj?.longOrNull("videoId")
-                        ?: infoObj?.longOrNull("fileId")
+                        ?: initPayload.longOrNull("audioId")
                         ?: parsedUpload?.longOrNull("audioId")
+                        ?: infoObj?.longOrNull("videoId")
+                        ?: initPayload.longOrNull("videoId")
+                        ?: infoObj?.longOrNull("fileId")
+                        ?: initPayload.longOrNull("fileId")
                         ?: parsedUpload?.longOrNull("fileId")
+                        ?: infoObj?.longOrNull("id")
+                        ?: initPayload.longOrNull("id")
+                        ?: parsedUpload?.longOrNull("id")
                         ?: 0L
-                    val token = infoObj?.str("token") ?: parsedUpload?.str("token").orEmpty()
+                    val token = infoObj?.str("token")
+                        ?: initPayload.str("token")
+                        ?: parsedUpload?.str("audioToken")
+                        ?: parsedUpload?.str("token")
+                        ?: parsedUpload?.obj("audios")?.values?.firstOrNull()?.asObjOrNull()?.str("token")
+                        ?: ""
                     val durMs = (if (durationSec > 0) durationSec else 1) * 1000L
                     buildJsonObject {
                         put("_type", JsonPrimitive("AUDIO"))
@@ -3054,39 +3220,90 @@ class MaxClientEngine {
                 else -> buildJsonObject {
                     put("_type", JsonPrimitive("FILE"))
                     val fileId = infoObj?.longOrNull("fileId")
+                        ?: initPayload.longOrNull("fileId")
                         ?: parsedUpload?.longOrNull("fileId")
+                        ?: infoObj?.longOrNull("id")
+                        ?: initPayload.longOrNull("id")
                         ?: 0L
                     put("fileId", JsonPrimitive(fileId))
-                    val token = infoObj?.str("token") ?: parsedUpload?.str("token").orEmpty()
+                    val token = infoObj?.str("token")
+                        ?: initPayload.str("token")
+                        ?: parsedUpload?.str("token").orEmpty()
                     if (token.isNotBlank()) put("token", JsonPrimitive(token))
                     put("name", JsonPrimitive(fileName))
                 }
             }
 
-            val msgObj = buildJsonObject {
-                put("isLive", JsonPrimitive(false))
-                put("detectShare", JsonPrimitive(false))
-                if (caption.isNotEmpty()) put("text", JsonPrimitive(caption))
-                put("cid", JsonPrimitive(cid))
-                put("elements", JsonArray(emptyList()))
-                put("attaches", buildJsonArray { add(attachJson) })
-                if (replyToMessageId != null && replyToMessageId > 0L) {
-                    put("link", buildJsonObject {
-                        put("type", JsonPrimitive("REPLY"))
-                        put("messageId", JsonPrimitive(replyToMessageId.toString()))
-                    })
-                }
+            fun buildSendMessagePayload(attach: JsonObject): JsonObject = buildJsonObject {
+                put("chatId", JsonPrimitive(chatId))
+                put("message", buildJsonObject {
+                    put("isLive", JsonPrimitive(false))
+                    put("detectShare", JsonPrimitive(false))
+                    if (caption.isNotEmpty()) put("text", JsonPrimitive(caption))
+                    put("cid", JsonPrimitive(cid))
+                    put("elements", JsonArray(emptyList()))
+                    put("attaches", buildJsonArray { add(attach) })
+                    if (replyToMessageId != null && replyToMessageId > 0L) {
+                        put("link", buildJsonObject {
+                            put("type", JsonPrimitive("REPLY"))
+                            put("messageId", JsonPrimitive(replyToMessageId.toString()))
+                        })
+                    }
+                })
+                put("notify", JsonPrimitive(true))
             }
-            val sendRes = sendRequestWithNotReadyRetry(
+
+            var sendRes = sendRequestWithNotReadyRetry(
                 opcode = MaxOpcode.MSG_SEND,
-                payload = buildJsonObject {
-                    put("chatId", JsonPrimitive(chatId))
-                    put("message", msgObj)
-                    put("notify", JsonPrimitive(true))
-                },
+                payload = buildSendMessagePayload(attachJson),
                 maxAttempts = if (kind == "VIDEO" || kind == "AUDIO") 25 else 12,
                 retryDelayMs = 1_000L
             )
+            // Fallback for audio uploaded via FILE_UPLOAD if server rejects _type = "AUDIO"
+            if (sendRes.isFailure && kind == "AUDIO" && usedFileUploadForAudio) {
+                val fallbackFileId = infoObj?.longOrNull("fileId")
+                    ?: initPayload.longOrNull("fileId")
+                    ?: parsedUpload?.longOrNull("fileId")
+                    ?: 0L
+                val fallbackToken = infoObj?.str("token") ?: initPayload.str("token") ?: parsedUpload?.str("token").orEmpty()
+                if (fallbackFileId > 0L) {
+                    val fileAttach = buildJsonObject {
+                        put("_type", JsonPrimitive("FILE"))
+                        put("fileId", JsonPrimitive(fallbackFileId))
+                        if (fallbackToken.isNotBlank()) put("token", JsonPrimitive(fallbackToken))
+                        put("name", JsonPrimitive(fileName))
+                    }
+                    sendRes = sendRequestWithNotReadyRetry(
+                        opcode = MaxOpcode.MSG_SEND,
+                        payload = buildSendMessagePayload(fileAttach),
+                        maxAttempts = 8,
+                        retryDelayMs = 1_000L
+                    )
+                }
+            }
+            // Fallback for video note if server rejects videoType=1 on a regular upload slot
+            if (sendRes.isFailure && kind == "VIDEO" && isVideoNote) {
+                val regularVideoAttach = buildJsonObject {
+                    put("_type", JsonPrimitive("VIDEO"))
+                    put("videoType", JsonPrimitive(0))
+                    val vidId = infoObj?.longOrNull("videoId")
+                        ?: initPayload.longOrNull("videoId")
+                        ?: parsedUpload?.longOrNull("videoId")
+                        ?: infoObj?.longOrNull("id")
+                        ?: 0L
+                    if (vidId > 0L) put("videoId", JsonPrimitive(vidId))
+                    val token = infoObj?.str("token") ?: initPayload.str("token") ?: parsedUpload?.str("token").orEmpty()
+                    if (token.isNotBlank()) put("token", JsonPrimitive(token))
+                    val durMs = (if (durationSec > 0) durationSec else 1) * 1000L
+                    put("duration", JsonPrimitive(durMs))
+                }
+                sendRes = sendRequestWithNotReadyRetry(
+                    opcode = MaxOpcode.MSG_SEND,
+                    payload = buildSendMessagePayload(regularVideoAttach),
+                    maxAttempts = 8,
+                    retryDelayMs = 1_000L
+                )
+            }
             sendRes.onSuccess { p ->
                 val curMyId = _currentUser.value?.id ?: 0L
                 val parsed = p.obj("message")?.let { MaxMappers.parseMessage(it, chatId, curMyId, usersById) }
@@ -4102,17 +4319,23 @@ class MaxClientEngine {
             }
             return
         }
+        val chatObj = _chats.value.firstOrNull { it.id == chatId }
         val messages = _messagesByChat.value[chatId].orEmpty()
         val lastServerMsg = messages.lastOrNull { it.id > 0L && !it.isDeletedByPeer }
             ?: messages.lastOrNull { it.id > 0L }
             ?: messages.lastOrNull()
-        val lastId = lastServerMsg?.id?.takeIf { it > 0L } ?: 0L
-        val chatLastMs = _chats.value.firstOrNull { it.id == chatId }?.lastMessageTimestampSec?.times(1000L) ?: 0L
+        val lastId = lastServerMsg?.id?.takeIf { it > 0L }
+            ?: chatObj?.lastMessageId?.takeIf { it > 0L }
+            ?: 0L
+        val chatLastMs = chatObj?.lastMessageTimestampMs?.takeIf { it > 0L }
+            ?: chatObj?.lastMessageTimestampSec?.takeIf { it > 0L }?.let { (it + 1L) * 1000L - 1L }
+            ?: 0L
         val lastMsgMs = lastServerMsg?.let { m ->
-            m.timestampMs.takeIf { it > 0L } ?: (m.timestampSec * 1000L)
+            m.timestampMs.takeIf { it > 0L } ?: ((m.timestampSec + 1L) * 1000L - 1L)
         } ?: 0L
-        // Use the EXACT server message timestamp (never future-clamp to device clock, which MAX rejects!)
+        // Use the EXACT server message millisecond timestamp (never truncated seconds which fall behind the message!)
         val readMarkMs = when {
+            lastMsgMs > 0L && chatLastMs > 0L -> maxOf(lastMsgMs, chatLastMs)
             lastMsgMs > 0L -> lastMsgMs
             chatLastMs > 0L -> chatLastMs
             else -> platformEpochMillis()
@@ -4169,6 +4392,96 @@ class MaxClientEngine {
         }
     }
 
+    suspend fun fetchMessageReadStatus(
+        chatId: Long,
+        messageTimestampMs: Long,
+        senderId: Long
+    ): MaxMessageReadStatus {
+        val myId = _currentUser.value?.id ?: 0L
+        val targetTsMs = if (messageTimestampMs in 1L..9_999_999_999L) messageTimestampMs * 1000L else messageTimestampMs
+        val chat = _chats.value.firstOrNull { it.id == chatId }
+
+        // 1. Refresh CHAT_INFO to obtain fresh per-participant read marks
+        if (isSocketOpen && handshakeCompleted) {
+            runCatching {
+                val infoRes = sendRequest(
+                    MaxOpcode.CHAT_INFO,
+                    buildJsonObject {
+                        put("chatIds", buildJsonArray { add(JsonPrimitive(chatId)) })
+                    }
+                )
+                infoRes.getOrNull()?.let { p ->
+                    p.arr("chats")?.forEach { el ->
+                        el.asObjOrNull()?.let { recordChatParticipants(it) }
+                    }
+                    p.obj("chat")?.let { recordChatParticipants(it) }
+                }
+            }
+            // 2. For groups/channels, also refresh member list so we know everyone who hasn't read it yet
+            if (chat == null || chat.kind == MaxChatKind.GROUP || chat.kind == MaxChatKind.CHANNEL) {
+                runCatching {
+                    val members = fetchChatMembers(chatId)
+                    val perUser = chatParticipantReadMarks.getOrPut(chatId) { LinkedHashMap() }
+                    members.forEach { m ->
+                        usersById[m.user.id] = m.user
+                        if (!perUser.containsKey(m.user.id)) {
+                            perUser[m.user.id] = 0L
+                        }
+                    }
+                }
+            }
+        }
+
+        val perUserMarks = LinkedHashMap<Long, Long>()
+        chatParticipantReadMarks[chatId]?.let { perUserMarks.putAll(it) }
+        chatParticipantIds[chatId]?.forEach { uid ->
+            if (!perUserMarks.containsKey(uid)) perUserMarks[uid] = 0L
+        }
+        val peerId = chat?.peerUserId
+        if (peerId != null && peerId > 0L) {
+            val bestPeerMark = chatPeerReadMarks[chatId] ?: 0L
+            val currentPeerMark = perUserMarks[peerId] ?: 0L
+            perUserMarks[peerId] = maxOf(currentPeerMark, bestPeerMark)
+        }
+
+        val candidateIds = perUserMarks.keys.filter { it > 0L && it != senderId && it != myId }.distinct()
+        val missingIds = candidateIds.filter { usersById[it] == null }
+        if (missingIds.isNotEmpty() && isSocketOpen && handshakeCompleted) {
+            runCatching { hydrateUsersByIds(missingIds) }
+        }
+
+        val readBy = mutableListOf<MaxUser>()
+        val unreadBy = mutableListOf<MaxUser>()
+        for (uid in candidateIds) {
+            val user = usersById[uid] ?: MaxUser(id = uid, firstName = "Пользователь #$uid")
+            val rawMark = perUserMarks[uid] ?: 0L
+            val normMark = if (rawMark in 1L..9_999_999_999L) rawMark * 1000L else rawMark
+            if (normMark > 0L && (targetTsMs <= 0L || normMark >= targetTsMs - 1_500L)) {
+                readBy.add(user)
+            } else {
+                unreadBy.add(user)
+            }
+        }
+        return MaxMessageReadStatus(
+            readBy = readBy.sortedBy { it.fullName.lowercase() },
+            unreadBy = unreadBy.sortedBy { it.fullName.lowercase() }
+        )
+    }
+
+    fun fetchMessageReadStatusAsync(
+        chatId: Long,
+        messageTimestampMs: Long,
+        senderId: Long,
+        onResult: (MaxMessageReadStatus) -> Unit
+    ) {
+        scope.launch {
+            val status = runCatching {
+                fetchMessageReadStatus(chatId, messageTimestampMs, senderId)
+            }.getOrElse { MaxMessageReadStatus() }
+            onResult(status)
+        }
+    }
+
     fun togglePinChat(chatId: Long, pinned: Boolean) {
         scope.launch {
             sendRequest(
@@ -4185,16 +4498,31 @@ class MaxClientEngine {
     }
 
     fun toggleMuteChat(chatId: Long, muted: Boolean) {
+        localMutedOverrideByChat[chatId] = muted
+        saveMutedChats()
+        _chats.value = _chats.value.map {
+            if (it.id == chatId) it.copy(isMuted = muted) else it
+        }
+        saveCachedSnapshot()
         scope.launch {
-            sendRequest(
+            val untilValue = if (muted) -1L else 0L
+            val res = sendRequest(
                 MaxOpcode.CHAT_UPDATE,
                 buildJsonObject {
                     put("chatId", JsonPrimitive(chatId))
-                    put("dontDisturbUntil", JsonPrimitive(if (muted) -1L else 0L))
+                    put("dontDisturbUntil", JsonPrimitive(untilValue))
                 }
             )
-            _chats.value = _chats.value.map {
-                if (it.id == chatId) it.copy(isMuted = muted) else it
+            if (res.isFailure) {
+                sendRequest(
+                    MaxOpcode.CHAT_UPDATE,
+                    buildJsonObject {
+                        put("chatId", JsonPrimitive(chatId))
+                        put("notifications", buildJsonObject {
+                            put("dontDisturbUntil", JsonPrimitive(untilValue))
+                        })
+                    }
+                )
             }
         }
     }
@@ -4578,24 +4906,42 @@ class MaxClientEngine {
         var videoId = 0L
         var videoToken = ""
 
+        var uploadErrorDetail: String? = null
         runCatching {
+            fun hasUrl(res: Result<JsonObject>): Boolean {
+                val p = res.getOrNull() ?: return false
+                val u = p.str("url") ?: p.arr("info")?.firstOrNull()?.asObjOrNull()?.str("url")
+                return !u.isNullOrBlank()
+            }
             val initOp = if (isVideo) MaxOpcode.VIDEO_UPLOAD else MaxOpcode.PHOTO_UPLOAD
-            val initPayloadObj = buildJsonObject {
-                put("count", JsonPrimitive(1))
-                if (isVideo) {
-                    // Komet verified: uploaderType = 0, type = 2 for story videos
+            var initRes = if (isVideo) {
+                val r1 = sendRequest(initOp, buildJsonObject {
+                    put("count", JsonPrimitive(1))
                     put("uploaderType", JsonPrimitive(0))
-                    put("type", JsonPrimitive(2))
+                    put("type", JsonPrimitive(0))
+                })
+                if (hasUrl(r1)) {
+                    r1
+                } else {
+                    val r2 = sendRequest(initOp, buildJsonObject {
+                        put("count", JsonPrimitive(1))
+                        put("uploaderType", JsonPrimitive(0))
+                        put("type", JsonPrimitive(2))
+                    })
+                    if (hasUrl(r2)) r2 else sendRequest(initOp, buildJsonObject { put("count", JsonPrimitive(1)) })
                 }
+            } else {
+                sendRequest(initOp, buildJsonObject { put("count", JsonPrimitive(1)) })
             }
-            var initRes = sendRequest(initOp, initPayloadObj)
-            if (initRes.isFailure && isVideo) {
-                initRes = sendRequest(initOp, buildJsonObject { put("count", JsonPrimitive(1)) })
+            val initPayload = initRes.getOrElse {
+                uploadErrorDetail = it.message ?: "Ошибка инициализации загрузки"
+                null
             }
-            val initPayload = initRes.getOrNull()
             val infoObj = initPayload?.arr("info")?.firstOrNull()?.asObjOrNull()
             val uploadUrl = initPayload?.str("url") ?: infoObj?.str("url")
-            if (!uploadUrl.isNullOrBlank()) {
+            if (uploadUrl.isNullOrBlank()) {
+                if (uploadErrorDetail == null) uploadErrorDetail = "Сервер MAX не вернул URL загрузки истории"
+            } else {
                 val uploadedBody = platformHttpUpload(
                     uploadUrl = uploadUrl,
                     fieldName = "file",
@@ -4603,87 +4949,115 @@ class MaxClientEngine {
                     mimeType = mimeType,
                     bytes = bytes
                 )
-                val parsed = uploadedBody?.let {
-                    runCatching {
-                        if (it.trim().startsWith("{")) {
-                            MaxPacketCodec.json.decodeFromString(JsonObject.serializer(), it)
+                if (uploadedBody == null) {
+                    uploadErrorDetail = "Сбой HTTP-загрузки медиафайла истории"
+                } else {
+                    val parsed = runCatching {
+                        val t = uploadedBody.trim()
+                        if (t.startsWith("{")) {
+                            MaxPacketCodec.json.decodeFromString(JsonObject.serializer(), t)
                         } else null
                     }.getOrNull()
-                }
-                if (isVideo) {
-                    videoId = infoObj?.longOrNull("videoId")
-                        ?: parsed?.longOrNull("videoId")
-                        ?: infoObj?.longOrNull("id")
-                        ?: 0L
-                    videoToken = infoObj?.str("token") ?: parsed?.str("token").orEmpty()
-                    uploadedUrl = parsed?.str("mp4Url") ?: parsed?.str("url")
-                    if (uploadedUrl.isNullOrBlank() && videoId > 0L) {
-                        runCatching {
-                            val playRes = sendRequest(
-                                MaxOpcode.VIDEO_PLAY_URL,
-                                buildJsonObject {
-                                    put("videoId", JsonPrimitive(videoId))
-                                    if (videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
-                                }
-                            ).getOrNull()
-                            uploadedUrl = playRes?.str("MP4_1080")
-                                ?: playRes?.str("MP4_720")
-                                ?: playRes?.str("MP4_480")
-                                ?: playRes?.str("MP4_360")
-                                ?: playRes?.str("mp4Url")
-                                ?: playRes?.str("url")
-                                ?: playRes?.str("HLS")
+                    if (isVideo) {
+                        videoId = infoObj?.longOrNull("videoId")
+                            ?: initPayload.longOrNull("videoId")
+                            ?: parsed?.longOrNull("videoId")
+                            ?: infoObj?.longOrNull("id")
+                            ?: initPayload.longOrNull("id")
+                            ?: parsed?.longOrNull("id")
+                            ?: 0L
+                        videoToken = infoObj?.str("token")
+                            ?: initPayload.str("token")
+                            ?: parsed?.str("videoToken")
+                            ?: parsed?.str("token").orEmpty()
+                        uploadedUrl = parsed?.str("mp4Url") ?: parsed?.str("url")
+                        if (uploadedUrl.isNullOrBlank() && videoId > 0L) {
+                            runCatching {
+                                val playRes = sendRequest(
+                                    MaxOpcode.VIDEO_PLAY_URL,
+                                    buildJsonObject {
+                                        put("videoId", JsonPrimitive(videoId))
+                                        if (videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
+                                    }
+                                ).getOrNull()
+                                uploadedUrl = playRes?.str("MP4_1080")
+                                    ?: playRes?.str("MP4_720")
+                                    ?: playRes?.str("MP4_480")
+                                    ?: playRes?.str("MP4_360")
+                                    ?: playRes?.str("mp4Url")
+                                    ?: playRes?.str("url")
+                                    ?: playRes?.str("HLS")
+                            }
                         }
+                    } else {
+                        val photoEntry = parsed?.obj("photos")?.values?.firstOrNull()?.asObjOrNull()
+                        photoToken = photoEntry?.str("token")
+                            ?: parsed?.str("photoToken")
+                            ?: parsed?.str("token")
+                            ?: infoObj?.str("token")
+                            ?: initPayload.str("token").orEmpty()
+                        uploadedUrl = photoEntry?.str("baseUrl")
+                            ?: photoEntry?.str("url")
+                            ?: parsed?.str("baseUrl")
+                            ?: parsed?.str("url")
                     }
-                } else {
-                    val photoEntry = parsed?.obj("photos")?.values?.firstOrNull()?.asObjOrNull()
-                    photoToken = photoEntry?.str("token") ?: parsed?.str("token").orEmpty()
-                    uploadedUrl = photoEntry?.str("baseUrl")
-                        ?: photoEntry?.str("url")
-                        ?: parsed?.str("baseUrl")
-                        ?: parsed?.str("url")
                 }
             }
         }
 
         if (photoToken.isBlank() && videoToken.isBlank() && videoId <= 0L) {
-            _errors.tryEmit("Не удалось загрузить медиафайл истории на сервер MAX")
+            _errors.tryEmit(uploadErrorDetail ?: "Не удалось загрузить медиафайл истории на сервер MAX")
             return null
         }
 
-        val mediaPayload = if (isVideo) {
-            buildJsonObject {
-                put("_type", JsonPrimitive("VIDEO"))
-                put("videoType", JsonPrimitive(2))
-                if (videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
-                if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
-                if (durationSec > 0) put("duration", JsonPrimitive(durationSec * 1000L))
+        fun buildStoryPayload(videoTypeValue: Int, cidVal: Long): JsonObject {
+            val mediaPayload = if (isVideo) {
+                buildJsonObject {
+                    put("_type", JsonPrimitive("VIDEO"))
+                    put("videoType", JsonPrimitive(videoTypeValue))
+                    if (videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
+                    if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
+                    if (durationSec > 0) put("duration", JsonPrimitive(durationSec * 1000L))
+                }
+            } else {
+                buildJsonObject {
+                    put("_type", JsonPrimitive("PHOTO"))
+                    put("photoToken", JsonPrimitive(photoToken))
+                }
             }
-        } else {
-            buildJsonObject {
-                put("_type", JsonPrimitive("PHOTO"))
-                put("photoToken", JsonPrimitive(photoToken))
-            }
-        }
-        val cid = platformEpochMillis()
-        // Official MAX STORIES_SEND (opcode 215) payload verified from Komet, with not.ready retry
-        val postRes = sendRequestWithNotReadyRetry(
-            opcode = MaxOpcode.STORIES_SEND,
-            payload = buildJsonObject {
+            return buildJsonObject {
                 put("stories", buildJsonArray {
                     add(
                         buildJsonObject {
-                            put("cid", JsonPrimitive(cid))
+                            put("cid", JsonPrimitive(cidVal))
                             put("settings", JsonPrimitive(1)) // 1 = visible to everyone
                             put("media", mediaPayload)
+                            if (caption.isNotBlank()) {
+                                put("text", JsonPrimitive(caption.trim()))
+                            }
                             put("expiration", JsonPrimitive(86_400_000L)) // 24h in ms
                         }
                     )
                 })
-            },
+            }
+        }
+
+        val cid = platformEpochMillis()
+        // Official MAX STORIES_SEND (opcode 215) payload with not.ready retry and videoType fallback
+        var postRes = sendRequestWithNotReadyRetry(
+            opcode = MaxOpcode.STORIES_SEND,
+            payload = buildStoryPayload(videoTypeValue = 0, cidVal = cid),
             maxAttempts = 15,
             retryDelayMs = 1_000L
         )
+        if (postRes.isFailure && isVideo) {
+            postRes = sendRequestWithNotReadyRetry(
+                opcode = MaxOpcode.STORIES_SEND,
+                payload = buildStoryPayload(videoTypeValue = 2, cidVal = cid + 1L),
+                maxAttempts = 8,
+                retryDelayMs = 1_000L
+            )
+        }
         val responsePayload = postRes.getOrElse { err ->
             _errors.tryEmit("Сервер MAX отклонил публикацию истории: ${err.message.orEmpty()}")
             return null

@@ -61,6 +61,7 @@ struct ChatDetailScreen: View {
     @State private var pollVotersTitle: String? = nil
     @State private var pollVotersList: [FluxUserItem] = []
     @State private var isLoadingPollVoters = false
+    @State private var doubleTapHeartMessageId: Int64? = nil
 
     // Voice recorder state (real AAC .m4a with real durationSec + localPath)
     @StateObject private var audioRecorder = FluxVoiceRecorderController()
@@ -565,39 +566,71 @@ struct ChatDetailScreen: View {
 
     @ViewBuilder
     private func messageRow(for msg: FluxMessageItem) -> some View {
-        MessageBubble(
-            msg: msg,
-            isBotChat: chat.isBot,
-            strings: strings,
-            palette: palette,
-            cornerRadius: bubbleRadius,
-            onReaction: { emoji in
-                maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: emoji)
-            },
-            onBotButtonTap: { button in
-                handleBotButtonTap(message: msg, button: button)
-            },
-            onOpenPhotos: { urls, idx in
-                lightboxPayload = FluxLightboxPayload(urls: urls, initialIndex: idx)
-            },
-            onVotePoll: { optIdx in
-                maxClient.votePoll(chatId: chat.id, messageId: msg.id, optionIndex: optIdx)
-            },
-            onShowPollVoters: { opt in
-                pollVotersTitle = opt.text
-                pollVotersList = []
-                isLoadingPollVoters = true
-                Task {
-                    pollVotersList = await maxClient.fetchPollVoters(
-                        chatId: chat.id,
-                        messageId: msg.id,
-                        pollId: msg.pollId,
-                        answerId: opt.id
-                    )
-                    isLoadingPollVoters = false
+        ZStack(alignment: msg.isOutgoing ? .leading : .trailing) {
+            MessageBubble(
+                msg: msg,
+                isBotChat: chat.isBot,
+                strings: strings,
+                palette: palette,
+                cornerRadius: bubbleRadius,
+                onReaction: { emoji in
+                    maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: emoji)
+                },
+                onBotButtonTap: { button in
+                    handleBotButtonTap(message: msg, button: button)
+                },
+                onOpenPhotos: { urls, idx in
+                    lightboxPayload = FluxLightboxPayload(urls: urls, initialIndex: idx)
+                },
+                onVotePoll: { optIdx in
+                    maxClient.votePoll(chatId: chat.id, messageId: msg.id, optionIndex: optIdx)
+                },
+                onShowPollVoters: { opt in
+                    pollVotersTitle = opt.text
+                    pollVotersList = []
+                    isLoadingPollVoters = true
+                    Task {
+                        pollVotersList = await maxClient.fetchPollVoters(
+                            chatId: chat.id,
+                            messageId: msg.id,
+                            pollId: msg.pollId,
+                            answerId: opt.id
+                        )
+                        isLoadingPollVoters = false
+                    }
+                }
+            )
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) {
+                let gen = UIImpactFeedbackGenerator(style: .medium)
+                gen.impactOccurred()
+                let alreadyChosen = msg.reactions.contains { $0.emoji == "❤️" && $0.isChosen }
+                maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: "❤️")
+                if !alreadyChosen {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.55)) {
+                        doubleTapHeartMessageId = msg.id
+                    }
+                    let targetId = msg.id
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
+                        if doubleTapHeartMessageId == targetId {
+                            withAnimation(.easeOut(duration: 0.22)) {
+                                doubleTapHeartMessageId = nil
+                            }
+                        }
+                    }
                 }
             }
-        )
+
+            if doubleTapHeartMessageId == msg.id {
+                Text("❤️")
+                    .font(.system(size: 30))
+                    .padding(.horizontal, 12)
+                    .transition(.scale.combined(with: .opacity))
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(maxWidth: .infinity)
         .id(msg.id)
         .transition(.opacity.combined(with: .move(edge: .bottom)))
         .contextMenu {

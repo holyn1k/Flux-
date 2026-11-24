@@ -49,9 +49,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
@@ -92,10 +92,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -172,6 +174,9 @@ fun RichFormattedMessageText(
     linkColor: Color,
     strings: FluxStrings,
     onOpenInAppLink: ((String) -> Unit)? = null,
+    onNonLinkTap: (() -> Unit)? = null,
+    onDoubleTap: (() -> Unit)? = null,
+    onLongPress: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -235,28 +240,41 @@ fun RichFormattedMessageText(
         }
     }
 
-    @Suppress("DEPRECATION")
-    ClickableText(
+    var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+
+    Text(
         text = annotated,
         style = baseStyle,
-        modifier = modifier,
-        onClick = { offset ->
-            val sp = annotated.getStringAnnotations("SPOILER", offset, offset).firstOrNull()
-            if (sp != null) {
-                spoilerRevealed = !spoilerRevealed
-                return@ClickableText
-            }
-            val urlAnn = annotated.getStringAnnotations("URL", offset, offset).firstOrNull()
-            if (urlAnn != null) {
-                val target = urlAnn.item
-                if (onOpenInAppLink != null && isFluxInAppMaxLink(target)) {
-                    onOpenInAppLink(target)
-                } else {
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+        onTextLayout = { layoutResult = it },
+        modifier = modifier.pointerInput(annotated, onOpenInAppLink, onNonLinkTap, onDoubleTap, onLongPress) {
+            detectTapGestures(
+                onDoubleTap = { onDoubleTap?.invoke() },
+                onLongPress = { onLongPress?.invoke() },
+                onTap = { pos ->
+                    val layout = layoutResult
+                    if (layout != null) {
+                        val offset = layout.getOffsetForPosition(pos)
+                        val sp = annotated.getStringAnnotations("SPOILER", offset, offset).firstOrNull()
+                        if (sp != null) {
+                            spoilerRevealed = !spoilerRevealed
+                            return@detectTapGestures
+                        }
+                        val urlAnn = annotated.getStringAnnotations("URL", offset, offset).firstOrNull()
+                        if (urlAnn != null) {
+                            val target = urlAnn.item
+                            if (onOpenInAppLink != null && isFluxInAppMaxLink(target)) {
+                                onOpenInAppLink(target)
+                            } else {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+                                }
+                            }
+                            return@detectTapGestures
+                        }
                     }
+                    onNonLinkTap?.invoke()
                 }
-            }
+            )
         }
     )
 }

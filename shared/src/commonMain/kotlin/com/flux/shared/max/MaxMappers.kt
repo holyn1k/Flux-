@@ -201,8 +201,16 @@ object MaxMappers {
             else -> "Чат #$id"
         }
 
+        val rawEventTime = obj.longOrNull("lastEventTime") ?: obj.longOrNull("modified") ?: 0L
         val lastTs = parsedLastMsg?.timestampSec
-            ?: normalizeTimestampSec(obj.longOrNull("lastEventTime") ?: obj.longOrNull("modified") ?: 0L)
+            ?: normalizeTimestampSec(rawEventTime)
+        val rawLastMsgMs = parsedLastMsg?.timestampMs
+            ?: lastMsgObj?.longOrNull("time")?.let { if (it in 1L..9_999_999_999L) it * 1000L else it }
+            ?: (if (rawEventTime in 1L..9_999_999_999L) rawEventTime * 1000L else rawEventTime)
+        val lastMsgId = parsedLastMsg?.id
+            ?: lastMsgObj?.longOrNull("id")
+            ?: obj.longOrNull("lastMessageId")
+            ?: 0L
 
         val preview = when {
             parsedLastMsg != null -> formatMessagePreview(parsedLastMsg)
@@ -214,10 +222,31 @@ object MaxMappers {
             ?: obj.str("avatarUrl")
             ?: peerUser?.avatarUrl
 
-        val notifObj = obj.obj("notifications")
-        val dontDisturbUntil = notifObj?.longOrNull("dontDisturbUntil") ?: 0L
-        val isMuted = (obj.boolOrNull("muted") ?: obj.boolOrNull("mute") ?: false) ||
-            dontDisturbUntil > platformEpochMillis() || dontDisturbUntil < 0L
+        val chatOptions = obj.arr("options")?.mapNotNull {
+            runCatching { it.jsonPrimitive.contentOrNull }.getOrNull()?.uppercase()
+        }?.toSet() ?: emptySet()
+
+        val notifObj = obj.obj("notifications") ?: obj.obj("chatNotifications")
+        val rawDontDisturb = notifObj?.longOrNull("dontDisturbUntil")
+            ?: notifObj?.longOrNull("muteUntil")
+            ?: obj.longOrNull("dontDisturbUntil")
+            ?: obj.longOrNull("muteUntil")
+            ?: 0L
+        val dontDisturbMs = when {
+            rawDontDisturb < 0L -> -1L
+            rawDontDisturb in 1L..9_999_999_999L -> rawDontDisturb * 1000L
+            else -> rawDontDisturb
+        }
+        val isMuted = (obj.boolOrNull("muted")
+            ?: obj.boolOrNull("mute")
+            ?: obj.boolOrNull("isMuted")
+            ?: notifObj?.boolOrNull("muted")
+            ?: notifObj?.boolOrNull("mute")
+            ?: false) ||
+            "MUTED" in chatOptions ||
+            "MUTE" in chatOptions ||
+            dontDisturbMs < 0L ||
+            dontDisturbMs > platformEpochMillis()
 
         val isPinned = (obj.boolOrNull("pinned") ?: obj.boolOrNull("isPinned") ?: false) ||
             (obj.longOrNull("pinnedTime") ?: 0L) > 0L
@@ -235,9 +264,6 @@ object MaxMappers {
             runCatching { it.jsonPrimitive.contentOrNull }.getOrNull()
         }?.toSet() ?: emptySet()
 
-        val chatOptions = obj.arr("options")?.mapNotNull {
-            runCatching { it.jsonPrimitive.contentOrNull }.getOrNull()?.uppercase()
-        }?.toSet() ?: emptySet()
         val isVerified = "OFFICIAL" in chatOptions ||
             "VERIFIED" in chatOptions ||
             "TRUSTED" in chatOptions ||
@@ -288,25 +314,39 @@ object MaxMappers {
             orderScore = lastTs,
             webAppUrl = chatWebAppUrl,
             pinnedMessageId = pinnedMessageId,
-            draftText = draftText
+            draftText = draftText,
+            lastMessageTimestampMs = rawLastMsgMs,
+            lastMessageId = lastMsgId
         )
     }
 
     fun formatMessagePreview(msg: MaxMessage): String {
         if (FluxGifProtocol.isGifMessage(msg.text)) return "🎞 GIF"
-        if (msg.text.isNotBlank()) return msg.text
-        val first = msg.attachments.firstOrNull() ?: return ""
-        return when (first) {
-            is MaxAttachment.Photo -> "Фото"
-            is MaxAttachment.Video -> if (first.isVideoNote) "Видеосообщение" else "Видео"
-            is MaxAttachment.Audio -> if (first.isVoice) "Голосовое сообщение" else "Аудио"
-            is MaxAttachment.File -> "Файл: ${first.fileName}"
-            is MaxAttachment.Sticker -> "Стикер ${first.emoji}".trim()
-            is MaxAttachment.Location -> "Геопозиция"
-            is MaxAttachment.Contact -> "Контакт: ${first.name}"
-            is MaxAttachment.Call -> "Звонок"
-            is MaxAttachment.Poll -> "Опрос: ${first.question}"
+        val cleanText = msg.text.trim()
+        val first = msg.attachments.firstOrNull()
+        if (first != null) {
+            val attachLabel = when (first) {
+                is MaxAttachment.Photo -> "📷 Фото"
+                is MaxAttachment.Video -> if (first.isVideoNote) "⭕ Видеосообщение" else "🎬 Видео"
+                is MaxAttachment.Audio -> if (first.isVoice) "🎤 Голосовое сообщение" else "🎵 Аудио"
+                is MaxAttachment.File -> {
+                    val name = first.fileName.trim()
+                    if (name.isNotBlank() && name != "file") "📎 $name" else "📎 Файл"
+                }
+                is MaxAttachment.Sticker -> "✨ Стикер ${first.emoji}".trim()
+                is MaxAttachment.Location -> "📍 Геопозиция"
+                is MaxAttachment.Contact -> "👤 Контакт: ${first.name}"
+                is MaxAttachment.Call -> if (first.isVideo) "📹 Видеозвонок" else "📞 Звонок"
+                is MaxAttachment.Poll -> "📊 Опрос: ${first.question}"
+            }
+            return if (cleanText.isNotBlank() && first !is MaxAttachment.Sticker && first !is MaxAttachment.Poll) {
+                "$attachLabel: $cleanText"
+            } else {
+                attachLabel
+            }
         }
+        if (cleanText.isNotBlank()) return cleanText
+        return ""
     }
 
     fun isMessageRemovedStatus(obj: JsonObject): Boolean {

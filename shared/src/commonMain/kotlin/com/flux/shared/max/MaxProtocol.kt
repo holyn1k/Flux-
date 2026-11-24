@@ -250,6 +250,7 @@ object MaxOpcode {
 
     const val PHOTO_UPLOAD = 80
     const val STICKER_UPLOAD = 81
+    const val AUDIO_UPLOAD_ALT = 81
     const val VIDEO_UPLOAD = 82
     const val AUDIO_UPLOAD = 82
     const val VIDEO_PLAY_URL = 83

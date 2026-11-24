@@ -113,7 +113,9 @@ data class MaxChat(
     val orderScore: Long = 0L,
     val webAppUrl: String? = null,
     val pinnedMessageId: Long? = null,
-    val draftText: String = ""
+    val draftText: String = "",
+    val lastMessageTimestampMs: Long = 0L,
+    val lastMessageId: Long = 0L
 ) {
     val chatDescriptionText: String get() = description
 }
@@ -436,3 +438,10 @@ data class MaxCachedSnapshot(
     val chats: List<MaxChat> = emptyList(),
     val folders: List<MaxFolder> = emptyList()
 )
+
+@Serializable
+data class MaxMessageReadStatus(
+    val readBy: List<MaxUser> = emptyList(),
+    val unreadBy: List<MaxUser> = emptyList()
+)
+

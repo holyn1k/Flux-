@@ -2379,6 +2379,22 @@ private fun MessageBubbleRow(
     var triggeredHaptic by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     var mediaSpoilerRevealed by remember(message.id) { mutableStateOf(false) }
+    var showDoubleTapHeart by remember(message.id) { mutableStateOf(false) }
+    LaunchedEffect(showDoubleTapHeart) {
+        if (showDoubleTapHeart) {
+            delay(650L)
+            showDoubleTapHeart = false
+        }
+    }
+    val triggerQuickReaction: () -> Unit = {
+        val quickEmoji = "❤️"
+        val alreadyChosen = message.reactions.any { it.emoji == quickEmoji && it.isChosen }
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        onToggleReaction(quickEmoji, alreadyChosen)
+        if (!alreadyChosen) {
+            showDoubleTapHeart = true
+        }
+    }
 
     val bubbleBg = if (message.isOutgoing) fluxColors.outgoingBubble else fluxColors.incomingBubble
     val bubbleText = if (message.isOutgoing) fluxColors.outgoingBubbleText else fluxColors.incomingBubbleText
@@ -2443,6 +2459,7 @@ private fun MessageBubbleRow(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = { showMenu = true },
+                    onDoubleClick = triggerQuickReaction,
                     onLongClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         showMenu = true
@@ -2482,6 +2499,7 @@ private fun MessageBubbleRow(
                         .defaultMinSize(minHeight = 46.dp)
                         .combinedClickable(
                             onClick = { showMenu = true },
+                            onDoubleClick = triggerQuickReaction,
                             onLongClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 showMenu = true
@@ -3077,7 +3095,13 @@ private fun MessageBubbleRow(
                             color = bubbleText,
                             linkColor = MaterialTheme.colorScheme.primary,
                             strings = strings,
-                            onOpenInAppLink = onOpenInAppLink
+                            onOpenInAppLink = onOpenInAppLink,
+                            onNonLinkTap = { showMenu = true },
+                            onDoubleTap = triggerQuickReaction,
+                            onLongPress = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                showMenu = true
+                            }
                         )
                     }
 
@@ -3234,6 +3258,15 @@ private fun MessageBubbleRow(
                         }
                     }
                 }
+            }
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showDoubleTapHeart,
+                enter = scaleIn(spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMedium)) + fadeIn(tween(120)),
+                exit = scaleOut(tween(240)) + fadeOut(tween(240)),
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                Text(text = "❤️", fontSize = 30.sp)
             }
 
             DropdownMenu(

@@ -29,6 +29,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -88,6 +89,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -96,6 +98,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import com.example.data.ActiveCallUi
 import com.example.data.CallUiPhase
@@ -473,15 +477,12 @@ fun CallOverlay(
         label = "inner_pulse"
     )
 
-    BackHandler(enabled = !minimized) {
-        minimized = true
-    }
-
     val remoteRenderer = remember(call.callId, eglContext) {
         if (eglContext != null) {
             runCatching {
                 SurfaceViewRenderer(context).apply {
                     init(eglContext, null)
+                    setEnableHardwareScaler(true)
                     setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
                     setMirror(false)
                 }
@@ -493,6 +494,7 @@ fun CallOverlay(
             runCatching {
                 SurfaceViewRenderer(context).apply {
                     init(eglContext, null)
+                    setEnableHardwareScaler(true)
                     setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
                     setZOrderMediaOverlay(true)
                     setMirror(true)
@@ -501,10 +503,8 @@ fun CallOverlay(
         } else null
     }
 
-    DisposableEffect(remoteRenderer, localRenderer, videoEnabled) {
-        if (call.isVideo || videoEnabled) {
-            onAttachVideoSinks(localRenderer, remoteRenderer)
-        }
+    // Release SurfaceViewRenderers ONLY when the call ends — NEVER when videoEnabled toggles!
+    DisposableEffect(remoteRenderer, localRenderer) {
         onDispose {
             onAttachVideoSinks(null, null)
             runCatching { localRenderer?.release() }
@@ -512,12 +512,48 @@ fun CallOverlay(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFF0B0F17))
-            .testTag("call_overlay")
+    // Always attach remoteRenderer immediately (even in audio calls so peer camera shows instantly)
+    // and attach localRenderer whenever local camera is enabled.
+    LaunchedEffect(remoteRenderer, localRenderer, videoEnabled, call.isVideo) {
+        onAttachVideoSinks(
+            if (videoEnabled || call.isVideo) localRenderer else null,
+            remoteRenderer
+        )
+    }
+
+    // Render full-screen call in an isolated full-screen Dialog window so taps can NEVER leak through
+    // to chat messages, GIFs, or controls underneath!
+    Dialog(
+        onDismissRequest = { minimized = true },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false
+        )
     ) {
+        BackHandler {
+            minimized = true
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF0B0F17))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent()
+                        }
+                    }
+                }
+                .testTag("call_overlay")
+        ) {
         // Multi-layered Soft Cloud atmospheric mesh background
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawRect(
@@ -788,16 +824,19 @@ fun CallOverlay(
                     }
                 }
 
-                // Floating rounded local camera PiP (tap to flip camera)
+                // Floating rounded local camera PiP (larger preview when remote video not active; tap to flip camera)
                 if (videoEnabled && localRenderer != null) {
                     Surface(
                         shape = RoundedCornerShape(20.dp),
-                        shadowElevation = 12.dp,
-                        border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.55f)),
+                        shadowElevation = 14.dp,
+                        border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.65f)),
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(top = 14.dp)
-                            .size(width = 106.dp, height = 152.dp)
+                            .size(
+                                width = if (hasRemoteVideo) 108.dp else 132.dp,
+                                height = if (hasRemoteVideo) 156.dp else 188.dp
+                            )
                             .clickable(onClick = onSwitchCamera)
                     ) {
                         AndroidView(
@@ -906,35 +945,36 @@ fun CallOverlay(
                 }
             }
         }
-    }
 
-    if (showE2eDialog && call.emojis.isNotEmpty()) {
-        AlertDialog(
-            onDismissRequest = { showE2eDialog = false },
-            title = { Text("Сквозное шифрование", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = call.emojis.joinToString(" "),
-                        fontSize = 32.sp,
-                        textAlign = TextAlign.Center
-                    )
-                    Text(
-                        text = "Если эти 4 эмодзи совпадают на экране ${call.peerName}, ваш звонок защищён сквозным шифрованием на 100%.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        textAlign = TextAlign.Center
-                    )
+        if (showE2eDialog && call.emojis.isNotEmpty()) {
+            AlertDialog(
+                onDismissRequest = { showE2eDialog = false },
+                title = { Text("Сквозное шифрование", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = call.emojis.joinToString(" "),
+                            fontSize = 32.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "Если эти 4 эмодзи совпадают на экране ${call.peerName}, ваш звонок защищён сквозным шифрованием на 100%.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = { showE2eDialog = false }) { Text(strings.close) }
                 }
-            },
-            confirmButton = {
-                Button(onClick = { showE2eDialog = false }) { Text(strings.close) }
-            }
-        )
-    }
+            )
+        }
+        }
+    } // End Dialog
 }
 
 @Composable
