@@ -879,8 +879,9 @@ private struct ChatsTabView: View {
                             }
 
                             ForEach(visibleChats) { chat in
+                                let activeDraft = maxClient.draftsByChat[chat.id] ?? chat.draftText
                                 NavigationLink(value: chat) {
-                                    ChatRowView(chat: chat, palette: palette, compact: compactMode)
+                                    ChatRowView(chat: chat, palette: palette, compact: compactMode, draftText: activeDraft)
                                         .padding(.horizontal, 14)
                                         .padding(.vertical, compactMode ? 8 : 11)
                                         .fluxCard(cornerRadius: compactMode ? 14 : 18)
@@ -912,9 +913,16 @@ private struct ChatsTabView: View {
                                     }
                                     Divider()
                                     Button(role: .destructive) {
-                                        maxClient.deleteChat(chatId: chat.id)
+                                        if chat.isGroup || chat.isChannel {
+                                            maxClient.leaveChat(chatId: chat.id)
+                                        } else {
+                                            maxClient.deleteChat(chatId: chat.id)
+                                        }
                                     } label: {
-                                        Label("Удалить чат", systemImage: "trash")
+                                        Label(
+                                            (chat.isGroup || chat.isChannel) ? "Покинуть чат" : "Удалить чат",
+                                            systemImage: (chat.isGroup || chat.isChannel) ? "rectangle.portrait.and.arrow.right" : "trash"
+                                        )
                                     }
                                 }
                             }
@@ -972,6 +980,15 @@ private struct ChatsTabView: View {
                 onDelete: {
                     maxClient.deleteStory(storyId: story.id)
                     viewingStory = nil
+                },
+                onReact: { emoji in
+                    let owner = story.authorId > 0 ? story.authorId : story.chatId
+                    maxClient.reactToStory(
+                        storyId: story.id,
+                        ownerId: owner,
+                        ownerType: story.ownerType,
+                        emoji: emoji
+                    )
                 }
             )
         }
@@ -1039,6 +1056,7 @@ private struct ChatRowView: View {
     let chat: FluxChatItem
     let palette: FluxPalette
     var compact: Bool = false
+    var draftText: String = ""
 
     var body: some View {
         HStack(spacing: 12) {
@@ -1107,10 +1125,27 @@ private struct ChatRowView: View {
                     }
                 }
                 HStack {
-                    Text(chat.typingText ?? (chat.lastMessage.isEmpty ? " " : chat.lastMessage))
-                        .font(.subheadline)
-                        .foregroundStyle(chat.typingText != nil ? palette.primary : .secondary)
-                        .lineLimit(1)
+                    if let typing = chat.typingText, !typing.isEmpty {
+                        Text(typing)
+                            .font(.subheadline)
+                            .foregroundStyle(palette.primary)
+                            .lineLimit(1)
+                    } else if !draftText.isEmpty {
+                        HStack(spacing: 4) {
+                            Text("Черновик:")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.red)
+                            Text(draftText)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    } else {
+                        Text(chat.lastMessage.isEmpty ? " " : chat.lastMessage)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                     Spacer()
                     if chat.unreadCount > 0 {
                         Text("\(chat.unreadCount)")

@@ -186,7 +186,8 @@ fun ChatsScreen(
     onCreateChannel: suspend (String, String) -> Long?,
     onLoadStory: suspend (Long, Long) -> StoryContentUi?,
     onDeleteStory: (Long) -> Unit = {},
-    onRefreshStories: () -> Unit = {}
+    onRefreshStories: () -> Unit = {},
+    onReactToStory: (Long, Long, String) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -797,6 +798,9 @@ fun ChatsScreen(
                 activeStory = null
                 if (story.senderChatId != 0L) onOpenChat(story.senderChatId)
             },
+            onReact = { emoji ->
+                onReactToStory(story.storyId, story.authorId.takeIf { it > 0L } ?: story.senderChatId, emoji)
+            },
             onDelete = {
                 activeStory = null
                 onDeleteStory(story.storyId)
@@ -1057,6 +1061,27 @@ private fun ChatRowItem(
                                     text = typingTxt,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else if (chat.draftText.isNotBlank()) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Черновик:",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.error,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = chat.draftText,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1465,6 +1490,7 @@ private fun StoryViewerDialog(
     onPrev: (() -> Unit)? = null,
     onNext: (() -> Unit)? = null,
     onOpenChat: () -> Unit,
+    onReact: ((String) -> Unit)? = null,
     onDelete: (() -> Unit)? = null
 ) {
     val isVideo = story.content is StoryContentUi.Video
@@ -1634,6 +1660,32 @@ private fun StoryViewerDialog(
                         color = Color.White,
                         textAlign = TextAlign.Center
                     )
+                }
+                if (onReact != null) {
+                    var chosenReaction by remember(story.storyId) { mutableStateOf<String?>(null) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf("❤️", "🔥", "😂", "😮", "👍").forEach { emoji ->
+                            val selected = chosenReaction == emoji
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selected) Color.White.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.14f),
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clickable {
+                                        chosenReaction = emoji
+                                        onReact(emoji)
+                                    }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(text = emoji, style = MaterialTheme.typography.titleMedium)
+                                }
+                            }
+                        }
+                    }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),

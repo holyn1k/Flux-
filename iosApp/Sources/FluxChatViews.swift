@@ -56,12 +56,33 @@ struct ChatDetailScreen: View {
     @State private var activeBotMiniApp: FluxBotMiniAppLaunch? = nil
     @State private var showProfileDetail = false
     @State private var micPermissionAlert = false
+    @State private var groupMembers: [FluxChatMemberItem] = []
+    @State private var draftSaveTask: Task<Void, Never>? = nil
+    @State private var pollVotersTitle: String? = nil
+    @State private var pollVotersList: [FluxUserItem] = []
+    @State private var isLoadingPollVoters = false
 
     // Voice recorder state (real AAC .m4a with real durationSec + localPath)
     @StateObject private var audioRecorder = FluxVoiceRecorderController()
     @State private var isHoldingRecord = false
     @State private var isLockedRecording = false
     @State private var dragOffset = CGSize.zero
+
+    private var mentionQuery: String? {
+        guard chat.isGroup || chat.isChannel else { return nil }
+        guard let lastToken = draftText.split(whereSeparator: { $0.isWhitespace }).last,
+              lastToken.hasPrefix("@") else { return nil }
+        return String(lastToken.dropFirst()).lowercased()
+    }
+
+    private var mentionSuggestions: [FluxUserItem] {
+        guard let q = mentionQuery else { return [] }
+        let pool: [FluxUserItem] = groupMembers.isEmpty ? maxClient.contacts : groupMembers.map(\.user)
+        return pool.filter { u in
+            u.id != maxClient.me.id &&
+                (q.isEmpty || u.fullName.lowercased().contains(q) || u.username.lowercased().contains(q))
+        }.prefix(8).map { $0 }
+    }
 
     private var allMessages: [FluxMessageItem] {
         maxClient.messagesByChat[chat.id] ?? []
@@ -129,6 +150,10 @@ struct ChatDetailScreen: View {
                     lockedOrActiveRecordingBar
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 } else {
+                    if !mentionSuggestions.isEmpty {
+                        mentionSuggestionsStrip
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                     if !draftText.isEmpty {
                         formattingToolbar
                             .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -143,9 +168,32 @@ struct ChatDetailScreen: View {
         }
         .navigationBarBackButtonHidden(true)
         .onAppear {
-            Task { await maxClient.openChat(chat.id) }
+            let savedDraft = maxClient.draftsByChat[chat.id] ?? chat.draftText
+            if draftText.isEmpty && !savedDraft.isEmpty {
+                draftText = savedDraft
+            }
+            Task {
+                await maxClient.openChat(chat.id)
+                if chat.isGroup || chat.isChannel {
+                    groupMembers = await maxClient.loadChatMembers(chat.id)
+                }
+            }
+        }
+        .onChange(of: draftText) { newValue in
+            guard editingMessage == nil else { return }
+            draftSaveTask?.cancel()
+            draftSaveTask = Task {
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                if !Task.isCancelled {
+                    maxClient.saveDraft(chatId: chat.id, text: newValue)
+                }
+            }
         }
         .onDisappear {
+            draftSaveTask?.cancel()
+            if editingMessage == nil {
+                maxClient.saveDraft(chatId: chat.id, text: draftText)
+            }
             audioRecorder.cancelRecording()
             maxClient.closeChat(chat.id)
         }
@@ -280,6 +328,48 @@ struct ChatDetailScreen: View {
             Button("ОК", role: .cancel) {}
         } message: {
             Text("Разрешите доступ к микрофону в Настройках iPhone, чтобы записывать голосовые сообщения.")
+        }
+        .sheet(isPresented: Binding(
+            get: { pollVotersTitle != nil },
+            set: { if !$0 { pollVotersTitle = nil; pollVotersList = [] } }
+        )) {
+            NavigationStack {
+                Group {
+                    if isLoadingPollVoters {
+                        ProgressView("Загрузка проголосовавших…")
+                    } else if pollVotersList.isEmpty {
+                        Text("Список проголосовавших пуст")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        List(pollVotersList) { user in
+                            HStack(spacing: 12) {
+                                FluxAvatarView(
+                                    urlString: user.avatarUrl,
+                                    initials: String(user.fullName.prefix(1)),
+                                    size: 38,
+                                    palette: palette,
+                                    isOnline: user.isOnline
+                                )
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(user.fullName).font(.subheadline.bold())
+                                    if !user.username.isEmpty {
+                                        Text("@\(user.username)").font(.caption).foregroundStyle(palette.primary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .navigationTitle(pollVotersTitle ?? "Голосовали")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button("Готово") { pollVotersTitle = nil }
+                    }
+                }
+            }
+            .presentationDetents([.medium])
         }
     }
 
@@ -492,6 +582,20 @@ struct ChatDetailScreen: View {
             },
             onVotePoll: { optIdx in
                 maxClient.votePoll(chatId: chat.id, messageId: msg.id, optionIndex: optIdx)
+            },
+            onShowPollVoters: { opt in
+                pollVotersTitle = opt.text
+                pollVotersList = []
+                isLoadingPollVoters = true
+                Task {
+                    pollVotersList = await maxClient.fetchPollVoters(
+                        chatId: chat.id,
+                        messageId: msg.id,
+                        pollId: msg.pollId,
+                        answerId: opt.id
+                    )
+                    isLoadingPollVoters = false
+                }
             }
         )
         .id(msg.id)
@@ -624,6 +728,75 @@ struct ChatDetailScreen: View {
         .background(.ultraThinMaterial)
     }
 
+    private var mentionSuggestionsStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(mentionSuggestions) { user in
+                    Button {
+                        applyMention(user)
+                    } label: {
+                        HStack(spacing: 6) {
+                            FluxAvatarView(
+                                urlString: user.avatarUrl,
+                                initials: String(user.fullName.prefix(1)),
+                                size: 22,
+                                palette: palette
+                            )
+                            Text(user.username.isEmpty ? user.fullName : "@\(user.username)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(palette.primary.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+        }
+        .background(.ultraThinMaterial)
+    }
+
+    private func applyMention(_ user: FluxUserItem) {
+        let handle = user.username.isEmpty ? user.firstName : user.username
+        if let atRange = draftText.range(of: "@", options: .backwards) {
+            draftText.replaceSubrange(atRange.lowerBound..<draftText.endIndex, with: "@\(handle) ")
+        } else {
+            draftText += "@\(handle) "
+        }
+    }
+
+    private func sendCurrentDraft(silent: Bool = false, scheduledTimeMs: Int64 = 0) {
+        let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let replyId = replyingTo?.id ?? 0
+        let editTarget = editingMessage
+        draftText = ""
+        replyingTo = nil
+        editingMessage = nil
+        draftSaveTask?.cancel()
+        maxClient.saveDraft(chatId: chat.id, text: "")
+        if let editTarget {
+            Task {
+                await maxClient.editMessage(chatId: chat.id, messageId: editTarget.id, newText: text)
+            }
+        } else if silent || scheduledTimeMs > 0 {
+            maxClient.sendTextScheduledOrSilent(
+                chatId: chat.id,
+                text: text,
+                replyToId: replyId,
+                silent: silent,
+                scheduledTimeMs: scheduledTimeMs
+            )
+        } else {
+            Task {
+                await maxClient.sendText(chatId: chat.id, text: text, replyToId: replyId)
+            }
+        }
+    }
+
     private var formattingToolbar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
@@ -703,23 +876,45 @@ struct ChatDetailScreen: View {
 
             if !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Button {
-                    let text = draftText
-                    let replyId = replyingTo?.id ?? 0
-                    let editTarget = editingMessage
-                    draftText = ""
-                    replyingTo = nil
-                    editingMessage = nil
-                    Task {
-                        if let editTarget {
-                            await maxClient.editMessage(chatId: chat.id, messageId: editTarget.id, newText: text)
-                        } else {
-                            await maxClient.sendText(chatId: chat.id, text: text, replyToId: replyId)
-                        }
-                    }
+                    sendCurrentDraft()
                 } label: {
                     Image(systemName: editingMessage != nil ? "checkmark.circle.fill" : "arrow.up.circle.fill")
                         .font(.system(size: 34))
                         .foregroundStyle(palette.primary)
+                }
+                .contextMenu {
+                    if editingMessage == nil {
+                        Button {
+                            sendCurrentDraft(silent: true)
+                        } label: {
+                            Label("Отправить без звука", systemImage: "bell.slash")
+                        }
+                        Divider()
+                        Button {
+                            let ms = Int64(Date().timeIntervalSince1970 * 1000) + 15 * 60 * 1000
+                            sendCurrentDraft(scheduledTimeMs: ms)
+                        } label: {
+                            Label("Отложить на 15 мин", systemImage: "clock")
+                        }
+                        Button {
+                            let ms = Int64(Date().timeIntervalSince1970 * 1000) + 60 * 60 * 1000
+                            sendCurrentDraft(scheduledTimeMs: ms)
+                        } label: {
+                            Label("Отложить на 1 час", systemImage: "clock.badge")
+                        }
+                        Button {
+                            let ms = Int64(Date().timeIntervalSince1970 * 1000) + 3 * 60 * 60 * 1000
+                            sendCurrentDraft(scheduledTimeMs: ms)
+                        } label: {
+                            Label("Отложить на 3 часа", systemImage: "clock.arrow.circlepath")
+                        }
+                        Button {
+                            let ms = Int64(Date().timeIntervalSince1970 * 1000) + 24 * 60 * 60 * 1000
+                            sendCurrentDraft(scheduledTimeMs: ms)
+                        } label: {
+                            Label("Завтра в это время", systemImage: "calendar.badge.clock")
+                        }
+                    }
                 }
                 .transition(.scale.combined(with: .opacity))
             } else {
@@ -800,6 +995,7 @@ private struct MessageBubble: View {
     let onBotButtonTap: (FluxInlineButtonItem) -> Void
     let onOpenPhotos: ([String], Int) -> Void
     let onVotePoll: (Int) -> Void
+    var onShowPollVoters: ((FluxPollOptionItem) -> Void)? = nil
 
     var body: some View {
         HStack {
@@ -996,6 +1192,21 @@ private struct MessageBubble: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    if !msg.pollIsAnonymous && msg.pollId > 0 && opt.votes > 0, let onShowPollVoters {
+                        Button {
+                            onShowPollVoters(opt)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "person.2.fill")
+                                    .font(.caption2)
+                                Text("Кто голосовал (\(opt.votes))")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.88) : palette.primary)
+                            .padding(.leading, 4)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
                 Text("\(totalVotes) \(strings.votesLabel)")
                     .font(.caption2)
@@ -1756,6 +1967,10 @@ struct FluxProfileDetailSheet: View {
     @State private var isLoadingMedia = false
     @State private var lightbox: FluxLightboxPayload? = nil
     @State private var isBlocked = false
+    @State private var showEditChatSheet = false
+    @State private var editTitle = ""
+    @State private var editDescription = ""
+    @State private var showAddMemberSheet = false
 
     private var peerUser: FluxUserItem? {
         guard let uid = chat.peerUserId else { return nil }
@@ -1836,6 +2051,16 @@ struct FluxProfileDetailSheet: View {
                                 maxClient.blockUser(userId: uid, block: isBlocked)
                             }
                         }
+                        if chat.isGroup || chat.isChannel {
+                            profileActionPill(icon: "pencil", title: "Изменить") {
+                                editTitle = chat.title
+                                editDescription = chat.chatDescription
+                                showEditChatSheet = true
+                            }
+                            profileActionPill(icon: "person.badge.plus", title: "Добавить") {
+                                showAddMemberSheet = true
+                            }
+                        }
                     }
                     .padding(.horizontal, 16)
 
@@ -1851,6 +2076,12 @@ struct FluxProfileDetailSheet: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(u.bio).font(.body)
                                 Text("О себе").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        if (chat.isGroup || chat.isChannel) && !chat.chatDescription.isEmpty {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(chat.chatDescription).font(.body)
+                                Text("Описание").font(.caption).foregroundStyle(.secondary)
                             }
                         }
                         if !chat.inviteLink.isEmpty {
@@ -1898,11 +2129,18 @@ struct FluxProfileDetailSheet: View {
                                     .font(.caption.bold())
                             }
                             Button(role: .destructive) {
-                                maxClient.deleteChat(chatId: chat.id)
+                                if chat.isGroup || chat.isChannel {
+                                    maxClient.leaveChat(chatId: chat.id)
+                                } else {
+                                    maxClient.deleteChat(chatId: chat.id)
+                                }
                                 dismiss()
                             } label: {
-                                Label("Удалить", systemImage: "trash")
-                                    .font(.caption.bold())
+                                Label(
+                                    (chat.isGroup || chat.isChannel) ? "Покинуть" : "Удалить",
+                                    systemImage: (chat.isGroup || chat.isChannel) ? "rectangle.portrait.and.arrow.right" : "trash"
+                                )
+                                .font(.caption.bold())
                             }
                         }
                     }
@@ -1940,6 +2178,87 @@ struct FluxProfileDetailSheet: View {
             }
             .fullScreenCover(item: $lightbox) { payload in
                 FluxPhotoLightboxSheet(urls: payload.urls, initialIndex: payload.initialIndex)
+            }
+            .sheet(isPresented: $showEditChatSheet) {
+                NavigationStack {
+                    Form {
+                        Section("Название") {
+                            TextField("Название чата", text: $editTitle)
+                        }
+                        Section("Описание") {
+                            TextField("Описание чата", text: $editDescription, axis: .vertical)
+                                .lineLimit(2...5)
+                        }
+                    }
+                    .navigationTitle(chat.isChannel ? "Редактировать канал" : "Редактировать группу")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button("Отмена") { showEditChatSheet = false }
+                        }
+                        ToolbarItem(placement: .navigationBarTrailing) {
+                            Button("Сохранить") {
+                                maxClient.updateChatDetails(chatId: chat.id, title: editTitle, description: editDescription)
+                                showEditChatSheet = false
+                            }
+                            .disabled(editTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .foregroundStyle(palette.primary)
+                        }
+                    }
+                }
+                .presentationDetents([.medium])
+            }
+            .sheet(isPresented: $showAddMemberSheet) {
+                NavigationStack {
+                    let existingIds = Set(members.map(\.user.id))
+                    let candidates = maxClient.contacts.filter { !existingIds.contains($0.id) }
+                    Group {
+                        if candidates.isEmpty {
+                            Text("Все ваши контакты уже в этом чате")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .padding(24)
+                        } else {
+                            List(candidates) { contact in
+                                Button {
+                                    maxClient.addChatMember(chatId: chat.id, userId: contact.id)
+                                    showAddMemberSheet = false
+                                    Task {
+                                        try? await Task.sleep(nanoseconds: 600_000_000)
+                                        members = await maxClient.loadChatMembers(chat.id)
+                                    }
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        FluxAvatarView(
+                                            urlString: contact.avatarUrl,
+                                            initials: String(contact.fullName.prefix(1)),
+                                            size: 38,
+                                            palette: palette,
+                                            isOnline: contact.isOnline
+                                        )
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(contact.fullName).font(.subheadline.bold()).foregroundStyle(.primary)
+                                            if !contact.username.isEmpty {
+                                                Text("@\(contact.username)").font(.caption).foregroundStyle(palette.primary)
+                                            }
+                                        }
+                                        Spacer()
+                                        Image(systemName: "plus.circle.fill")
+                                            .foregroundStyle(palette.primary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .navigationTitle("Добавить участника")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarTrailing) {
+                            Button("Закрыть") { showAddMemberSheet = false }
+                        }
+                    }
+                }
+                .presentationDetents([.medium, .large])
             }
             .task {
                 if let uid = chat.peerUserId {
@@ -2061,6 +2380,22 @@ struct FluxProfileDetailSheet: View {
             }
         } else {
             VStack(spacing: 8) {
+                Button {
+                    showAddMemberSheet = true
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "person.badge.plus")
+                            .font(.headline)
+                        Text("Добавить участника")
+                            .font(.subheadline.bold())
+                        Spacer()
+                    }
+                    .foregroundStyle(palette.primary)
+                    .padding(12)
+                    .fluxCard(cornerRadius: 14)
+                }
+                .buttonStyle(.plain)
+
                 ForEach(members) { m in
                     HStack(spacing: 12) {
                         FluxAvatarView(urlString: m.user.avatarUrl, initials: String(m.user.fullName.prefix(1)), size: 40, palette: palette, isOnline: m.user.isOnline)
@@ -2071,6 +2406,17 @@ struct FluxProfileDetailSheet: View {
                             }
                         }
                         Spacer()
+                        if !m.isAdmin && m.user.id != maxClient.me.id {
+                            Button {
+                                maxClient.removeChatMember(chatId: chat.id, userId: m.user.id)
+                                members.removeAll { $0.user.id == m.user.id }
+                            } label: {
+                                Image(systemName: "minus.circle.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(.red.opacity(0.8))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                     .padding(12)
                     .fluxCard(cornerRadius: 14)

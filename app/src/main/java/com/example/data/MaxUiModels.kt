@@ -124,7 +124,8 @@ data class ChatItemUi(
     val isForum: Boolean = false,
     val memberCount: Int = 0,
     val isVerified: Boolean = false,
-    val webAppUrl: String? = null
+    val webAppUrl: String? = null,
+    val draftText: String = ""
 )
 
 @Immutable
@@ -680,7 +681,8 @@ fun MaxChat.toUi(): ChatItemUi = ChatItemUi(
     isBot = (kind == MaxChatKind.BOT),
     memberCount = memberCount,
     isVerified = isVerified,
-    webAppUrl = webAppUrl
+    webAppUrl = webAppUrl,
+    draftText = draftText
 )
 
 fun MaxAttachment.toUi(): MessageMediaUi = when (this) {

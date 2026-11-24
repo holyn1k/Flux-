@@ -63,6 +63,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -224,6 +225,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatDetailScreen(
     chatId: Long,
@@ -297,7 +299,13 @@ fun ChatDetailScreen(
     fileDownloads: Map<Long, FileDownloadStateUi> = emptyMap(),
     onDownloadOrOpenDocument: (Long, Long, MessageMediaUi.Document, (String) -> Unit) -> Unit = { _, _, _, _ -> },
     onEnsureVoiceLocalFile: suspend (Long, String) -> String? = { _, src -> src },
-    onOpenInAppLink: (String) -> Unit = {}
+    onOpenInAppLink: (String) -> Unit = {},
+    voiceTranscriptions: Map<Long, String> = emptyMap(),
+    transcribingMessageIds: Set<Long> = emptySet(),
+    onRequestVoiceTranscription: (Long, Long, Long) -> Unit = { _, _, _ -> },
+    initialDraft: String = "",
+    onSaveDraft: (Long, String) -> Unit = { _, _ -> },
+    onFetchChatMembers: suspend (Long) -> List<com.example.data.ChatMemberUi> = { emptyList() }
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -306,12 +314,29 @@ fun ChatDetailScreen(
     val visual = LocalFluxVisualConfig.current
     val animMs = visual.animationDurationMillis.coerceAtLeast(1)
 
+    var inputField by remember(chatId) {
+        mutableStateOf(TextFieldValue(initialDraft, selection = TextRange(initialDraft.length)))
+    }
+    var groupMembers by remember(chatId) { mutableStateOf<List<com.example.data.ChatMemberUi>>(emptyList()) }
+
     DisposableEffect(chatId) {
         onWatchChat(chatId)
-        onDispose { onCloseChatWatch(chatId) }
+        onDispose {
+            onSaveDraft(chatId, inputField.text)
+            onCloseChatWatch(chatId)
+        }
     }
 
-    var inputField by remember { mutableStateOf(TextFieldValue("")) }
+    LaunchedEffect(chatId, chat?.kind) {
+        if (chat?.kind == ChatKind.GROUP || chat?.kind == ChatKind.SUPERGROUP || chat?.kind == ChatKind.CHANNEL) {
+            groupMembers = runCatching { onFetchChatMembers(chatId) }.getOrDefault(emptyList())
+        }
+    }
+
+    LaunchedEffect(chatId, inputField.text) {
+        kotlinx.coroutines.delay(900L)
+        onSaveDraft(chatId, inputField.text)
+    }
     val pendingEntities = remember { mutableStateListOf<TextEntityUi>() }
     var entitiesVersion by remember { mutableIntStateOf(0) }
     var lastNonEmptySelection by remember { mutableStateOf<TextRange?>(null) }
@@ -897,6 +922,63 @@ fun ChatDetailScreen(
                             }
                         }
 
+                        val mentionQuery = remember(inputField.text, inputField.selection) {
+                            val cursor = inputField.selection.end.coerceIn(0, inputField.text.length)
+                            val before = inputField.text.substring(0, cursor)
+                            val atIdx = before.lastIndexOf('@')
+                            if (atIdx >= 0 && (atIdx == 0 || before[atIdx - 1].isWhitespace())) {
+                                val token = before.substring(atIdx + 1)
+                                if (!token.contains(' ') && !token.contains('\n')) token else null
+                            } else null
+                        }
+                        val mentionMatches = remember(mentionQuery, groupMembers) {
+                            if (mentionQuery == null || groupMembers.isEmpty()) emptyList()
+                            else groupMembers.filter {
+                                mentionQuery.isEmpty() || it.displayName.contains(mentionQuery, ignoreCase = true)
+                            }.take(6)
+                        }
+                        if (mentionMatches.isNotEmpty()) {
+                            LazyRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                items(mentionMatches, key = { it.userId }) { member ->
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.secondaryContainer,
+                                        modifier = Modifier.clickable {
+                                            val cursor = inputField.selection.end.coerceIn(0, inputField.text.length)
+                                            val before = inputField.text.substring(0, cursor)
+                                            val after = inputField.text.substring(cursor)
+                                            val atIdx = before.lastIndexOf('@')
+                                            if (atIdx >= 0) {
+                                                val insert = "@${member.displayName.replace(" ", "_")} "
+                                                val updated = before.substring(0, atIdx) + insert + after
+                                                val newCursor = atIdx + insert.length
+                                                inputField = TextFieldValue(updated, selection = TextRange(newCursor))
+                                            }
+                                        }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            FluxAvatar(title = member.displayName, localPath = member.avatarPath, size = 22.dp)
+                                            Text(
+                                                text = member.displayName,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         OutlinedTextField(
                             value = inputField,
                             onValueChange = { next ->
@@ -975,51 +1057,57 @@ fun ChatDetailScreen(
                     }
 
                     if (inputField.text.isNotBlank() && !isRecording) {
-                        IconButton(
-                            onClick = {
-                                val msgToEdit = editingMessage
-                                val rawText = inputField.text
-                                val trimmedText = rawText.trim()
-                                val leadingTrim = rawText.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
-                                val trimmedEntities = pendingEntities.mapNotNull { e ->
-                                    val newOffset = (e.offset - leadingTrim).coerceAtLeast(0)
-                                    val maxLen = (trimmedText.length - newOffset).coerceAtLeast(0)
-                                    val newLen = e.length.coerceAtMost(maxLen)
-                                    if (newLen > 0) e.copy(offset = newOffset, length = newLen) else null
-                                }
-                                if (msgToEdit != null) {
-                                    if (trimmedEntities.isNotEmpty() || msgToEdit.entities.isNotEmpty()) {
-                                        onEditFormattedMessage(chatId, msgToEdit.id, trimmedText, trimmedEntities)
-                                    } else {
-                                        onEditMessage(chatId, msgToEdit.id, trimmedText)
-                                    }
-                                    editingMessage = null
-                                } else if (trimmedEntities.isNotEmpty() || selectedTopicId != null) {
-                                    onSendFormatted(
-                                        chatId,
-                                        trimmedText,
-                                        trimmedEntities,
-                                        replyingTo?.id,
-                                        false,
-                                        null,
-                                        false,
-                                        selectedTopicId,
-                                        null
-                                    )
-                                    replyingTo = null
+                        val sendAction: () -> Unit = {
+                            val msgToEdit = editingMessage
+                            val rawText = inputField.text
+                            val trimmedText = rawText.trim()
+                            val leadingTrim = rawText.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
+                            val trimmedEntities = pendingEntities.mapNotNull { e ->
+                                val newOffset = (e.offset - leadingTrim).coerceAtLeast(0)
+                                val maxLen = (trimmedText.length - newOffset).coerceAtLeast(0)
+                                val newLen = e.length.coerceAtMost(maxLen)
+                                if (newLen > 0) e.copy(offset = newOffset, length = newLen) else null
+                            }
+                            if (msgToEdit != null) {
+                                if (trimmedEntities.isNotEmpty() || msgToEdit.entities.isNotEmpty()) {
+                                    onEditFormattedMessage(chatId, msgToEdit.id, trimmedText, trimmedEntities)
                                 } else {
-                                    onSendText(chatId, trimmedText, replyingTo?.id)
-                                    replyingTo = null
+                                    onEditMessage(chatId, msgToEdit.id, trimmedText)
                                 }
-                                inputField = TextFieldValue("")
-                                pendingEntities.clear()
-                                lastNonEmptySelection = null
-                                entitiesVersion++
-                            },
+                                editingMessage = null
+                            } else if (trimmedEntities.isNotEmpty() || selectedTopicId != null) {
+                                onSendFormatted(
+                                    chatId,
+                                    trimmedText,
+                                    trimmedEntities,
+                                    replyingTo?.id,
+                                    false,
+                                    null,
+                                    false,
+                                    selectedTopicId,
+                                    null
+                                )
+                                replyingTo = null
+                            } else {
+                                onSendText(chatId, trimmedText, replyingTo?.id)
+                                replyingTo = null
+                            }
+                            inputField = TextFieldValue("")
+                            onSaveDraft(chatId, "")
+                            pendingEntities.clear()
+                            lastNonEmptySelection = null
+                            entitiesVersion++
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.primary)
+                                .combinedClickable(
+                                    onClick = sendAction,
+                                    onLongClick = { showScheduleDialog = true }
+                                )
                                 .testTag("send_message_button")
                         ) {
                             Icon(
@@ -1170,6 +1258,11 @@ fun ChatDetailScreen(
                             },
                             onDownloadFile = onRequestFileDownload,
                             onResolveMediaUrl = { media -> onResolveMediaUrl(chatId, msg.id, media) },
+                            voiceTranscription = voiceTranscriptions[msg.id],
+                            isTranscribingVoice = msg.id in transcribingMessageIds,
+                            onRequestVoiceTranscription = { mediaId ->
+                                onRequestVoiceTranscription(chatId, msg.id, mediaId)
+                            },
                             onVotePoll = { optId ->
                                 onVotePoll(chatId, msg.id, intArrayOf(optId))
                             },
@@ -2255,6 +2348,9 @@ private fun MessageBubbleRow(
     onVideoClick: (String) -> Unit,
     onDownloadFile: (Int) -> Unit,
     onResolveMediaUrl: suspend (MessageMediaUi) -> String? = { null },
+    voiceTranscription: String? = null,
+    isTranscribingVoice: Boolean = false,
+    onRequestVoiceTranscription: (Long) -> Unit = {},
     onVotePoll: (Int) -> Unit,
     onDocumentClick: (MessageMediaUi.Document) -> Unit,
     onPlayVoice: (String) -> Unit,
@@ -2731,7 +2827,12 @@ private fun MessageBubbleRow(
                                 onSeekFraction = onSeekVoiceFraction,
                                 onCycleSpeed = onCycleVoiceSpeed,
                                 onResolveUrl = { onResolveMediaUrl(media) },
-                                onDownloadFallback = onDownloadFile
+                                onDownloadFallback = onDownloadFile,
+                                transcription = voiceTranscription,
+                                isTranscribing = isTranscribingVoice,
+                                onRequestTranscription = if (media.remoteId > 0L) {
+                                    { onRequestVoiceTranscription(media.remoteId) }
+                                } else null
                             )
                         }
 

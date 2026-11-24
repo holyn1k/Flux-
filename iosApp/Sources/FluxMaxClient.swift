@@ -63,6 +63,9 @@ struct FluxChatItem: Identifiable, Hashable {
     var webAppUrl: String? = nil
     var isArchived: Bool = false
     var inviteLink: String = ""
+    var folderIds: Set<String> = []
+    var chatDescription: String = ""
+    var draftText: String = ""
 
     var initials: String {
         let parts = title.split(separator: " ").prefix(2)
@@ -201,6 +204,8 @@ struct FluxMessageItem: Identifiable {
     var contactPhone: String? = nil
     var contactUserId: Int64 = 0
     var forwardedFrom: String? = nil
+    var pollId: Int64 = 0
+    var pollIsAnonymous: Bool = true
 }
 
 struct FluxStoryItem: Identifiable {
@@ -215,6 +220,8 @@ struct FluxStoryItem: Identifiable {
     let createdAtSec: Int64
     let isViewed: Bool
     var isPublishedToServer: Bool = false
+    var authorId: Int64 = 0
+    var ownerType: Int = 0
 }
 
 struct FluxActiveCall: Identifiable {
@@ -275,7 +282,6 @@ final class FluxMaxClient: ObservableObject {
     @Published var stickerSets: [FluxStickerSetItem] = []
     @Published var searchResults: [FluxChatItem] = []
     @Published var stories: [FluxStoryItem] = []
-    @Published var contacts: [FluxUserItem] = []
     @Published var sessions: [FluxSessionItem] = []
     @Published var messagesByChat: [Int64: [FluxMessageItem]] = [:]
     @Published var activeCall: FluxActiveCall? = nil
@@ -290,11 +296,15 @@ final class FluxMaxClient: ObservableObject {
     @Published var ghostRead: Bool = false
     @Published var pendingDeepLinkChat: FluxChatItem? = nil
     @Published var pendingDeepLinkBanner: String? = nil
+    @Published var voiceTranscriptions: [Int64: String] = [:]
+    @Published var transcribingMessageIds: Set<Int64> = []
+    @Published var draftsByChat: [Int64: String] = [:]
 
     private var activeChatId: Int64? = nil
     private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
     private var lastNotifiedTimestampByChat: [Int64: Int64] = [:]
     private var isInBackground: Bool = false
+    private var rawFolders: [MaxFolder] = []
 
     deinit {
         watchers.forEach { $0.cancel() }
@@ -435,6 +445,7 @@ final class FluxMaxClient: ObservableObject {
                 let mapped = list.map(Self.mapChat)
                 let hadInitialChats = !self.chats.isEmpty
                 self.chats = mapped
+                self.rebuildFolders()
                 if hadInitialChats && self.isInBackground {
                     self.deliverLocalNotificationsIfNeeded(for: mapped)
                 } else if !hadInitialChats {
@@ -447,13 +458,9 @@ final class FluxMaxClient: ObservableObject {
 
         watchers.append(engine.watchFolders { [weak self] list in
             DispatchQueue.main.async {
-                self?.folders = list.map { f in
-                    FluxFolderItem(
-                        id: f.id,
-                        title: f.title,
-                        chatIds: Set(f.includedChatIds.map { $0.int64Value })
-                    )
-                }
+                guard let self else { return }
+                self.rawFolders = list
+                self.rebuildFolders()
             }
         })
 
@@ -477,7 +484,9 @@ final class FluxMaxClient: ObservableObject {
                         caption: $0.caption,
                         createdAtSec: $0.createdAtSec,
                         isViewed: $0.isViewed,
-                        isPublishedToServer: $0.isPublishedToServer
+                        isPublishedToServer: $0.isPublishedToServer,
+                        authorId: $0.authorId,
+                        ownerType: Int($0.ownerType)
                     )
                 }
             }
@@ -545,9 +554,29 @@ final class FluxMaxClient: ObservableObject {
             }
         })
 
-        watchers.append(engine.watchContacts { [weak self] list in
+        watchers.append(engine.watchVoiceTranscriptions { [weak self] rawMap in
             DispatchQueue.main.async {
-                self?.contacts = list.map(Self.mapUser)
+                var mapped: [Int64: String] = [:]
+                for (key, value) in rawMap {
+                    mapped[key.int64Value] = value
+                }
+                self?.voiceTranscriptions = mapped
+            }
+        })
+
+        watchers.append(engine.watchTranscribingIds { [weak self] rawSet in
+            DispatchQueue.main.async {
+                self?.transcribingMessageIds = Set(rawSet.map { $0.int64Value })
+            }
+        })
+
+        watchers.append(engine.watchDraftsByChat { [weak self] rawMap in
+            DispatchQueue.main.async {
+                var mapped: [Int64: String] = [:]
+                for (key, value) in rawMap {
+                    mapped[key.int64Value] = value
+                }
+                self?.draftsByChat = mapped
             }
         })
 
@@ -928,6 +957,57 @@ final class FluxMaxClient: ObservableObject {
         engine.sendTextSimple(chatId: chatId, text: text, replyToMessageId: replyToId, silent: false)
     }
 
+    func sendTextScheduledOrSilent(chatId: Int64, text: String, replyToId: Int64 = 0, silent: Bool = false, scheduledTimeMs: Int64 = 0) {
+        engine.sendTextScheduledOrSilent(
+            chatId: chatId,
+            text: text,
+            replyToMessageId: replyToId,
+            silent: silent,
+            scheduledTimeMs: scheduledTimeMs
+        )
+    }
+
+    func requestVoiceTranscription(chatId: Int64, messageId: Int64, mediaId: Int64) {
+        engine.requestVoiceTranscription(chatId: chatId, messageId: messageId, mediaId: mediaId)
+    }
+
+    func saveDraft(chatId: Int64, text: String) {
+        engine.saveChatDraft(chatId: chatId, text: text)
+    }
+
+    func updateChatDetails(chatId: Int64, title: String, description: String) {
+        engine.updateChatDetails(chatId: chatId, title: title, description: description)
+    }
+
+    func addChatMember(chatId: Int64, userId: Int64) {
+        engine.addChatMemberSimple(chatId: chatId, userId: userId)
+    }
+
+    func removeChatMember(chatId: Int64, userId: Int64) {
+        engine.removeChatMember(chatId: chatId, userId: userId)
+    }
+
+    func leaveChat(chatId: Int64) {
+        engine.leaveChat(chatId: chatId)
+    }
+
+    func reactToStory(storyId: Int64, ownerId: Int64, ownerType: Int = 0, emoji: String) {
+        engine.reactToStory(storyId: storyId, ownerId: ownerId, ownerType: Int32(ownerType), emoji: emoji)
+    }
+
+    func fetchPollVoters(chatId: Int64, messageId: Int64, pollId: Int64, answerId: Int) async -> [FluxUserItem] {
+        await withCheckedContinuation { cont in
+            engine.fetchPollVotersAsync(
+                chatId: chatId,
+                messageId: messageId,
+                pollId: pollId,
+                answerId: Int32(answerId)
+            ) { users in
+                cont.resume(returning: users.map(Self.mapUser))
+            }
+        }
+    }
+
     func sendGif(chatId: Int64, gif: FluxGifItem) async {
         FluxGifService.shared.recordRecentGif(item: gif)
         let encoded = FluxGifProtocol.shared.encodeGifMessage(url: gif.gifUrl)
@@ -1227,10 +1307,6 @@ final class FluxMaxClient: ObservableObject {
         engine.deleteFolderById(folderId: folderId)
     }
 
-    func deleteChat(chatId: Int64) {
-        engine.deleteChat(chatId: chatId)
-    }
-
     func blockUser(userId: Int64, block: Bool) {
         engine.blockUserById(userId: userId, block: block)
     }
@@ -1242,14 +1318,39 @@ final class FluxMaxClient: ObservableObject {
     func fetchChatMedia(chatId: Int64, attachType: String) async -> [FluxSharedMediaItem] {
         await withCheckedContinuation { cont in
             engine.fetchChatMediaAsync(chatId: chatId, attachType: attachType) { list in
-                let mapped = list.enumerated().map { idx, item in
-                    FluxSharedMediaItem(
-                        id: "\(item.messageId)_\(idx)_\(item.kind)",
+                let mapped: [FluxSharedMediaItem] = list.enumerated().map { idx, item in
+                    var kind = attachType.uppercased()
+                    var url: String? = nil
+                    var thumbUrl: String? = nil
+                    var title = item.text.isEmpty ? item.senderName : item.text
+
+                    if let photo = item.attachment as? MaxAttachmentPhoto {
+                        kind = "PHOTO"
+                        url = photo.url ?? photo.localPath
+                        thumbUrl = photo.url ?? photo.localPath
+                        if title.isEmpty { title = "Фото" }
+                    } else if let video = item.attachment as? MaxAttachmentVideo {
+                        kind = "VIDEO"
+                        url = video.url ?? video.localPath
+                        thumbUrl = video.thumbUrl ?? video.url ?? video.localPath
+                        if title.isEmpty { title = video.isVideoNote ? "Видеосообщение" : "Видео" }
+                    } else if let audio = item.attachment as? MaxAttachmentAudio {
+                        kind = "AUDIO"
+                        url = audio.url ?? audio.localPath
+                        title = audio.title.isEmpty ? (audio.isVoice ? "Голосовое сообщение" : "Аудио") : audio.title
+                    } else if let file = item.attachment as? MaxAttachmentFile {
+                        kind = "FILE"
+                        url = file.url ?? file.localPath
+                        title = file.fileName.isEmpty ? "Файл" : file.fileName
+                    }
+
+                    return FluxSharedMediaItem(
+                        id: "\(item.messageId)_\(idx)_\(kind)",
                         messageId: item.messageId,
-                        kind: item.kind,
-                        url: item.url,
-                        thumbUrl: item.thumbUrl,
-                        title: item.title,
+                        kind: kind,
+                        url: url,
+                        thumbUrl: thumbUrl,
+                        title: title,
                         timestampSec: item.timestampSec
                     )
                 }
@@ -1429,17 +1530,43 @@ final class FluxMaxClient: ObservableObject {
             memberCount: Int(c.memberCount),
             webAppUrl: c.webAppUrl,
             isArchived: c.isArchived,
-            inviteLink: c.inviteLink
+            inviteLink: c.inviteLink,
+            folderIds: c.folderIds,
+            chatDescription: c.chatDescriptionText,
+            draftText: c.draftText
         )
+    }
+
+    private func rebuildFolders() {
+        let currentChats = self.chats
+        self.folders = rawFolders.map { f in
+            let explicit = currentChats.filter { $0.folderIds.contains(f.id) }.map(\.id)
+            let matchedIds: [Int64]
+            if !explicit.isEmpty {
+                matchedIds = explicit
+            } else {
+                matchedIds = currentChats.filter { c in
+                    (c.isGroup && f.includeGroups) ||
+                    (c.isChannel && f.includeChannels) ||
+                    (c.isBot && f.includeBots) ||
+                    (!c.isGroup && !c.isChannel && !c.isBot && f.includeContacts)
+                }.map(\.id)
+            }
+            return FluxFolderItem(
+                id: f.id,
+                title: f.title,
+                chatIds: Set(matchedIds)
+            )
+        }
     }
 
     private static func mapStickerSet(_ s: MaxStickerSet) -> FluxStickerSetItem {
         FluxStickerSetItem(
             id: s.id,
             title: s.title,
-            iconUrl: s.iconUrl,
+            iconUrl: s.stickers.first?.url,
             stickers: s.stickers.map { st in
-                FluxStickerItem(id: st.stickerId, emoji: st.emoji, url: st.url, setId: s.id)
+                FluxStickerItem(id: st.id, emoji: st.emoji, url: st.url, setId: s.id)
             }
         )
     }
@@ -1464,6 +1591,8 @@ final class FluxMaxClient: ObservableObject {
         var videoDurationSec = 0
         var pollQuestion: String? = nil
         var pollOptions: [FluxPollOptionItem] = []
+        var pollId: Int64 = 0
+        var pollIsAnonymous = true
         var locationLat: Double? = nil
         var locationLon: Double? = nil
         var contactName: String? = nil
@@ -1537,6 +1666,8 @@ final class FluxMaxClient: ObservableObject {
                 mediaLabel = call.isVideo ? "📹 Видеозвонок MAX" : "📞 Звонок MAX"
             } else if let poll = first as? MaxAttachmentPoll {
                 pollQuestion = poll.question
+                pollId = poll.pollId
+                pollIsAnonymous = poll.isAnonymous
                 pollOptions = poll.options.map { opt in
                     FluxPollOptionItem(
                         id: Int(opt.id),
@@ -1625,7 +1756,9 @@ final class FluxMaxClient: ObservableObject {
             contactName: contactName,
             contactPhone: contactPhone,
             contactUserId: contactUserId,
-            forwardedFrom: m.forwardedFrom
+            forwardedFrom: m.forwardedFrom,
+            pollId: pollId,
+            pollIsAnonymous: pollIsAnonymous
         )
     }
 }

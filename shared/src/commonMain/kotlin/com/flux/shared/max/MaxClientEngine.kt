@@ -100,6 +100,15 @@ class MaxClientEngine {
     private val _stickerSets = MutableStateFlow<List<MaxStickerSet>>(emptyList())
     val stickerSets: StateFlow<List<MaxStickerSet>> = _stickerSets.asStateFlow()
 
+    private val _voiceTranscriptions = MutableStateFlow<Map<Long, String>>(emptyMap())
+    val voiceTranscriptions: StateFlow<Map<Long, String>> = _voiceTranscriptions.asStateFlow()
+
+    private val _transcribingMessageIds = MutableStateFlow<Set<Long>>(emptySet())
+    val transcribingMessageIds: StateFlow<Set<Long>> = _transcribingMessageIds.asStateFlow()
+
+    private val _draftsByChat = MutableStateFlow<Map<Long, String>>(emptyMap())
+    val draftsByChat: StateFlow<Map<Long, String>> = _draftsByChat.asStateFlow()
+
     private val loginSyncedStickerSetIds = LinkedHashSet<Long>()
     private val loginSyncedFavStickerIds = LinkedHashSet<Long>()
     private val loginSyncedRecentStickerIds = LinkedHashSet<Long>()
@@ -1378,6 +1387,40 @@ class MaxClientEngine {
             MaxOpcode.NOTIF_ASSETS_UPDATE -> {
                 scope.launch { runCatching { fetchStickerSets() } }
             }
+            MaxOpcode.NOTIF_TRANSCRIPTION_RESULT -> {
+                val source = payload.obj("message") ?: payload
+                val mid = source.longOrNull("messageId")
+                    ?: source.longOrNull("msgId")
+                    ?: source.str("messageId")?.toLongOrNull()
+                    ?: source.str("msgId")?.toLongOrNull()
+                    ?: return
+                val status = source.intOrNull("transcriptionStatus") ?: 1
+                if (status == 1) {
+                    val raw = source.str("transcription").orEmpty().trim()
+                    val text = raw.ifEmpty { "Не удалось распознать речь" }
+                    _voiceTranscriptions.value = _voiceTranscriptions.value + (mid to text)
+                }
+                _transcribingMessageIds.value = _transcribingMessageIds.value - mid
+            }
+            MaxOpcode.NOTIF_DRAFT -> {
+                val chatId = payload.longOrNull("chatId") ?: return
+                val draftText = payload.obj("draft")?.str("text") ?: payload.str("draft").orEmpty()
+                if (draftText.isBlank()) {
+                    _draftsByChat.value = _draftsByChat.value - chatId
+                } else {
+                    _draftsByChat.value = _draftsByChat.value + (chatId to draftText)
+                }
+                _chats.value = _chats.value.map { c ->
+                    if (c.id == chatId) c.copy(draftText = draftText) else c
+                }
+            }
+            MaxOpcode.NOTIF_DRAFT_DISCARD -> {
+                val chatId = payload.longOrNull("chatId") ?: return
+                _draftsByChat.value = _draftsByChat.value - chatId
+                _chats.value = _chats.value.map { c ->
+                    if (c.id == chatId) c.copy(draftText = "") else c
+                }
+            }
             MaxOpcode.NOTIF_STORIES_UPDATE, MaxOpcode.NOTIF_STORY -> {
                 val preview = payload.obj("storiesPreview")
                 val ownerObj = preview?.obj("owner")
@@ -2611,14 +2654,16 @@ class MaxClientEngine {
         chatId: Long,
         text: String,
         replyToMessageId: Long? = null,
-        silent: Boolean = false
+        silent: Boolean = false,
+        scheduledTimeMs: Long? = null
     ) {
         sendFormattedTextMessage(
             chatId = chatId,
             text = text,
             entities = emptyList(),
             replyToMessageId = replyToMessageId,
-            silent = silent
+            silent = silent,
+            scheduledTimeMs = scheduledTimeMs
         )
     }
 
@@ -2627,7 +2672,8 @@ class MaxClientEngine {
         text: String,
         entities: List<MaxTextEntity>,
         replyToMessageId: Long? = null,
-        silent: Boolean = false
+        silent: Boolean = false,
+        scheduledTimeMs: Long? = null
     ) {
         val rawTrimmed = text.trim()
         if (rawTrimmed.isEmpty()) return
@@ -2645,8 +2691,14 @@ class MaxClientEngine {
             MaxMappers.parseMarkdownEntities(rawTrimmed)
         }
 
+        // Clear any saved draft for this chat immediately when sending
+        if (_draftsByChat.value.containsKey(chatId)) {
+            saveChatDraft(chatId, "")
+        }
+
         val myId = _currentUser.value?.id ?: 0L
         val cid = -Random.nextLong(100_000L, 9_999_999_999L)
+        val effectiveScheduledMs = scheduledTimeMs?.takeIf { it > platformEpochMillis() + 5_000L }
         val optimistic = MaxMessage(
             id = cid,
             chatId = chatId,
@@ -2657,9 +2709,13 @@ class MaxClientEngine {
             text = finalText,
             timestampSec = platformEpochMillis() / 1000L,
             isSending = true,
-            entities = finalEntities
+            entities = finalEntities,
+            isScheduled = effectiveScheduledMs != null,
+            scheduledAtSec = effectiveScheduledMs?.div(1000L) ?: 0L
         )
-        upsertMessage(chatId, optimistic)
+        if (effectiveScheduledMs == null) {
+            upsertMessage(chatId, optimistic)
+        }
 
         scope.launch {
             val elementsJson = MaxMappers.encodeEntitiesToJson(finalEntities, finalText.length)
@@ -2671,7 +2727,14 @@ class MaxClientEngine {
                 if (replyToMessageId != null && replyToMessageId > 0L) {
                     put("link", buildJsonObject {
                         put("type", JsonPrimitive("REPLY"))
-                        put("messageId", JsonPrimitive(replyToMessageId.toString()))
+                        put("chatId", JsonPrimitive(chatId))
+                        put("messageId", JsonPrimitive(replyToMessageId))
+                    })
+                }
+                if (effectiveScheduledMs != null) {
+                    put("delayedAttributes", buildJsonObject {
+                        put("timeToFire", JsonPrimitive(effectiveScheduledMs))
+                        put("notifySender", JsonPrimitive(true))
                     })
                 }
             }
@@ -2684,6 +2747,10 @@ class MaxClientEngine {
                 }
             )
             res.onSuccess { p ->
+                if (effectiveScheduledMs != null) {
+                    _errors.tryEmit("Отложенное сообщение запланировано")
+                    return@onSuccess
+                }
                 val serverMsg = p.obj("message")?.let { MaxMappers.parseMessage(it, chatId, myId, usersById) }
                 val finalMsg = when {
                     serverMsg != null && serverMsg.entities.isEmpty() && finalEntities.isNotEmpty() ->
@@ -2694,7 +2761,9 @@ class MaxClientEngine {
                 replaceOptimisticMessage(chatId, cid, finalMsg)
                 updateChatFromIncomingMessage(chatId, finalMsg)
             }.onFailure { err ->
-                replaceOptimisticMessage(chatId, cid, optimistic.copy(isSending = false, isFailed = true))
+                if (effectiveScheduledMs == null) {
+                    replaceOptimisticMessage(chatId, cid, optimistic.copy(isSending = false, isFailed = true))
+                }
                 _errors.tryEmit(err.message ?: "Ошибка отправки")
             }
         }
@@ -2711,6 +2780,22 @@ class MaxClientEngine {
             text = text,
             replyToMessageId = if (replyToMessageId > 0L) replyToMessageId else null,
             silent = silent
+        )
+    }
+
+    fun sendTextScheduledOrSilent(
+        chatId: Long,
+        text: String,
+        replyToMessageId: Long,
+        silent: Boolean,
+        scheduledTimeMs: Long
+    ) {
+        sendTextMessage(
+            chatId = chatId,
+            text = text,
+            replyToMessageId = if (replyToMessageId > 0L) replyToMessageId else null,
+            silent = silent,
+            scheduledTimeMs = if (scheduledTimeMs > 0L) scheduledTimeMs else null
         )
     }
 
@@ -7297,6 +7382,276 @@ class MaxClientEngine {
 
     fun watchCallHistory(callback: (List<MaxCallRecord>) -> Unit): SharedCancellable =
         watchFlow(_callHistory, callback)
+
+    fun watchVoiceTranscriptions(callback: (Map<Long, String>) -> Unit): SharedCancellable =
+        watchFlow(_voiceTranscriptions, callback)
+
+    fun watchTranscribingIds(callback: (Set<Long>) -> Unit): SharedCancellable =
+        watchFlow(_transcribingMessageIds, callback)
+
+    fun watchDraftsByChat(callback: (Map<Long, String>) -> Unit): SharedCancellable =
+        watchFlow(_draftsByChat, callback)
+
+    // --- Original MAX Parity Features: Voice Transcription, Synced Drafts, Group Admin, Story Reactions, Poll Voters ---
+
+    fun requestVoiceTranscription(chatId: Long, messageId: Long, mediaId: Long) {
+        if (messageId <= 0L || mediaId <= 0L) return
+        if (_voiceTranscriptions.value.containsKey(messageId)) return
+        if (messageId in _transcribingMessageIds.value) return
+        _transcribingMessageIds.value = _transcribingMessageIds.value + messageId
+        scope.launch {
+            if (!waitUntilConnected(5_000L)) {
+                _transcribingMessageIds.value = _transcribingMessageIds.value - messageId
+                _errors.tryEmit("Нет подключения к серверу MAX")
+                return@launch
+            }
+            val res = sendRequest(
+                MaxOpcode.AUDIO_TRANSCRIPTION,
+                buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
+                    put("messageId", JsonPrimitive(messageId))
+                    put("mediaId", JsonPrimitive(mediaId))
+                }
+            )
+            res.onSuccess { p ->
+                val status = p.intOrNull("transcriptionStatus") ?: -1
+                if (status == 1) {
+                    val raw = p.str("transcription").orEmpty().trim()
+                    val text = raw.ifEmpty { "Не удалось распознать речь" }
+                    _voiceTranscriptions.value = _voiceTranscriptions.value + (messageId to text)
+                    _transcribingMessageIds.value = _transcribingMessageIds.value - messageId
+                } else if (status < 0) {
+                    _transcribingMessageIds.value = _transcribingMessageIds.value - messageId
+                    _errors.tryEmit("Расшифровка недоступна для этого голосового")
+                }
+                // status == 0 means server is still processing and will push NOTIF_TRANSCRIPTION_RESULT (293)
+            }.onFailure { err ->
+                _transcribingMessageIds.value = _transcribingMessageIds.value - messageId
+                _errors.tryEmit(err.message ?: "Не удалось расшифровать голосовое")
+            }
+        }
+    }
+
+    fun saveChatDraft(chatId: Long, text: String) {
+        val clean = text.trim()
+        val prev = _draftsByChat.value[chatId].orEmpty()
+        if (clean == prev) return
+        if (clean.isEmpty()) {
+            _draftsByChat.value = _draftsByChat.value - chatId
+        } else {
+            _draftsByChat.value = _draftsByChat.value + (chatId to clean)
+        }
+        _chats.value = _chats.value.map { c ->
+            if (c.id == chatId) c.copy(draftText = clean) else c
+        }
+        scope.launch {
+            if (!isSocketOpen) return@launch
+            val nowMs = platformEpochMillis()
+            if (clean.isEmpty()) {
+                sendRequest(
+                    MaxOpcode.DRAFT_DISCARD,
+                    buildJsonObject {
+                        put("chatId", JsonPrimitive(chatId))
+                        put("time", JsonPrimitive(nowMs))
+                    }
+                )
+            } else {
+                sendRequest(
+                    MaxOpcode.DRAFT_SAVE,
+                    buildJsonObject {
+                        put("chatId", JsonPrimitive(chatId))
+                        put("time", JsonPrimitive(nowMs))
+                        put("draft", buildJsonObject {
+                            put("text", JsonPrimitive(clean))
+                            put("elements", JsonArray(emptyList()))
+                        })
+                    }
+                )
+            }
+        }
+    }
+
+    fun updateChatDetails(chatId: Long, title: String, description: String) {
+        val cleanTitle = title.trim()
+        val cleanDesc = description.trim()
+        if (cleanTitle.isEmpty()) return
+        scope.launch {
+            val res = sendRequest(
+                MaxOpcode.CHAT_UPDATE,
+                buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
+                    put("theme", JsonPrimitive(cleanTitle))
+                    put("description", JsonPrimitive(cleanDesc))
+                }
+            )
+            res.onSuccess { p ->
+                val myId = _currentUser.value?.id ?: 0L
+                val parsed = p.obj("chat")?.let { MaxMappers.parseChat(it, myId, usersById) }
+                if (parsed != null) {
+                    upsertChat(adjustChatUnreadForLocalReadState(parsed))
+                } else {
+                    _chats.value = _chats.value.map { c ->
+                        if (c.id == chatId) c.copy(title = cleanTitle, description = cleanDesc) else c
+                    }
+                }
+                saveCachedSnapshot()
+            }.onFailure { err ->
+                _errors.tryEmit(err.message ?: "Не удалось обновить чат")
+            }
+        }
+    }
+
+    fun addChatMembers(chatId: Long, userIds: List<Long>, showHistory: Boolean = true) {
+        val valid = userIds.filter { it > 0L }.distinct()
+        if (valid.isEmpty()) return
+        scope.launch {
+            val res = sendRequest(
+                MaxOpcode.CHAT_MEMBERS_UPDATE,
+                buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
+                    put("userIds", buildJsonArray { valid.forEach { add(JsonPrimitive(it)) } })
+                    put("showHistory", JsonPrimitive(showHistory))
+                    put("operation", JsonPrimitive("add"))
+                }
+            )
+            res.onSuccess { p ->
+                val myId = _currentUser.value?.id ?: 0L
+                p.obj("chat")?.let { MaxMappers.parseChat(it, myId, usersById) }?.let {
+                    upsertChat(adjustChatUnreadForLocalReadState(it))
+                }
+            }.onFailure { err ->
+                _errors.tryEmit(err.message ?: "Не удалось добавить участников")
+            }
+        }
+    }
+
+    fun addChatMemberSimple(chatId: Long, userId: Long) {
+        addChatMembers(chatId, listOf(userId), showHistory = true)
+    }
+
+    fun removeChatMember(chatId: Long, userId: Long) {
+        if (userId <= 0L) return
+        scope.launch {
+            val res = sendRequest(
+                MaxOpcode.CHAT_MEMBERS_UPDATE,
+                buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
+                    put("userIds", buildJsonArray { add(JsonPrimitive(userId)) })
+                    put("operation", JsonPrimitive("remove"))
+                }
+            )
+            res.onSuccess { p ->
+                val myId = _currentUser.value?.id ?: 0L
+                p.obj("chat")?.let { MaxMappers.parseChat(it, myId, usersById) }?.let {
+                    upsertChat(adjustChatUnreadForLocalReadState(it))
+                }
+            }.onFailure { err ->
+                _errors.tryEmit(err.message ?: "Не удалось удалить участника")
+            }
+        }
+    }
+
+    fun leaveChat(chatId: Long) {
+        scope.launch {
+            val res = sendRequest(
+                MaxOpcode.CHAT_LEAVE,
+                buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
+                }
+            )
+            res.onSuccess {
+                _chats.value = _chats.value.filterNot { it.id == chatId }
+                val map = _messagesByChat.value.toMutableMap()
+                map.remove(chatId)
+                _messagesByChat.value = map
+                saveCachedSnapshot()
+            }.onFailure { err ->
+                _errors.tryEmit(err.message ?: "Не удалось покинуть чат")
+            }
+        }
+    }
+
+    fun reactToStory(storyId: Long, ownerId: Long, ownerType: Int = 0, emoji: String) {
+        if (storyId <= 0L || emoji.isBlank()) return
+        scope.launch {
+            val res = sendRequest(
+                MaxOpcode.STORIES_REACT,
+                buildJsonObject {
+                    if (ownerId > 0L) {
+                        put("owner", buildJsonObject {
+                            put("ownerId", JsonPrimitive(ownerId))
+                            put("type", JsonPrimitive(ownerType))
+                        })
+                    }
+                    put("storyId", JsonPrimitive(storyId))
+                    put("reaction", buildJsonObject {
+                        put("reactionType", JsonPrimitive("EMOJI"))
+                        put("id", JsonPrimitive(emoji))
+                    })
+                }
+            )
+            res.onFailure { err ->
+                _errors.tryEmit(err.message ?: "Не удалось отправить реакцию на историю")
+            }
+        }
+    }
+
+    suspend fun fetchPollVoters(
+        chatId: Long,
+        messageId: Long,
+        pollId: Long,
+        answerId: Int
+    ): List<MaxUser> {
+        if (pollId <= 0L) return emptyList()
+        val res = sendRequest(
+            MaxOpcode.POLL_VOTERS_LIST,
+            buildJsonObject {
+                put("chatId", JsonPrimitive(chatId))
+                put("messageId", JsonPrimitive(messageId))
+                put("pollId", JsonPrimitive(pollId))
+                put("answerId", JsonPrimitive(answerId))
+                put("count", JsonPrimitive(50))
+            }
+        )
+        val p = res.getOrNull() ?: return emptyList()
+        val parsedUsers = mutableListOf<MaxUser>()
+        val contactsArr = p.arr("contacts") ?: p.arr("users") ?: p.arr("voters")
+        contactsArr?.forEach { el ->
+            val obj = el.asObjOrNull()
+            if (obj != null) {
+                val uObj = obj.obj("contact") ?: obj.obj("user") ?: obj
+                MaxMappers.parseUser(uObj)?.let { u ->
+                    usersById[u.id] = u
+                    parsedUsers.add(u)
+                }
+            } else {
+                val uid = runCatching { el.jsonPrimitive.longOrNull }.getOrNull()
+                if (uid != null && uid > 0L) {
+                    usersById[uid]?.let { parsedUsers.add(it) }
+                }
+            }
+        }
+        val voterIds = p.arr("voterIds")?.mapNotNull { runCatching { it.jsonPrimitive.longOrNull }.getOrNull() }.orEmpty()
+        if (voterIds.isNotEmpty() && parsedUsers.isEmpty()) {
+            val missing = voterIds.filterNot { usersById.containsKey(it) }
+            if (missing.isNotEmpty()) hydrateUsersByIds(missing)
+            voterIds.forEach { uid -> usersById[uid]?.let { parsedUsers.add(it) } }
+        }
+        return parsedUsers.distinctBy { it.id }
+    }
+
+    fun fetchPollVotersAsync(
+        chatId: Long,
+        messageId: Long,
+        pollId: Long,
+        answerId: Int,
+        completion: (List<MaxUser>) -> Unit
+    ) {
+        scope.launch {
+            val users = runCatching { fetchPollVoters(chatId, messageId, pollId, answerId) }.getOrDefault(emptyList())
+            completion(users)
+        }
+    }
 
     fun fetchStickerSetsAsync(onComplete: (List<MaxStickerSet>) -> Unit) {
         scope.launch {

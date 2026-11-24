@@ -136,6 +136,10 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    val voiceTranscriptions: StateFlow<Map<Long, String>> = max.voiceTranscriptions
+    val transcribingMessageIds: StateFlow<Set<Long>> = max.transcribingMessageIds
+    val draftsByChat: StateFlow<Map<Long, String>> = max.draftsByChat
+
     private val mappedMessagesCache = HashMap<Long, Pair<List<MaxMessage>, List<MessageItemUi>>>()
 
     val activeChatMessages: StateFlow<Map<Long, List<MessageItemUi>>> = max.messagesByChat
@@ -842,8 +846,40 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun leaveOrDeleteChat(chatId: Long) {
-        max.deleteChat(chatId)
+        val target = max.chats.value.firstOrNull { it.id == chatId }
+        if (target != null && (target.kind == MaxChatKind.GROUP || target.kind == MaxChatKind.CHANNEL)) {
+            max.leaveChat(chatId)
+        } else {
+            max.deleteChat(chatId)
+        }
     }
+
+    fun requestVoiceTranscription(chatId: Long, messageId: Long, mediaId: Long) {
+        max.requestVoiceTranscription(chatId, messageId, mediaId)
+    }
+
+    fun saveChatDraft(chatId: Long, text: String) {
+        max.saveChatDraft(chatId, text)
+    }
+
+    fun updateChatDetails(chatId: Long, title: String, description: String) {
+        max.updateChatDetails(chatId, title, description)
+    }
+
+    fun addChatMember(chatId: Long, userId: Long) {
+        max.addChatMembers(chatId, listOf(userId), showHistory = true)
+    }
+
+    fun removeChatMember(chatId: Long, userId: Long) {
+        max.removeChatMember(chatId, userId)
+    }
+
+    fun reactToStory(storyId: Long, ownerId: Long, emoji: String) {
+        max.reactToStory(storyId = storyId, ownerId = ownerId, ownerType = 0, emoji = emoji)
+    }
+
+    suspend fun fetchPollVoters(chatId: Long, messageId: Long, pollId: Long, answerId: Int): List<UserProfileUi> =
+        max.fetchPollVoters(chatId, messageId, pollId, answerId).map { it.toUi() }
 
     fun clearChatHistory(chatId: Long, forAll: Boolean) {
         max.clearChatHistory(chatId, forAll)
@@ -1356,7 +1392,8 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             text = trimmed,
             entities = adjustedEntities,
             replyToMessageId = replyToId,
-            silent = disableNotification
+            silent = disableNotification,
+            scheduledTimeMs = scheduleDate?.toLong()?.times(1000L)
         )
     }
 

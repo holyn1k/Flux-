@@ -120,6 +120,10 @@ fun ProfileDetailScreen(
     onAddOrEditContact: suspend (Long, String, String, String) -> Result<Unit>,
     onSetBlocked: suspend (Long, Boolean) -> Result<Unit>,
     onStartOrJoinVoiceChat: (Long, String) -> Unit = { _, _ -> },
+    onUpdateChatDetails: (Long, String, String) -> Unit = { _, _, _ -> },
+    onFetchContacts: suspend () -> List<com.example.data.UserProfileUi> = { emptyList() },
+    onAddChatMember: (Long, Long) -> Unit = { _, _ -> },
+    onRemoveChatMember: (Long, Long) -> Unit = { _, _ -> },
     onShowToast: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -134,6 +138,9 @@ fun ProfileDetailScreen(
 
     var showAvatarPreview by remember { mutableStateOf(false) }
     var showContactDialog by remember { mutableStateOf(false) }
+    var showEditGroupDialog by remember { mutableStateOf(false) }
+    var showAddMemberDialog by remember { mutableStateOf(false) }
+    var availableContacts by remember { mutableStateOf<List<com.example.data.UserProfileUi>>(emptyList()) }
     var pendingCallArgs by remember { mutableStateOf<Pair<Long, Boolean>?>(null) }
 
     val micPermLauncher = rememberLauncherForActivityResult(
@@ -241,6 +248,23 @@ fun ProfileDetailScreen(
                             Icon(
                                 imageVector = if (userProfile?.isContact == true) Icons.Rounded.Edit else Icons.Rounded.PersonAdd,
                                 contentDescription = strings.editContact
+                            )
+                        }
+                    } else if (chatProfile != null && (
+                            chatProfile?.kind == ChatKind.GROUP ||
+                            chatProfile?.kind == ChatKind.SUPERGROUP ||
+                            chatProfile?.kind == ChatKind.CHANNEL
+                        )
+                    ) {
+                        IconButton(
+                            onClick = { showEditGroupDialog = true },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("profile_edit_group_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "Редактировать чат"
                             )
                         }
                     }
@@ -614,11 +638,24 @@ fun ProfileDetailScreen(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
-                        TextButton(
-                            onClick = { scope.launch { reload() } },
-                            modifier = Modifier.testTag("profile_refresh_members_button")
-                        ) {
-                            Text("Обновить")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(
+                                onClick = {
+                                    showAddMemberDialog = true
+                                    scope.launch { availableContacts = onFetchContacts() }
+                                },
+                                modifier = Modifier.testTag("profile_add_member_button")
+                            ) {
+                                Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Добавить")
+                            }
+                            TextButton(
+                                onClick = { scope.launch { reload() } },
+                                modifier = Modifier.testTag("profile_refresh_members_button")
+                            ) {
+                                Text("Обновить")
+                            }
                         }
                     }
                 }
@@ -683,12 +720,118 @@ fun ProfileDetailScreen(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
                                 }
+                            } else {
+                                IconButton(
+                                    onClick = {
+                                        onRemoveChatMember(chatId, m.userId)
+                                        members = members.filterNot { it.userId == m.userId }
+                                        onShowToast("Участник удалён")
+                                    },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Удалить участника",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showEditGroupDialog && chatProfile != null) {
+        var titleInput by remember(chatProfile) { mutableStateOf(chatProfile?.title.orEmpty()) }
+        var descInput by remember(chatProfile) { mutableStateOf(chatProfile?.description.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { showEditGroupDialog = false },
+            title = { Text("Редактировать чат") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = titleInput,
+                        onValueChange = { titleInput = it },
+                        label = { Text("Название") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = descInput,
+                        onValueChange = { descInput = it },
+                        label = { Text("Описание") },
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val cleanTitle = titleInput.trim()
+                        if (cleanTitle.isNotEmpty()) {
+                            onUpdateChatDetails(chatId, cleanTitle, descInput.trim())
+                            chatProfile = chatProfile?.copy(title = cleanTitle, description = descInput.trim())
+                            onShowToast("Изменения сохранены")
+                            showEditGroupDialog = false
+                        }
+                    }
+                ) {
+                    Text(strings.save)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditGroupDialog = false }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
+    }
+
+    if (showAddMemberDialog) {
+        val existingIds = remember(members) { members.map { it.userId }.toSet() }
+        val candidates = remember(availableContacts, existingIds) {
+            availableContacts.filter { it.id > 0L && it.id !in existingIds }
+        }
+        AlertDialog(
+            onDismissRequest = { showAddMemberDialog = false },
+            title = { Text("Добавить участника") },
+            text = {
+                if (candidates.isEmpty()) {
+                    Text("Нет доступных контактов для добавления", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    LazyColumn(modifier = Modifier.height(280.dp)) {
+                        items(candidates, key = { it.id }) { contact ->
+                            val fullName = listOf(contact.firstName, contact.lastName).filter { it.isNotBlank() }.joinToString(" ").ifBlank { contact.username }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onAddChatMember(chatId, contact.id)
+                                        showAddMemberDialog = false
+                                        onShowToast("Участник добавлен")
+                                        scope.launch { reload() }
+                                    }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FluxAvatar(title = fullName, localPath = contact.avatarLocalPath, size = 38.dp)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(fullName, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAddMemberDialog = false }) {
+                    Text(strings.close)
+                }
+            }
+        )
     }
 
     val allProfilePhotos = remember(userProfile?.photoUrls, userProfile?.avatarLocalPath, chatProfile?.photoUrls, chatProfile?.avatarLocalPath) {

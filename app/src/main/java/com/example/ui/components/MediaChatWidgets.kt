@@ -655,7 +655,10 @@ fun VoiceMessageBubble(
     onSeekFraction: (Float) -> Unit,
     onCycleSpeed: () -> Unit,
     onResolveUrl: suspend () -> String?,
-    onDownloadFallback: (Int) -> Unit
+    onDownloadFallback: (Int) -> Unit,
+    transcription: String? = null,
+    isTranscribing: Boolean = false,
+    onRequestTranscription: (() -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
     var resolvedVoiceUrl by remember(messageId, media.remoteId) { mutableStateOf<String?>(null) }
@@ -838,25 +841,75 @@ fun VoiceMessageBubble(
                     style = MaterialTheme.typography.labelSmall,
                     color = bubbleTextColor.copy(alpha = 0.78f)
                 )
-                if (isActive) {
-                    val speedText = when {
-                        playbackSpeed >= 1.9f -> "2x"
-                        playbackSpeed >= 1.4f -> "1.5x"
-                        else -> "1x"
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (onRequestTranscription != null && transcription == null) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = primaryColor.copy(alpha = 0.14f),
+                            modifier = Modifier
+                                .clickable(enabled = !isTranscribing) { onRequestTranscription() }
+                                .testTag("voice_transcribe_button_$messageId")
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isTranscribing) {
+                                    CircularProgressIndicator(
+                                        color = primaryColor,
+                                        strokeWidth = 1.6.dp,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                } else {
+                                    Text(
+                                        text = "А→",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = primaryColor
+                                    )
+                                }
+                            }
+                        }
                     }
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = primaryColor.copy(alpha = 0.16f),
-                        modifier = Modifier.clickable(onClick = onCycleSpeed)
-                    ) {
-                        Text(
-                            text = speedText,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = primaryColor,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
+                    if (isActive) {
+                        val speedText = when {
+                            playbackSpeed >= 1.9f -> "2x"
+                            playbackSpeed >= 1.4f -> "1.5x"
+                            else -> "1x"
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = primaryColor.copy(alpha = 0.16f),
+                            modifier = Modifier.clickable(onClick = onCycleSpeed)
+                        ) {
+                            Text(
+                                text = speedText,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = primaryColor,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
+                }
+            }
+            if (!transcription.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = bubbleTextColor.copy(alpha = 0.08f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
+                ) {
+                    Text(
+                        text = transcription,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = bubbleTextColor.copy(alpha = 0.92f),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                    )
                 }
             }
         }

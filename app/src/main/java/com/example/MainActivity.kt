@@ -559,7 +559,8 @@ fun FluxRootApp(
                                 onCreateChannel = { title, desc -> viewModel.createChannel(title, desc) },
                                 onLoadStory = { cid, sid -> viewModel.loadStory(cid, sid) },
                                 onDeleteStory = { sid -> viewModel.deleteStory(sid) },
-                                onRefreshStories = { viewModel.refreshStories() }
+                                onRefreshStories = { viewModel.refreshStories() },
+                                onReactToStory = { sid, oid, emoji -> viewModel.reactToStory(sid, oid, emoji) }
                             )
                         } else {
                             val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
@@ -634,6 +635,9 @@ fun FluxRootApp(
                     val activeGroupCall by viewModel.activeGroupCall.collectAsStateWithLifecycle()
                     val playingAudio by viewModel.playingAudio.collectAsStateWithLifecycle()
                     val fileDownloads by viewModel.fileDownloads.collectAsStateWithLifecycle()
+                    val voiceTranscriptions by viewModel.voiceTranscriptions.collectAsStateWithLifecycle()
+                    val transcribingMessageIds by viewModel.transcribingMessageIds.collectAsStateWithLifecycle()
+                    val draftsByChat by viewModel.draftsByChat.collectAsStateWithLifecycle()
                     val chat = remember(chats, chatId) {
                         chats.firstOrNull { it.id == chatId } ?: viewModel.getChatById(chatId)
                     }
@@ -736,7 +740,15 @@ fun FluxRootApp(
                             viewModel.downloadOrOpenDocument(cid, mid, media, onReady)
                         },
                         onEnsureVoiceLocalFile = { mid, src -> viewModel.ensureVoiceLocalFile(mid, src) },
-                        onOpenInAppLink = openLinkInFlux
+                        onOpenInAppLink = openLinkInFlux,
+                        voiceTranscriptions = voiceTranscriptions,
+                        transcribingMessageIds = transcribingMessageIds,
+                        onRequestVoiceTranscription = { cid, mid, mediaId ->
+                            viewModel.requestVoiceTranscription(cid, mid, mediaId)
+                        },
+                        initialDraft = draftsByChat[chatId] ?: chat?.draftText.orEmpty(),
+                        onSaveDraft = { cid, txt -> viewModel.saveChatDraft(cid, txt) },
+                        onFetchChatMembers = { cid -> viewModel.fetchChatMembers(cid) }
                     )
                 }
 
@@ -777,6 +789,10 @@ fun FluxRootApp(
                         onAddOrEditContact = { uid, f, l, ph -> viewModel.addOrEditContact(uid, f, l, ph) },
                         onSetBlocked = { uid, blocked -> viewModel.setUserBlocked(uid, blocked) },
                         onStartOrJoinVoiceChat = { cid, t -> viewModel.startOrJoinVoiceChat(cid, t) },
+                        onUpdateChatDetails = { cid, t, d -> viewModel.updateChatDetails(cid, t, d) },
+                        onFetchContacts = { viewModel.fetchContacts() },
+                        onAddChatMember = { cid, uid -> viewModel.addChatMember(cid, uid) },
+                        onRemoveChatMember = { cid, uid -> viewModel.removeChatMember(cid, uid) },
                         onShowToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
                     )
                 }

@@ -261,6 +261,10 @@ object MaxMappers {
                 ?: obj.str("pinnedMsgId")?.toLongOrNull()
             )?.takeIf { it > 0L }
 
+        val draftText = obj.obj("draft")?.str("text")
+            ?: obj.str("draft")
+            ?: ""
+
         return MaxChat(
             id = id,
             title = title,
@@ -283,7 +287,8 @@ object MaxMappers {
             folderIds = folderIds,
             orderScore = lastTs,
             webAppUrl = chatWebAppUrl,
-            pinnedMessageId = pinnedMessageId
+            pinnedMessageId = pinnedMessageId,
+            draftText = draftText
         )
     }
 
@@ -417,6 +422,8 @@ object MaxMappers {
 
         val reactions = parseReactions(obj.obj("reactionInfo") ?: obj.obj("reactions"))
         val views = obj.obj("stats")?.intOrNull("views") ?: obj.intOrNull("views") ?: 0
+        val delayedFireRaw = obj.obj("delayedAttributes")?.longOrNull("timeToFire") ?: 0L
+        val scheduledAtSec = if (delayedFireRaw > 0L) normalizeTimestampSec(delayedFireRaw) else 0L
 
         return MaxMessage(
             id = msgId,
@@ -437,6 +444,8 @@ object MaxMappers {
             reactions = reactions,
             entities = entities,
             inlineButtons = inlineButtons,
+            isScheduled = scheduledAtSec > 0L,
+            scheduledAtSec = scheduledAtSec,
             timestampMs = timeMs
         )
     }

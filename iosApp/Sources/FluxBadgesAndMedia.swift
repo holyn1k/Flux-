@@ -851,9 +851,11 @@ struct FluxStoryViewerSheet: View {
     var onPrev: (() -> Void)? = nil
     var onNext: (() -> Void)? = nil
     var onDelete: (() -> Void)? = nil
+    var onReact: ((String) -> Void)? = nil
 
     @State private var progress: CGFloat = 0.0
     @State private var videoPlayer: AVPlayer? = nil
+    @State private var sentReaction: String? = nil
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -940,9 +942,9 @@ struct FluxStoryViewerSheet: View {
             .padding(.horizontal, 16)
             .padding(.top, 14)
 
-            if !story.caption.isEmpty {
-                VStack {
-                    Spacer()
+            VStack(spacing: 12) {
+                Spacer()
+                if !story.caption.isEmpty {
                     Text(story.caption)
                         .font(.body.weight(.medium))
                         .foregroundStyle(.white)
@@ -951,15 +953,48 @@ struct FluxStoryViewerSheet: View {
                         .padding(.vertical, 10)
                         .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
                         .padding(.horizontal, 18)
-                        .padding(.bottom, 34)
+                }
+                if let onReact {
+                    HStack(spacing: 10) {
+                        ForEach(["❤️", "🔥", "😂", "😮", "👍"], id: \.self) { emoji in
+                            let chosen = sentReaction == emoji
+                            Button {
+                                sentReaction = emoji
+                                let gen = UIImpactFeedbackGenerator(style: .medium)
+                                gen.impactOccurred()
+                                onReact(emoji)
+                            } label: {
+                                Text(emoji)
+                                    .font(.title2)
+                                    .scaleEffect(chosen ? 1.2 : 1.0)
+                                    .frame(width: 44, height: 44)
+                                    .background(
+                                        chosen ? palette.primary.opacity(0.65) : Color.black.opacity(0.45),
+                                        in: Circle()
+                                    )
+                                    .overlay(
+                                        Circle().strokeBorder(
+                                            chosen ? Color.white : Color.white.opacity(0.18),
+                                            lineWidth: chosen ? 2 : 1
+                                        )
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.bottom, 26)
+                } else {
+                    Spacer().frame(height: 20)
                 }
             }
         }
         .id(story.id)
         .onAppear {
+            sentReaction = nil
             startStoryPlayback()
         }
         .onChange(of: story.id) { _ in
+            sentReaction = nil
             startStoryPlayback()
         }
         .onDisappear {

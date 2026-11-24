@@ -548,79 +548,125 @@ struct FluxVoiceMessageBubble: View {
     ]
 
     var body: some View {
-        HStack(spacing: 10) {
-            Button {
-                player.togglePlay(msg: msg, maxClient: maxClient)
-            } label: {
-                ZStack {
-                    Circle()
-                        .fill(msg.isOutgoing ? Color.white.opacity(0.24) : palette.primary.opacity(0.16))
-                        .frame(width: 42, height: 42)
-                    if isActive && player.isBuffering {
-                        ProgressView()
-                            .tint(msg.isOutgoing ? .white : palette.primary)
-                    } else {
-                        Image(systemName: (isActive && player.isPlaying) ? "pause.fill" : "play.fill")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(msg.isOutgoing ? .white : palette.primary)
+        let transcript = maxClient.voiceTranscriptions[msg.id]
+        let isTranscribing = maxClient.transcribingMessageIds.contains(msg.id)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Button {
+                    player.togglePlay(msg: msg, maxClient: maxClient)
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(msg.isOutgoing ? Color.white.opacity(0.24) : palette.primary.opacity(0.16))
+                            .frame(width: 42, height: 42)
+                        if isActive && player.isBuffering {
+                            ProgressView()
+                                .tint(msg.isOutgoing ? .white : palette.primary)
+                        } else {
+                            Image(systemName: (isActive && player.isPlaying) ? "pause.fill" : "play.fill")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(msg.isOutgoing ? .white : palette.primary)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+
+                VStack(alignment: .leading, spacing: 5) {
+                    GeometryReader { geo in
+                        HStack(alignment: .center, spacing: 2.5) {
+                            ForEach(Array(bars.enumerated()), id: \.offset) { idx, amp in
+                                let ratio = Double(idx) / Double(bars.count)
+                                let filled = isActive && ratio <= player.progress
+                                Capsule()
+                                    .fill(
+                                        filled
+                                            ? (msg.isOutgoing ? Color.white : palette.primary)
+                                            : (msg.isOutgoing ? Color.white.opacity(0.38) : palette.primary.opacity(0.28))
+                                    )
+                                    .frame(width: 3, height: max(5, 22 * amp))
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onEnded { value in
+                                    guard isActive, geo.size.width > 0 else { return }
+                                    player.seek(to: Double(value.location.x / geo.size.width))
+                                }
+                        )
+                    }
+                    .frame(width: 146, height: 24)
+
+                    HStack(spacing: 6) {
+                        let displaySec = isActive && (player.isPlaying || player.currentTimeSec > 0)
+                            ? Int(player.currentTimeSec)
+                            : max(0, msg.audioDurationSec)
+                        Text(String(format: "%d:%02d", displaySec / 60, displaySec % 60))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.85) : .secondary)
+
+                        if isActive {
+                            Button {
+                                player.cycleRate()
+                            } label: {
+                                let label = player.playbackRate == 1.5 ? "1.5×" : (player.playbackRate == 2.0 ? "2×" : "1×")
+                                Text(label)
+                                    .font(.system(size: 10, weight: .bold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        msg.isOutgoing ? Color.white.opacity(0.22) : palette.primary.opacity(0.16),
+                                        in: Capsule()
+                                    )
+                                    .foregroundStyle(msg.isOutgoing ? .white : palette.primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if msg.audioId > 0 && transcript == nil {
+                            Button {
+                                maxClient.requestVoiceTranscription(
+                                    chatId: msg.chatId,
+                                    messageId: msg.id,
+                                    mediaId: msg.audioId
+                                )
+                            } label: {
+                                if isTranscribing {
+                                    ProgressView()
+                                        .scaleEffect(0.65)
+                                        .tint(msg.isOutgoing ? .white : palette.primary)
+                                        .frame(width: 24, height: 18)
+                                } else {
+                                    Text("А→")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(
+                                            msg.isOutgoing ? Color.white.opacity(0.22) : palette.primary.opacity(0.16),
+                                            in: Capsule()
+                                        )
+                                        .foregroundStyle(msg.isOutgoing ? .white : palette.primary)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isTranscribing)
+                        }
                     }
                 }
             }
-            .buttonStyle(.plain)
 
-            VStack(alignment: .leading, spacing: 5) {
-                GeometryReader { geo in
-                    HStack(alignment: .center, spacing: 2.5) {
-                        ForEach(Array(bars.enumerated()), id: \.offset) { idx, amp in
-                            let ratio = Double(idx) / Double(bars.count)
-                            let filled = isActive && ratio <= player.progress
-                            Capsule()
-                                .fill(
-                                    filled
-                                        ? (msg.isOutgoing ? Color.white : palette.primary)
-                                        : (msg.isOutgoing ? Color.white.opacity(0.38) : palette.primary.opacity(0.28))
-                                )
-                                .frame(width: 3, height: max(5, 22 * amp))
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onEnded { value in
-                                guard isActive, geo.size.width > 0 else { return }
-                                player.seek(to: Double(value.location.x / geo.size.width))
-                            }
+            if let transcript, !transcript.isEmpty {
+                Text(transcript)
+                    .font(.caption)
+                    .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.95) : .primary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(
+                        msg.isOutgoing ? Color.white.opacity(0.16) : Color.primary.opacity(0.07),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                     )
-                }
-                .frame(width: 146, height: 24)
-
-                HStack(spacing: 6) {
-                    let displaySec = isActive && (player.isPlaying || player.currentTimeSec > 0)
-                        ? Int(player.currentTimeSec)
-                        : max(0, msg.audioDurationSec)
-                    Text(String(format: "%d:%02d", displaySec / 60, displaySec % 60))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.85) : .secondary)
-
-                    if isActive {
-                        Button {
-                            player.cycleRate()
-                        } label: {
-                            let label = player.playbackRate == 1.5 ? "1.5×" : (player.playbackRate == 2.0 ? "2×" : "1×")
-                            Text(label)
-                                .font(.system(size: 10, weight: .bold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(
-                                    msg.isOutgoing ? Color.white.opacity(0.22) : palette.primary.opacity(0.16),
-                                    in: Capsule()
-                                )
-                                .foregroundStyle(msg.isOutgoing ? .white : palette.primary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.vertical, 2)

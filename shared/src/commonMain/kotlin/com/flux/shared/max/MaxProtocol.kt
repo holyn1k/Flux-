@@ -234,6 +234,7 @@ object MaxOpcode {
     const val MSG_EDIT = 67
     const val MSG_SEARCH = 73
     const val CHAT_SUBSCRIBE = 75
+    const val CHAT_MEMBERS_UPDATE = 77
     const val CHAT_PIN_SET_VISIBILITY = 86
     const val CHAT_PIN = CHAT_UPDATE // 55: MAX pins/unpins messages via CHAT_UPDATE (pinMessageId)
 
@@ -272,9 +273,12 @@ object MaxOpcode {
     const val NOTIF_CALL = 137
     const val NOTIF_MSG_DELETE = 142
     const val NOTIF_ASSETS_UPDATE = 150
+    const val NOTIF_DRAFT = 152
+    const val NOTIF_DRAFT_DISCARD = 153
     const val NOTIF_MSG_REACTIONS_CHANGED = 155
     const val NOTIF_REACTION = 156
     const val NOTIF_STORY = 157
+    const val NOTIF_TRANSCRIPTION_RESULT = 293
 
     // Legacy VoIP fallback opcodes
     const val CALL_TOKEN = 158
@@ -285,6 +289,7 @@ object MaxOpcode {
     // Polls, Reactions & Bot inline callbacks / Mini Apps
     const val WEB_APP_INFO = 160
     const val DRAFT_SAVE = 176
+    const val DRAFT_DISCARD = 177
     const val MSG_REACTION_SET = 178
     const val MSG_REACTION_REMOVE = 179
     const val MSG_REACTIONS_GET = 180

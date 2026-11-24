@@ -112,8 +112,11 @@ data class MaxChat(
     val folderIds: Set<String> = emptySet(),
     val orderScore: Long = 0L,
     val webAppUrl: String? = null,
-    val pinnedMessageId: Long? = null
-)
+    val pinnedMessageId: Long? = null,
+    val draftText: String = ""
+) {
+    val chatDescriptionText: String get() = description
+}
 
 @Serializable
 enum class MaxTextEntityKind {
