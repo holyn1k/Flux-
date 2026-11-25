@@ -1410,7 +1410,7 @@ final class FluxMaxClient: ObservableObject {
     }
 
     func openSupportChat() async -> FluxChatItem? {
-        let settings = FluxBadgesService.shared.snapshot.value.settings
+        let settings = FluxBadgesService.shared.supportSettings()
         let cid: Int64? = await withCheckedContinuation { cont in
             engine.openSupportChatAsync(
                 supportUserId: settings.supportUserId,

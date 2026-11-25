@@ -34,10 +34,10 @@ final class FluxBadgeStore: ObservableObject {
                 if self.currentUserId != 0 {
                     self.syncCurrentUserFlags(userId: self.currentUserId)
                 } else {
-                    let snap = FluxBadgesService.shared.snapshot.value
-                    self.deletedIds = Set(snap.deleted.keys)
-                    self.supportPhone = snap.settings.supportPhone
-                    self.supportUserId = snap.settings.supportUserId
+                    let settings = FluxBadgesService.shared.supportSettings()
+                    self.deletedIds = FluxBadgesService.shared.deletedMessageIds()
+                    self.supportPhone = settings.supportPhone
+                    self.supportUserId = settings.supportUserId
                 }
             }
         })
@@ -46,18 +46,12 @@ final class FluxBadgeStore: ObservableObject {
     func syncCurrentUserFlags(userId: Int64) {
         guard userId != 0 else { return }
         currentUserId = userId
-        let snap = FluxBadgesService.shared.snapshot.value
-        let key = String(userId)
-        if let entry = snap.users[key] {
-            banned = entry.banned
-            isOwner = entry.isOwner
-        } else {
-            banned = FluxBadgesService.shared.isUserBanned(userId: userId)
-            isOwner = FluxBadgesService.shared.isUserOwner(userId: userId)
-        }
-        deletedIds = Set(snap.deleted.keys)
-        supportPhone = snap.settings.supportPhone
-        supportUserId = snap.settings.supportUserId
+        banned = FluxBadgesService.shared.isUserBanned(userId: userId)
+        isOwner = FluxBadgesService.shared.isUserOwner(userId: userId)
+        deletedIds = FluxBadgesService.shared.deletedMessageIds()
+        let settings = FluxBadgesService.shared.supportSettings()
+        supportPhone = settings.supportPhone
+        supportUserId = settings.supportUserId
     }
 
     func isUserBanned(_ userId: Int64?) -> Bool {
