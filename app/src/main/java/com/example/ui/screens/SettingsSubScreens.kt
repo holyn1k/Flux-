@@ -1954,6 +1954,14 @@ fun PrivacySettingsScreen(
                             )
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                             PrivacyToggleRow(
+                                title = "Режим изменений",
+                                subtitle = "Сохранять историю редактирования сообщений и показывать прошлые версии",
+                                checked = prefs.privacyKeepEditHistory,
+                                testTag = "privacy_keep_edit_history_switch",
+                                onCheckedChange = { onUpdatePrivacyToggle("keep_edit_history", it) }
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                            PrivacyToggleRow(
                                 title = "Поиск по номеру телефона",
                                 subtitle = "Разрешить находить ваш профиль MAX по номеру",
                                 checked = prefs.privacyFindByPhone,

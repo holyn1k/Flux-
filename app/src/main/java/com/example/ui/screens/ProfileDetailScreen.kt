@@ -237,7 +237,8 @@ fun ProfileDetailScreen(
                             )
                         }
                         FluxBadge(
-                            userId = userProfile?.userId ?: chatProfile?.peerUserId ?: initialUserId.takeIf { it > 0L },
+                            userId = userProfile?.userId ?: chatProfile?.peerUserId ?: initialUserId.takeIf { it != 0L },
+                            fallbackId = chatProfile?.chatId ?: chatId.takeIf { it != 0L },
                             displayName = cpTitleFallback(chatProfile, userProfile, ""),
                             size = 18.dp
                         )
@@ -362,6 +363,7 @@ fun ProfileDetailScreen(
                             }
                             FluxBadge(
                                 userId = resolvedPeerUid,
+                                fallbackId = cp?.chatId ?: chatId.takeIf { it != 0L },
                                 displayName = cpTitleFallback(cp, up, ""),
                                 size = 20.dp
                             )

@@ -59,8 +59,10 @@ fun StickersPickerSheet(
     strings: FluxStrings,
     onDismiss: () -> Unit,
     onFetchStickerSets: suspend () -> List<StickerSetUi>,
+    onRefreshStickerSets: (suspend () -> List<StickerSetUi>)? = null,
     onSelectSticker: (StickerItemUi) -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var sets by remember { mutableStateOf<List<StickerSetUi>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -95,7 +97,7 @@ fun StickersPickerSheet(
                     onClick = {
                         scope.launch {
                             loading = true
-                            sets = onFetchStickerSets()
+                            sets = (onRefreshStickerSets ?: onFetchStickerSets).invoke()
                             selectedSetIndex = 0
                             loading = false
                         }
@@ -183,8 +185,16 @@ fun StickersPickerSheet(
                                             onDownloadFile = {}
                                         )
                                     } else if (imgModel != null) {
+                                        val req = remember(imgModel) {
+                                            coil.request.ImageRequest.Builder(context)
+                                                .data(imgModel)
+                                                .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
+                                                .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+                                                .crossfade(false)
+                                                .build()
+                                        }
                                         Image(
-                                            painter = rememberAsyncImagePainter(model = imgModel),
+                                            painter = rememberAsyncImagePainter(model = req),
                                             contentDescription = st.emoji.ifBlank { "Sticker" },
                                             modifier = Modifier.size(62.dp)
                                         )
@@ -198,6 +208,175 @@ fun StickersPickerSheet(
                 }
             }
             Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun StickerSetPreviewSheet(
+    sticker: com.example.data.MessageMediaUi.Sticker,
+    onDismiss: () -> Unit,
+    onFetchStickerSet: suspend (setId: Long, stickerId: Long) -> StickerSetUi?,
+    onIsSetSaved: (Long) -> Boolean,
+    onSaveSet: suspend (StickerSetUi) -> Boolean,
+    onRemoveSet: suspend (Long) -> Boolean,
+    onSendSticker: (StickerItemUi) -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var stickerSet by remember(sticker.setId, sticker.stickerId) { mutableStateOf<StickerSetUi?>(null) }
+    var loading by remember(sticker.setId, sticker.stickerId) { mutableStateOf(true) }
+    var isSaved by remember(sticker.setId, sticker.stickerId) { mutableStateOf(false) }
+    var busyAction by remember { mutableStateOf(false) }
+
+    LaunchedEffect(sticker.setId, sticker.stickerId) {
+        loading = true
+        val fetched = runCatching { onFetchStickerSet(sticker.setId, sticker.stickerId) }.getOrNull()
+        stickerSet = fetched
+        isSaved = fetched != null && fetched.id > 0L && onIsSetSaved(fetched.id)
+        loading = false
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        contentWindowInsets = { WindowInsets(0) }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (loading) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator()
+                }
+            } else {
+                val pack = stickerSet
+                if (pack == null || pack.stickers.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(160.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Не удалось загрузить набор стикеров",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = pack.title,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${pack.stickers.size} стикеров",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(4),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.height(270.dp)
+                    ) {
+                        items(pack.stickers, key = { "${pack.id}_${it.stickerId}_${it.fileId}" }) { st ->
+                            val imgModel: Any? = st.remoteUrl?.takeIf { it.isNotBlank() }
+                                ?: st.localPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let { File(it) }
+                                ?: st.thumbPath?.takeIf { it.isNotBlank() }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier
+                                    .size(76.dp)
+                                    .clickable {
+                                        onSendSticker(st)
+                                        onDismiss()
+                                    }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    if (imgModel != null) {
+                                        val req = remember(imgModel) {
+                                            coil.request.ImageRequest.Builder(context)
+                                                .data(imgModel)
+                                                .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
+                                                .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+                                                .crossfade(false)
+                                                .build()
+                                        }
+                                        Image(
+                                            painter = rememberAsyncImagePainter(model = req),
+                                            contentDescription = st.emoji.ifBlank { "Стикер" },
+                                            modifier = Modifier.size(62.dp)
+                                        )
+                                    } else {
+                                        Text(st.emoji.ifBlank { "🙂" }, fontSize = 30.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (pack.id > 0L) {
+                        if (isSaved) {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = {
+                                    if (!busyAction) {
+                                        busyAction = true
+                                        scope.launch {
+                                            if (onRemoveSet(pack.id)) isSaved = false
+                                            busyAction = false
+                                        }
+                                    }
+                                },
+                                enabled = !busyAction,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = if (busyAction) "Удаление…" else "Удалить набор",
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        } else {
+                            androidx.compose.material3.Button(
+                                onClick = {
+                                    if (!busyAction) {
+                                        busyAction = true
+                                        scope.launch {
+                                            if (onSaveSet(pack)) isSaved = true
+                                            busyAction = false
+                                        }
+                                    }
+                                },
+                                enabled = !busyAction,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(if (busyAction) "Сохранение…" else "Сохранить набор")
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
         }
     }
 }

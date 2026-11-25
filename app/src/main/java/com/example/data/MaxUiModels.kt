@@ -126,7 +126,9 @@ data class ChatItemUi(
     val memberCount: Int = 0,
     val isVerified: Boolean = false,
     val webAppUrl: String? = null,
-    val draftText: String = ""
+    val draftText: String = "",
+    val linkedChatId: Long? = null,
+    val commentsEnabled: Boolean = false
 )
 
 @Immutable
@@ -244,7 +246,9 @@ sealed class MessageMediaUi {
         val localPath: String?,
         val remoteUrl: String? = null,
         val emoji: String,
-        val format: StickerFormatKind = StickerFormatKind.WEBP
+        val format: StickerFormatKind = StickerFormatKind.WEBP,
+        val stickerId: Long = 0L,
+        val setId: Long = 0L
     ) : MessageMediaUi()
 
     data class Location(
@@ -284,6 +288,12 @@ data class ReplyPreviewUi(
 )
 
 @Immutable
+data class MessageEditVersionUi(
+    val text: String,
+    val timestampMs: Long
+)
+
+@Immutable
 data class MessageItemUi(
     val id: Long,
     val chatId: Long,
@@ -309,7 +319,8 @@ data class MessageItemUi(
     val sendingStateFailed: Boolean = false,
     val isSending: Boolean = false,
     val isDeletedByPeer: Boolean = false,
-    val timestampMs: Long = timestamp.toLong() * 1000L
+    val timestampMs: Long = timestamp.toLong() * 1000L,
+    val editHistory: List<MessageEditVersionUi> = emptyList()
 )
 
 @Immutable
@@ -606,6 +617,12 @@ object MaxUiHelpers {
         }
     }
 
+    /** Always displays message send time as HH:mm (even for messages from previous days). */
+    fun formatMessageTime(epochSeconds: Int): String {
+        if (epochSeconds <= 0) return ""
+        return SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(epochSeconds * 1000L))
+    }
+
     fun formatDuration(seconds: Int): String = SharedFormatting.formatDuration(seconds)
 
     fun formatFileSize(bytes: Long): String = SharedFormatting.formatFileSize(bytes)
@@ -686,7 +703,9 @@ fun MaxChat.toUi(): ChatItemUi = ChatItemUi(
     memberCount = memberCount,
     isVerified = isVerified,
     webAppUrl = webAppUrl,
-    draftText = draftText
+    draftText = draftText,
+    linkedChatId = linkedChatId,
+    commentsEnabled = commentsEnabled
 )
 
 fun MaxAttachment.toUi(): MessageMediaUi = when (this) {
@@ -758,7 +777,9 @@ fun MaxAttachment.toUi(): MessageMediaUi = when (this) {
         localPath = null,
         remoteUrl = url,
         emoji = emoji,
-        format = StickerFormatKind.WEBP
+        format = StickerFormatKind.WEBP,
+        stickerId = stickerId,
+        setId = setId
     )
     is MaxAttachment.Location -> MessageMediaUi.Location(
         latitude = latitude,
@@ -837,10 +858,12 @@ fun MaxMessage.toUi(): MessageItemUi = MessageItemUi(
             )
         }
     },
+    commentCount = replyCount,
     sendingStateFailed = isFailed,
     isSending = isSending,
     isDeletedByPeer = isDeletedByPeer,
-    timestampMs = timestampMs
+    timestampMs = timestampMs,
+    editHistory = editHistory.map { MessageEditVersionUi(text = it.text, timestampMs = it.timestampMs) }
 )
 
 fun MaxStickerSet.toUi(): StickerSetUi = StickerSetUi(

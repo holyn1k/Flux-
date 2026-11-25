@@ -1126,6 +1126,7 @@ private fun ChatRowItem(
                             }
                             FluxBadge(
                                 userId = chat.peerUserId,
+                                fallbackId = chat.id,
                                 displayName = chat.title,
                                 size = 16.dp,
                                 modifier = Modifier.padding(start = 4.dp)
@@ -1738,7 +1739,7 @@ private fun StoryViewerDialog(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 FluxBadge(
-                                    userId = story.senderChatId.takeIf { it > 0L },
+                                    userId = story.senderChatId.takeIf { it != 0L },
                                     displayName = story.senderName,
                                     size = 17.dp
                                 )

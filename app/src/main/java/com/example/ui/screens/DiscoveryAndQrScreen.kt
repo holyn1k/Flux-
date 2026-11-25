@@ -393,6 +393,7 @@ fun DiscoveryAndQrScreen(
                                         }
                                         FluxBadge(
                                             userId = chat.peerUserId,
+                                            fallbackId = chat.id,
                                             displayName = chat.title,
                                             size = 16.dp
                                         )

@@ -91,12 +91,14 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.GifBox
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HideImage
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LocationOn
@@ -113,7 +115,6 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Visibility
@@ -334,7 +335,14 @@ fun ChatDetailScreen(
     isCurrentUserOwner: Boolean = false,
     onForwardMessages: (Long, Long, List<Long>, Boolean) -> Unit = { to, from, ids, _ -> ids.forEach { onForwardMessage(to, from, it) } },
     onCancelPollVote: (Long, Long) -> Unit = { _, _ -> },
-    onDeleteMessageForFlux: (Long, MessageItemUi) -> Unit = { _, _ -> }
+    onDeleteMessageForFlux: (Long, MessageItemUi) -> Unit = { _, _ -> },
+    onRefreshStickerSets: suspend () -> List<StickerSetUi> = onFetchStickerSets,
+    onFetchStickerSetForPreview: suspend (Long, Long) -> StickerSetUi? = { _, _ -> null },
+    onIsStickerSetSaved: (Long) -> Boolean = { false },
+    onSaveStickerSet: suspend (StickerSetUi) -> Boolean = { false },
+    onRemoveStickerSet: suspend (Long) -> Boolean = { false },
+    onSendThreadComment: suspend (Long, Long, Long, String) -> Boolean = { _, _, _, _ -> false },
+    onExportMessageFileToUri: suspend (Long, MessageItemUi, android.net.Uri) -> Boolean = { _, _, _ -> false }
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -378,6 +386,7 @@ fun ChatDetailScreen(
     var forwardSourceMessages by remember { mutableStateOf<List<MessageItemUi>>(emptyList()) }
     var forwardHideAuthor by remember { mutableStateOf(false) }
     var selectedMessageIds by remember(chatId) { mutableStateOf<Set<Long>>(emptySet()) }
+    var editHistoryDialogMessage by remember(chatId) { mutableStateOf<MessageItemUi?>(null) }
     BackHandler(enabled = selectedMessageIds.isNotEmpty()) {
         selectedMessageIds = emptySet()
     }
@@ -401,6 +410,37 @@ fun ChatDetailScreen(
     var videoStopSignal by remember { mutableIntStateOf(0) }
     var videoCancelSignal by remember { mutableIntStateOf(0) }
     var activeCommentsPost by remember { mutableStateOf<MessageItemUi?>(null) }
+    var previewStickerForPack by remember { mutableStateOf<MessageMediaUi.Sticker?>(null) }
+    var pendingSaveFileMessage by remember { mutableStateOf<MessageItemUi?>(null) }
+    val saveFileAsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("*/*")
+    ) { destUri ->
+        val targetMsg = pendingSaveFileMessage
+        pendingSaveFileMessage = null
+        if (destUri != null && targetMsg != null) {
+            scope.launch {
+                onExportMessageFileToUri(chatId, targetMsg, destUri)
+            }
+        }
+    }
+    fun isExportableFileMessage(msg: MessageItemUi): Boolean = when (msg.media) {
+        is MessageMediaUi.Document,
+        is MessageMediaUi.Photo,
+        is MessageMediaUi.Video,
+        is MessageMediaUi.VideoNote,
+        is MessageMediaUi.VoiceNote,
+        is MessageMediaUi.Audio -> true
+        else -> false
+    }
+    fun suggestedFileNameForMessage(msg: MessageItemUi): String = when (val m = msg.media) {
+        is MessageMediaUi.Document -> m.fileName.ifBlank { "file_${msg.id}.bin" }
+        is MessageMediaUi.Photo -> "photo_${msg.id}.jpg"
+        is MessageMediaUi.Video -> "video_${msg.id}.mp4"
+        is MessageMediaUi.VideoNote -> "videonote_${msg.id}.mp4"
+        is MessageMediaUi.VoiceNote -> "voice_${msg.id}.m4a"
+        is MessageMediaUi.Audio -> "${m.title.ifBlank { "audio_${msg.id}" }}.mp3"
+        else -> "file_${msg.id}.bin"
+    }
     var miniAppState by remember { mutableStateOf<Pair<String, String>?>(null) }
     var showInChatSearch by remember { mutableStateOf(false) }
     var inChatQuery by remember { mutableStateOf("") }
@@ -1381,6 +1421,16 @@ fun ChatDetailScreen(
                                     }
                                 }
                             },
+                            onShowEditHistory = { editHistoryDialogMessage = msg },
+                            showChannelCommentsButton = chat?.kind == ChatKind.CHANNEL &&
+                                (chat.commentsEnabled || chat.linkedChatId != null),
+                            onStickerClick = { st -> previewStickerForPack = st },
+                            onSaveFileAs = if (isExportableFileMessage(msg)) {
+                                {
+                                    pendingSaveFileMessage = msg
+                                    saveFileAsLauncher.launch(suggestedFileNameForMessage(msg))
+                                }
+                            } else null,
                             modifier = if (!visual.lowPerformanceMode && visual.animationDurationMillis > 0) {
                                 Modifier.animateItem(
                                     fadeInSpec = tween(animMs, easing = FastOutSlowInEasing),
@@ -1717,20 +1767,65 @@ fun ChatDetailScreen(
                         ) {
                             Icon(Icons.Rounded.ContentCopy, contentDescription = strings.copy)
                         }
-                        IconButton(
-                            onClick = {
-                                selectedMessageIds.forEach { mid -> onDeleteMessage(chatId, mid, false) }
-                                selectedMessageIds = emptySet()
-                            },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("selection_delete_button")
-                        ) {
-                            Icon(
-                                Icons.Rounded.DeleteOutline,
-                                contentDescription = strings.delete,
-                                tint = MaterialTheme.colorScheme.error
-                            )
+                        val exportableSelected = effectiveMessages.firstOrNull {
+                            it.id in selectedMessageIds && isExportableFileMessage(it)
+                        }
+                        if (exportableSelected != null) {
+                            IconButton(
+                                onClick = {
+                                    pendingSaveFileMessage = exportableSelected
+                                    selectedMessageIds = emptySet()
+                                    saveFileAsLauncher.launch(suggestedFileNameForMessage(exportableSelected))
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("selection_save_file_button")
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Download,
+                                    contentDescription = "Сохранить как файл",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        val selectedOutgoingIds = effectiveMessages
+                            .filter { it.id in selectedMessageIds && it.isOutgoing }
+                            .map { it.id }
+                        if (selectedOutgoingIds.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    selectedOutgoingIds.forEach { mid -> onDeleteMessage(chatId, mid, true) }
+                                    selectedMessageIds = emptySet()
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("selection_delete_all_button")
+                            ) {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = strings.deleteForAll,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                        if (isCurrentUserOwner) {
+                            IconButton(
+                                onClick = {
+                                    effectiveMessages
+                                        .filter { it.id in selectedMessageIds }
+                                        .forEach { msg -> onDeleteMessageForFlux(chatId, msg) }
+                                    selectedMessageIds = emptySet()
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("selection_delete_flux_button")
+                            ) {
+                                Icon(
+                                    Icons.Rounded.DeleteForever,
+                                    contentDescription = "Удалить для Флакса",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
                         }
                     }
                 }
@@ -1801,6 +1896,7 @@ fun ChatDetailScreen(
                                     }
                                     FluxBadge(
                                         userId = chat?.peerUserId,
+                                        fallbackId = chat?.id ?: chatId,
                                         displayName = chat?.title.orEmpty(),
                                         size = 17.dp
                                     )
@@ -2360,8 +2456,22 @@ fun ChatDetailScreen(
             strings = strings,
             onDismiss = { activeCommentsPost = null },
             onFetchComments = onFetchThreadComments,
-            onSendComment = { threadCid, tid, txt ->
-                onSendFormatted(threadCid, txt, emptyList(), null, false, null, false, null, tid)
+            onSendComment = { threadCid, postId, txt ->
+                onSendThreadComment(chatId, postId, threadCid, txt)
+            }
+        )
+    }
+
+    previewStickerForPack?.let { tappedSticker ->
+        StickerSetPreviewSheet(
+            sticker = tappedSticker,
+            onDismiss = { previewStickerForPack = null },
+            onFetchStickerSet = onFetchStickerSetForPreview,
+            onIsSetSaved = onIsStickerSetSaved,
+            onSaveSet = onSaveStickerSet,
+            onRemoveSet = onRemoveStickerSet,
+            onSendSticker = { st ->
+                onSendSticker(chatId, st.localPath.orEmpty(), st.width, st.height, st.emoji, st.stickerId, st.remoteUrl)
             }
         )
     }
@@ -2465,6 +2575,7 @@ fun ChatDetailScreen(
             strings = strings,
             onDismiss = { showStickersSheet = false },
             onFetchStickerSets = onFetchStickerSets,
+            onRefreshStickerSets = onRefreshStickerSets,
             onSelectSticker = { st ->
                 showStickersSheet = false
                 onSendSticker(chatId, st.localPath.orEmpty(), st.width, st.height, st.emoji, st.stickerId, st.remoteUrl)
@@ -2507,6 +2618,7 @@ fun ChatDetailScreen(
                 inputField = TextFieldValue(cur + emoji)
             },
             onFetchStickerSets = onFetchStickerSets,
+            onRefreshStickerSets = onRefreshStickerSets,
             onSelectSticker = { st ->
                 showEmojiSheet = false
                 onSendSticker(chatId, st.localPath.orEmpty(), st.width, st.height, st.emoji, st.stickerId, st.remoteUrl)
@@ -2629,6 +2741,132 @@ fun ChatDetailScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showClearHistoryDialog = false }) { Text(strings.cancel) }
+            }
+        )
+    }
+
+    editHistoryDialogMessage?.let { targetMsg ->
+        val versions = targetMsg.editHistory
+        AlertDialog(
+            onDismissRequest = { editHistoryDialogMessage = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.History,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = {
+                Text(
+                    text = "История изменений",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    item(key = "current_version") {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Текущая версия",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = MaxUiHelpers.formatTimestamp(targetMsg.timestamp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    text = targetMsg.text.ifBlank { "(без текста)" },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+
+                    if (versions.isEmpty()) {
+                        item(key = "no_saved_versions") {
+                            Text(
+                                text = "Предыдущие версии не сохранены. Включите «Режим изменений» в настройках приватности, чтобы Flux сохранял прошлые варианты отредактированных сообщений.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        val reversedVersions = versions.withIndex().reversed().toList()
+                        items(reversedVersions, key = { "ver_${it.index}" }) { indexed ->
+                            val v = indexed.value
+                            val label = if (indexed.index == 0) "Исходная версия" else "Версия #${indexed.index + 1}"
+                            val timeSec = (if (v.timestampMs > 9_999_999_999L) v.timestampMs / 1000L else v.timestampMs).toInt()
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (timeSec > 0) {
+                                            Text(
+                                                text = MaxUiHelpers.formatTimestamp(timeSec),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = v.text,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { editHistoryDialogMessage = null },
+                    modifier = Modifier.testTag("edit_history_close_button")
+                ) {
+                    Text(strings.close)
+                }
             }
         )
     }
@@ -2874,6 +3112,10 @@ private fun MessageBubbleRow(
     onJumpToMessage: (Long) -> Unit = {},
     onOpenSenderProfile: (Long) -> Unit = {},
     onShowReadStatus: () -> Unit = {},
+    onShowEditHistory: () -> Unit = {},
+    showChannelCommentsButton: Boolean = false,
+    onStickerClick: (MessageMediaUi.Sticker) -> Unit = {},
+    onSaveFileAs: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     onPhotoClick: (String) -> Unit,
     onVideoClick: (String) -> Unit,
@@ -3005,7 +3247,7 @@ private fun MessageBubbleRow(
                     onDoubleClick = { if (isSelectionMode) onToggleSelect() else triggerQuickReaction() },
                     onLongClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        if (isSelectionMode) onToggleSelect() else showMenu = true
+                        if (isSelectionMode) onToggleSelect() else onStartSelection()
                     }
                 )
                 .padding(vertical = 2.dp),
@@ -3087,7 +3329,7 @@ private fun MessageBubbleRow(
                             onDoubleClick = { if (isSelectionMode) onToggleSelect() else triggerQuickReaction() },
                             onLongClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                if (isSelectionMode) onToggleSelect() else showMenu = true
+                                if (isSelectionMode) onToggleSelect() else onStartSelection()
                             }
                         )
                 ) {
@@ -3375,7 +3617,10 @@ private fun MessageBubbleRow(
                         is MessageMediaUi.Sticker -> {
                             StickerBubbleView(
                                 sticker = media,
-                                onDownloadFile = onDownloadFile
+                                onDownloadFile = onDownloadFile,
+                                onClick = {
+                                    if (isSelectionMode) onToggleSelect() else onStickerClick(media)
+                                }
                             )
                         }
 
@@ -3761,7 +4006,7 @@ private fun MessageBubbleRow(
                         )
                     }
 
-                    if (message.commentCount > 0) {
+                    if (message.commentCount > 0 || showChannelCommentsButton) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -3782,7 +4027,11 @@ private fun MessageBubbleRow(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = "${strings.commentsLabel} (${message.commentCount})",
+                                    text = if (message.commentCount > 0) {
+                                        "${strings.commentsLabel} (${message.commentCount})"
+                                    } else {
+                                        strings.commentsLabel
+                                    },
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.SemiBold
@@ -3825,7 +4074,7 @@ private fun MessageBubbleRow(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
-                                    text = MaxUiHelpers.formatTimestamp(message.timestamp),
+                                    text = MaxUiHelpers.formatMessageTime(message.timestamp),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color.White.copy(alpha = 0.92f)
                                 )
@@ -3861,7 +4110,7 @@ private fun MessageBubbleRow(
                                 )
                             }
                             Text(
-                                text = MaxUiHelpers.formatTimestamp(message.timestamp),
+                                text = MaxUiHelpers.formatMessageTime(message.timestamp),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = bubbleText.copy(alpha = 0.7f)
                             )
@@ -3916,7 +4165,11 @@ private fun MessageBubbleRow(
                     }
                 }
                 HorizontalDivider()
-                DropdownMenuItem(text = { Text(strings.reply) }, onClick = { showMenu = false; onReply() })
+                DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = null) },
+                    text = { Text(strings.reply) },
+                    onClick = { showMenu = false; onReply() }
+                )
                 DropdownMenuItem(
                     leadingIcon = { Icon(Icons.Rounded.CheckCircleOutline, contentDescription = null) },
                     text = { Text("Выделить") },
@@ -3934,19 +4187,57 @@ private fun MessageBubbleRow(
                     text = { Text("Кто прочитал") },
                     onClick = { showMenu = false; onShowReadStatus() }
                 )
-                if (message.text.isNotBlank()) {
-                    DropdownMenuItem(text = { Text(strings.copy) }, onClick = { showMenu = false; onCopy() })
+                if (message.isEdited || message.editHistory.isNotEmpty()) {
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.Translate, contentDescription = null) },
-                        text = { Text(strings.translateMessage) },
-                        onClick = { showMenu = false; onTranslate() }
+                        leadingIcon = { Icon(Icons.Rounded.History, contentDescription = null) },
+                        text = { Text("История изменений") },
+                        onClick = { showMenu = false; onShowEditHistory() }
+                    )
+                }
+                if (message.text.isNotBlank()) {
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                        text = { Text(strings.copy) },
+                        onClick = { showMenu = false; onCopy() }
                     )
                 }
                 if (message.isOutgoing && message.text.isNotBlank()) {
-                    DropdownMenuItem(text = { Text(strings.edit) }, onClick = { showMenu = false; onEdit() })
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                        text = { Text(strings.edit) },
+                        onClick = { showMenu = false; onEdit() }
+                    )
                 }
-                DropdownMenuItem(text = { Text(strings.forward) }, onClick = { showMenu = false; onForward() })
-                DropdownMenuItem(text = { Text(strings.pin) }, onClick = { showMenu = false; onPin() })
+                if (onSaveFileAs != null) {
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
+                        text = { Text("Сохранить как файл") },
+                        onClick = { showMenu = false; onSaveFileAs() }
+                    )
+                }
+                DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Forward, contentDescription = null) },
+                    text = { Text(strings.forward) },
+                    onClick = { showMenu = false; onForward() }
+                )
+                DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
+                    text = { Text(strings.pin) },
+                    onClick = { showMenu = false; onPin() }
+                )
+                if (message.isOutgoing) {
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        },
+                        text = { Text(strings.deleteForAll, color = MaterialTheme.colorScheme.error) },
+                        onClick = { showMenu = false; onDelete(true) }
+                    )
+                }
                 if (isCurrentUserOwner) {
                     DropdownMenuItem(
                         leadingIcon = {
@@ -3958,7 +4249,7 @@ private fun MessageBubbleRow(
                         },
                         text = {
                             Text(
-                                "Удалить для Flux",
+                                "Удалить для Флакса",
                                 color = MaterialTheme.colorScheme.error,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -3966,14 +4257,6 @@ private fun MessageBubbleRow(
                         onClick = { showMenu = false; onDeleteForFlux() }
                     )
                 }
-                DropdownMenuItem(
-                    text = { Text(strings.deleteForAll, color = MaterialTheme.colorScheme.error) },
-                    onClick = { showMenu = false; onDelete(true) }
-                )
-                DropdownMenuItem(
-                    text = { Text(strings.delete, color = MaterialTheme.colorScheme.error) },
-                    onClick = { showMenu = false; onDelete(false) }
-                )
             }
         }
         }

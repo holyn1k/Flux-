@@ -1349,104 +1349,112 @@ fun FluxContactsTabScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        FluxWallpaperBackground()
-        Column(modifier = Modifier.fillMaxSize()) {
-            FluxPastelBanner(alphaScale = 0.40f) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "Контакты",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    FluxSearchBar(
-                        query = query,
-                        onQueryChange = { query = it },
-                        placeholder = "Поиск",
-                        testTag = "contacts_tab_search"
-                    )
-                }
-            }
-
-            if (loading) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-            } else if (filtered.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = if (query.isBlank()) "Нет контактов" else "Ничего не найдено",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(top = 6.dp, bottom = 92.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    items(filtered, key = { it.id }) { user ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    scope.launch { onOpenUserChat(user.id) }
-                                }
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(modifier = Modifier.clickable { onOpenUserProfile(user.id) }) {
-                                FluxAvatar(
-                                    title = user.fullName,
-                                    localPath = user.avatarLocalPath,
-                                    size = 46.dp,
-                                    isOnline = user.status == UserStatusUi.ONLINE
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = user.fullName,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    if (user.isVerified) {
-                                        FluxVerifiedBadge(size = 15.dp)
-                                    }
-                                    FluxBadge(userId = user.id, displayName = user.fullName, size = 16.dp)
-                                }
-                                Text(
-                                    text = when {
-                                        user.status == UserStatusUi.ONLINE -> "в сети"
-                                        user.phoneNumber.isNotBlank() -> user.phoneNumber
-                                        user.username.isNotBlank() -> "@${user.username}"
-                                        else -> "был(а) недавно"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (user.status == UserStatusUi.ONLINE) LocalFluxColors.current.onlineDot
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        HorizontalDivider(
-                            modifier = Modifier.padding(start = 74.dp),
-                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f)
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            FluxWallpaperBackground()
+            Column(modifier = Modifier.fillMaxSize()) {
+                FluxPastelBanner(alphaScale = 0.40f) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Контакты",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground
                         )
+                        FluxSearchBar(
+                            query = query,
+                            onQueryChange = { query = it },
+                            placeholder = "Поиск",
+                            testTag = "contacts_tab_search"
+                        )
+                    }
+                }
+
+                if (loading) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                } else if (filtered.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (query.isBlank()) "Нет контактов" else "Ничего не найдено",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(top = 6.dp, bottom = 92.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(filtered, key = { it.id }) { user ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        scope.launch { onOpenUserChat(user.id) }
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(modifier = Modifier.clickable { onOpenUserProfile(user.id) }) {
+                                    FluxAvatar(
+                                        title = user.fullName,
+                                        localPath = user.avatarLocalPath,
+                                        size = 46.dp,
+                                        isOnline = user.status == UserStatusUi.ONLINE
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = user.fullName,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onBackground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (user.isVerified) {
+                                            FluxVerifiedBadge(size = 15.dp)
+                                        }
+                                        FluxBadge(userId = user.id, displayName = user.fullName, size = 16.dp)
+                                    }
+                                    Text(
+                                        text = when {
+                                            user.status == UserStatusUi.ONLINE -> "в сети"
+                                            user.phoneNumber.isNotBlank() -> user.phoneNumber
+                                            user.username.isNotBlank() -> "@${user.username}"
+                                            else -> "был(а) недавно"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (user.status == UserStatusUi.ONLINE) LocalFluxColors.current.onlineDot
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 74.dp),
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f)
+                            )
+                        }
                     }
                 }
             }

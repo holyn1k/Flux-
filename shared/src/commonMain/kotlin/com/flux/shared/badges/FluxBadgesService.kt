@@ -377,6 +377,20 @@ object FluxBadgesService {
         return badgeForUser(userId.toString())
     }
 
+    /**
+     * Resolves a custom Flux badge for either a user ID or a chat/channel ID (including negative
+     * IDs used by public MAX channels). Checks [primaryId] first, then [fallbackId].
+     */
+    fun badgeForAnyId(primaryId: Long?, fallbackId: Long? = null): FluxResolvedBadge? {
+        if (primaryId != null && primaryId != 0L) {
+            badgeForUserId(primaryId)?.let { return it }
+        }
+        if (fallbackId != null && fallbackId != 0L && fallbackId != primaryId) {
+            badgeForUserId(fallbackId)?.let { return it }
+        }
+        return null
+    }
+
     fun watchBadges(onChange: (Int) -> Unit): SharedCancellable {
         ensureCacheLoaded()
         val job = scope.launch {

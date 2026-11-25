@@ -115,7 +115,9 @@ data class MaxChat(
     val pinnedMessageId: Long? = null,
     val draftText: String = "",
     val lastMessageTimestampMs: Long = 0L,
-    val lastMessageId: Long = 0L
+    val lastMessageId: Long = 0L,
+    val linkedChatId: Long? = null,
+    val commentsEnabled: Boolean = false
 ) {
     val chatDescriptionText: String get() = description
 }
@@ -275,6 +277,19 @@ data class MaxReplyPreview(
 )
 
 @Serializable
+data class MaxMessageEditVersion(
+    val text: String,
+    val timestampMs: Long
+)
+
+@Serializable
+data class MaxStoredEditHistory(
+    val chatId: Long,
+    val messageId: Long,
+    val versions: List<MaxMessageEditVersion> = emptyList()
+)
+
+@Serializable
 data class MaxMessage(
     val id: Long,
     val chatId: Long,
@@ -299,9 +314,12 @@ data class MaxMessage(
     val entities: List<MaxTextEntity> = emptyList(),
     val inlineButtons: List<List<MaxInlineButton>> = emptyList(),
     val replyCount: Int = 0,
+    val commentChatId: Long? = null,
+    val commentThreadId: Long? = null,
     val isScheduled: Boolean = false,
     val scheduledAtSec: Long = 0L,
-    val timestampMs: Long = timestampSec * 1000L
+    val timestampMs: Long = timestampSec * 1000L,
+    val editHistory: List<MaxMessageEditVersion> = emptyList()
 )
 
 @Serializable

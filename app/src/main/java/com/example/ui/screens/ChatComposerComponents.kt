@@ -243,6 +243,7 @@ fun EmojiStickersGifSheet(
     onDismiss: () -> Unit,
     onInsertEmoji: (String) -> Unit,
     onFetchStickerSets: suspend () -> List<StickerSetUi>,
+    onRefreshStickerSets: (suspend () -> List<StickerSetUi>)? = null,
     onSelectSticker: (StickerItemUi) -> Unit,
     onFetchSavedGifs: suspend () -> List<GifItemUi>,
     onSearchGifs: suspend (String) -> List<GifItemUi>,
@@ -358,7 +359,7 @@ fun EmojiStickersGifSheet(
                                 onClick = {
                                     sheetScope.launch {
                                         stickersLoaded = false
-                                        stickerSets = onFetchStickerSets()
+                                        stickerSets = (onRefreshStickerSets ?: onFetchStickerSets).invoke()
                                         stickersLoaded = true
                                     }
                                 },
@@ -410,7 +411,7 @@ fun EmojiStickersGifSheet(
                                     onClick = {
                                         sheetScope.launch {
                                             stickersLoaded = false
-                                            stickerSets = onFetchStickerSets()
+                                            stickerSets = (onRefreshStickerSets ?: onFetchStickerSets).invoke()
                                             stickersLoaded = true
                                         }
                                     },

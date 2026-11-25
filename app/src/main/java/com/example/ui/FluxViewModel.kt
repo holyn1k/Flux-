@@ -241,6 +241,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                 ghostRead = initial.privacyGhostRead
             )
             max.setKeepDeletedMessages(initial.privacyKeepDeletedMessages)
+            max.setKeepEditHistory(initial.privacyKeepEditHistory)
             max.start(initial.activeAccountId)
         }
         viewModelScope.launch {
@@ -607,7 +608,12 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             chatId = chatId,
             previewText = preview
         )
-        _toastMessage.tryEmit("Удалено для Flux")
+        if (message.isOutgoing) {
+            max.deleteMessages(chatId, listOf(message.id), forMe = false)
+        }
+        _toastMessage.tryEmit(
+            if (message.isOutgoing) "Удалено у всех и для Флакса" else "Удалено для Флакса"
+        )
     }
 
     fun pinMessage(chatId: Long, messageId: Long) {
@@ -1123,6 +1129,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                 ghostRead = p.privacyGhostRead
             )
             max.setKeepDeletedMessages(p.privacyKeepDeletedMessages)
+            max.setKeepEditHistory(p.privacyKeepEditHistory)
             if (key == "find_by_phone") {
                 max.updateServerPrivacy(
                     lastSeenMode = p.privacyLastSeen,
@@ -1313,8 +1320,102 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefsRepo.setQuickReplies(list) }
     }
 
-    suspend fun fetchInstalledStickerSets(): List<StickerSetUi> =
-        max.fetchStickerSets().map { it.toUi() }
+    suspend fun fetchInstalledStickerSets(forceRefresh: Boolean = false): List<StickerSetUi> =
+        max.fetchStickerSets(forceRefresh = forceRefresh).map { it.toUi() }
+
+    suspend fun fetchStickerSetForPreview(setId: Long, stickerId: Long): StickerSetUi? =
+        max.fetchStickerSetById(setId = setId, fallbackStickerId = stickerId)?.toUi()
+
+    fun isStickerSetSaved(setId: Long): Boolean =
+        setId > 0L && max.stickerSets.value.any { it.id == setId }
+
+    suspend fun saveStickerSet(set: StickerSetUi): Boolean {
+        val maxSet = com.flux.shared.max.MaxStickerSet(
+            id = set.id,
+            title = set.title,
+            stickers = set.stickers.map { st ->
+                com.flux.shared.max.MaxSticker(
+                    id = if (st.stickerId > 0L) st.stickerId else st.fileId.toLong(),
+                    emoji = st.emoji,
+                    url = st.remoteUrl ?: st.thumbPath,
+                    width = st.width,
+                    height = st.height
+                )
+            }
+        )
+        val ok = max.addStickerSet(maxSet)
+        if (ok) _toastMessage.tryEmit("Набор «${set.title}» сохранён")
+        return ok
+    }
+
+    suspend fun removeStickerSet(setId: Long): Boolean {
+        val ok = max.removeStickerSet(setId)
+        if (ok) _toastMessage.tryEmit("Набор стикеров удалён")
+        return ok
+    }
+
+    suspend fun exportMessageToUri(chatId: Long, message: MessageItemUi, destUri: Uri): Boolean =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            try {
+                val media = message.media
+                val existingLocal: File? = when (media) {
+                    is MessageMediaUi.Document -> {
+                        media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let(::File)
+                            ?: _fileDownloads.value[message.id]?.localPath?.takeIf { File(it).exists() }?.let(::File)
+                            ?: cachedDownloadFile(message.id, media.fileName).takeIf { it.exists() && it.length() > 0L }
+                    }
+                    is MessageMediaUi.Photo -> media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let(::File)
+                    is MessageMediaUi.Video -> media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let(::File)
+                    is MessageMediaUi.VideoNote -> media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let(::File)
+                    is MessageMediaUi.VoiceNote -> media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let(::File)
+                    is MessageMediaUi.Audio -> media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let(::File)
+                    else -> null
+                }
+
+                if (existingLocal != null && existingLocal.exists() && existingLocal.length() > 0L) {
+                    app.contentResolver.openOutputStream(destUri)?.use { out ->
+                        existingLocal.inputStream().use { input -> input.copyTo(out) }
+                    } ?: return@withContext false
+                    _toastMessage.tryEmit("Файл сохранён")
+                    return@withContext true
+                }
+
+                val resolvedUrl = resolveMediaUrl(chatId, message.id, media)
+                if (resolvedUrl.isNullOrBlank()) {
+                    _toastMessage.tryEmit("Не удалось получить ссылку для сохранения файла")
+                    return@withContext false
+                }
+                if (!resolvedUrl.startsWith("http", ignoreCase = true) && File(resolvedUrl).exists()) {
+                    app.contentResolver.openOutputStream(destUri)?.use { out ->
+                        File(resolvedUrl).inputStream().use { input -> input.copyTo(out) }
+                    } ?: return@withContext false
+                    _toastMessage.tryEmit("Файл сохранён")
+                    return@withContext true
+                }
+
+                val client = com.flux.shared.max.platformMaxOkHttpClient()
+                val req = okhttp3.Request.Builder()
+                    .url(resolvedUrl)
+                    .header("User-Agent", com.flux.shared.max.MaxEndpoints.DEFAULT_MOBILE_USER_AGENT)
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        _toastMessage.tryEmit("Ошибка загрузки файла: HTTP ${resp.code}")
+                        return@withContext false
+                    }
+                    val body = resp.body ?: return@withContext false
+                    app.contentResolver.openOutputStream(destUri)?.use { out ->
+                        body.byteStream().use { input -> input.copyTo(out) }
+                    } ?: return@withContext false
+                }
+                _toastMessage.tryEmit("Файл сохранён")
+                true
+            } catch (e: Throwable) {
+                _toastMessage.tryEmit("Не удалось сохранить файл: ${e.message ?: "ошибка"}")
+                false
+            }
+        }
 
     fun sendSticker(
         chatId: Long,
@@ -1633,10 +1734,9 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                 localPath = savedCopy?.absolutePath ?: path,
                 durationSec = 0
             )
-            _toastMessage.tryEmit(
-                if (posted != null) "История опубликована в MAX"
-                else "Не удалось опубликовать историю на сервере MAX"
-            )
+            if (posted != null) {
+                _toastMessage.tryEmit("История опубликована в MAX")
+            }
         }
     }
 
@@ -1655,10 +1755,9 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                 localPath = savedCopy?.absolutePath ?: path,
                 durationSec = durationSec.toInt().coerceAtLeast(1)
             )
-            _toastMessage.tryEmit(
-                if (posted != null) "Видеоистория опубликована в MAX"
-                else "Не удалось опубликовать видеоисторию на сервере MAX"
-            )
+            if (posted != null) {
+                _toastMessage.tryEmit("Видеоистория опубликована в MAX")
+            }
         }
     }
 
@@ -1671,7 +1770,28 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         Result.failure(UnsupportedOperationException())
 
     suspend fun fetchForumTopicMessages(chatId: Long, topicId: Int): List<MessageItemUi> = emptyList()
-    suspend fun fetchThreadComments(chatId: Long, messageId: Long): Pair<Long, List<MessageItemUi>>? = null
+    suspend fun fetchThreadComments(chatId: Long, messageId: Long): Pair<Long, List<MessageItemUi>>? {
+        val result = max.fetchChannelPostComments(chatId, messageId) ?: return null
+        return result.first to result.second.map { it.toUi() }
+    }
+
+    suspend fun sendThreadComment(
+        channelChatId: Long,
+        postMessageId: Long,
+        threadChatId: Long,
+        text: String
+    ): Boolean {
+        val ok = max.sendChannelPostComment(
+            channelChatId = channelChatId,
+            postMessageId = postMessageId,
+            threadChatId = threadChatId,
+            text = text
+        )
+        if (!ok) {
+            _toastMessage.tryEmit("Не удалось отправить комментарий")
+        }
+        return ok
+    }
 
     fun setChatAutoDeleteTime(chatId: Long, seconds: Int) {
         max.setChatAutoDelete(chatId, seconds)

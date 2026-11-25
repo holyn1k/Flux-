@@ -103,6 +103,7 @@ class FluxApp : Application(), ImageLoaderFactory {
             val prefs = runCatching { preferencesRepository.preferencesFlow.first() }.getOrNull()
             maxEngine.setVpnBypassEnabled(prefs?.vpnBypassEnabled ?: true)
             maxEngine.setKeepDeletedMessages(prefs?.privacyKeepDeletedMessages ?: false)
+            maxEngine.setKeepEditHistory(prefs?.privacyKeepEditHistory ?: false)
             val bgEnabled = prefs?.backgroundSyncEnabled != false
             val showBanner = prefs?.showBackgroundNotification != false
             MaxBackgroundService.saveKeepAlivePrefs(this@FluxApp, bgEnabled, showBanner)

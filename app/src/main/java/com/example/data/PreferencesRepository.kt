@@ -91,6 +91,7 @@ data class UserAppPreferences(
     val privacyHideTyping: Boolean = false,
     val privacyGhostRead: Boolean = false,
     val privacyKeepDeletedMessages: Boolean = false,
+    val privacyKeepEditHistory: Boolean = false,
     val privacyBlockScreenshots: Boolean = false,
     val privacyLockScreenHidePreview: Boolean = false,
     val cacheAutoCleanEnabled: Boolean = true,
@@ -160,6 +161,7 @@ class PreferencesRepository(private val context: Context) {
         val PRIVACY_HIDE_TYPING = booleanPreferencesKey("privacy_hide_typing")
         val PRIVACY_GHOST_READ = booleanPreferencesKey("privacy_ghost_read")
         val PRIVACY_KEEP_DELETED = booleanPreferencesKey("privacy_keep_deleted")
+        val PRIVACY_KEEP_EDIT_HISTORY = booleanPreferencesKey("privacy_keep_edit_history")
         val PRIVACY_BLOCK_SCREENSHOTS = booleanPreferencesKey("privacy_block_screenshots")
         val PRIVACY_LOCK_HIDE_PREVIEW = booleanPreferencesKey("privacy_lock_hide_preview")
         val CACHE_AUTO_CLEAN = booleanPreferencesKey("cache_auto_clean")
@@ -297,6 +299,7 @@ class PreferencesRepository(private val context: Context) {
             privacyHideTyping = prefs[Keys.PRIVACY_HIDE_TYPING] ?: false,
             privacyGhostRead = prefs[Keys.PRIVACY_GHOST_READ] ?: false,
             privacyKeepDeletedMessages = prefs[Keys.PRIVACY_KEEP_DELETED] ?: false,
+            privacyKeepEditHistory = prefs[Keys.PRIVACY_KEEP_EDIT_HISTORY] ?: false,
             privacyBlockScreenshots = prefs[Keys.PRIVACY_BLOCK_SCREENSHOTS] ?: false,
             privacyLockScreenHidePreview = prefs[Keys.PRIVACY_LOCK_HIDE_PREVIEW] ?: false,
             cacheAutoCleanEnabled = prefs[Keys.CACHE_AUTO_CLEAN] ?: true,
@@ -500,6 +503,7 @@ class PreferencesRepository(private val context: Context) {
                 "hide_typing" -> it[Keys.PRIVACY_HIDE_TYPING] = enabled
                 "ghost_read" -> it[Keys.PRIVACY_GHOST_READ] = enabled
                 "keep_deleted" -> it[Keys.PRIVACY_KEEP_DELETED] = enabled
+                "keep_edit_history" -> it[Keys.PRIVACY_KEEP_EDIT_HISTORY] = enabled
                 "block_screenshots" -> it[Keys.PRIVACY_BLOCK_SCREENSHOTS] = enabled
                 "lock_hide_preview" -> it[Keys.PRIVACY_LOCK_HIDE_PREVIEW] = enabled
             }

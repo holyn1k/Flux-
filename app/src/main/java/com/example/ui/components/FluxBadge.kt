@@ -75,16 +75,20 @@ fun FluxBadge(
     userId: Long?,
     displayName: String = "",
     size: Dp = 18.dp,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    fallbackId: Long? = null
 ) {
-    if (userId == null || userId == 0L) return
+    val hasPrimary = userId != null && userId != 0L
+    val hasFallback = fallbackId != null && fallbackId != 0L
+    if (!hasPrimary && !hasFallback) return
     val snapshot = LocalFluxBadgesSnapshot.current
-    val badge = remember(userId, snapshot.revision) {
-        FluxBadgesService.badgeForUserId(userId)
+    val badge = remember(userId, fallbackId, snapshot.revision) {
+        FluxBadgesService.badgeForAnyId(userId, fallbackId)
     } ?: return
 
+    val resolvedKey = badge.userId
     val hasText = badge.text.isNotBlank()
-    var showDetailDialog by remember(userId, badge.badgeId) { mutableStateOf(false) }
+    var showDetailDialog by remember(resolvedKey, badge.badgeId) { mutableStateOf(false) }
 
     val clickModifier = if (hasText) {
         Modifier.clickable(
@@ -100,7 +104,7 @@ fun FluxBadge(
         modifier = modifier
             .size(size)
             .then(clickModifier)
-            .testTag("flux_badge_$userId"),
+            .testTag("flux_badge_$resolvedKey"),
         contentAlignment = Alignment.Center
     ) {
         FluxSvgIcon(

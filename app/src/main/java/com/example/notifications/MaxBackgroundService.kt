@@ -270,6 +270,7 @@ class MaxBackgroundService : Service() {
                 }
                 engine.setVpnBypassEnabled(prefs?.vpnBypassEnabled ?: true)
                 engine.setKeepDeletedMessages(prefs?.privacyKeepDeletedMessages ?: false)
+                engine.setKeepEditHistory(prefs?.privacyKeepEditHistory ?: false)
                 engine.start(prefs?.activeAccountId ?: "default")
                 if (prefs?.backgroundSyncEnabled != false) {
                     MaxSyncWorker.schedule(this@MaxBackgroundService)

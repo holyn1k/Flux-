@@ -289,8 +289,10 @@ fun RichFormattedMessageText(
 fun StickerBubbleView(
     sticker: MessageMediaUi.Sticker,
     size: Dp = 136.dp,
-    onDownloadFile: (Int) -> Unit
+    onDownloadFile: (Int) -> Unit,
+    onClick: (() -> Unit)? = null
 ) {
+    val context = LocalContext.current
     val localPath = sticker.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
     val remoteUrl = sticker.remoteUrl?.takeIf { it.isNotBlank() }
 
@@ -299,14 +301,25 @@ fun StickerBubbleView(
         !low.endsWith(".json") && !low.endsWith(".tgs") && !low.endsWith(".lottie")
     }
 
+    val clickMod = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
+
     if (localPath == null && isRasterRemote && remoteUrl != null) {
+        val req = remember(remoteUrl) {
+            coil.request.ImageRequest.Builder(context)
+                .data(remoteUrl)
+                .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
+                .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+                .crossfade(false)
+                .build()
+        }
         Image(
-            painter = rememberAsyncImagePainter(model = remoteUrl),
+            painter = rememberAsyncImagePainter(model = req),
             contentDescription = sticker.emoji.ifBlank { "Sticker" },
             contentScale = ContentScale.Fit,
             modifier = Modifier
                 .size(size)
                 .clip(RoundedCornerShape(12.dp))
+                .then(clickMod)
         )
         return
     }
@@ -315,7 +328,7 @@ fun StickerBubbleView(
         Box(
             modifier = Modifier
                 .size(size)
-                .clickable { onDownloadFile(sticker.fileId) },
+                .clickable { onClick?.invoke() ?: onDownloadFile(sticker.fileId) },
             contentAlignment = Alignment.Center
         ) {
             Text(text = sticker.emoji.ifBlank { "🙂" }, fontSize = 52.sp)

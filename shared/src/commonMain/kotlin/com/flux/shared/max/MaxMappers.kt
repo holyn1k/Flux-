@@ -291,6 +291,29 @@ object MaxMappers {
             ?: obj.str("draft")
             ?: ""
 
+        val linkedChatId = (
+            obj.longOrNull("linkedChatId")
+                ?: obj.longOrNull("commentsChatId")
+                ?: obj.longOrNull("commentChatId")
+                ?: obj.longOrNull("discussionChatId")
+                ?: obj.obj("linkedChat")?.longOrNull("id")
+                ?: obj.obj("commentsChat")?.longOrNull("id")
+                ?: obj.obj("chatLink")?.longOrNull("chatId")
+                ?: obj.obj("options")?.longOrNull("linkedChatId")
+                ?: obj.obj("options")?.longOrNull("commentsChatId")
+            )?.takeIf { it != 0L && it != id }
+
+        val commentsEnabled = linkedChatId != null ||
+            "COMMENTS" in chatOptions ||
+            "HAS_COMMENTS" in chatOptions ||
+            "COMMENTS_ENABLED" in chatOptions ||
+            "DISCUSSION" in chatOptions ||
+            (obj.boolOrNull("commentsEnabled") == true) ||
+            (obj.boolOrNull("hasComments") == true) ||
+            (obj.boolOrNull("allowComments") == true) ||
+            (obj.obj("options")?.boolOrNull("COMMENTS") == true) ||
+            (obj.obj("options")?.boolOrNull("commentsEnabled") == true)
+
         return MaxChat(
             id = id,
             title = title,
@@ -316,7 +339,9 @@ object MaxMappers {
             pinnedMessageId = pinnedMessageId,
             draftText = draftText,
             lastMessageTimestampMs = rawLastMsgMs,
-            lastMessageId = lastMsgId
+            lastMessageId = lastMsgId,
+            linkedChatId = linkedChatId,
+            commentsEnabled = commentsEnabled
         )
     }
 
@@ -474,7 +499,33 @@ object MaxMappers {
         }
 
         val reactions = parseReactions(obj.obj("reactionInfo") ?: obj.obj("reactions"))
-        val views = obj.obj("stats")?.intOrNull("views") ?: obj.intOrNull("views") ?: 0
+        val statsObj = obj.obj("stats") ?: obj.obj("stat")
+        val views = statsObj?.intOrNull("views") ?: obj.intOrNull("views") ?: 0
+        val threadObj = obj.obj("thread") ?: obj.obj("comments") ?: obj.obj("discussion")
+        val replyCount = statsObj?.intOrNull("comments")
+            ?: statsObj?.intOrNull("replies")
+            ?: threadObj?.intOrNull("count")
+            ?: threadObj?.intOrNull("messagesCount")
+            ?: threadObj?.intOrNull("commentsCount")
+            ?: obj.intOrNull("commentsCount")
+            ?: obj.intOrNull("commentCount")
+            ?: obj.intOrNull("repliesCount")
+            ?: obj.intOrNull("replyCount")
+            ?: linkObj?.intOrNull("commentsCount")
+            ?: 0
+        val commentChatId = (
+            threadObj?.longOrNull("chatId")
+                ?: obj.longOrNull("commentsChatId")
+                ?: obj.longOrNull("commentChatId")
+                ?: obj.longOrNull("discussionChatId")
+                ?: obj.longOrNull("linkedChatId")
+            )?.takeIf { it != 0L }
+        val commentThreadId = (
+            threadObj?.longOrNull("id")
+                ?: threadObj?.longOrNull("threadId")
+                ?: threadObj?.longOrNull("messageId")
+                ?: obj.longOrNull("threadId")
+            )?.takeIf { it != 0L }
         val delayedFireRaw = obj.obj("delayedAttributes")?.longOrNull("timeToFire") ?: 0L
         val scheduledAtSec = if (delayedFireRaw > 0L) normalizeTimestampSec(delayedFireRaw) else 0L
 
@@ -498,6 +549,9 @@ object MaxMappers {
             reactions = reactions,
             entities = entities,
             inlineButtons = inlineButtons,
+            replyCount = replyCount.coerceAtLeast(0),
+            commentChatId = commentChatId,
+            commentThreadId = commentThreadId,
             isScheduled = scheduledAtSec > 0L,
             scheduledAtSec = scheduledAtSec,
             timestampMs = timeMs

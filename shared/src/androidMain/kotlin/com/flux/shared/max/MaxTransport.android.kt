@@ -549,21 +549,29 @@ actual class PlatformBinarySocket actual constructor() {
         @Volatile
         var outputStream: OutputStream? = null
 
+        val writeExecutor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "max-bin-writer").apply { isDaemon = true }
+        }
+
         var readerJob: Job? = null
 
         fun closeQuietly() {
             closedByClient = true
             readerJob?.cancel()
             readerJob = null
-            runCatching { outputStream?.close() }
-            runCatching { sslSocket?.close() }
+            val out = outputStream
+            val sock = sslSocket
             outputStream = null
             sslSocket = null
+            runCatching { writeExecutor.shutdownNow() }
+            Thread({
+                runCatching { out?.close() }
+                runCatching { sock?.close() }
+            }, "max-bin-closer").apply { isDaemon = true }.start()
         }
     }
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val writeExecutor = Executors.newSingleThreadExecutor()
 
     init {
         if (MaxPacketCodec.platformBinaryFallbackDecoder == null) {
@@ -815,7 +823,7 @@ actual class PlatformBinarySocket actual constructor() {
         val out = session.outputStream ?: return false
         if (session.closedByClient || session.sslSocket?.isClosed == true) return false
         return runCatching {
-            writeExecutor.execute {
+            session.writeExecutor.execute {
                 if (session.closedByClient || currentSession !== session) return@execute
                 try {
                     out.write(frameBytes)

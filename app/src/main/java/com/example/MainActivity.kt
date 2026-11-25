@@ -867,7 +867,18 @@ fun FluxRootApp(
                             viewModel.forwardMessages(to, from, ids, hideAuthor)
                         },
                         onCancelPollVote = { cid, mid -> viewModel.cancelPollVote(cid, mid) },
-                        onDeleteMessageForFlux = { cid, msg -> viewModel.deleteMessageForFlux(cid, msg) }
+                        onDeleteMessageForFlux = { cid, msg -> viewModel.deleteMessageForFlux(cid, msg) },
+                        onRefreshStickerSets = { viewModel.fetchInstalledStickerSets(forceRefresh = true) },
+                        onFetchStickerSetForPreview = { sid, stId -> viewModel.fetchStickerSetForPreview(sid, stId) },
+                        onIsStickerSetSaved = { sid -> viewModel.isStickerSetSaved(sid) },
+                        onSaveStickerSet = { pack -> viewModel.saveStickerSet(pack) },
+                        onRemoveStickerSet = { sid -> viewModel.removeStickerSet(sid) },
+                        onSendThreadComment = { chId, postId, threadCid, txt ->
+                            viewModel.sendThreadComment(chId, postId, threadCid, txt)
+                        },
+                        onExportMessageFileToUri = { cid, msg, destUri ->
+                            viewModel.exportMessageToUri(cid, msg, destUri)
+                        }
                     )
                 }
 

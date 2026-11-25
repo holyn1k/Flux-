@@ -355,12 +355,13 @@ fun ThreadCommentsSheet(
     strings: FluxStrings,
     onDismiss: () -> Unit,
     onFetchComments: suspend (Long, Long) -> Pair<Long, List<MessageItemUi>>?,
-    onSendComment: (threadChatId: Long, threadId: Long, text: String) -> Unit
+    onSendComment: suspend (threadChatId: Long, threadId: Long, text: String) -> Boolean
 ) {
     val scope = rememberCoroutineScope()
     var threadChatId by remember { mutableStateOf<Long?>(null) }
     var comments by remember { mutableStateOf<List<MessageItemUi>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var sending by remember { mutableStateOf(false) }
     var commentText by remember { mutableStateOf("") }
 
     suspend fun reload() {
@@ -443,7 +444,7 @@ fun ThreadCommentsSheet(
                                             color = MaterialTheme.colorScheme.primary
                                         )
                                         Text(
-                                            text = MaxUiHelpers.formatTimestamp(item.timestamp),
+                                            text = MaxUiHelpers.formatMessageTime(item.timestamp),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -484,19 +485,31 @@ fun ThreadCommentsSheet(
                     onClick = {
                         val txt = commentText.trim()
                         val targetCid = threadChatId ?: chatId
-                        if (txt.isNotBlank()) {
-                            onSendComment(targetCid, postMessage.id, txt)
+                        if (txt.isNotBlank() && !sending) {
+                            sending = true
                             commentText = ""
-                            scope.launch { reload() }
+                            scope.launch {
+                                runCatching { onSendComment(targetCid, postMessage.id, txt) }
+                                sending = false
+                                reload()
+                            }
                         }
                     },
-                    enabled = commentText.isNotBlank(),
+                    enabled = commentText.isNotBlank() && !sending,
                     modifier = Modifier
                         .size(46.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.primary)
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send", tint = MaterialTheme.colorScheme.onPrimary)
+                    if (sending) {
+                        CircularProgressIndicator(
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    } else {
+                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send", tint = MaterialTheme.colorScheme.onPrimary)
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))
