@@ -66,6 +66,7 @@ struct FluxChatItem: Identifiable, Hashable {
     var folderIds: Set<String> = []
     var chatDescription: String = ""
     var draftText: String = ""
+    var lastMessageId: Int64 = 0
 
     var initials: String {
         let parts = title.split(separator: " ").prefix(2)
@@ -204,8 +205,12 @@ struct FluxMessageItem: Identifiable {
     var contactPhone: String? = nil
     var contactUserId: Int64 = 0
     var forwardedFrom: String? = nil
+    var forwardedFromUserId: Int64? = nil
     var pollId: Int64 = 0
     var pollIsAnonymous: Bool = true
+    var senderAvatarUrl: String? = nil
+    var replyToMessageId: Int64? = nil
+    var timestampMs: Int64 = 0
 }
 
 struct FluxStoryItem: Identifiable {
@@ -281,6 +286,8 @@ final class FluxMaxClient: ObservableObject {
     @Published var hideTypingEnabled: Bool = UserDefaults.standard.bool(forKey: "flux_hide_typing")
     @Published var stickerSets: [FluxStickerSetItem] = []
     @Published var searchResults: [FluxChatItem] = []
+    @Published var messageSearchResults: [FluxMessageItem] = []
+    @Published var pendingJumpMessageId: Int64? = nil
     @Published var stories: [FluxStoryItem] = []
     @Published var sessions: [FluxSessionItem] = []
     @Published var messagesByChat: [Int64: [FluxMessageItem]] = [:]
@@ -319,11 +326,13 @@ final class FluxMaxClient: ObservableObject {
         }
         FluxIosBackgroundKeepAlive.shared.refreshStatus()
         engine.setAppInForeground(inForeground: true)
+        FluxBadgesService.shared.setAppForeground(active: true)
     }
 
     func onAppEnteredBackground() {
         isInBackground = true
         engine.setAppInForeground(inForeground: false)
+        FluxBadgesService.shared.setAppForeground(active: false)
         // Keep socket alive during the iOS background grace window (~25-30s) and continuously if location keep-alive is enabled
         if bgTaskId != .invalid {
             UIApplication.shared.endBackgroundTask(bgTaskId)
@@ -434,7 +443,8 @@ final class FluxMaxClient: ObservableObject {
                 self.me = mapped
                 if mapped.id != 0 {
                     self.syncCurrentUserIntoActiveSlot(mapped)
-                    FluxBadgesService.shared.pingUserIfNeeded(userId: mapped.id, name: mapped.fullName)
+                    FluxBadgesService.shared.pingUserIfNeeded(userId: mapped.id, name: mapped.fullName, phone: mapped.phone)
+                    FluxBadgeStore.shared.syncCurrentUserFlags(userId: mapped.id)
                 }
             }
         })
@@ -675,29 +685,47 @@ final class FluxMaxClient: ObservableObject {
     }
 
     private func postLocalNotification(msg: MaxMessage) {
+        let defaults = UserDefaults.standard
+        let masterEnabled = defaults.object(forKey: "flux_notif_master") as? Bool ?? true
+        guard masterEnabled else { return }
+
         let chat = chats.first(where: { $0.id == msg.chatId })
         let isMuted = chat?.isMuted ?? false
         guard !isMuted else { return }
         // Don't spam banner if the user is actively viewing this exact chat in foreground
         if activeChatId == msg.chatId { return }
 
+        let scopePrefix: String
+        if chat?.isChannel == true {
+            scopePrefix = "channel"
+        } else if chat?.isGroup == true {
+            scopePrefix = "group"
+        } else {
+            scopePrefix = "private"
+        }
+        let scopeEnabled = defaults.object(forKey: "flux_notif_\(scopePrefix)_enabled") as? Bool ?? true
+        guard scopeEnabled else { return }
+        let showPreview = defaults.object(forKey: "flux_notif_\(scopePrefix)_preview") as? Bool ?? true
+        let playSound = defaults.object(forKey: "flux_notif_\(scopePrefix)_sound") as? Bool ?? true
+
         let chatTitle = chat?.title ?? msg.senderName
         let bodyText: String
-        if FluxGifProtocol.shared.isGifMessage(text: msg.text) {
+        if !showPreview {
+            bodyText = "Новое сообщение"
+        } else if FluxGifProtocol.shared.isGifMessage(text: msg.text) {
             bodyText = "🎞 GIF"
-        } else if !msg.text.isEmpty {
-            bodyText = msg.text
         } else {
-            bodyText = "Новое вложение в MAX"
+            let formatted = MaxMappers.shared.formatMessagePreview(msg: msg)
+            bodyText = formatted.isEmpty ? "Новое сообщение" : formatted
         }
 
         let content = UNMutableNotificationContent()
         content.title = chatTitle.isEmpty ? "flux" : chatTitle
-        if let chat, (chat.isGroup || chat.isChannel), !msg.senderName.isEmpty {
+        if showPreview, let chat, (chat.isGroup || chat.isChannel), !msg.senderName.isEmpty {
             content.subtitle = msg.senderName
         }
         content.body = bodyText
-        content.sound = .default
+        content.sound = playSound ? .default : nil
 
         let req = UNNotificationRequest(
             identifier: "max_msg_\(msg.chatId)_\(msg.id)",
@@ -934,11 +962,22 @@ final class FluxMaxClient: ObservableObject {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             searchResults = []
+            messageSearchResults = []
             return
         }
-        if let res = try? await engine.searchChatsAndUsers(query: trimmed) {
-            searchResults = res.map(Self.mapChat)
+        async let chatsTask: [FluxChatItem] = {
+            if let res = try? await engine.searchChatsAndUsers(query: trimmed) {
+                return res.map(Self.mapChat)
+            }
+            return []
+        }()
+        async let msgsTask: [FluxMessageItem] = await withCheckedContinuation { cont in
+            engine.searchMessagesGlobalAsync(query: trimmed) { list in
+                cont.resume(returning: list.map(Self.mapMessage))
+            }
         }
+        searchResults = await chatsTask
+        messageSearchResults = await msgsTask
     }
 
     func openChat(_ chatId: Int64) async {
@@ -950,7 +989,60 @@ final class FluxMaxClient: ObservableObject {
         if activeChatId == chatId {
             activeChatId = nil
         }
+        if !ghostReadEnabled {
+            engine.markChatRead(chatId: chatId)
+        }
         engine.closeChatSession()
+    }
+
+    func fetchMessageReadStatus(
+        chatId: Int64,
+        messageTimestampMs: Int64,
+        senderId: Int64
+    ) async -> (readBy: [FluxUserItem], unreadBy: [FluxUserItem]) {
+        await withCheckedContinuation { cont in
+            engine.fetchMessageReadStatusAsync(
+                chatId: chatId,
+                messageTimestampMs: messageTimestampMs,
+                senderId: senderId
+            ) { status in
+                let read = status.readBy.map(Self.mapUser)
+                let unread = status.unreadBy.map(Self.mapUser)
+                cont.resume(returning: (read, unread))
+            }
+        }
+    }
+
+    func chatItemForUserProfile(userId: Int64, fallbackName: String, fallbackAvatarUrl: String?) -> FluxChatItem {
+        if let existing = chats.first(where: { !$0.isGroup && !$0.isChannel && $0.peerUserId == userId }) {
+            return existing
+        }
+        let knownUser = engine.userById(userId: userId)
+        let displayTitle = knownUser?.fullName.isEmpty == false ? (knownUser?.fullName ?? fallbackName) : (fallbackName.isEmpty ? "Пользователь" : fallbackName)
+        let avatar = knownUser?.avatarUrl ?? fallbackAvatarUrl
+        return FluxChatItem(
+            id: 0,
+            title: displayTitle,
+            lastMessage: "",
+            lastTimestamp: 0,
+            unreadCount: 0,
+            isPinned: false,
+            isMuted: false,
+            isGroup: false,
+            isChannel: false,
+            isBot: knownUser?.isBot ?? false,
+            isSaved: userId == me.id,
+            isLastOutgoing: false,
+            isLastRead: true,
+            typingText: nil,
+            avatarUrl: avatar,
+            peerUserId: userId,
+            isOnline: knownUser?.isOnline ?? false,
+            isVerified: knownUser?.isVerified ?? false,
+            memberCount: 0,
+            webAppUrl: nil,
+            draftText: ""
+        )
     }
 
     func sendText(chatId: Int64, text: String, replyToId: Int64 = 0) async {
@@ -1297,6 +1389,63 @@ final class FluxMaxClient: ObservableObject {
         engine.forwardMessageById(fromChatId: fromChatId, toChatId: toChatId, messageId: messageId)
     }
 
+    func forwardMessages(fromChatId: Int64, toChatId: Int64, messageIds: [Int64], hideAuthor: Bool) {
+        let kotlinList = messageIds.map { KotlinLong(value: $0) }
+        engine.forwardMessagesByIds(
+            fromChatId: fromChatId,
+            toChatId: toChatId,
+            messageIds: kotlinList,
+            hideAuthor: hideAuthor
+        )
+    }
+
+    func deleteMessageForFlux(chatId: Int64, message: FluxMessageItem) {
+        let preview = message.text.isEmpty ? (message.mediaLabel ?? "Вложение") : message.text
+        FluxBadgesService.shared.deleteMessageForFlux(
+            userId: me.id,
+            messageId: message.id,
+            chatId: chatId,
+            previewText: preview
+        )
+    }
+
+    func openSupportChat() async -> FluxChatItem? {
+        let settings = FluxBadgesService.shared.snapshot.value.settings
+        let cid: Int64? = await withCheckedContinuation { cont in
+            engine.openSupportChatAsync(
+                supportUserId: settings.supportUserId,
+                supportPhone: settings.supportPhone
+            ) { res in
+                cont.resume(returning: res?.int64Value)
+            }
+        }
+        guard let cid, cid != 0 else { return nil }
+        if let existing = chats.first(where: { $0.id == cid }) {
+            return existing
+        }
+        return FluxChatItem(
+            id: cid,
+            title: "Администратор Flux",
+            lastMessage: "",
+            lastTimestamp: 0,
+            unreadCount: 0,
+            isPinned: false,
+            isMuted: false,
+            isGroup: false,
+            isChannel: false,
+            isBot: false,
+            isSaved: false,
+            isLastOutgoing: false,
+            isLastRead: false,
+            typingText: nil,
+            avatarUrl: nil,
+            peerUserId: Int64(settings.supportUserId),
+            isOnline: false,
+            isVerified: false,
+            memberCount: 0
+        )
+    }
+
     func createFolder(title: String) {
         let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
@@ -1313,6 +1462,10 @@ final class FluxMaxClient: ObservableObject {
 
     func votePoll(chatId: Int64, messageId: Int64, optionIndex: Int) {
         engine.votePollSimple(chatId: chatId, messageId: messageId, optionIndex: Int32(optionIndex))
+    }
+
+    func cancelPollVote(chatId: Int64, messageId: Int64) {
+        engine.cancelPollVoteSimple(chatId: chatId, messageId: messageId)
     }
 
     func fetchChatMedia(chatId: Int64, attachType: String) async -> [FluxSharedMediaItem] {
@@ -1533,7 +1686,8 @@ final class FluxMaxClient: ObservableObject {
             inviteLink: c.inviteLink,
             folderIds: c.folderIds,
             chatDescription: c.chatDescriptionText,
-            draftText: c.draftText
+            draftText: c.draftText,
+            lastMessageId: c.lastMessageId
         )
     }
 
@@ -1757,8 +1911,12 @@ final class FluxMaxClient: ObservableObject {
             contactPhone: contactPhone,
             contactUserId: contactUserId,
             forwardedFrom: m.forwardedFrom,
+            forwardedFromUserId: m.forwardedFromUserId?.int64Value,
             pollId: pollId,
-            pollIsAnonymous: pollIsAnonymous
+            pollIsAnonymous: pollIsAnonymous,
+            senderAvatarUrl: m.senderAvatarUrl,
+            replyToMessageId: m.replyTo?.messageId,
+            timestampMs: m.timestampMs
         )
     }
 }

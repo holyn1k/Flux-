@@ -6,11 +6,15 @@ import FluxShared
 
 struct FluxRootView: View {
     @EnvironmentObject private var maxClient: FluxMaxClient
+    @ObservedObject private var badgeStore = FluxBadgeStore.shared
     @AppStorage("flux_language") private var langCode: String = "ru"
     @AppStorage("flux_theme_mode") private var themeMode: String = "system"
     @AppStorage("flux_palette_id") private var paletteId: String = "flux_pastel"
     @AppStorage("flux_accepted_terms") private var acceptedTerms: Bool = false
     @AppStorage("flux_ios_bg_agreement_v11") private var acceptedBgAgreement: Bool = false
+    @AppStorage("flux_v12_setup_completed") private var postLoginSetupCompleted: Bool = false
+    @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "modern"
+    @AppStorage("flux_nav_bar_style") private var navBarStyle: String = "bottom_bar"
     @AppStorage("flux_m3_expressive") private var m3Expressive: Bool = false
     @AppStorage("flux_anim_speed") private var animSpeed: String = "slow"
     @AppStorage("flux_custom_colors_enabled") private var customColorsEnabled: Bool = false
@@ -49,7 +53,11 @@ struct FluxRootView: View {
         )
     }
 
+    @State private var isCallMinimized: Bool = false
+    @State private var bannedSupportChat: FluxChatItem? = nil
+
     var body: some View {
+        let isFullScreenCallActive = maxClient.activeCall != nil && !isCallMinimized
         ZStack {
             Group {
                 if !acceptedTerms {
@@ -74,20 +82,71 @@ struct FluxRootView: View {
                 } else if maxClient.authStage != .ready {
                     AuthFlowScreen(strings: strings, palette: palette, animSpeed: animSpeed)
                         .transition(.opacity.combined(with: .move(edge: .trailing)))
+                } else if badgeStore.banned {
+                    if let supportChat = bannedSupportChat {
+                        ChatDetailScreen(
+                            chat: supportChat,
+                            strings: strings,
+                            palette: palette,
+                            isSupportOnlyBannedMode: true,
+                            onSupportBack: { bannedSupportChat = nil }
+                        )
+                    } else {
+                        FluxIosBannedScreen(
+                            palette: palette,
+                            onOpenSupport: {
+                                Task {
+                                    if let chat = await maxClient.openSupportChat() {
+                                        bannedSupportChat = chat
+                                    }
+                                }
+                            },
+                            onCheckStatus: {
+                                Task {
+                                    _ = await badgeStore.refreshPublic()
+                                    if maxClient.me.id != 0 {
+                                        badgeStore.syncCurrentUserFlags(userId: maxClient.me.id)
+                                    }
+                                }
+                            }
+                        )
+                    }
+                } else if !postLoginSetupCompleted {
+                    FluxIosPostLoginSetupWizard(
+                        palette: palette,
+                        selectedDesign: $chatDesignStyle,
+                        selectedNavStyle: $navBarStyle,
+                        onRequestNotifications: {
+                            FluxIosBackgroundKeepAlive.shared.requestNotificationsAndAlwaysLocation()
+                        },
+                        onComplete: {
+                            postLoginSetupCompleted = true
+                        }
+                    )
                 } else {
                     MainShellScreen(strings: strings, palette: palette, animSpeed: animSpeed)
                         .transition(.opacity.combined(with: .scale(scale: 0.98)))
                 }
             }
+            .allowsHitTesting(!isFullScreenCallActive)
+            .accessibilityHidden(isFullScreenCallActive)
             .animation(FluxMotion.flow(speed: animSpeed), value: acceptedTerms)
             .animation(FluxMotion.flow(speed: animSpeed), value: acceptedBgAgreement)
             .animation(FluxMotion.flow(speed: animSpeed), value: maxClient.authStage)
 
             if let call = maxClient.activeCall {
-                FluxCallOverlayView(call: call, strings: strings, palette: palette)
-                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                    .zIndex(50)
+                FluxCallOverlayView(
+                    call: call,
+                    strings: strings,
+                    palette: palette,
+                    isMinimized: $isCallMinimized
+                )
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                .zIndex(50)
             }
+        }
+        .onChange(of: maxClient.activeCall?.id) { _ in
+            isCallMinimized = false
         }
         .animation(FluxMotion.spring(speed: animSpeed), value: maxClient.activeCall?.id)
         .preferredColorScheme(themeMode == "dark" ? .dark : (themeMode == "light" ? .light : nil))
@@ -596,6 +655,7 @@ func generateQrImage(_ string: String) -> UIImage? {
 
 private struct MainShellScreen: View {
     @EnvironmentObject private var maxClient: FluxMaxClient
+    @AppStorage("flux_nav_bar_style") private var navBarStyle: String = "bottom_bar"
     let strings: FluxStrings
     let palette: FluxPalette
     let animSpeed: String
@@ -607,38 +667,78 @@ private struct MainShellScreen: View {
         NavigationStack(path: $navPath) {
             ZStack(alignment: .top) {
                 let totalUnread = maxClient.chats.filter { !$0.isArchived && !$0.isMuted }.reduce(0) { $0 + $1.unreadCount }
-                TabView(selection: $currentTab) {
-                    ChatsTabView(strings: strings, palette: palette, animSpeed: animSpeed)
+                if navBarStyle == "rail" {
+                    HStack(spacing: 0) {
+                        VStack(spacing: 14) {
+                            railButton(tab: 0, icon: "bubble.left.and.bubble.right.fill", badge: totalUnread)
+                            railButton(tab: 1, icon: "phone.fill", badge: 0)
+                            railButton(tab: 2, icon: "qrcode.viewfinder", badge: 0)
+                            railButton(tab: 3, icon: "gearshape.fill", badge: 0)
+                            Spacer()
+                        }
+                        .padding(.vertical, 16)
+                        .frame(width: 54)
+                        .background(Color(.secondarySystemGroupedBackground))
+
+                        Group {
+                            switch currentTab {
+                            case 0:
+                                ChatsTabView(strings: strings, palette: palette, animSpeed: animSpeed) { chat, msgId in
+                                    maxClient.pendingJumpMessageId = msgId
+                                    navPath.append(chat)
+                                }
+                            case 1:
+                                CallsHistoryTabView(strings: strings, palette: palette)
+                            case 2:
+                                DiscoveryQrTabView(strings: strings, palette: palette) { chat in
+                                    navPath.append(chat)
+                                }
+                            default:
+                                SettingsScreen(strings: strings, palette: palette) { chat in
+                                    currentTab = 0
+                                    navPath.append(chat)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                } else {
+                    TabView(selection: $currentTab) {
+                        ChatsTabView(strings: strings, palette: palette, animSpeed: animSpeed) { chat, msgId in
+                            maxClient.pendingJumpMessageId = msgId
+                            navPath.append(chat)
+                        }
                         .tabItem {
                             Label(strings.chatsAndCommunities, systemImage: "bubble.left.and.bubble.right.fill")
                         }
                         .badge(totalUnread > 0 ? totalUnread : 0)
                         .tag(0)
 
-                    CallsHistoryTabView(strings: strings, palette: palette)
-                        .tabItem {
-                            Label(strings.callsHistoryTitle, systemImage: "phone.fill")
+                        CallsHistoryTabView(strings: strings, palette: palette)
+                            .tabItem {
+                                Label(strings.callsHistoryTitle, systemImage: "phone.fill")
+                            }
+                            .tag(1)
+
+                        DiscoveryQrTabView(strings: strings, palette: palette) { chat in
+                            navPath.append(chat)
                         }
-                        .tag(1)
+                        .tabItem {
+                            Label(strings.discoveryTitle, systemImage: "qrcode.viewfinder")
+                        }
+                        .tag(2)
 
-                    DiscoveryQrTabView(strings: strings, palette: palette) { chat in
-                        navPath.append(chat)
+                        SettingsScreen(strings: strings, palette: palette) { chat in
+                            currentTab = 0
+                            navPath.append(chat)
+                        }
+                        .tabItem {
+                            Label(strings.settings, systemImage: "gearshape.fill")
+                        }
+                        .tag(3)
                     }
-                    .tabItem {
-                        Label(strings.discoveryTitle, systemImage: "qrcode.viewfinder")
-                    }
-                    .tag(2)
-
-                    SettingsScreen(strings: strings, palette: palette) { chat in
-                        currentTab = 0
-                        navPath.append(chat)
-                    }
-                    .tabItem {
-                        Label(strings.settings, systemImage: "gearshape.fill")
-                    }
-                    .tag(3)
+                    .tint(palette.primary)
                 }
-                .tint(palette.primary)
 
                 if let banner = maxClient.pendingDeepLinkBanner {
                     HStack(spacing: 10) {
@@ -679,6 +779,35 @@ private struct MainShellScreen: View {
             }
         }
     }
+
+    @ViewBuilder
+    private func railButton(tab: Int, icon: String, badge: Int) -> some View {
+        let selected = currentTab == tab
+        Button {
+            currentTab = tab
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(selected ? .white : .secondary)
+                    .frame(width: 40, height: 40)
+                    .background(
+                        selected ? palette.primary : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                if badge > 0 {
+                    Text(badge > 99 ? "99+" : "\(badge)")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(Color.red, in: Capsule())
+                        .offset(x: 4, y: -2)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
 }
 
 private struct ChatsTabView: View {
@@ -688,6 +817,7 @@ private struct ChatsTabView: View {
     let strings: FluxStrings
     let palette: FluxPalette
     let animSpeed: String
+    var onOpenChatAtMessage: ((FluxChatItem, Int64) -> Void)? = nil
 
     @State private var selectedFilter = "all"
     @State private var searchQuery = ""
@@ -775,7 +905,7 @@ private struct ChatsTabView: View {
                     }
 
                     if isSearching {
-                        TextField(strings.searchContacts, text: $searchQuery)
+                        TextField("Поиск", text: $searchQuery)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
                             .background(Color(.systemBackground).opacity(0.95), in: RoundedRectangle(cornerRadius: 12))
@@ -819,7 +949,7 @@ private struct ChatsTabView: View {
                     }
                 }
 
-                if visibleChats.isEmpty {
+                if visibleChats.isEmpty && (searchQuery.isEmpty || maxClient.messageSearchResults.isEmpty) {
                     VStack(spacing: 10) {
                         Spacer()
                         Image(systemName: "bubble.left.and.bubble.right")
@@ -837,6 +967,13 @@ private struct ChatsTabView: View {
                 } else {
                     ScrollView {
                         LazyVStack(spacing: compactMode ? 6 : 10) {
+                            if !searchQuery.isEmpty && !visibleChats.isEmpty {
+                                Text("Чаты и пользователи")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 4)
+                            }
                             FluxStoryStripView(
                                 stories: maxClient.stories,
                                 meName: maxClient.me.fullName,
@@ -924,6 +1061,75 @@ private struct ChatsTabView: View {
                                             systemImage: (chat.isGroup || chat.isChannel) ? "rectangle.portrait.and.arrow.right" : "trash"
                                         )
                                     }
+                                }
+                            }
+
+                            if !searchQuery.isEmpty && !maxClient.messageSearchResults.isEmpty {
+                                Text("Сообщения")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 4)
+                                    .padding(.top, 6)
+
+                                ForEach(maxClient.messageSearchResults) { msg in
+                                    let targetChat = maxClient.chats.first(where: { $0.id == msg.chatId })
+                                        ?? FluxChatItem(
+                                            id: msg.chatId,
+                                            title: msg.senderName.isEmpty ? "Чат" : msg.senderName,
+                                            lastMessage: msg.text,
+                                            lastTimestamp: msg.date,
+                                            unreadCount: 0,
+                                            isPinned: false,
+                                            isMuted: false,
+                                            isGroup: false,
+                                            isChannel: false,
+                                            isBot: false,
+                                            isSaved: false,
+                                            isLastOutgoing: false,
+                                            isLastRead: true,
+                                            typingText: nil,
+                                            avatarUrl: msg.senderAvatarUrl,
+                                            peerUserId: msg.senderId != 0 ? msg.senderId : nil,
+                                            isOnline: false,
+                                            isVerified: false,
+                                            memberCount: 0
+                                        )
+                                    Button {
+                                        onOpenChatAtMessage?(targetChat, msg.id)
+                                    } label: {
+                                        HStack(spacing: 12) {
+                                            FluxAvatarView(
+                                                urlString: targetChat.avatarUrl,
+                                                initials: targetChat.initials,
+                                                size: 42,
+                                                palette: palette,
+                                                isOnline: targetChat.isOnline
+                                            )
+                                            VStack(alignment: .leading, spacing: 3) {
+                                                HStack {
+                                                    Text(targetChat.title)
+                                                        .font(.subheadline.bold())
+                                                        .foregroundStyle(.primary)
+                                                        .lineLimit(1)
+                                                    Spacer()
+                                                    if msg.date > 0 {
+                                                        Text(formatUnixTime(msg.date))
+                                                            .font(.caption2)
+                                                            .foregroundStyle(.secondary)
+                                                    }
+                                                }
+                                                Text(msg.text.isEmpty ? (msg.mediaLabel ?? "Вложение") : msg.text)
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(2)
+                                            }
+                                        }
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 10)
+                                        .fluxCard(cornerRadius: 16)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                             }
                         }
@@ -1053,10 +1259,18 @@ private struct ChatsTabView: View {
 }
 
 private struct ChatRowView: View {
+    @ObservedObject private var badgeStore = FluxBadgeStore.shared
     let chat: FluxChatItem
     let palette: FluxPalette
     var compact: Bool = false
     var draftText: String = ""
+
+    private var effectiveLastMessage: String {
+        if chat.lastMessageId != 0 && badgeStore.deletedIds.contains(String(chat.lastMessageId)) {
+            return "Сообщение удалено в Flux"
+        }
+        return chat.lastMessage.isEmpty ? " " : chat.lastMessage
+    }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -1141,7 +1355,7 @@ private struct ChatRowView: View {
                                 .lineLimit(1)
                         }
                     } else {
-                        Text(chat.lastMessage.isEmpty ? " " : chat.lastMessage)
+                        Text(effectiveLastMessage)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -1720,28 +1934,34 @@ private struct SettingsScreen: View {
 
                     Divider().padding(.leading, 56)
 
-                    HStack(spacing: 12) {
-                        FluxSettingsIconBadge(
-                            icon: "sparkles",
-                            colors: [palette.primary, palette.secondary]
-                        )
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Flux для iOS")
-                                .font(.subheadline.weight(.semibold))
-                            Text("ru.flux.app • Kotlin Multiplatform")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                    NavigationLink {
+                        FluxIosAboutChangelogView(palette: palette)
+                    } label: {
+                        HStack(spacing: 12) {
+                            FluxSettingsIconBadge(
+                                icon: "sparkles",
+                                colors: [palette.primary, palette.secondary]
+                            )
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Flux для iOS")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text("История версий v1.0 → v1.2 • Kotlin Multiplatform")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text("v1.2")
+                                .font(.caption.bold())
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(palette.primary.opacity(0.14), in: Capsule())
+                                .foregroundStyle(palette.primary)
                         }
-                        Spacer()
-                        Text("v1.1")
-                            .font(.caption.bold())
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(palette.primary.opacity(0.14), in: Capsule())
-                            .foregroundStyle(palette.primary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 11)
+                    .buttonStyle(.plain)
                 }
 
                 // Log Out Button
@@ -2003,6 +2223,9 @@ private struct FluxAppearanceSettingsView: View {
     @AppStorage("flux_glass_header") private var glassHeader: Bool = true
     @AppStorage("flux_m3_expressive") private var m3Expressive: Bool = false
     @AppStorage("flux_anim_speed") private var animSpeed: String = "slow"
+    @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "modern"
+    @AppStorage("flux_glass_interface") private var glassInterfaceEnabled: Bool = false
+    @AppStorage("flux_nav_bar_style") private var navBarStyle: String = "bottom_bar"
     @AppStorage("flux_custom_colors_enabled") private var customColorsEnabled: Bool = false
     @AppStorage("flux_custom_primary_hex") private var customPrimaryHex: String = "#3B82F6"
     @AppStorage("flux_custom_outgoing_hex") private var customOutgoingHex: String = "#2563EB"
@@ -2107,6 +2330,24 @@ private struct FluxAppearanceSettingsView: View {
                 }
             }
 
+            Section("Дизайн чата и навигация (v1.2)") {
+                Picker("Дизайн чатов", selection: $chatDesignStyle) {
+                    Text("Обычный").tag("classic")
+                    Text("Новый дизайн").tag("modern")
+                    Text("Стеклянный").tag("glass")
+                }
+                .pickerStyle(.segmented)
+
+                Toggle("Стеклянный интерфейс", isOn: $glassInterfaceEnabled)
+                    .tint(palette.primary)
+
+                Picker("Панель навигации", selection: $navBarStyle) {
+                    Text("С полоской").tag("rail")
+                    Text("Без полоски (снизу)").tag("bottom_bar")
+                }
+                .pickerStyle(.segmented)
+            }
+
             Section("Стиль и анимации") {
                 Toggle("Material 3 Expressive", isOn: $m3Expressive)
                     .tint(palette.primary)
@@ -2205,11 +2446,81 @@ private struct FluxFoldersSettingsView: View {
 }
 
 private struct FluxNotificationsSettingsView: View {
+    @EnvironmentObject private var maxClient: FluxMaxClient
     @ObservedObject private var bgKeepAlive = FluxIosBackgroundKeepAlive.shared
+    @AppStorage("flux_notif_master") private var masterEnabled: Bool = true
+    @AppStorage("flux_notif_private_enabled") private var privateEnabled: Bool = true
+    @AppStorage("flux_notif_private_preview") private var privatePreview: Bool = true
+    @AppStorage("flux_notif_private_sound") private var privateSound: Bool = true
+    @AppStorage("flux_notif_group_enabled") private var groupEnabled: Bool = true
+    @AppStorage("flux_notif_group_preview") private var groupPreview: Bool = true
+    @AppStorage("flux_notif_group_sound") private var groupSound: Bool = true
+    @AppStorage("flux_notif_channel_enabled") private var channelEnabled: Bool = true
+    @AppStorage("flux_notif_channel_preview") private var channelPreview: Bool = true
+    @AppStorage("flux_notif_channel_sound") private var channelSound: Bool = false
+    @AppStorage("flux_notif_calls_enabled") private var callsEnabled: Bool = true
+    @AppStorage("flux_notif_mentions_replies") private var mentionsReplies: Bool = true
+    @AppStorage("flux_notif_reactions") private var reactionsEnabled: Bool = true
     let palette: FluxPalette
+
+    private var mutedChats: [FluxChatItem] {
+        maxClient.chats.filter { $0.isMuted }
+    }
 
     var body: some View {
         Form {
+            Section("Общие") {
+                Toggle("Все уведомления", isOn: $masterEnabled)
+                    .tint(palette.primary)
+            }
+
+            if masterEnabled {
+                Section("Личные чаты") {
+                    Toggle("Уведомления", isOn: $privateEnabled).tint(palette.primary)
+                    Toggle("Показывать текст сообщения", isOn: $privatePreview).tint(palette.primary).disabled(!privateEnabled)
+                    Toggle("Звук", isOn: $privateSound).tint(palette.primary).disabled(!privateEnabled)
+                }
+
+                Section("Группы") {
+                    Toggle("Уведомления", isOn: $groupEnabled).tint(palette.primary)
+                    Toggle("Показывать текст сообщения", isOn: $groupPreview).tint(palette.primary).disabled(!groupEnabled)
+                    Toggle("Звук", isOn: $groupSound).tint(palette.primary).disabled(!groupEnabled)
+                }
+
+                Section("Каналы") {
+                    Toggle("Уведомления", isOn: $channelEnabled).tint(palette.primary)
+                    Toggle("Показывать текст поста", isOn: $channelPreview).tint(palette.primary).disabled(!channelEnabled)
+                    Toggle("Звук", isOn: $channelSound).tint(palette.primary).disabled(!channelEnabled)
+                }
+
+                Section("Звонки и события") {
+                    Toggle("Входящие звонки", isOn: $callsEnabled).tint(palette.primary)
+                    Toggle("Упоминания (@) и ответы", isOn: $mentionsReplies).tint(palette.primary)
+                    Toggle("Реакции на сообщения", isOn: $reactionsEnabled).tint(palette.primary)
+                }
+            }
+
+            Section("Чаты без звука (\(mutedChats.count))") {
+                if mutedChats.isEmpty {
+                    Text("Нет чатов с отключёнными уведомлениями")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(mutedChats) { mChat in
+                        HStack {
+                            Text(mChat.title)
+                                .lineLimit(1)
+                            Spacer()
+                            Button("Включить") {
+                                maxClient.toggleMute(chatId: mChat.id, muted: false)
+                            }
+                            .font(.caption.bold())
+                            .foregroundStyle(palette.primary)
+                        }
+                    }
+                }
+            }
+
             Section {
                 Toggle(isOn: Binding(
                     get: { bgKeepAlive.isEnabled },
@@ -2246,6 +2557,24 @@ private struct FluxNotificationsSettingsView: View {
                 }
             } header: {
                 Text("Push и фоновое соединение")
+            }
+
+            Section {
+                Button("Сбросить настройки уведомлений", role: .destructive) {
+                    masterEnabled = true
+                    privateEnabled = true
+                    privatePreview = true
+                    privateSound = true
+                    groupEnabled = true
+                    groupPreview = true
+                    groupSound = true
+                    channelEnabled = true
+                    channelPreview = true
+                    channelSound = false
+                    callsEnabled = true
+                    mentionsReplies = true
+                    reactionsEnabled = true
+                }
             }
         }
         .navigationTitle("Уведомления")
@@ -2464,5 +2793,269 @@ func formatUnixTime(_ epoch: Int64) -> String {
 private extension String {
     func ifEmpty(_ fallback: String) -> String {
         isEmpty ? fallback : self
+    }
+}
+
+// MARK: - Flux v1.2 Banned Screen, Setup Wizard & Changelog
+
+private struct FluxIosBannedScreen: View {
+    let palette: FluxPalette
+    let onOpenSupport: () -> Void
+    let onCheckStatus: () -> Void
+
+    @State private var checking = false
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [Color(red: 0.11, green: 0.05, blue: 0.07), Color(red: 0.04, green: 0.05, blue: 0.08)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+
+            VStack(spacing: 16) {
+                Spacer()
+                ZStack {
+                    Circle()
+                        .fill(Color.red.opacity(0.18))
+                        .frame(width: 84, height: 84)
+                    Image(systemName: "hand.raised.slash.fill")
+                        .font(.system(size: 38))
+                        .foregroundStyle(.red)
+                }
+                Text("flux")
+                    .font(.system(size: 32, weight: .black, design: .rounded))
+                    .foregroundStyle(.white)
+                VStack(spacing: 4) {
+                    Text("Вы заблокированы")
+                        .font(.title2.bold())
+                        .foregroundStyle(.red)
+                    Text("администратором")
+                        .font(.headline.bold())
+                        .foregroundStyle(.red.opacity(0.9))
+                }
+                Text("Напишите администратору, чтобы получить разблокировку")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.white.opacity(0.75))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 28)
+
+                Spacer().frame(height: 12)
+
+                Button(action: onOpenSupport) {
+                    Label("Написать администратору", systemImage: "message.fill")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(palette.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .foregroundStyle(.white)
+                }
+                .padding(.horizontal, 24)
+
+                Button {
+                    checking = true
+                    onCheckStatus()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { checking = false }
+                } label: {
+                    if checking {
+                        ProgressView().tint(.white)
+                    } else {
+                        Text("Проверить статус")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.white.opacity(0.88))
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .padding(.horizontal, 24)
+
+                Spacer()
+            }
+        }
+    }
+}
+
+private struct FluxIosPostLoginSetupWizard: View {
+    let palette: FluxPalette
+    @Binding var selectedDesign: String
+    @Binding var selectedNavStyle: String
+    let onRequestNotifications: () -> Void
+    let onComplete: () -> Void
+
+    @State private var step: Int = 0
+
+    var body: some View {
+        VStack(spacing: 20) {
+            HStack(spacing: 6) {
+                ForEach(0..<3, id: \.self) { idx in
+                    Capsule()
+                        .fill(idx <= step ? palette.primary : Color.secondary.opacity(0.25))
+                        .frame(height: 5)
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 20)
+
+            Spacer(minLength: 10)
+
+            if step == 0 {
+                VStack(spacing: 14) {
+                    Image(systemName: "bell.badge.fill")
+                        .font(.system(size: 56))
+                        .foregroundStyle(palette.primary)
+                    Text("Включите уведомления")
+                        .font(.title2.bold())
+                    Text("Чтобы не пропускать новые сообщения, звонки и важные события MAX в реальном времени.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                    Button("Разрешить уведомления") {
+                        onRequestNotifications()
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(palette.primary)
+                }
+            } else if step == 1 {
+                VStack(spacing: 14) {
+                    Text("Выберите дизайн чатов")
+                        .font(.title2.bold())
+                    VStack(spacing: 8) {
+                        HStack {
+                            Text("Привет! Обновлённый Flux!")
+                                .font(.caption)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(palette.incomingBubble, in: RoundedRectangle(cornerRadius: selectedDesign == "modern" ? 16 : 20))
+                            Spacer()
+                        }
+                        HStack {
+                            Spacer()
+                            Text("Очень плавно и красиво ✨")
+                                .font(.caption)
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(
+                                    selectedDesign == "glass" ? palette.primary.opacity(0.76) : palette.primary,
+                                    in: RoundedRectangle(cornerRadius: selectedDesign == "modern" ? 16 : 20)
+                                )
+                        }
+                    }
+                    .padding(14)
+                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
+                    .padding(.horizontal, 20)
+
+                    HStack(spacing: 8) {
+                        ForEach([("classic", "Обычный"), ("modern", "Новый дизайн"), ("glass", "Стеклянный")], id: \.0) { id, title in
+                            Button {
+                                selectedDesign = id
+                            } label: {
+                                Text(title)
+                                    .font(.caption.bold())
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .background(
+                                        selectedDesign == id ? palette.primary : Color(.secondarySystemBackground),
+                                        in: RoundedRectangle(cornerRadius: 12)
+                                    )
+                                    .foregroundStyle(selectedDesign == id ? .white : .primary)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                }
+            } else {
+                VStack(spacing: 14) {
+                    Text("Панель навигации")
+                        .font(.title2.bold())
+                    Text("Выберите удобный способ переключения между чатами и настройками.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                    VStack(spacing: 10) {
+                        ForEach([("rail", "С полоской"), ("bottom_bar", "Без полоски (снизу)")], id: \.0) { id, title in
+                            Button {
+                                selectedNavStyle = id
+                            } label: {
+                                HStack {
+                                    Text(title).font(.headline)
+                                    Spacer()
+                                    if selectedNavStyle == id {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(palette.primary)
+                                    }
+                                }
+                                .padding(14)
+                                .background(
+                                    selectedNavStyle == id ? palette.primary.opacity(0.14) : Color(.secondarySystemBackground),
+                                    in: RoundedRectangle(cornerRadius: 16)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                }
+            }
+
+            Spacer()
+
+            Button {
+                if step < 2 { step += 1 } else { onComplete() }
+            } label: {
+                Text(step < 2 ? "Далее" : "Начать общение")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 15)
+                    .background(palette.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .foregroundStyle(.white)
+            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 28)
+        }
+        .background(Color(.systemBackground).ignoresSafeArea())
+    }
+}
+
+private struct FluxIosAboutChangelogView: View {
+    let palette: FluxPalette
+
+    var body: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("flux v1.2")
+                        .font(.title2.bold())
+                        .foregroundStyle(palette.primary)
+                    Text("История обновлений клиента MAX (v1.0 → v1.2)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 4)
+            }
+            Section("v1.2 — Большое обновление") {
+                Label("Переход в профиль автора из заголовка пересланного сообщения", systemImage: "person.crop.circle")
+                Label("Выделение сообщений + пересылка с автором или без автора", systemImage: "checkmark.circle")
+                Label("Отмена голоса в опросах в меню сообщения", systemImage: "arrow.uturn.backward")
+                Label("Поиск по всем чатам, пользователям MAX и по сообщениям", systemImage: "magnifyingglass")
+                Label("Исправлен баг призрачного чата при открытии профиля", systemImage: "ladybug")
+                Label("3 стиля дизайна: Обычный, Новый дизайн, Стеклянный + выбор панели", systemImage: "paintbrush")
+                Label("Система блокировок и мгновенного удаления сообщений Flux", systemImage: "shield.fill")
+            }
+            Section("v1.1") {
+                Label("Ответ на свайп, двойной тап реакции и переход по цитатам", systemImage: "sparkles")
+                Label("Расшифровка голосовых и кружков с возможностью скрыть текст", systemImage: "waveform")
+                Label("Просмотр «Кто прочитал» и видеозвонки", systemImage: "eye")
+            }
+            Section("v1.0") {
+                Label("Первый релиз Flux: чаты, папки, истории и кастомные значки", systemImage: "star.fill")
+            }
+        }
+        .navigationTitle("О приложении")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

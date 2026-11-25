@@ -77,11 +77,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.AccountSlotUi
 import com.example.data.BlockedUserUi
 import com.example.data.ChatFolderUi
+import com.example.data.ChatItemUi
 import com.example.data.FluxCacheStats
 import com.example.data.MaxUiHelpers
 import com.example.data.PrivacyOption
@@ -764,6 +766,9 @@ fun AppearanceSettingsScreen(
     onCompactModeChange: (Boolean) -> Unit = {},
     onAnimationsChange: (Boolean) -> Unit = {},
     onGlassHeaderChange: (Boolean) -> Unit = {},
+    onChatDesignChange: (com.example.ui.theme.ChatDesignStyle) -> Unit = {},
+    onGlassInterfaceChange: (Boolean) -> Unit = {},
+    onNavStyleChange: (com.example.ui.theme.NavigationBarStyle) -> Unit = {},
     onAnimationSpeedChange: (AnimationSpeedMode) -> Unit = {},
     onMaterial3ExpressiveChange: (Boolean) -> Unit = {},
     onCustomColorsEnabledChange: (Boolean) -> Unit = {},
@@ -836,6 +841,111 @@ fun AppearanceSettingsScreen(
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            // v1.2 Chat Design Style (Обычный / Новый дизайн / Стеклянный) + Glass + Navigation Bar
+            FluxFlowEntrance(delayMs = 10, offsetYDp = 16f) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Дизайн чатов",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    DesignMiniPreviewCard(design = prefs.chatDesignStyle)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            com.example.ui.theme.ChatDesignStyle.CLASSIC to "Обычный",
+                            com.example.ui.theme.ChatDesignStyle.MODERN to "Новый дизайн",
+                            com.example.ui.theme.ChatDesignStyle.GLASS to "Стеклянный"
+                        ).forEach { (style, label) ->
+                            val selected = prefs.chatDesignStyle == style
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { onChatDesignChange(style) }
+                                    .testTag("appearance_design_${style.id}")
+                            ) {
+                                Box(modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Стеклянный интерфейс",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Полупрозрачные панели и пузыри (оптимизировано для слабых устройств)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = prefs.glassInterfaceEnabled || prefs.chatDesignStyle == com.example.ui.theme.ChatDesignStyle.GLASS,
+                                onCheckedChange = onGlassInterfaceChange,
+                                modifier = Modifier.testTag("appearance_glass_toggle")
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Панель навигации",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            com.example.ui.theme.NavigationBarStyle.RAIL to "С полоской",
+                            com.example.ui.theme.NavigationBarStyle.BOTTOM_BAR to "Без полоски (снизу)"
+                        ).forEach { (navStyle, label) ->
+                            val selected = prefs.navigationBarStyle == navStyle
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { onNavStyleChange(navStyle) }
+                                    .testTag("appearance_nav_${navStyle.id}")
+                            ) {
+                                Box(modifier = Modifier.padding(vertical = 12.dp, horizontal = 6.dp), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             FluxFlowEntrance(delayMs = 20, offsetYDp = 18f) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(strings.themeMode, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -1282,9 +1392,14 @@ fun AppearanceSettingsScreen(
 @Composable
 fun NotificationsSettingsScreen(
     strings: FluxStrings,
+    prefs: UserAppPreferences = UserAppPreferences(),
+    mutedChats: List<ChatItemUi> = emptyList(),
     onBack: () -> Unit,
     onFetchScopes: suspend () -> Triple<ScopeNotificationUi, ScopeNotificationUi, ScopeNotificationUi>,
     onUpdateScope: (Int, Boolean, Boolean) -> Unit,
+    onUpdateNotifToggle: (String, Boolean) -> Unit = { _, _ -> },
+    onUnmuteChat: (Long) -> Unit = {},
+    onResetNotifications: () -> Unit = {},
     backgroundSyncEnabled: Boolean = true,
     onToggleBackgroundSync: (Boolean) -> Unit = {},
     showBackgroundNotification: Boolean = true,
@@ -1292,9 +1407,15 @@ fun NotificationsSettingsScreen(
     isBackgroundServiceRunning: Boolean = false
 ) {
     val context = LocalContext.current
-    var priv by remember { mutableStateOf(ScopeNotificationUi(false, true)) }
-    var grp by remember { mutableStateOf(ScopeNotificationUi(false, true)) }
-    var ch by remember { mutableStateOf(ScopeNotificationUi(false, true)) }
+    var priv by remember(prefs.notifPrivateMuted, prefs.notifPrivatePreview) {
+        mutableStateOf(ScopeNotificationUi(prefs.notifPrivateMuted, prefs.notifPrivatePreview))
+    }
+    var grp by remember(prefs.notifGroupMuted, prefs.notifGroupPreview) {
+        mutableStateOf(ScopeNotificationUi(prefs.notifGroupMuted, prefs.notifGroupPreview))
+    }
+    var ch by remember(prefs.notifChannelMuted, prefs.notifChannelPreview) {
+        mutableStateOf(ScopeNotificationUi(prefs.notifChannelMuted, prefs.notifChannelPreview))
+    }
     var loading by remember { mutableStateOf(true) }
 
     LaunchedEffect(Unit) {
@@ -1318,6 +1439,44 @@ fun NotificationsSettingsScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // Master notification switch
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text(
+                                text = "Все уведомления",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (prefs.notificationsMasterEnabled) {
+                                    "Уведомления о сообщениях и звонках включены"
+                                } else {
+                                    "Все уведомления приложения полностью отключены"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = prefs.notificationsMasterEnabled,
+                            onCheckedChange = { onUpdateNotifToggle("master", it) },
+                            modifier = Modifier.testTag("notif_master_switch")
+                        )
+                    }
+                }
+
+                // Background sync & battery card
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -1448,20 +1607,197 @@ fun NotificationsSettingsScreen(
                     }
                 }
 
-                NotificationScopeCard(strings.privateChats, strings, priv) { muted, preview ->
-                    priv = ScopeNotificationUi(muted, preview)
-                    onUpdateScope(0, muted, preview)
+                if (prefs.notificationsMasterEnabled) {
+                    NotificationScopeCard(
+                        title = strings.privateChats,
+                        strings = strings,
+                        state = priv,
+                        soundEnabled = prefs.notifPrivateSound,
+                        vibrateEnabled = prefs.notifPrivateVibrate,
+                        onSoundChange = { onUpdateNotifToggle("priv_sound", it) },
+                        onVibrateChange = { onUpdateNotifToggle("priv_vibrate", it) }
+                    ) { muted, preview ->
+                        priv = ScopeNotificationUi(muted, preview)
+                        onUpdateScope(0, muted, preview)
+                    }
+                    NotificationScopeCard(
+                        title = strings.groups,
+                        strings = strings,
+                        state = grp,
+                        soundEnabled = prefs.notifGroupSound,
+                        vibrateEnabled = prefs.notifGroupVibrate,
+                        onSoundChange = { onUpdateNotifToggle("grp_sound", it) },
+                        onVibrateChange = { onUpdateNotifToggle("grp_vibrate", it) }
+                    ) { muted, preview ->
+                        grp = ScopeNotificationUi(muted, preview)
+                        onUpdateScope(1, muted, preview)
+                    }
+                    NotificationScopeCard(
+                        title = strings.channels,
+                        strings = strings,
+                        state = ch,
+                        soundEnabled = prefs.notifChannelSound,
+                        vibrateEnabled = prefs.notifChannelVibrate,
+                        onSoundChange = { onUpdateNotifToggle("ch_sound", it) },
+                        onVibrateChange = { onUpdateNotifToggle("ch_vibrate", it) }
+                    ) { muted, preview ->
+                        ch = ScopeNotificationUi(muted, preview)
+                        onUpdateScope(2, muted, preview)
+                    }
+
+                    // Calls & Events
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text("Звонки и события", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            NotifToggleRow("Входящие звонки", prefs.notifCallsEnabled) {
+                                onUpdateNotifToggle("calls_enabled", it)
+                            }
+                            NotifToggleRow("Вибрация при звонке", prefs.notifCallsVibrate) {
+                                onUpdateNotifToggle("calls_vibrate", it)
+                            }
+                            NotifToggleRow("Упоминания (@) и ответы", prefs.notifMentionsReplies) {
+                                onUpdateNotifToggle("mentions_replies", it)
+                            }
+                            NotifToggleRow("Реакции на сообщения", prefs.notifReactions) {
+                                onUpdateNotifToggle("reactions", it)
+                            }
+                            NotifToggleRow("Счётчик непрочитанных на иконке", prefs.notifBadgeCount) {
+                                onUpdateNotifToggle("badge_count", it)
+                            }
+                            NotifToggleRow("Скрывать текст на экране блокировки", prefs.privacyLockScreenHidePreview) {
+                                onUpdateNotifToggle("lock_hide_preview", it)
+                            }
+                        }
+                    }
+
+                    // In-app notifications
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text("В приложении", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            NotifToggleRow("Звук в приложении", prefs.notifInAppSound) {
+                                onUpdateNotifToggle("in_app_sound", it)
+                            }
+                            NotifToggleRow("Вибрация в приложении", prefs.notifInAppVibrate) {
+                                onUpdateNotifToggle("in_app_vibrate", it)
+                            }
+                        }
+                    }
                 }
-                NotificationScopeCard(strings.groups, strings, grp) { muted, preview ->
-                    grp = ScopeNotificationUi(muted, preview)
-                    onUpdateScope(1, muted, preview)
+
+                // Muted chats management
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Чаты без звука (${mutedChats.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (mutedChats.isEmpty()) {
+                            Text(
+                                text = "Нет чатов с отключёнными уведомлениями",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            mutedChats.forEach { mChat ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                    ) {
+                                        FluxAvatar(
+                                            title = mChat.title,
+                                            localPath = mChat.avatarLocalPath,
+                                            size = 36.dp
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Text(
+                                            text = mChat.title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    TextButton(onClick = { onUnmuteChat(mChat.id) }) {
+                                        Text("Включить")
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-                NotificationScopeCard(strings.channels, strings, ch) { muted, preview ->
-                    ch = ScopeNotificationUi(muted, preview)
-                    onUpdateScope(2, muted, preview)
+
+                // System channels & reset
+                OutlinedButton(
+                    onClick = {
+                        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        runCatching { context.startActivity(intent) }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Системные каналы уведомлений Android")
+                }
+
+                OutlinedButton(
+                    onClick = onResetNotifications,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Сбросить настройки уведомлений")
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun NotifToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f).padding(end = 8.dp)
+        )
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 
@@ -1470,6 +1806,10 @@ private fun NotificationScopeCard(
     title: String,
     strings: FluxStrings,
     state: ScopeNotificationUi,
+    soundEnabled: Boolean,
+    vibrateEnabled: Boolean,
+    onSoundChange: (Boolean) -> Unit,
+    onVibrateChange: (Boolean) -> Unit,
     onChange: (Boolean, Boolean) -> Unit
 ) {
     Surface(
@@ -1477,7 +1817,7 @@ private fun NotificationScopeCard(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1489,16 +1829,12 @@ private fun NotificationScopeCard(
                     onCheckedChange = { enabled -> onChange(!enabled, state.showPreview) }
                 )
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(strings.showPreview, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Switch(
-                    checked = state.showPreview,
-                    onCheckedChange = { preview -> onChange(state.muted, preview) }
-                )
+            if (!state.muted) {
+                NotifToggleRow(strings.showPreview, state.showPreview) { preview ->
+                    onChange(state.muted, preview)
+                }
+                NotifToggleRow("Звук", soundEnabled, onSoundChange)
+                NotifToggleRow("Вибрация", vibrateEnabled, onVibrateChange)
             }
         }
     }
@@ -2338,21 +2674,76 @@ fun HelpAboutScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(24.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            FluxLogo(size = 90.dp)
-            Text("flux v1.1", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            FluxLogo(size = 86.dp)
+            Text("flux v1.2", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Text(
                 text = if (isAbout) {
-                    "Лёгкий и плавный клиент Макс на базе общего ядра Kotlin Multiplatform (Android & iOS). Токен сессии, чаты и оформление хранятся локально на устройстве без сторонних серверов."
+                    "Быстрый и плавный клиент MAX на базе общего ядра Kotlin Multiplatform (Android и iOS) с настраиваемым интерфейсом, звонками, историями и расширенной приватностью."
                 } else {
-                    "• Для входа используйте номер телефона с СМС или QR-код Макс.\n• Долгое нажатие на чат открывает закрепление, беззвучный режим, архив и удаление.\n• Долгое нажатие на сообщение открывает реакции, ответ, редактирование и пересылку.\n• Боковая полоса и свайп переключают между «Чатами и сообществами» и «Настройками»."
+                    "• Для входа используйте номер телефона с СМС или QR-код MAX.\n• Короткое нажатие на сообщение открывает меню действий, двойной тап ставит реакцию.\n• В меню сообщения доступны выделение нескольких сообщений, пересылка с автором или без автора, отмена голоса в опросах и просмотр прочитавших.\n• Переключайте дизайн (Обычный / Новый дизайн / Стеклянный) и стиль навигации (С полоской / Без полоски) в Настройках → Внешний вид."
                 },
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (isAbout) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Что нового в flux v1.2",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "• Новый дизайн чатов, групп и каналов + режим «Стеклянный» и «Обычный»\n" +
+                                "• Выбор навигации: боковая полоска или нижняя панель (Чаты / Контакты / Настройки) со свайпами\n" +
+                                "• Пошаговая настройка после входа (уведомления, дизайн, панель)\n" +
+                                "• Поиск по всему MAX (пользователи, каналы, группы, номера) и по сообщениям\n" +
+                                "• Выделение нескольких сообщений и пересылка с автором или без автора\n" +
+                                "• Переход в профиль автора из «Переслано от» и исправление фантомного чата\n" +
+                                "• Отмена голоса в опросах\n" +
+                                "• Улучшенная фоновая доставка уведомлений и синхронизация каждые 5 секунд\n" +
+                                "• Расширенные функции значков, модерации и «Удалить для Flux»",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "История версий",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "v1.1: Реакции двойным тапом, расшифровка голосовых и кружков со сворачиванием текста, просмотр прочитавших, публикация историй, аудио/видеозвонки WebRTC, обход VPN, гибкие уведомления и кастомные значки.\n\n" +
+                                "v1.0: Базовый клиент MAX — чаты, группы, каналы, медиа, голосовые, опросы, стикеры, папки, темы, мультиаккаунт и PIN-код.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
         }
     }
 }

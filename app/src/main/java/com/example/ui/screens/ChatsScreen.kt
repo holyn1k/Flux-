@@ -123,6 +123,9 @@ import android.provider.ContactsContract
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.material.icons.rounded.ContactPhone
 import androidx.core.content.ContextCompat
+import androidx.compose.ui.graphics.luminance
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.MessageItemUi
 import com.example.ui.components.FluxAvatar
 import com.example.ui.components.FluxBadge
 import com.example.ui.components.FluxEdgeRail
@@ -135,6 +138,7 @@ import com.example.ui.components.GlobalAudioMiniPlayerBar
 import com.example.ui.components.TypingDotsIndicator
 import com.example.ui.theme.LocalFluxColors
 import com.example.ui.theme.LocalFluxVisualConfig
+import com.flux.shared.badges.FluxBadgesService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -156,6 +160,8 @@ fun ChatsScreen(
     selectedTab: ChatFilterTab,
     searchQuery: String,
     globalSearchResults: List<ChatItemUi>?,
+    messageSearchResults: List<MessageItemUi> = emptyList(),
+    showEdgeRail: Boolean = true,
     onSelectTab: (ChatFilterTab) -> Unit,
     onSelectFolder: (Int?) -> Unit = {},
     onCreateFolder: suspend (String, Boolean, Boolean, Boolean, Boolean) -> Result<Unit> = { _, _, _, _, _ -> Result.success(Unit) },
@@ -169,6 +175,8 @@ fun ChatsScreen(
     onSwitchAccount: (String) -> Unit = {},
     onSearchQueryChange: (String) -> Unit,
     onOpenChat: (Long) -> Unit,
+    onOpenSearchResult: (ChatItemUi) -> Unit = { onOpenChat(it.id) },
+    onOpenChatAtMessage: (Long, Long) -> Unit = { cid, _ -> onOpenChat(cid) },
     onOpenSettings: () -> Unit,
     onOpenCalls: () -> Unit = {},
     onOpenDiscovery: () -> Unit = {},
@@ -192,6 +200,7 @@ fun ChatsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val visual = LocalFluxVisualConfig.current
+    val badgesSnap by FluxBadgesService.snapshot.collectAsStateWithLifecycle()
     val animMs = visual.animationDurationMillis.coerceAtLeast(1)
     var showNewChatSheet by remember { mutableStateOf(false) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
@@ -484,7 +493,7 @@ fun ChatsScreen(
                         }
                     }
 
-                    if (displayedChats.isEmpty()) {
+                    if (displayedChats.isEmpty() && messageSearchResults.isEmpty()) {
                         item(key = "empty_state") {
                             Column(
                                 modifier = Modifier
@@ -501,14 +510,16 @@ fun ChatsScreen(
                                 )
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Text(
-                                    text = strings.noChatsTitle,
+                                    text = if (searchQuery.isNotBlank()) "Ничего не найдено" else strings.noChatsTitle,
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     textAlign = TextAlign.Center
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = when (selectedTab) {
+                                    text = if (searchQuery.isNotBlank()) {
+                                        "Попробуйте ввести имя, @username, номер телефона или текст сообщения"
+                                    } else when (selectedTab) {
                                         ChatFilterTab.UNREAD -> strings.noUnreadSubtitle
                                         ChatFilterTab.CHANNELS -> strings.noChannelsSubtitle
                                         ChatFilterTab.ALL -> strings.noChatsSubtitle
@@ -520,13 +531,30 @@ fun ChatsScreen(
                             }
                         }
                     } else {
+                        if (searchQuery.isNotBlank() && displayedChats.isNotEmpty()) {
+                            item(key = "search_chats_header") {
+                                Text(
+                                    text = "Чаты и пользователи",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
                         items(
                             items = displayedChats,
-                            key = { it.id },
+                            key = { "chat_${it.id}_${it.peerUserId ?: 0L}" },
                             contentType = { it.kind }
                         ) { chat ->
+                            val isLastDeletedInFlux = chat.lastMessageId != 0L &&
+                                badgesSnap.deleted.containsKey(chat.lastMessageId.toString())
                             ChatRowItem(
-                                chat = chat,
+                                chat = if (isLastDeletedInFlux) {
+                                    chat.copy(lastMessagePreview = "Сообщение удалено в Flux")
+                                } else {
+                                    chat
+                                },
                                 strings = strings,
                                 modifier = if (!visual.lowPerformanceMode && visual.animationDurationMillis > 0) {
                                     Modifier.animateItem(
@@ -540,7 +568,10 @@ fun ChatsScreen(
                                 } else {
                                     Modifier
                                 },
-                                onClick = { onOpenChat(chat.id) },
+                                onClick = {
+                                    if (searchQuery.isNotBlank()) onOpenSearchResult(chat)
+                                    else onOpenChat(chat.id)
+                                },
                                 onPinToggle = { onTogglePin(chat.id, !chat.isPinned) },
                                 onMuteToggle = { onToggleMute(chat.id, !chat.isMuted) },
                                 onArchive = { onToggleArchive(chat.id, true) },
@@ -548,28 +579,102 @@ fun ChatsScreen(
                                 onLeaveOrDelete = { onLeaveOrDelete(chat.id) }
                             )
                         }
-                        item(key = "load_more_trigger") {
-                            LaunchedEffect(displayedChats.size) {
-                                if (displayedChats.size >= 25) {
-                                    onLoadMoreChats()
+                        if (searchQuery.isNotBlank() && messageSearchResults.isNotEmpty()) {
+                            item(key = "search_messages_header") {
+                                Text(
+                                    text = "Сообщения",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp)
+                                )
+                            }
+                            items(
+                                items = messageSearchResults,
+                                key = { "msg_search_${it.chatId}_${it.id}" }
+                            ) { msg ->
+                                val parentChat = chats.firstOrNull { it.id == msg.chatId }
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                                        .clickable { onOpenChatAtMessage(msg.chatId, msg.id) }
+                                        .testTag("search_message_result_${msg.id}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        FluxAvatar(
+                                            title = parentChat?.title ?: msg.senderName,
+                                            localPath = parentChat?.avatarLocalPath ?: msg.senderAvatarPath,
+                                            size = 40.dp
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = parentChat?.title ?: msg.senderName,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Text(
+                                                    text = MaxUiHelpers.formatTimestamp(msg.timestamp),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Text(
+                                                text = msg.text.ifBlank { "Медиасообщение" },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (searchQuery.isBlank()) {
+                            item(key = "load_more_trigger") {
+                                LaunchedEffect(displayedChats.size) {
+                                    if (displayedChats.size >= 25) {
+                                        onLoadMoreChats()
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                // Bottom search bar matching Sketch 1 ("Поиск контактов")
+                // Bottom search bar (labeled simply "Поиск")
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.94f))
-                        .navigationBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .background(
+                            if (visual.isGlassActive) Color.Transparent
+                            else MaterialTheme.colorScheme.background.copy(alpha = 0.94f)
+                        )
+                        .then(if (showEdgeRail) Modifier.navigationBarsPadding() else Modifier.padding(bottom = 84.dp).navigationBarsPadding())
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     FluxSearchBar(
                         query = searchQuery,
                         onQueryChange = onSearchQueryChange,
-                        placeholder = strings.searchContacts,
+                        placeholder = "Поиск",
                         testTag = "chats_search_bar"
                     )
                 }
@@ -710,13 +815,15 @@ fun ChatsScreen(
             }
         }
 
-        // Right-edge vertical navigation rail matching Sketch 1 ("Настройки")
-        FluxEdgeRail(
-            label = strings.settings,
-            isLeftEdge = false,
-            onClick = onOpenSettings,
-            testTag = "edge_rail_settings"
-        )
+        // Right-edge vertical navigation rail (shown only when NavigationBarStyle.RAIL is active)
+        if (showEdgeRail) {
+            FluxEdgeRail(
+                label = strings.settings,
+                isLeftEdge = false,
+                onClick = onOpenSettings,
+                testTag = "edge_rail_settings"
+            )
+        }
     }
 
     if (showNewChatSheet) {
@@ -935,16 +1042,29 @@ private fun ChatRowItem(
     onLeaveOrDelete: () -> Unit
 ) {
     val fluxColors = LocalFluxColors.current
-    val compactMode = LocalFluxVisualConfig.current.compactMode
+    val visual = LocalFluxVisualConfig.current
+    val compactMode = visual.compactMode
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.45f
     var menuExpanded by remember { mutableStateOf(false) }
+
+    val rowSurfaceColor = if (visual.isGlassActive) {
+        if (isDark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.68f)
+    } else {
+        MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
+    }
+    val rowBorderColor = if (visual.isGlassActive) {
+        Color.White.copy(alpha = if (isDark) 0.18f else 0.72f)
+    } else {
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+    }
 
     Box(
         modifier = modifier.padding(horizontal = 10.dp, vertical = if (compactMode) 2.5.dp else 4.dp)
     ) {
         Surface(
             shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+            color = rowSurfaceColor,
+            border = BorderStroke(0.8.dp, rowBorderColor),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(

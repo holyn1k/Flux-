@@ -97,8 +97,10 @@ import com.example.localization.FluxStrings
 import com.example.ui.components.FluxAvatar
 import com.example.ui.components.FluxBadge
 import com.example.ui.components.FluxFlowEntrance
+import androidx.compose.runtime.collectAsState
 import com.example.ui.components.FluxPastelBanner
 import com.example.ui.components.FluxVerifiedBadge
+import com.flux.shared.badges.FluxBadgesService
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -124,8 +126,10 @@ fun ProfileDetailScreen(
     onFetchContacts: suspend () -> List<com.example.data.UserProfileUi> = { emptyList() },
     onAddChatMember: (Long, Long) -> Unit = { _, _ -> },
     onRemoveChatMember: (Long, Long) -> Unit = { _, _ -> },
-    onShowToast: (String) -> Unit
+    onShowToast: (String) -> Unit,
+    initialUserId: Long = 0L
 ) {
+    val badgesSnap by FluxBadgesService.snapshot.collectAsState()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
@@ -169,7 +173,7 @@ fun ProfileDetailScreen(
 
     suspend fun reload() {
         loading = true
-        val cp = onFetchChatProfile(chatId)
+        val cp = if (chatId != 0L) onFetchChatProfile(chatId) else null
         chatProfile = cp
         val isGroupLike = cp != null && (
             cp.kind == ChatKind.GROUP ||
@@ -180,7 +184,7 @@ fun ProfileDetailScreen(
             userProfile = null
             members = onFetchChatMembers(chatId)
         } else {
-            val uid = cp?.peerUserId
+            val uid = cp?.peerUserId?.takeIf { it > 0L } ?: initialUserId.takeIf { it > 0L }
             if (uid != null && uid > 0L) {
                 userProfile = onFetchUserProfile(uid)
                 commonGroups = onFetchCommonGroups(uid)
@@ -189,7 +193,7 @@ fun ProfileDetailScreen(
         loading = false
     }
 
-    LaunchedEffect(chatId) {
+    LaunchedEffect(chatId, initialUserId) {
         reload()
     }
 
@@ -219,7 +223,7 @@ fun ProfileDetailScreen(
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Text(
-                            text = chatProfile?.title ?: strings.profile,
+                            text = cpTitleFallback(chatProfile, userProfile, strings.profile),
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -233,8 +237,8 @@ fun ProfileDetailScreen(
                             )
                         }
                         FluxBadge(
-                            userId = userProfile?.userId ?: chatProfile?.peerUserId,
-                            displayName = chatProfile?.title.orEmpty(),
+                            userId = userProfile?.userId ?: chatProfile?.peerUserId ?: initialUserId.takeIf { it > 0L },
+                            displayName = cpTitleFallback(chatProfile, userProfile, ""),
                             size = 18.dp
                         )
                     }
@@ -272,7 +276,7 @@ fun ProfileDetailScreen(
             }
         }
     ) { innerPadding ->
-        if (loading && chatProfile == null) {
+        if (loading && chatProfile == null && userProfile == null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -313,7 +317,7 @@ fun ProfileDetailScreen(
                         }
                         Box(contentAlignment = Alignment.BottomCenter) {
                             FluxAvatar(
-                                title = cp?.title ?: strings.profile,
+                                title = cpTitleFallback(cp, up, strings.profile),
                                 localPath = heroPhotos.firstOrNull() ?: cp?.avatarLocalPath,
                                 size = 92.dp,
                                 isOnline = isUserOnline,
@@ -338,12 +342,14 @@ fun ProfileDetailScreen(
                             }
                         }
                         Spacer(modifier = Modifier.height(10.dp))
+                        val resolvedPeerUid = up?.userId ?: cp?.peerUserId ?: initialUserId.takeIf { it > 0L }
+                        val isPeerBannedInFlux = resolvedPeerUid != null && badgesSnap.users[resolvedPeerUid.toString()]?.banned == true
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = cp?.title.orEmpty(),
+                                text = cpTitleFallback(cp, up, strings.profile),
                                 style = MaterialTheme.typography.headlineSmall,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center
@@ -355,10 +361,38 @@ fun ProfileDetailScreen(
                                 )
                             }
                             FluxBadge(
-                                userId = up?.userId ?: cp?.peerUserId,
-                                displayName = cp?.title.orEmpty(),
+                                userId = resolvedPeerUid,
+                                displayName = cpTitleFallback(cp, up, ""),
                                 size = 20.dp
                             )
+                        }
+                        if (isPeerBannedInFlux) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xFFE53935).copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, Color(0xFFE53935).copy(alpha = 0.45f)),
+                                modifier = Modifier.testTag("profile_banned_in_flux_badge")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Block,
+                                        contentDescription = null,
+                                        tint = Color(0xFFE53935),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Заблокирован в Flux",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFFE53935)
+                                    )
+                                }
+                            }
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         val sub = when {
@@ -389,7 +423,23 @@ fun ProfileDetailScreen(
                         ProfileActionPill(
                             icon = Icons.AutoMirrored.Rounded.Chat,
                             label = strings.writeMessage,
-                            onClick = { onOpenChat(chatId) },
+                            onClick = {
+                                if (chatId != 0L) {
+                                    onOpenChat(chatId)
+                                } else {
+                                    val uid = up?.userId ?: initialUserId
+                                    if (uid > 0L) {
+                                        scope.launch {
+                                            val opened = onCreatePrivateChat(uid)
+                                            if (opened != null) {
+                                                onOpenChat(opened)
+                                            } else {
+                                                onShowToast("Не удалось открыть чат с пользователем")
+                                            }
+                                        }
+                                    }
+                                }
+                            },
                             modifier = Modifier.weight(1f)
                         )
                         if (up != null && !up.isBot) {
@@ -406,16 +456,18 @@ fun ProfileDetailScreen(
                                 modifier = Modifier.weight(1f)
                             )
                         }
-                        val muted = cp?.isMuted == true
-                        ProfileActionPill(
-                            icon = if (muted) Icons.Rounded.NotificationsActive else Icons.AutoMirrored.Rounded.VolumeOff,
-                            label = if (muted) strings.unmute else strings.mute,
-                            onClick = {
-                                onToggleMute(chatId, !muted)
-                                chatProfile = cp?.copy(isMuted = !muted)
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
+                        if (chatId != 0L) {
+                            val muted = cp?.isMuted == true
+                            ProfileActionPill(
+                                icon = if (muted) Icons.Rounded.NotificationsActive else Icons.AutoMirrored.Rounded.VolumeOff,
+                                label = if (muted) strings.unmute else strings.mute,
+                                onClick = {
+                                    onToggleMute(chatId, !muted)
+                                    chatProfile = cp?.copy(isMuted = !muted)
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                         if (cp != null && (cp.kind == ChatKind.GROUP || cp.kind == ChatKind.SUPERGROUP || cp.kind == ChatKind.CHANNEL)) {
                             ProfileActionPill(
                                 icon = Icons.Rounded.GraphicEq,
@@ -1056,4 +1108,18 @@ private fun ProfileInfoRow(
             )
         }
     }
+}
+
+private fun cpTitleFallback(
+    chatProfile: ChatFullProfileUi?,
+    userProfile: UserFullProfileUi?,
+    fallback: String
+): String {
+    val chatTitle = chatProfile?.title?.takeIf { it.isNotBlank() && it != "Чат MAX" }
+    if (!chatTitle.isNullOrBlank()) return chatTitle
+    val userFullName = userProfile?.fullName?.takeIf { it.isNotBlank() }
+    if (!userFullName.isNullOrBlank()) return userFullName
+    val username = userProfile?.username?.takeIf { it.isNotBlank() }?.let { "@$it" }
+    if (!username.isNullOrBlank()) return username
+    return fallback
 }

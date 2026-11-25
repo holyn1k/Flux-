@@ -78,6 +78,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -241,15 +242,19 @@ fun RichFormattedMessageText(
     }
 
     var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val currentOpenLink by rememberUpdatedState(onOpenInAppLink)
+    val currentNonLinkTap by rememberUpdatedState(onNonLinkTap)
+    val currentDoubleTap by rememberUpdatedState(onDoubleTap)
+    val currentLongPress by rememberUpdatedState(onLongPress)
 
     Text(
         text = annotated,
         style = baseStyle,
         onTextLayout = { layoutResult = it },
-        modifier = modifier.pointerInput(annotated, onOpenInAppLink, onNonLinkTap, onDoubleTap, onLongPress) {
+        modifier = modifier.pointerInput(annotated) {
             detectTapGestures(
-                onDoubleTap = { onDoubleTap?.invoke() },
-                onLongPress = { onLongPress?.invoke() },
+                onDoubleTap = { currentDoubleTap?.invoke() },
+                onLongPress = { currentLongPress?.invoke() },
                 onTap = { pos ->
                     val layout = layoutResult
                     if (layout != null) {
@@ -262,8 +267,9 @@ fun RichFormattedMessageText(
                         val urlAnn = annotated.getStringAnnotations("URL", offset, offset).firstOrNull()
                         if (urlAnn != null) {
                             val target = urlAnn.item
-                            if (onOpenInAppLink != null && isFluxInAppMaxLink(target)) {
-                                onOpenInAppLink(target)
+                            val openInApp = currentOpenLink
+                            if (openInApp != null && isFluxInAppMaxLink(target)) {
+                                openInApp(target)
                             } else {
                                 runCatching {
                                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
@@ -272,7 +278,7 @@ fun RichFormattedMessageText(
                             return@detectTapGestures
                         }
                     }
-                    onNonLinkTap?.invoke()
+                    currentNonLinkTap?.invoke()
                 }
             )
         }
@@ -360,7 +366,11 @@ fun VideoNoteBubble(
     videoNote: MessageMediaUi.VideoNote,
     strings: FluxStrings,
     onDownloadFile: (Int) -> Unit,
-    onResolveUrl: (suspend () -> String?)? = null
+    onResolveUrl: (suspend () -> String?)? = null,
+    messageId: Long = 0L,
+    transcription: String? = null,
+    isTranscribing: Boolean = false,
+    onRequestTranscription: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -370,6 +380,8 @@ fun VideoNoteBubble(
     val playableRemote = videoNote.remoteUrl?.takeIf { it.isNotBlank() } ?: resolvedUrl
     val playableSource = playableLocal ?: playableRemote
     var playing by remember(videoNote.fileId, playableSource) { mutableStateOf(false) }
+    var transcriptExpanded by remember(messageId, videoNote.remoteId) { mutableStateOf(true) }
+    val primaryColor = MaterialTheme.colorScheme.primary
 
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
@@ -469,12 +481,112 @@ fun VideoNoteBubble(
                 }
             }
         }
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = "📹 ${MaxUiHelpers.formatDuration(videoNote.durationSec)}",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+            ) {
+                Text(
+                    text = "📹 ${MaxUiHelpers.formatDuration(videoNote.durationSec)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+            if (!transcription.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = primaryColor.copy(alpha = 0.16f),
+                    modifier = Modifier
+                        .clickable { transcriptExpanded = !transcriptExpanded }
+                        .testTag("video_note_transcript_toggle_$messageId")
+                ) {
+                    Text(
+                        text = if (transcriptExpanded) "Скрыть" else "А→",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = primaryColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            } else if (onRequestTranscription != null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = primaryColor.copy(alpha = 0.16f),
+                    modifier = Modifier
+                        .clickable(enabled = !isTranscribing) {
+                            transcriptExpanded = true
+                            onRequestTranscription()
+                        }
+                        .testTag("video_note_transcribe_button_$messageId")
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isTranscribing) {
+                            CircularProgressIndicator(
+                                color = primaryColor,
+                                strokeWidth = 1.6.dp,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        } else {
+                            Text(
+                                text = "А→",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = primaryColor
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (!transcription.isNullOrBlank() && transcriptExpanded) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Расшифровка",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = primaryColor
+                        )
+                        Text(
+                            text = "Скрыть",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = primaryColor,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { transcriptExpanded = false }
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = transcription,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -844,6 +956,7 @@ fun VoiceMessageBubble(
                 }
             }
 
+            var transcriptExpanded by remember(messageId) { mutableStateOf(true) }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -863,12 +976,31 @@ fun VoiceMessageBubble(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (onRequestTranscription != null && transcription == null) {
+                    if (!transcription.isNullOrBlank()) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = primaryColor.copy(alpha = 0.14f),
                             modifier = Modifier
-                                .clickable(enabled = !isTranscribing) { onRequestTranscription() }
+                                .clickable { transcriptExpanded = !transcriptExpanded }
+                                .testTag("voice_transcript_toggle_$messageId")
+                        ) {
+                            Text(
+                                text = if (transcriptExpanded) "Скрыть" else "А→",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = primaryColor,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    } else if (onRequestTranscription != null) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = primaryColor.copy(alpha = 0.14f),
+                            modifier = Modifier
+                                .clickable(enabled = !isTranscribing) {
+                                    transcriptExpanded = true
+                                    onRequestTranscription()
+                                }
                                 .testTag("voice_transcribe_button_$messageId")
                         ) {
                             Box(
@@ -914,7 +1046,7 @@ fun VoiceMessageBubble(
                     }
                 }
             }
-            if (!transcription.isNullOrBlank()) {
+            if (!transcription.isNullOrBlank() && transcriptExpanded) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = bubbleTextColor.copy(alpha = 0.08f),
@@ -922,12 +1054,36 @@ fun VoiceMessageBubble(
                         .fillMaxWidth()
                         .padding(top = 4.dp)
                 ) {
-                    Text(
-                        text = transcription,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = bubbleTextColor.copy(alpha = 0.92f),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                    )
+                    Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Расшифровка",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = primaryColor
+                            )
+                            Text(
+                                text = "Скрыть",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = primaryColor,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { transcriptExpanded = false }
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = transcription,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = bubbleTextColor.copy(alpha = 0.92f)
+                        )
+                    }
                 }
             }
         }

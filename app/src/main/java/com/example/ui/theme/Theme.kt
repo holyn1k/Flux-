@@ -60,6 +60,17 @@ val FluxExpressiveShapes = Shapes(
     extraLarge = RoundedCornerShape(36.dp)
 )
 
+enum class ChatDesignStyle(val id: String, val label: String) {
+    CLASSIC("classic", "Обычный"),
+    MODERN("modern", "Новый дизайн"),
+    GLASS("glass", "Стеклянный")
+}
+
+enum class NavigationBarStyle(val id: String, val label: String) {
+    RAIL("rail", "С полоской"),
+    BOTTOM_BAR("bottom_bar", "Без полоски")
+}
+
 @Immutable
 data class FluxVisualConfig(
     val wallpaper: FluxWallpaperPreset = FluxWallpaperPreset.PASTEL_BREEZE,
@@ -67,6 +78,8 @@ data class FluxVisualConfig(
     val compactMode: Boolean = false,
     val animationsEnabled: Boolean = true,
     val glassHeaderEnabled: Boolean = true,
+    val chatDesignStyle: ChatDesignStyle = ChatDesignStyle.MODERN,
+    val glassInterfaceEnabled: Boolean = false,
     val animationSpeed: AnimationSpeedMode = AnimationSpeedMode.SLOW_SMOOTH,
     val material3Expressive: Boolean = false,
     val customColorsEnabled: Boolean = false,
@@ -77,6 +90,8 @@ data class FluxVisualConfig(
     val customWallpaperBottomHex: Long? = null,
     val lowPerformanceMode: Boolean = false
 ) {
+    val isGlassActive: Boolean
+        get() = glassInterfaceEnabled || chatDesignStyle == ChatDesignStyle.GLASS
     val effectiveAnimationSpeed: AnimationSpeedMode
         get() = if (!animationsEnabled) AnimationSpeedMode.OFF else animationSpeed
 

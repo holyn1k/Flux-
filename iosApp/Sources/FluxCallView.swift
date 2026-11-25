@@ -8,8 +8,8 @@ struct FluxCallOverlayView: View {
     let call: FluxActiveCall
     let strings: FluxStrings
     let palette: FluxPalette
+    @Binding var isMinimized: Bool
 
-    @State private var isMinimized = false
     @State private var isMuted = false
     @State private var isSpeaker = false
     @State private var elapsedSeconds = 0
@@ -23,6 +23,8 @@ struct FluxCallOverlayView: View {
                 minimizedBar
             } else {
                 fullScreenCall
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
             }
         }
         .onReceive(timer) { _ in

@@ -292,6 +292,7 @@ data class MaxMessage(
     val isDeletedByPeer: Boolean = false,
     val views: Int = 0,
     val forwardedFrom: String? = null,
+    val forwardedFromUserId: Long? = null,
     val replyTo: MaxReplyPreview? = null,
     val attachments: List<MaxAttachment> = emptyList(),
     val reactions: List<MaxReaction> = emptyList(),

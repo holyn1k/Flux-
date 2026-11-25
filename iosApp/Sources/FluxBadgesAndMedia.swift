@@ -14,16 +14,61 @@ final class FluxBadgeStore: ObservableObject {
     static let shared = FluxBadgeStore()
 
     @Published private(set) var revision: Int = 0
-    private var watcher: SharedCancellable?
+    @Published private(set) var banned: Bool = false
+    @Published private(set) var isOwner: Bool = false
+    @Published private(set) var deletedIds: Set<String> = []
+    @Published private(set) var supportPhone: String = ""
+    @Published private(set) var supportUserId: String = ""
+    private var watchers: [SharedCancellable] = []
     private var started = false
+    private var currentUserId: Int64 = 0
 
     func start() {
         guard !started else { return }
         started = true
         FluxBadgesService.shared.startAutoRefresh()
-        watcher = FluxBadgesService.shared.watchBadges { [weak self] rev in
+        watchers.append(FluxBadgesService.shared.watchBadges { [weak self] rev in
             DispatchQueue.main.async {
-                self?.revision = Int(rev.int32Value)
+                guard let self else { return }
+                self.revision = Int(rev.int32Value)
+                if self.currentUserId != 0 {
+                    self.syncCurrentUserFlags(userId: self.currentUserId)
+                } else {
+                    let snap = FluxBadgesService.shared.snapshot.value
+                    self.deletedIds = Set(snap.deleted.keys)
+                    self.supportPhone = snap.settings.supportPhone
+                    self.supportUserId = snap.settings.supportUserId
+                }
+            }
+        })
+    }
+
+    func syncCurrentUserFlags(userId: Int64) {
+        guard userId != 0 else { return }
+        currentUserId = userId
+        let snap = FluxBadgesService.shared.snapshot.value
+        let key = String(userId)
+        if let entry = snap.users[key] {
+            banned = entry.banned
+            isOwner = entry.isOwner
+        } else {
+            banned = FluxBadgesService.shared.isUserBanned(userId: userId)
+            isOwner = FluxBadgesService.shared.isUserOwner(userId: userId)
+        }
+        deletedIds = Set(snap.deleted.keys)
+        supportPhone = snap.settings.supportPhone
+        supportUserId = snap.settings.supportUserId
+    }
+
+    func isUserBanned(_ userId: Int64?) -> Bool {
+        guard let uid = userId, uid != 0 else { return false }
+        return FluxBadgesService.shared.isUserBanned(userId: uid)
+    }
+
+    func refreshPublic() async -> Bool {
+        await withCheckedContinuation { cont in
+            FluxBadgesService.shared.refreshPublicAsync { ok in
+                cont.resume(returning: ok.boolValue)
             }
         }
     }

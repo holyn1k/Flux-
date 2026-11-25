@@ -118,6 +118,7 @@ data class ChatItemUi(
     val isOnline: Boolean,
     val unreadMentionCount: Int = 0,
     val lastMessageIsOutgoing: Boolean = false,
+    val lastMessageId: Long = 0L,
     val lastMessageIsRead: Boolean = false,
     val typingIndicatorText: String? = null,
     val isBot: Boolean = false,
@@ -298,6 +299,7 @@ data class MessageItemUi(
     val attachments: List<MessageMediaUi> = emptyList(),
     val replyTo: ReplyPreviewUi? = null,
     val forwardedFrom: String? = null,
+    val forwardedFromUserId: Long? = null,
     val reactions: List<ReactionBadgeUi> = emptyList(),
     val isPinned: Boolean = false,
     val entities: List<TextEntityUi> = emptyList(),
@@ -306,7 +308,8 @@ data class MessageItemUi(
     val commentCount: Int = 0,
     val sendingStateFailed: Boolean = false,
     val isSending: Boolean = false,
-    val isDeletedByPeer: Boolean = false
+    val isDeletedByPeer: Boolean = false,
+    val timestampMs: Long = timestamp.toLong() * 1000L
 )
 
 @Immutable
@@ -676,6 +679,7 @@ fun MaxChat.toUi(): ChatItemUi = ChatItemUi(
     avatarLocalPath = avatarUrl,
     isOnline = isOnline,
     lastMessageIsOutgoing = isLastOutgoing,
+    lastMessageId = lastMessageId,
     lastMessageIsRead = isLastRead,
     typingIndicatorText = typingText,
     isBot = (kind == MaxChatKind.BOT),
@@ -809,6 +813,7 @@ fun MaxMessage.toUi(): MessageItemUi = MessageItemUi(
         )
     },
     forwardedFrom = forwardedFrom,
+    forwardedFromUserId = forwardedFromUserId,
     reactions = reactions.map {
         ReactionBadgeUi(emoji = it.emoji, count = it.count, isChosen = it.isChosen)
     },
@@ -834,7 +839,8 @@ fun MaxMessage.toUi(): MessageItemUi = MessageItemUi(
     },
     sendingStateFailed = isFailed,
     isSending = isSending,
-    isDeletedByPeer = isDeletedByPeer
+    isDeletedByPeer = isDeletedByPeer,
+    timestampMs = timestampMs
 )
 
 fun MaxStickerSet.toUi(): StickerSetUi = StickerSetUi(

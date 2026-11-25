@@ -2,6 +2,7 @@ package com.flux.shared.badges
 
 import com.flux.shared.SharedCancellable
 import com.flux.shared.max.PlatformStorage
+import com.flux.shared.max.platformEpochMillis
 import com.flux.shared.max.platformHttpGetText
 import com.flux.shared.max.platformHttpPostJson
 import kotlinx.coroutines.CoroutineScope
@@ -17,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -32,7 +34,21 @@ data class FluxBadgeDef(
 @Serializable
 data class FluxUserBadgeEntry(
     val badgeId: String = "",
-    val text: String = ""
+    val text: String = "",
+    val banned: Boolean = false,
+    val isOwner: Boolean = false
+)
+
+@Serializable
+data class FluxAdminSettings(
+    val supportPhone: String = "",
+    val supportUserId: String = ""
+)
+
+@Serializable
+data class FluxDeletedMessageEntry(
+    val chatId: String = "",
+    val deletedAt: Long = 0L
 )
 
 data class FluxResolvedBadge(
@@ -48,23 +64,35 @@ data class FluxResolvedBadge(
 data class FluxBadgesSnapshot(
     val badges: Map<String, FluxBadgeDef> = emptyMap(),
     val users: Map<String, FluxUserBadgeEntry> = emptyMap(),
+    val settings: FluxAdminSettings = FluxAdminSettings(),
+    val deleted: Map<String, FluxDeletedMessageEntry> = emptyMap(),
     val updatedAt: Long = 0L,
     val revision: Int = 0
 )
 
 /**
- * Shared KMP client for the Cloudflare Workers custom SVG badges service:
- *  - GET  https://flux-admin.holyn1k3.workers.dev/api/public (on startup + every 5 min)
- *  - POST https://flux-admin.holyn1k3.workers.dev/api/ping   (silently once per session)
+ * Shared KMP client for the Cloudflare Workers Flux Admin / Badges service:
+ *  - GET  https://flux-admin.holyn1k3.workers.dev/api/public       (startup + periodic + on-demand)
+ *  - GET  https://flux-admin.holyn1k3.workers.dev/api/deleted      (every ~3.5s while app is active)
+ *  - POST https://flux-admin.holyn1k3.workers.dev/api/ping         (userId, name, phone)
+ *  - POST https://flux-admin.holyn1k3.workers.dev/api/flux/delete  (owner-only hide in Flux)
  *
- * Cached both in memory and in PlatformStorage for instant display without blocking UI.
+ * All network operations are wrapped in runCatching so server outages never affect app stability.
  */
 object FluxBadgesService {
     private const val BASE_URL = "https://flux-admin.holyn1k3.workers.dev"
     private const val PUBLIC_ENDPOINT = "$BASE_URL/api/public"
+    private const val DELETED_ENDPOINT = "$BASE_URL/api/deleted"
     private const val PING_ENDPOINT = "$BASE_URL/api/ping"
-    private const val CACHE_KEY = "flux_custom_badges_public_v1"
-    private const val REFRESH_INTERVAL_MS = 5L * 60L * 1000L
+    private const val FLUX_DELETE_ENDPOINT = "$BASE_URL/api/flux/delete"
+    private const val CACHE_KEY = "flux_custom_badges_public_v2"
+    private const val REFRESH_INTERVAL_MS = 60L * 1000L
+    private const val DELETED_POLL_INTERVAL_MS = 3_500L
+
+    private val NO_CACHE_HEADERS = mapOf(
+        "Cache-Control" to "no-store, no-cache, must-revalidate",
+        "Pragma" to "no-cache"
+    )
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -77,9 +105,14 @@ object FluxBadgesService {
     private val _snapshot = MutableStateFlow(FluxBadgesSnapshot())
     val snapshot: StateFlow<FluxBadgesSnapshot> = _snapshot.asStateFlow()
 
+    private val optimisticDeleted = LinkedHashMap<String, FluxDeletedMessageEntry>()
+
     private var refreshJob: Job? = null
+    private var deletedPollJob: Job? = null
     private var cacheLoaded: Boolean = false
+    private var appInForeground: Boolean = true
     private var lastPingedKey: String? = null
+    private var lastDeletedUpdatedAt: Long = 0L
 
     fun ensureCacheLoaded() {
         if (cacheLoaded) return
@@ -88,7 +121,12 @@ object FluxBadgesService {
             val raw = storage.getString(CACHE_KEY)
             if (!raw.isNullOrBlank()) {
                 parsePublicPayload(raw)?.let { parsed ->
-                    _snapshot.value = parsed.copy(revision = _snapshot.value.revision + 1)
+                    val mergedDeleted = LinkedHashMap(parsed.deleted)
+                    mergedDeleted.putAll(optimisticDeleted)
+                    _snapshot.value = parsed.copy(
+                        deleted = mergedDeleted,
+                        revision = _snapshot.value.revision + 1
+                    )
                 }
             }
         }
@@ -96,11 +134,39 @@ object FluxBadgesService {
 
     fun startAutoRefresh() {
         ensureCacheLoaded()
-        if (refreshJob?.isActive == true) return
-        refreshJob = scope.launch {
-            while (isActive) {
+        if (refreshJob?.isActive != true) {
+            refreshJob = scope.launch {
+                while (isActive) {
+                    runCatching { refreshNow() }
+                    delay(REFRESH_INTERVAL_MS)
+                }
+            }
+        }
+        if (appInForeground) {
+            startDeletedPollLoop()
+        }
+    }
+
+    fun setAppForeground(active: Boolean) {
+        appInForeground = active
+        if (active) {
+            ensureCacheLoaded()
+            startDeletedPollLoop()
+            scope.launch {
                 runCatching { refreshNow() }
-                delay(REFRESH_INTERVAL_MS)
+            }
+        } else {
+            deletedPollJob?.cancel()
+            deletedPollJob = null
+        }
+    }
+
+    private fun startDeletedPollLoop() {
+        if (deletedPollJob?.isActive == true) return
+        deletedPollJob = scope.launch {
+            while (isActive && appInForeground) {
+                runCatching { refreshDeletedNow() }
+                delay(DELETED_POLL_INTERVAL_MS)
             }
         }
     }
@@ -108,10 +174,47 @@ object FluxBadgesService {
     suspend fun refreshNow(): Boolean {
         ensureCacheLoaded()
         return runCatching {
-            val raw = platformHttpGetText(PUBLIC_ENDPOINT) ?: return@runCatching false
+            val url = "$PUBLIC_ENDPOINT?t=${platformEpochMillis()}"
+            val raw = platformHttpGetText(url, headers = NO_CACHE_HEADERS) ?: return@runCatching false
             val parsed = parsePublicPayload(raw) ?: return@runCatching false
-            _snapshot.value = parsed.copy(revision = _snapshot.value.revision + 1)
+            val mergedDeleted = LinkedHashMap(parsed.deleted)
+            // Keep very recent optimistic deletes for 15s while worker propagates
+            val nowMs = platformEpochMillis()
+            optimisticDeleted.entries.removeAll { (msgId, entry) ->
+                msgId in parsed.deleted || (nowMs - entry.deletedAt) > 15_000L
+            }
+            mergedDeleted.putAll(optimisticDeleted)
+            _snapshot.value = parsed.copy(
+                deleted = mergedDeleted,
+                revision = _snapshot.value.revision + 1
+            )
             runCatching { storage.putString(CACHE_KEY, raw) }
+            true
+        }.getOrDefault(false)
+    }
+
+    suspend fun refreshDeletedNow(): Boolean {
+        ensureCacheLoaded()
+        return runCatching {
+            val url = "$DELETED_ENDPOINT?t=${platformEpochMillis()}"
+            val raw = platformHttpGetText(url, headers = NO_CACHE_HEADERS) ?: return@runCatching false
+            val root = json.parseToJsonElement(raw).jsonObject
+            val updatedAt = root["updatedAt"]?.jsonPrimitive?.longOrNull ?: 0L
+            val serverDeleted = parseDeletedMap(root["deleted"]?.jsonObject)
+            val nowMs = platformEpochMillis()
+            optimisticDeleted.entries.removeAll { (msgId, entry) ->
+                msgId in serverDeleted || (nowMs - entry.deletedAt) > 15_000L
+            }
+            val merged = LinkedHashMap(serverDeleted)
+            merged.putAll(optimisticDeleted)
+            val current = _snapshot.value
+            if (merged != current.deleted || updatedAt != lastDeletedUpdatedAt) {
+                lastDeletedUpdatedAt = updatedAt
+                _snapshot.value = current.copy(
+                    deleted = merged,
+                    revision = current.revision + 1
+                )
+            }
             true
         }.getOrDefault(false)
     }
@@ -120,15 +223,27 @@ object FluxBadgesService {
         scope.launch { runCatching { refreshNow() } }
     }
 
+    fun refreshPublicAsync(onDone: ((Boolean) -> Unit)? = null) {
+        scope.launch {
+            val ok = runCatching { refreshNow() }.getOrDefault(false)
+            onDone?.invoke(ok)
+        }
+    }
+
     /**
-     * Silently registers the authenticated user once per session with /api/ping.
+     * Silently registers the authenticated user with /api/ping including phone if available.
      * Any failure is completely ignored.
      */
     fun pingUserIfNeeded(userId: Long, name: String) {
+        pingUserIfNeeded(userId, name, "")
+    }
+
+    fun pingUserIfNeeded(userId: Long, name: String, phone: String) {
         if (userId == 0L) return
         val uidStr = userId.toString()
         val cleanName = name.trim().ifBlank { "User #$uidStr" }
-        val sessionKey = "$uidStr|$cleanName"
+        val cleanPhone = phone.trim()
+        val sessionKey = "$uidStr|$cleanName|$cleanPhone"
         if (lastPingedKey == sessionKey) return
         lastPingedKey = sessionKey
 
@@ -137,10 +252,57 @@ object FluxBadgesService {
                 val payload = buildJsonObject {
                     put("userId", JsonPrimitive(uidStr))
                     put("name", JsonPrimitive(cleanName))
+                    if (cleanPhone.isNotBlank()) {
+                        put("phone", JsonPrimitive(cleanPhone))
+                    }
                 }.toString()
                 platformHttpPostJson(
                     url = PING_ENDPOINT,
-                    jsonBody = payload
+                    jsonBody = payload,
+                    headers = NO_CACHE_HEADERS
+                )
+            }
+        }
+    }
+
+    /**
+     * Owner-only "Удалить для Flux": immediately hides message locally for instant feedback
+     * and notifies Cloudflare Worker (/api/flux/delete). NEVER sends anything into MAX chat.
+     */
+    fun deleteMessageForFlux(
+        userId: Long,
+        messageId: Long,
+        chatId: Long,
+        previewText: String
+    ) {
+        if (userId == 0L || messageId == 0L) return
+        val msgIdStr = messageId.toString()
+        val chatIdStr = chatId.toString()
+        val nowMs = platformEpochMillis()
+        val entry = FluxDeletedMessageEntry(chatId = chatIdStr, deletedAt = nowMs)
+        optimisticDeleted[msgIdStr] = entry
+
+        val current = _snapshot.value
+        val updatedDeleted = LinkedHashMap(current.deleted)
+        updatedDeleted[msgIdStr] = entry
+        _snapshot.value = current.copy(
+            deleted = updatedDeleted,
+            revision = current.revision + 1
+        )
+
+        val safePreview = previewText.trim().take(80)
+        scope.launch {
+            runCatching {
+                val payload = buildJsonObject {
+                    put("userId", JsonPrimitive(userId.toString()))
+                    put("messageId", JsonPrimitive(msgIdStr))
+                    put("chatId", JsonPrimitive(chatIdStr))
+                    put("previewText", JsonPrimitive(safePreview))
+                }.toString()
+                platformHttpPostJson(
+                    url = FLUX_DELETE_ENDPOINT,
+                    jsonBody = payload,
+                    headers = NO_CACHE_HEADERS
                 )
             }
         }
@@ -148,6 +310,34 @@ object FluxBadgesService {
 
     fun resetSessionPing() {
         lastPingedKey = null
+    }
+
+    fun isUserBanned(userId: Long): Boolean {
+        if (userId == 0L) return false
+        ensureCacheLoaded()
+        return _snapshot.value.users[userId.toString()]?.banned == true
+    }
+
+    fun isUserOwner(userId: Long): Boolean {
+        if (userId == 0L) return false
+        ensureCacheLoaded()
+        return _snapshot.value.users[userId.toString()]?.isOwner == true
+    }
+
+    fun isMessageDeletedForFlux(messageId: Long): Boolean {
+        if (messageId == 0L) return false
+        ensureCacheLoaded()
+        return _snapshot.value.deleted.containsKey(messageId.toString())
+    }
+
+    fun deletedMessageIds(): Set<String> {
+        ensureCacheLoaded()
+        return _snapshot.value.deleted.keys
+    }
+
+    fun supportSettings(): FluxAdminSettings {
+        ensureCacheLoaded()
+        return _snapshot.value.settings
     }
 
     fun badgeForUser(userId: String?): FluxResolvedBadge? {
@@ -242,6 +432,26 @@ object FluxBadgesService {
         return if (value == asInt.toDouble()) asInt.toString() else value.toString()
     }
 
+    private fun parseDeletedMap(deletedObj: kotlinx.serialization.json.JsonObject?): Map<String, FluxDeletedMessageEntry> {
+        if (deletedObj == null) return emptyMap()
+        val out = LinkedHashMap<String, FluxDeletedMessageEntry>()
+        deletedObj.forEach { (msgId, el) ->
+            runCatching {
+                val key = msgId.trim()
+                if (key.isEmpty()) return@runCatching
+                val obj = runCatching { el.jsonObject }.getOrNull()
+                if (obj != null) {
+                    val chatId = obj["chatId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val deletedAt = obj["deletedAt"]?.jsonPrimitive?.longOrNull ?: 0L
+                    out[key] = FluxDeletedMessageEntry(chatId = chatId, deletedAt = deletedAt)
+                } else {
+                    out[key] = FluxDeletedMessageEntry()
+                }
+            }
+        }
+        return out
+    }
+
     private fun parsePublicPayload(raw: String): FluxBadgesSnapshot? {
         return runCatching {
             val root = json.parseToJsonElement(raw).jsonObject
@@ -262,15 +472,30 @@ object FluxBadgesService {
                     val obj = el.jsonObject
                     val badgeId = obj["badgeId"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     val text = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    if (badgeId.isNotBlank()) {
-                        usersMap[uid.trim()] = FluxUserBadgeEntry(badgeId = badgeId, text = text)
+                    val banned = obj["banned"]?.jsonPrimitive?.booleanOrNull ?: false
+                    val isOwner = obj["isOwner"]?.jsonPrimitive?.booleanOrNull ?: false
+                    if (badgeId.isNotBlank() || banned || isOwner || text.isNotBlank()) {
+                        usersMap[uid.trim()] = FluxUserBadgeEntry(
+                            badgeId = badgeId,
+                            text = text,
+                            banned = banned,
+                            isOwner = isOwner
+                        )
                     }
                 }
             }
+            val settingsObj = runCatching { root["settings"]?.jsonObject }.getOrNull()
+            val settings = FluxAdminSettings(
+                supportPhone = settingsObj?.get("supportPhone")?.jsonPrimitive?.contentOrNull.orEmpty().trim(),
+                supportUserId = settingsObj?.get("supportUserId")?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+            )
+            val deletedMap = parseDeletedMap(runCatching { root["deleted"]?.jsonObject }.getOrNull())
             val updatedAt = root["updatedAt"]?.jsonPrimitive?.longOrNull ?: 0L
             FluxBadgesSnapshot(
                 badges = badgesMap,
                 users = usersMap,
+                settings = settings,
+                deleted = deletedMap,
                 updatedAt = updatedAt
             )
         }.getOrNull()

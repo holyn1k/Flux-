@@ -20,6 +20,8 @@ object FluxNotificationHelper {
     const val EXTRA_OPEN_CHAT_ID = "extra_open_chat_id"
     const val BG_SYNC_NOTIFICATION_ID = 4001
     private const val CHANNEL_MESSAGES = "flux_messages_channel"
+    private const val CHANNEL_MESSAGES_VIBRATE = "flux_messages_vibrate_channel"
+    private const val CHANNEL_MESSAGES_SILENT = "flux_messages_silent_channel"
     private const val CHANNEL_CALLS = "flux_calls_channel"
     private const val CHANNEL_BACKGROUND_SYNC = "flux_bg_sync_channel_v2"
 
@@ -33,8 +35,34 @@ object FluxNotificationHelper {
                         "Сообщения MAX",
                         NotificationManager.IMPORTANCE_HIGH
                     ).apply {
-                        description = "Уведомления о входящих сообщениях"
+                        description = "Уведомления о входящих сообщениях со звуком"
                         enableVibration(true)
+                    }
+                )
+            }
+            if (mgr.getNotificationChannel(CHANNEL_MESSAGES_VIBRATE) == null) {
+                mgr.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_MESSAGES_VIBRATE,
+                        "Сообщения MAX (только вибрация)",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        description = "Уведомления без звука с вибрацией"
+                        setSound(null, null)
+                        enableVibration(true)
+                    }
+                )
+            }
+            if (mgr.getNotificationChannel(CHANNEL_MESSAGES_SILENT) == null) {
+                mgr.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_MESSAGES_SILENT,
+                        "Сообщения MAX (без звука)",
+                        NotificationManager.IMPORTANCE_LOW
+                    ).apply {
+                        description = "Тихие уведомления о сообщениях"
+                        setSound(null, null)
+                        enableVibration(false)
                     }
                 )
             }
@@ -145,7 +173,10 @@ object FluxNotificationHelper {
         senderName: String,
         messageText: String,
         isGroupOrChannel: Boolean,
-        hideLockScreenPreview: Boolean = false
+        hideLockScreenPreview: Boolean = false,
+        playSound: Boolean = true,
+        vibrate: Boolean = true,
+        showBadge: Boolean = true
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -156,6 +187,12 @@ object FluxNotificationHelper {
         }
 
         ensureChannels(context)
+
+        val channelId = when {
+            playSound -> CHANNEL_MESSAGES
+            vibrate -> CHANNEL_MESSAGES_VIBRATE
+            else -> CHANNEL_MESSAGES_SILENT
+        }
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -175,17 +212,22 @@ object FluxNotificationHelper {
             messageText
         }
 
-        val builder = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+        val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_stat_flux)
             .setContentTitle(chatTitle.ifBlank { "flux" })
             .setContentText(body.ifBlank { "Новое сообщение" })
             .setStyle(NotificationCompat.BigTextStyle().bigText(body.ifBlank { "Новое сообщение" }))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(if (playSound || vibrate) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_LOW)
+            .setSilent(!playSound && !vibrate)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
 
+        if (!showBadge) {
+            builder.setNumber(0)
+        }
+
         if (hideLockScreenPreview) {
-            val publicVersion = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+            val publicVersion = NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(R.drawable.ic_stat_flux)
                 .setContentTitle("flux")
                 .setContentText("Новое сообщение")

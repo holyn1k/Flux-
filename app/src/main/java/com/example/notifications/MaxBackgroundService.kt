@@ -294,26 +294,33 @@ class MaxBackgroundService : Service() {
                     if (app.isUiInForeground) return@collect
                     acquireBriefWakeLock(5_000L)
                     val prefs = runCatching { app.preferencesRepository.preferencesFlow.first() }.getOrNull()
+                    if (prefs?.notificationsMasterEnabled == false) return@collect
                     val chat = engine.chats.value.firstOrNull { it.id == msg.chatId }
                     if (chat?.isMuted == true) return@collect
                     val isGroupOrChannel = chat?.kind == MaxChatKind.GROUP || chat?.kind == MaxChatKind.CHANNEL
-                    val showPreview = when (chat?.kind) {
-                        MaxChatKind.CHANNEL -> !(prefs?.notifChannelMuted ?: false) && (prefs?.notifChannelPreview ?: true)
-                        MaxChatKind.GROUP -> !(prefs?.notifGroupMuted ?: false) && (prefs?.notifGroupPreview ?: true)
-                        else -> !(prefs?.notifPrivateMuted ?: false) && (prefs?.notifPrivatePreview ?: true)
-                    }
                     val enabledForScope = when (chat?.kind) {
                         MaxChatKind.CHANNEL -> !(prefs?.notifChannelMuted ?: false)
                         MaxChatKind.GROUP -> !(prefs?.notifGroupMuted ?: false)
                         else -> !(prefs?.notifPrivateMuted ?: false)
                     }
                     if (!enabledForScope) return@collect
+                    val showPreview = when (chat?.kind) {
+                        MaxChatKind.CHANNEL -> prefs?.notifChannelPreview ?: true
+                        MaxChatKind.GROUP -> prefs?.notifGroupPreview ?: true
+                        else -> prefs?.notifPrivatePreview ?: true
+                    }
+                    val playSound = when (chat?.kind) {
+                        MaxChatKind.CHANNEL -> prefs?.notifChannelSound ?: false
+                        MaxChatKind.GROUP -> prefs?.notifGroupSound ?: true
+                        else -> prefs?.notifPrivateSound ?: true
+                    }
+                    val vibrate = when (chat?.kind) {
+                        MaxChatKind.CHANNEL -> prefs?.notifChannelVibrate ?: false
+                        MaxChatKind.GROUP -> prefs?.notifGroupVibrate ?: true
+                        else -> prefs?.notifPrivateVibrate ?: true
+                    }
                     val previewText = if (showPreview) {
-                        when {
-                            FluxGifProtocol.isGifMessage(msg.text) -> "🎞 GIF"
-                            msg.text.isNotBlank() -> msg.text
-                            else -> "Новое вложение"
-                        }
+                        com.flux.shared.max.MaxMappers.formatMessagePreview(msg).ifBlank { "Новое сообщение" }
                     } else {
                         "Новое сообщение"
                     }
@@ -324,7 +331,10 @@ class MaxBackgroundService : Service() {
                         senderName = msg.senderName,
                         messageText = previewText,
                         isGroupOrChannel = isGroupOrChannel,
-                        hideLockScreenPreview = prefs?.privacyLockScreenHidePreview ?: false
+                        hideLockScreenPreview = prefs?.privacyLockScreenHidePreview ?: false,
+                        playSound = playSound,
+                        vibrate = vibrate,
+                        showBadge = prefs?.notifBadgeCount ?: true
                     )
                 }
             }
@@ -335,6 +345,8 @@ class MaxBackgroundService : Service() {
                     activeCallForFgs = call
                     promoteForeground(lastStatusText)
                     if (call != null && !app.isUiInForeground && call.phase == MaxCallPhase.INCOMING_RINGING && call.callId != lastNotifiedCallId) {
+                        val prefs = runCatching { app.preferencesRepository.preferencesFlow.first() }.getOrNull()
+                        if (prefs?.notificationsMasterEnabled == false || prefs?.notifCallsEnabled == false) return@collect
                         lastNotifiedCallId = call.callId
                         acquireBriefWakeLock(15_000L)
                         FluxNotificationHelper.showIncomingCallNotification(

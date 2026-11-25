@@ -46,8 +46,10 @@ import com.example.notifications.FluxNotificationHelper
 import com.example.notifications.MaxBackgroundService
 import com.example.notifications.MaxSyncWorker
 import com.example.ui.theme.AnimationSpeedMode
+import com.example.ui.theme.ChatDesignStyle
 import com.example.ui.theme.FluxAccentPreset
 import com.example.ui.theme.FluxWallpaperPreset
+import com.example.ui.theme.NavigationBarStyle
 import com.example.ui.theme.ThemeMode
 import com.flux.shared.badges.FluxBadgesService
 import com.flux.shared.gif.FluxGifItem
@@ -208,6 +210,9 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     private val _globalSearchResults = MutableStateFlow<List<ChatItemUi>?>(null)
     val globalSearchResults: StateFlow<List<ChatItemUi>?> = _globalSearchResults.asStateFlow()
 
+    private val _messageSearchResults = MutableStateFlow<List<MessageItemUi>>(emptyList())
+    val messageSearchResults: StateFlow<List<MessageItemUi>> = _messageSearchResults.asStateFlow()
+
     private val _authBusy = MutableStateFlow(false)
     val authBusy: StateFlow<Boolean> = _authBusy.asStateFlow()
 
@@ -260,27 +265,35 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             max.incomingMessageAlerts.collect { msg ->
                 val curPrefs = prefsRepo.preferencesFlow.first()
+                if (!curPrefs.notificationsMasterEnabled) return@collect
                 // When foreground service banner is active, MaxBackgroundService posts notifications
                 if (app.isUiInForeground || (curPrefs.backgroundSyncEnabled && curPrefs.showBackgroundNotification)) return@collect
                 val chat = max.chats.value.firstOrNull { it.id == msg.chatId }
                 if (chat != null && !chat.isMuted) {
                     val isGroupOrChannel = chat.kind == MaxChatKind.GROUP || chat.kind == MaxChatKind.CHANNEL
-                    val showPreview = when (chat.kind) {
-                        MaxChatKind.CHANNEL -> !curPrefs.notifChannelMuted && curPrefs.notifChannelPreview
-                        MaxChatKind.GROUP -> !curPrefs.notifGroupMuted && curPrefs.notifGroupPreview
-                        else -> !curPrefs.notifPrivateMuted && curPrefs.notifPrivatePreview
-                    }
                     val scopeEnabled = when (chat.kind) {
                         MaxChatKind.CHANNEL -> !curPrefs.notifChannelMuted
                         MaxChatKind.GROUP -> !curPrefs.notifGroupMuted
                         else -> !curPrefs.notifPrivateMuted
                     }
                     if (!scopeEnabled) return@collect
-                    val rawNotificationText = when {
-                        FluxGifProtocol.isGifMessage(msg.text) -> "🎞 GIF"
-                        msg.text.isNotBlank() -> msg.text
-                        else -> "Новое вложение"
+                    val showPreview = when (chat.kind) {
+                        MaxChatKind.CHANNEL -> curPrefs.notifChannelPreview
+                        MaxChatKind.GROUP -> curPrefs.notifGroupPreview
+                        else -> curPrefs.notifPrivatePreview
                     }
+                    val playSound = when (chat.kind) {
+                        MaxChatKind.CHANNEL -> curPrefs.notifChannelSound
+                        MaxChatKind.GROUP -> curPrefs.notifGroupSound
+                        else -> curPrefs.notifPrivateSound
+                    }
+                    val vibrate = when (chat.kind) {
+                        MaxChatKind.CHANNEL -> curPrefs.notifChannelVibrate
+                        MaxChatKind.GROUP -> curPrefs.notifGroupVibrate
+                        else -> curPrefs.notifPrivateVibrate
+                    }
+                    val rawNotificationText = com.flux.shared.max.MaxMappers.formatMessagePreview(msg)
+                        .ifBlank { "Новое сообщение" }
                     FluxNotificationHelper.showIncomingMessage(
                         context = app,
                         chatId = msg.chatId,
@@ -288,7 +301,10 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                         senderName = msg.senderName,
                         messageText = if (showPreview) rawNotificationText else "Новое сообщение",
                         isGroupOrChannel = isGroupOrChannel,
-                        hideLockScreenPreview = curPrefs.privacyLockScreenHidePreview
+                        hideLockScreenPreview = curPrefs.privacyLockScreenHidePreview,
+                        playSound = playSound,
+                        vibrate = vibrate,
+                        showBadge = curPrefs.notifBadgeCount
                     )
                 }
             }
@@ -303,7 +319,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                         .joinToString(" ")
                         .ifBlank { activeSlot?.displayName.orEmpty().ifBlank { "Flux User" } }
                     if (u.id != 0L) {
-                        FluxBadgesService.pingUserIfNeeded(u.id, computedName)
+                        FluxBadgesService.pingUserIfNeeded(u.id, computedName, u.phone)
                     }
                     if (activeSlot != null) {
                         if (computedName != activeSlot.displayName || u.phone != activeSlot.phone) {
@@ -352,11 +368,19 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         searchJob?.cancel()
         if (query.isBlank()) {
             _globalSearchResults.value = null
+            _messageSearchResults.value = emptyList()
             return
         }
         searchJob = viewModelScope.launch {
-            delay(280)
-            _globalSearchResults.value = max.searchChatsAndUsers(query).map { it.toUi() }
+            delay(260)
+            val chatsJob = launch {
+                _globalSearchResults.value = max.searchChatsAndUsers(query).map { it.toUi() }
+            }
+            val msgsJob = launch {
+                _messageSearchResults.value = max.searchMessagesGlobal(query).map { it.toUi() }
+            }
+            chatsJob.join()
+            msgsJob.join()
         }
     }
 
@@ -416,10 +440,16 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeChatWatch(chatId: Long) {
-        if (max.messagesByChat.value.containsKey(chatId)) {
-            max.setOpenChat(null)
-        }
+        max.markChatRead(chatId)
+        max.setOpenChat(null)
     }
+
+    suspend fun fetchMessageReadStatus(
+        chatId: Long,
+        messageTimestampMs: Long,
+        senderId: Long
+    ): com.flux.shared.max.MaxMessageReadStatus =
+        max.fetchMessageReadStatus(chatId, messageTimestampMs, senderId)
 
     fun loadOlderMessages(chatId: Long, oldestMessageId: Long) {
         val list = max.messagesByChat.value[chatId].orEmpty()
@@ -544,9 +574,40 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         max.deleteMessages(chatId, listOf(messageId), forMe = !forAll)
     }
 
-    fun forwardMessage(toChatId: Long, fromChatId: Long, messageId: Long) {
+    fun forwardMessage(toChatId: Long, fromChatId: Long, messageId: Long, hideAuthor: Boolean = false) {
         val msg = max.messagesByChat.value[fromChatId]?.firstOrNull { it.id == messageId } ?: return
-        max.forwardMessage(fromChatId, toChatId, msg)
+        max.forwardMessage(fromChatId, toChatId, msg, hideAuthor = hideAuthor)
+    }
+
+    fun forwardMessages(toChatId: Long, fromChatId: Long, messageIds: List<Long>, hideAuthor: Boolean = false) {
+        if (messageIds.isEmpty()) return
+        val idSet = messageIds.toSet()
+        val msgs = max.messagesByChat.value[fromChatId].orEmpty().filter { it.id in idSet }
+        if (msgs.isEmpty()) return
+        max.forwardMessages(fromChatId, toChatId, msgs, hideAuthor = hideAuthor)
+    }
+
+    fun deleteMessageForFlux(chatId: Long, message: MessageItemUi) {
+        val myId = max.currentUser.value?.id ?: return
+        val preview = message.text.ifBlank {
+            when (message.media) {
+                is MessageMediaUi.Photo -> "Фото"
+                is MessageMediaUi.Video -> "Видео"
+                is MessageMediaUi.VideoNote -> "Кружок"
+                is MessageMediaUi.VoiceNote -> "Голосовое"
+                is MessageMediaUi.Document -> "Файл"
+                is MessageMediaUi.Sticker -> "Стикер"
+                is MessageMediaUi.Poll -> "Опрос"
+                else -> "Сообщение"
+            }
+        }
+        FluxBadgesService.deleteMessageForFlux(
+            userId = myId,
+            messageId = message.id,
+            chatId = chatId,
+            previewText = preview
+        )
+        _toastMessage.tryEmit("Удалено для Flux")
     }
 
     fun pinMessage(chatId: Long, messageId: Long) {
@@ -1015,6 +1076,19 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         _toastMessage.tryEmit("Настройки уведомлений сохранены")
     }
 
+    fun updateNotificationToggle(key: String, enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setNotificationToggle(key, enabled)
+        }
+    }
+
+    fun resetNotificationSettings() {
+        viewModelScope.launch {
+            prefsRepo.resetNotificationSettings()
+        }
+        _toastMessage.tryEmit("Настройки уведомлений сброшены")
+    }
+
     suspend fun fetchPrivacySettings(): Triple<PrivacyOption, PrivacyOption, PrivacyOption> {
         val p = prefsRepo.preferencesFlow.first()
         val entries = PrivacyOption.entries
@@ -1091,6 +1165,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     fun onAppBackgrounded() {
         backgroundedAtMs = System.currentTimeMillis()
         max.setAppInForeground(false)
+        FluxBadgesService.setAppForeground(false)
         val p = preferences.value
         if (p.backgroundSyncEnabled && max.authStage.value is com.flux.shared.max.MaxAuthStage.Ready) {
             MaxSyncWorker.schedule(app)
@@ -1102,6 +1177,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppResumed() {
         max.setAppInForeground(true)
+        FluxBadgesService.setAppForeground(true)
         max.ensureConnectedNow()
         val p = preferences.value
         val mins = p.autoLockMinutes
@@ -1270,18 +1346,53 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         max.votePoll(chatId, messageId, optionIds.toList())
     }
 
+    fun cancelPollVote(chatId: Long, messageId: Long) {
+        max.cancelPollVote(chatId, messageId)
+    }
+
     fun toggleArchiveChat(chatId: Long, archive: Boolean) {
         max.toggleArchiveChat(chatId, archive)
     }
 
     suspend fun fetchUserFullProfile(userId: Long): UserFullProfileUi? {
+        val resolved = max.resolveUserInfo(userId) ?: max.userById(userId)
         val photos = max.fetchUserProfilePhotos(userId)
-        val user = max.userById(userId) ?: return null
+        val user = max.userById(userId) ?: resolved ?: return null
         val mergedPhotos = (photos + user.allPhotoUrls).distinct()
         return user.toFullProfileUi().copy(
             avatarLocalPath = mergedPhotos.firstOrNull() ?: user.avatarUrl,
             photoUrls = mergedPhotos
         )
+    }
+
+    suspend fun searchMessagesGlobal(query: String): List<MessageItemUi> =
+        max.searchMessagesGlobal(query).map { it.toUi() }
+
+    suspend fun openSupportChat(): Long? {
+        val settings = FluxBadgesService.supportSettings()
+        if (settings.supportUserId.isBlank() && settings.supportPhone.isBlank()) {
+            FluxBadgesService.refreshNow()
+        }
+        val latest = FluxBadgesService.supportSettings()
+        return max.openSupportChat(latest.supportUserId, latest.supportPhone)
+    }
+
+    suspend fun refreshBanAndBadgesStatus(): Boolean = FluxBadgesService.refreshNow()
+
+    fun setChatDesignStyle(style: ChatDesignStyle) {
+        viewModelScope.launch { prefsRepo.setChatDesignStyle(style) }
+    }
+
+    fun setGlassInterfaceEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setGlassInterfaceEnabled(enabled) }
+    }
+
+    fun setNavigationBarStyle(style: NavigationBarStyle) {
+        viewModelScope.launch { prefsRepo.setNavigationBarStyle(style) }
+    }
+
+    fun completePostLoginSetup() {
+        viewModelScope.launch { prefsRepo.setPostLoginSetupCompleted(true) }
     }
 
     suspend fun fetchChatFullProfile(chatId: Long): ChatFullProfileUi? {

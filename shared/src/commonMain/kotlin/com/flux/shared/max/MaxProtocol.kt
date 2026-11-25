@@ -256,6 +256,7 @@ object MaxOpcode {
     const val VIDEO_PLAY_URL = 83
     const val FILE_UPLOAD = 87
     const val FILE_DOWNLOAD_URL = 88
+    const val LINK_INFO = 89
     const val AUDIO_TRANSCRIPTION = 202
     const val AUDIO_PLAY = 301
 

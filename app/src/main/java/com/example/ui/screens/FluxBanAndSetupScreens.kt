@@ -1,0 +1,1322 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.People
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SupportAgent
+import androidx.compose.material.icons.rounded.ViewSidebar
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.example.data.UserProfileUi
+import com.example.data.UserStatusUi
+import com.example.ui.components.FluxAvatar
+import com.example.ui.components.FluxBadge
+import com.example.ui.components.FluxLogo
+import com.example.ui.components.FluxPastelBanner
+import com.example.ui.components.FluxSearchBar
+import com.example.ui.components.FluxVerifiedBadge
+import com.example.ui.components.FluxWallpaperBackground
+import com.example.ui.theme.ChatDesignStyle
+import com.example.ui.theme.LocalFluxColors
+import com.example.ui.theme.LocalFluxVisualConfig
+import com.example.ui.theme.NavigationBarStyle
+import kotlinx.coroutines.launch
+
+/**
+ * Full-screen dark Flux lock screen displayed whenever the authenticated user
+ * has `banned: true` in https://flux-admin.holyn1k3.workers.dev/api/public.
+ * The only allowed action is messaging the configured support administrator or refreshing status.
+ */
+@Composable
+fun FluxBannedScreen(
+    onOpenSupportChat: suspend () -> Boolean,
+    onCheckStatus: suspend () -> Boolean,
+    onShowToast: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var openingSupport by remember { mutableStateOf(false) }
+    var checkingStatus by remember { mutableStateOf(false) }
+
+    // Banned users cannot bypass the lock screen with hardware/gesture Back
+    BackHandler(enabled = true) {}
+
+    val bgBrush = Brush.verticalGradient(
+        colors = listOf(
+            Color(0xFF1A0D12),
+            Color(0xFF0E1016),
+            Color(0xFF090A0F)
+        )
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bgBrush)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 28.dp, vertical = 24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 420.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            FluxLogo(size = 76.dp)
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Surface(
+                shape = CircleShape,
+                color = Color(0xFFE53935).copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, Color(0xFFFF5252).copy(alpha = 0.45f)),
+                modifier = Modifier.size(64.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Block,
+                        contentDescription = "Заблокирован",
+                        tint = Color(0xFFFF5252),
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = "Вы заблокированы",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color(0xFFFF5252),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("banned_title")
+            )
+
+            Text(
+                text = "администратором",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFFE2E6F0),
+                textAlign = TextAlign.Center
+            )
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = Color.White.copy(alpha = 0.06f),
+                border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.12f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Напишите администратору, чтобы получить разблокировку",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color(0xFFB8C0D4),
+                    textAlign = TextAlign.Center,
+                    lineHeight = 22.sp,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Button(
+                onClick = {
+                    if (openingSupport) return@Button
+                    openingSupport = true
+                    scope.launch {
+                        val opened = runCatching { onOpenSupportChat() }.getOrDefault(false)
+                        openingSupport = false
+                        if (!opened) {
+                            onShowToast("Не удалось открыть чат с администратором. Попробуйте позже.")
+                        }
+                    }
+                },
+                enabled = !openingSupport,
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFFE53935),
+                    contentColor = Color.White
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .testTag("banned_write_admin_button")
+            ) {
+                if (openingSupport) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = Color.White
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.SupportAgent,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Написать администратору",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            OutlinedButton(
+                onClick = {
+                    if (checkingStatus) return@OutlinedButton
+                    checkingStatus = true
+                    scope.launch {
+                        val ok = runCatching { onCheckStatus() }.getOrDefault(false)
+                        checkingStatus = false
+                        onShowToast(if (ok) "Статус обновлён" else "Нет связи с сервером Flux")
+                    }
+                },
+                enabled = !checkingStatus,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFE2E6F0)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("banned_check_status_button")
+            ) {
+                if (checkingStatus) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = Color(0xFFE2E6F0)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Проверить статус",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Mandatory post-login onboarding setup wizard (unskippable):
+ *  Step 0: Notifications & Background Sync
+ *  Step 1: Chat Design (Обычный / Новый дизайн / Стеклянный) with live preview
+ *  Step 2: Navigation Style (С полоской / Без полоски (снизу)) with visual preview
+ */
+@Composable
+fun PostLoginSetupWizardScreen(
+    currentDesign: ChatDesignStyle,
+    currentNavStyle: NavigationBarStyle,
+    backgroundSyncEnabled: Boolean,
+    onSelectDesign: (ChatDesignStyle) -> Unit,
+    onSelectNavStyle: (NavigationBarStyle) -> Unit,
+    onToggleBackgroundSync: (Boolean) -> Unit,
+    onComplete: () -> Unit
+) {
+    val context = LocalContext.current
+    var step by remember { mutableIntStateOf(0) }
+    var notifGranted by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        )
+    }
+
+    val notifLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        notifGranted = granted
+    }
+
+    // Cannot be skipped: Back returns to previous step, disabled on step 0
+    BackHandler(enabled = true) {
+        if (step > 0) step--
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // Top branding & step indicator
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    FluxLogo(size = 34.dp)
+                    Text(
+                        text = "Настройка flux",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Text(
+                    text = "Шаг ${step + 1} из 3",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                repeat(3) { idx ->
+                    val active = idx <= step
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(5.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (active) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                            )
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                AnimatedContent(
+                    targetState = step,
+                    transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+                    label = "post_login_setup_step"
+                ) { currentStep ->
+                    when (currentStep) {
+                        0 -> SetupNotificationsStep(
+                            notifGranted = notifGranted,
+                            backgroundSyncEnabled = backgroundSyncEnabled,
+                            onRequestNotifPermission = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    notifGranted = true
+                                }
+                            },
+                            onToggleBackgroundSync = onToggleBackgroundSync
+                        )
+                        1 -> SetupDesignStep(
+                            selectedDesign = currentDesign,
+                            onSelectDesign = onSelectDesign
+                        )
+                        else -> SetupNavigationStep(
+                            selectedNavStyle = currentNavStyle,
+                            isGlass = currentDesign == ChatDesignStyle.GLASS,
+                            onSelectNavStyle = onSelectNavStyle
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (step > 0) {
+                    OutlinedButton(
+                        onClick = { step-- },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .weight(0.38f)
+                            .height(54.dp)
+                            .testTag("setup_back_button")
+                    ) {
+                        Text("Назад", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Button(
+                    onClick = {
+                        when (step) {
+                            0 -> {
+                                if (!notifGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                                step = 1
+                            }
+                            1 -> step = 2
+                            else -> onComplete()
+                        }
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .weight(if (step > 0) 0.62f else 1f)
+                        .height(54.dp)
+                        .testTag("setup_next_button")
+                ) {
+                    Text(
+                        text = if (step < 2) "Далее" else "Начать общение",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SetupNotificationsStep(
+    notifGranted: Boolean,
+    backgroundSyncEnabled: Boolean,
+    onRequestNotifPermission: () -> Unit,
+    onToggleBackgroundSync: (Boolean) -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Spacer(modifier = Modifier.height(8.dp))
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primaryContainer,
+            modifier = Modifier.size(84.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.NotificationsActive,
+                    contentDescription = "Уведомления",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(42.dp)
+                )
+            }
+        }
+
+        Text(
+            text = "Включите уведомления",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center
+        )
+
+        Text(
+            text = "Чтобы новые сообщения и звонки приходили мгновенно, разрешите уведомления и фоновую синхронизацию.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.52f),
+            border = BorderStroke(
+                1.dp,
+                if (notifGranted) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+            ),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !notifGranted, onClick = onRequestNotifPermission)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (notifGranted) "Уведомления разрешены" else "Разрешить уведомления",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = if (notifGranted) "Готово к приёму сообщений" else "Нажмите, чтобы выдать разрешение",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                if (notifGranted) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = "Разрешено",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(28.dp)
+                    )
+                } else {
+                    Button(
+                        onClick = onRequestNotifPermission,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier.testTag("setup_enable_notif_button")
+                    ) {
+                        Text("Включить", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.52f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Фоновая доставка",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Поддерживает связь даже когда приложение свёрнуто",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = backgroundSyncEnabled,
+                    onCheckedChange = onToggleBackgroundSync
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SetupDesignStep(
+    selectedDesign: ChatDesignStyle,
+    onSelectDesign: (ChatDesignStyle) -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text(
+            text = "Выберите дизайн",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center
+        )
+
+        Text(
+            text = "Любой стиль можно переключить позже в Настройках → Внешний вид. Все стили оптимизированы для плавной работы.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+
+        // Live interactive chat preview card
+        DesignMiniPreviewCard(design = selectedDesign)
+
+        // 3 design buttons: Обычный | Новый дизайн | Стеклянный
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(
+                Triple(ChatDesignStyle.CLASSIC, "Обычный", "Классика Flux"),
+                Triple(ChatDesignStyle.MODERN, "Новый дизайн", "Чистый стиль"),
+                Triple(ChatDesignStyle.GLASS, "Стеклянный", "Лёгкое стекло")
+            ).forEach { (style, title, subtitle) ->
+                val isSelected = selectedDesign == style
+                val borderColor by animateColorAsState(
+                    targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                    label = "design_btn_border"
+                )
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    border = BorderStroke(if (isSelected) 2.dp else 1.dp, borderColor),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { onSelectDesign(style) }
+                        .testTag("setup_design_${style.id}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = when (style) {
+                                ChatDesignStyle.CLASSIC -> Icons.AutoMirrored.Rounded.Chat
+                                ChatDesignStyle.MODERN -> Icons.Rounded.CheckCircle
+                                ChatDesignStyle.GLASS -> Icons.Rounded.AutoAwesome
+                            },
+                            contentDescription = title,
+                            tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DesignMiniPreviewCard(design: ChatDesignStyle) {
+    val fluxColors = LocalFluxColors.current
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.45f
+    val bgBrush = when (design) {
+        ChatDesignStyle.GLASS -> Brush.linearGradient(
+            if (isDark) listOf(Color(0xFF131B2E), Color(0xFF1D1730), Color(0xFF10222E))
+            else listOf(Color(0xFFDCEBFF), Color(0xFFECE2FF), Color(0xFFD9F3F7))
+        )
+        ChatDesignStyle.MODERN -> Brush.verticalGradient(
+            if (isDark) listOf(Color(0xFF11161F), Color(0xFF151C28))
+            else listOf(Color(0xFFEAF2FA), Color(0xFFF3F7FC))
+        )
+        ChatDesignStyle.CLASSIC -> Brush.verticalGradient(
+            listOf(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), MaterialTheme.colorScheme.background)
+        )
+    }
+
+    val headerColor = when (design) {
+        ChatDesignStyle.GLASS -> if (isDark) Color.White.copy(alpha = 0.11f) else Color.White.copy(alpha = 0.65f)
+        ChatDesignStyle.MODERN -> MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
+        ChatDesignStyle.CLASSIC -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+    }
+
+    val inBubbleColor = when (design) {
+        ChatDesignStyle.GLASS -> if (isDark) Color.White.copy(alpha = 0.13f) else Color.White.copy(alpha = 0.72f)
+        ChatDesignStyle.MODERN -> if (isDark) Color(0xFF202938) else Color.White
+        ChatDesignStyle.CLASSIC -> fluxColors.incomingBubble
+    }
+
+    val outBubbleColor = when (design) {
+        ChatDesignStyle.GLASS -> MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.42f else 0.24f)
+        ChatDesignStyle.MODERN -> if (isDark) MaterialTheme.colorScheme.primary.copy(alpha = 0.36f) else Color(0xFFD7ECFF)
+        ChatDesignStyle.CLASSIC -> fluxColors.outgoingBubble
+    }
+
+    val glassBorder = if (design == ChatDesignStyle.GLASS) {
+        BorderStroke(0.85.dp, Color.White.copy(alpha = if (isDark) 0.24f else 0.75f))
+    } else null
+
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(bgBrush)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Preview header
+            Surface(
+                shape = if (design == ChatDesignStyle.GLASS) RoundedCornerShape(18.dp) else RoundedCornerShape(14.dp),
+                color = headerColor,
+                border = glassBorder,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("А", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Column {
+                        Text("Алексей", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Text("в сети", style = MaterialTheme.typography.labelSmall, color = fluxColors.onlineDot)
+                    }
+                }
+            }
+
+            // Incoming bubble
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+                Surface(
+                    shape = if (design == ChatDesignStyle.MODERN) {
+                        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 5.dp)
+                    } else {
+                        RoundedCornerShape(18.dp)
+                    },
+                    color = inBubbleColor,
+                    border = glassBorder
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Text(
+                            text = "Привет! Как тебе новый интерфейс?",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Text(
+                            text = "12:41",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.End)
+                        )
+                    }
+                }
+            }
+
+            // Outgoing bubble
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Surface(
+                    shape = if (design == ChatDesignStyle.MODERN) {
+                        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 5.dp)
+                    } else {
+                        RoundedCornerShape(18.dp)
+                    },
+                    color = outBubbleColor,
+                    border = glassBorder
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Очень плавно и красиво ✨",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "12:42",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.DoneAll,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Mini composer pill
+            Surface(
+                shape = CircleShape,
+                color = headerColor,
+                border = glassBorder,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(34.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Сообщение…",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SetupNavigationStep(
+    selectedNavStyle: NavigationBarStyle,
+    isGlass: Boolean,
+    onSelectNavStyle: (NavigationBarStyle) -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text(
+            text = "Стиль навигации",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center
+        )
+
+        Text(
+            text = "Выберите привычную боковую полоску Flux или нижнюю панель с плавными свайпами между разделами.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            NavStylePreviewOptionCard(
+                title = "С полоской",
+                subtitle = "Боковая полоса Flux",
+                selected = selectedNavStyle == NavigationBarStyle.RAIL,
+                isBottomBar = false,
+                isGlass = isGlass,
+                testTag = "setup_nav_rail",
+                onClick = { onSelectNavStyle(NavigationBarStyle.RAIL) },
+                modifier = Modifier.weight(1f)
+            )
+            NavStylePreviewOptionCard(
+                title = "Без полоски",
+                subtitle = "Панель снизу + свайпы",
+                selected = selectedNavStyle == NavigationBarStyle.BOTTOM_BAR,
+                isBottomBar = true,
+                isGlass = isGlass,
+                testTag = "setup_nav_bottom",
+                onClick = { onSelectNavStyle(NavigationBarStyle.BOTTOM_BAR) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun NavStylePreviewOptionCard(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    isBottomBar: Boolean,
+    isGlass: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        border = BorderStroke(
+            width = if (selected) 2.dp else 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+        ),
+        modifier = modifier
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Wireframe miniature
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(112.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f), RoundedCornerShape(14.dp))
+            ) {
+                if (!isBottomBar) {
+                    // Right side strip wireframe
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            repeat(3) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(18.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(18.dp)
+                                .fillMaxHeight()
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Rounded.ViewSidebar,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                    }
+                } else {
+                    // Bottom pill bar wireframe
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            repeat(3) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(16.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isGlass) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                            else MaterialTheme.colorScheme.primaryContainer,
+                            border = if (isGlass) BorderStroke(0.75.dp, Color.White.copy(alpha = 0.55f)) else null,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(24.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(Modifier.size(7.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+                                Box(Modifier.size(6.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)))
+                                Box(Modifier.size(6.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)))
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+/**
+ * Sleek bottom floating pill/bar used when NavigationBarStyle.BOTTOM_BAR is selected.
+ * Renders as a lightweight glass capsule in Glass mode, or a crisp minimalist pill otherwise.
+ */
+@Composable
+fun FluxBottomNavigationPill(
+    selectedPage: Int,
+    unreadCount: Int,
+    onSelectPage: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val visual = LocalFluxVisualConfig.current
+    val isGlass = visual.isGlassActive
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.45f
+
+    val containerColor = when {
+        isGlass && isDark -> Color(0xFF1A2030).copy(alpha = 0.80f)
+        isGlass -> Color(0xFFFFFFFF).copy(alpha = 0.78f)
+        isDark -> MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+        else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.97f)
+    }
+    val borderStroke = if (isGlass) {
+        BorderStroke(0.9.dp, Color.White.copy(alpha = if (isDark) 0.22f else 0.78f))
+    } else {
+        BorderStroke(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
+    }
+
+    val items: List<Triple<Int, String, ImageVector>> = listOf(
+        Triple(0, "Чаты", Icons.AutoMirrored.Rounded.Chat),
+        Triple(1, "Контакты", Icons.Rounded.People),
+        Triple(2, "Настройки", Icons.Rounded.Settings)
+    )
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = containerColor,
+            border = borderStroke,
+            shadowElevation = if (isGlass) 6.dp else 4.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 420.dp)
+                .height(62.dp)
+                .testTag("flux_bottom_nav_pill")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                items.forEach { (idx, label, icon) ->
+                    val selected = selectedPage == idx
+                    val pillColor by animateColorAsState(
+                        targetValue = if (selected) {
+                            if (isGlass) MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.30f else 0.16f)
+                            else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                        } else Color.Transparent,
+                        label = "bottom_pill_tab"
+                    )
+                    val contentColor by animateColorAsState(
+                        targetValue = if (selected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        label = "bottom_pill_tint"
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(pillColor)
+                            .clickable { onSelectPage(idx) }
+                            .testTag("bottom_nav_tab_$idx"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Box {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = label,
+                                    tint = contentColor,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                if (idx == 0 && unreadCount > 0) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(16.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = if (unreadCount > 99) "99" else unreadCount.toString(),
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onPrimary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 11.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = contentColor,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Clean Contacts tab screen used inside the 3-page HorizontalPager when Bottom Bar navigation is enabled.
+ */
+@Composable
+fun FluxContactsTabScreen(
+    onFetchContacts: suspend () -> List<UserProfileUi>,
+    onOpenUserChat: suspend (Long) -> Unit,
+    onOpenUserProfile: (Long) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var contacts by remember { mutableStateOf<List<UserProfileUi>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var query by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        loading = true
+        contacts = runCatching { onFetchContacts() }.getOrDefault(emptyList())
+        loading = false
+    }
+
+    val filtered = remember(contacts, query) {
+        val q = query.trim()
+        if (q.isEmpty()) contacts
+        else contacts.filter {
+            it.fullName.contains(q, ignoreCase = true) ||
+                it.phoneNumber.contains(q, ignoreCase = true) ||
+                it.username.contains(q, ignoreCase = true)
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        FluxWallpaperBackground()
+        Column(modifier = Modifier.fillMaxSize()) {
+            FluxPastelBanner(alphaScale = 0.40f) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Контакты",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    FluxSearchBar(
+                        query = query,
+                        onQueryChange = { query = it },
+                        placeholder = "Поиск",
+                        testTag = "contacts_tab_search"
+                    )
+                }
+            }
+
+            if (loading) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            } else if (filtered.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = if (query.isBlank()) "Нет контактов" else "Ничего не найдено",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(top = 6.dp, bottom = 92.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(filtered, key = { it.id }) { user ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    scope.launch { onOpenUserChat(user.id) }
+                                }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(modifier = Modifier.clickable { onOpenUserProfile(user.id) }) {
+                                FluxAvatar(
+                                    title = user.fullName,
+                                    localPath = user.avatarLocalPath,
+                                    size = 46.dp,
+                                    isOnline = user.status == UserStatusUi.ONLINE
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = user.fullName,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (user.isVerified) {
+                                        FluxVerifiedBadge(size = 15.dp)
+                                    }
+                                    FluxBadge(userId = user.id, displayName = user.fullName, size = 16.dp)
+                                }
+                                Text(
+                                    text = when {
+                                        user.status == UserStatusUi.ONLINE -> "в сети"
+                                        user.phoneNumber.isNotBlank() -> user.phoneNumber
+                                        user.username.isNotBlank() -> "@${user.username}"
+                                        else -> "был(а) недавно"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (user.status == UserStatusUi.ONLINE) LocalFluxColors.current.onlineDot
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 74.dp),
+                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

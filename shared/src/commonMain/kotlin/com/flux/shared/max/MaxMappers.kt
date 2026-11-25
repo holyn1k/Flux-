@@ -384,6 +384,7 @@ object MaxMappers {
 
         var replyPreview: MaxReplyPreview? = null
         var forwardedFrom: String? = null
+        var forwardedFromUserId: Long? = null
         val linkObj = obj.obj("link")
         if (linkObj != null) {
             val linkType = linkObj.str("type")?.uppercase().orEmpty()
@@ -400,6 +401,7 @@ object MaxMappers {
                 ?: "Пользователь"
             if (linkType == "FORWARD") {
                 forwardedFrom = linkedSenderName
+                if (linkedSenderId > 0L) forwardedFromUserId = linkedSenderId
                 // Unwrap forwarded message content (including nested forwards) so forwarded messages are fully readable
                 var sourceMsg = linkedMsg
                 var depth = 0
@@ -408,11 +410,22 @@ object MaxMappers {
                     val nestedForward = nestedLink?.takeIf { it.str("type")?.equals("FORWARD", ignoreCase = true) == true }?.obj("message")
                     val hasOwnContent = !sourceMsg.str("text").isNullOrBlank() || !sourceMsg.arr("attaches").isNullOrEmpty()
                     if (!hasOwnContent && nestedForward != null) {
+                        val nestedSender = nestedLink.longOrNull("sender")
+                            ?: nestedForward.longOrNull("sender")
+                            ?: nestedForward.longOrNull("fromId")
+                            ?: 0L
+                        if (forwardedFromUserId == null && nestedSender > 0L) {
+                            forwardedFromUserId = nestedSender
+                        }
                         sourceMsg = nestedForward
                         depth++
                     } else {
                         break
                     }
+                }
+                if (forwardedFromUserId == null) {
+                    val srcSender = sourceMsg?.longOrNull("sender") ?: sourceMsg?.longOrNull("fromId") ?: 0L
+                    if (srcSender > 0L) forwardedFromUserId = srcSender
                 }
                 if (sourceMsg != null) {
                     val fwdText = sourceMsg.str("text").orEmpty()
@@ -479,6 +492,7 @@ object MaxMappers {
             isPinned = obj.boolOrNull("pinned") ?: false,
             views = views,
             forwardedFrom = forwardedFrom,
+            forwardedFromUserId = forwardedFromUserId,
             replyTo = replyPreview,
             attachments = attachments,
             reactions = reactions,

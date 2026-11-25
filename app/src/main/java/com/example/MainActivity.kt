@@ -77,10 +77,15 @@ import com.example.ui.screens.SettingsSection
 import com.example.ui.screens.SharedMediaScreen
 import com.example.ui.screens.StorageCacheSettingsScreen
 import com.example.ui.screens.WelcomeScreen
+import com.example.ui.screens.FluxBannedScreen
+import com.example.ui.screens.FluxBottomNavigationPill
+import com.example.ui.screens.FluxContactsTabScreen
+import com.example.ui.screens.PostLoginSetupWizardScreen
 import com.example.ui.components.LocalFluxBadgesSnapshot
 import com.example.ui.components.MiniAppWebViewDialog
 import com.example.ui.theme.FluxTheme
 import com.example.ui.theme.FluxVisualConfig
+import com.example.ui.theme.NavigationBarStyle
 import com.flux.shared.badges.FluxBadgesService
 import kotlinx.coroutines.launch
 
@@ -93,8 +98,9 @@ const val ROUTE_PASSWORD = "password"
 const val ROUTE_REGISTER = "register"
 const val ROUTE_CHATS = "chats"
 const val ROUTE_SETTINGS = "settings"
-const val ROUTE_CHAT_DETAIL = "chat/{chatId}"
+const val ROUTE_CHAT_DETAIL = "chat/{chatId}?jumpMsgId={jumpMsgId}"
 const val ROUTE_PROFILE = "profile/{chatId}"
+const val ROUTE_USER_PROFILE = "user_profile/{userId}"
 const val ROUTE_SETTINGS_SUB = "settings_sub/{section}"
 const val ROUTE_CALLS = "calls"
 const val ROUTE_DISCOVERY = "discovery"
@@ -176,10 +182,20 @@ fun FluxRootApp(
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val authState by viewModel.authState.collectAsStateWithLifecycle()
     val isLocked by viewModel.isPasscodeLocked.collectAsStateWithLifecycle()
+    val currentUserGlobal by viewModel.currentUser.collectAsStateWithLifecycle()
     val badgesSnapshot by FluxBadgesService.snapshot.collectAsStateWithLifecycle()
+
+    val currentUserIdStr = currentUserGlobal?.id?.takeIf { it != 0L }?.toString()
+    val isCurrentUserBanned = authState is AuthUiState.Ready &&
+        currentUserIdStr != null &&
+        badgesSnapshot.users[currentUserIdStr]?.banned == true
+    val isCurrentUserOwner = currentUserIdStr != null &&
+        badgesSnapshot.users[currentUserIdStr]?.isOwner == true
 
     var showGroupCallSheet by remember { mutableStateOf(false) }
     var globalMiniAppState by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var bannedSupportChatId by remember { mutableStateOf<Long?>(null) }
+    var checkingBanStatus by remember { mutableStateOf(false) }
 
     val strings = remember(prefs.language) { stringsFor(prefs.language) }
     val navController = rememberNavController()
@@ -263,6 +279,7 @@ fun FluxRootApp(
             currentRoute == ROUTE_SETTINGS ||
             currentRoute == ROUTE_CHAT_DETAIL ||
             currentRoute == ROUTE_PROFILE ||
+            currentRoute == ROUTE_USER_PROFILE ||
             currentRoute == ROUTE_SETTINGS_SUB ||
             currentRoute == ROUTE_CALLS ||
             currentRoute == ROUTE_DISCOVERY ||
@@ -341,6 +358,8 @@ fun FluxRootApp(
         prefs.customIncomingBubbleHex,
         prefs.customWallpaperTopHex,
         prefs.customWallpaperBottomHex,
+        prefs.chatDesignStyle,
+        prefs.glassInterfaceEnabled,
         viewModel.isLowEndDevice
     ) {
         FluxVisualConfig(
@@ -357,7 +376,9 @@ fun FluxRootApp(
             customIncomingBubbleHex = prefs.customIncomingBubbleHex,
             customWallpaperTopHex = prefs.customWallpaperTopHex,
             customWallpaperBottomHex = prefs.customWallpaperBottomHex,
-            lowPerformanceMode = viewModel.isLowEndDevice
+            lowPerformanceMode = viewModel.isLowEndDevice,
+            chatDesignStyle = prefs.chatDesignStyle,
+            glassInterfaceEnabled = prefs.glassInterfaceEnabled
         )
     }
     val navAnimMs = if (visualConfig.lowPerformanceMode) {
@@ -482,8 +503,24 @@ fun FluxRootApp(
                 }
 
                 composable(route = ROUTE_CHATS) {
-                    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
-                    BackHandler(enabled = pagerState.currentPage == 1) {
+                    val useBottomBar = prefs.navigationBarStyle == NavigationBarStyle.BOTTOM_BAR
+                    val pageCount = if (useBottomBar) 3 else 2
+                    val pagerState = rememberPagerState(initialPage = 0, pageCount = { pageCount })
+                    val chats by viewModel.chats.collectAsStateWithLifecycle()
+                    val storyStatuses by viewModel.storyStatuses.collectAsStateWithLifecycle()
+                    val chatFolders by viewModel.chatFolders.collectAsStateWithLifecycle()
+                    val selectedFolderId by viewModel.selectedFolderId.collectAsStateWithLifecycle()
+                    val playingAudio by viewModel.playingAudio.collectAsStateWithLifecycle()
+                    val activeGroupCall by viewModel.activeGroupCall.collectAsStateWithLifecycle()
+                    val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
+                    val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
+                    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+                    val globalSearchResults by viewModel.globalSearchResults.collectAsStateWithLifecycle()
+                    val messageSearchResults by viewModel.messageSearchResults.collectAsStateWithLifecycle()
+                    val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
+                    val totalUnread = remember(chats) { chats.sumOf { if (it.isMuted) 0 else it.unreadCount } }
+
+                    BackHandler(enabled = pagerState.currentPage != 0) {
                         scope.launch {
                             pagerState.animateScrollToPage(
                                 0,
@@ -492,95 +529,152 @@ fun FluxRootApp(
                         }
                     }
 
-                    HorizontalPager(
-                        state = pagerState,
-                        beyondViewportPageCount = 0,
-                        modifier = Modifier.fillMaxSize()
-                    ) { page ->
-                        if (page == 0) {
-                            val chats by viewModel.chats.collectAsStateWithLifecycle()
-                            val storyStatuses by viewModel.storyStatuses.collectAsStateWithLifecycle()
-                            val chatFolders by viewModel.chatFolders.collectAsStateWithLifecycle()
-                            val selectedFolderId by viewModel.selectedFolderId.collectAsStateWithLifecycle()
-                            val playingAudio by viewModel.playingAudio.collectAsStateWithLifecycle()
-                            val activeGroupCall by viewModel.activeGroupCall.collectAsStateWithLifecycle()
-                            val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
-                            val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
-                            val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-                            val globalSearchResults by viewModel.globalSearchResults.collectAsStateWithLifecycle()
-                            ChatsScreen(
-                                strings = strings,
-                                chats = chats,
-                                storyStatuses = storyStatuses,
-                                chatFolders = chatFolders,
-                                selectedFolderId = selectedFolderId,
-                                playingAudio = playingAudio,
-                                activeGroupCall = activeGroupCall,
-                                accounts = prefs.accounts,
-                                activeAccountId = prefs.activeAccountId,
-                                connectionState = connectionState,
-                                selectedTab = selectedTab,
-                                searchQuery = searchQuery,
-                                globalSearchResults = globalSearchResults,
-                                onSelectTab = { viewModel.selectTab(it) },
-                                onSelectFolder = { viewModel.selectFolder(it) },
-                                onCreateFolder = { t, grp, ch, cnt, bots -> viewModel.createChatFolder(t, grp, ch, cnt, bots) },
-                                onPostPhotoStory = { path, cap -> viewModel.postPhotoStoryFile(path, cap) },
-                                onPostVideoStory = { path, dur, cap -> viewModel.postVideoStoryFile(path, dur, cap) },
-                                onTogglePlayPauseAudio = { viewModel.togglePlayPauseAudio() },
-                                onStopAudioPlayer = { viewModel.stopAudioPlayer() },
-                                onOpenGroupCallSheet = { showGroupCallSheet = true },
-                                onToggleGroupCallMute = { id, mute -> viewModel.toggleGroupCallMyMute(id, mute) },
-                                onLeaveGroupCall = { id -> viewModel.leaveGroupCall(id) },
-                                onSwitchAccount = { accId -> viewModel.switchAccount(accId) },
-                                onSearchQueryChange = { viewModel.updateSearchQuery(it) },
-                                onOpenChat = { chatId -> navController.navigate("chat/$chatId") },
-                                onOpenSettings = {
-                                    scope.launch {
-                                        pagerState.animateScrollToPage(
-                                            1,
-                                            animationSpec = tween(navAnimMs.coerceAtLeast(1), easing = FastOutSlowInEasing)
-                                        )
-                                    }
-                                },
-                                onOpenCalls = { navController.navigate(ROUTE_CALLS) },
-                                onOpenDiscovery = { navController.navigate(ROUTE_DISCOVERY) },
-                                onTogglePin = { id, pin -> viewModel.toggleChatPin(id, pin) },
-                                onToggleMute = { id, mute -> viewModel.toggleChatMute(id, mute) },
-                                onToggleArchive = { id, archive -> viewModel.toggleArchiveChat(id, archive) },
-                                onMarkRead = { id -> viewModel.markChatRead(id) },
-                                onLeaveOrDelete = { id -> viewModel.leaveOrDeleteChat(id) },
-                                onLoadMoreChats = { viewModel.loadMoreChats() },
-                                onFetchContacts = { viewModel.fetchContacts() },
-                                onImportPhoneContacts = { phones -> viewModel.importPhoneContacts(phones) },
-                                onCreatePrivateChat = { uid -> viewModel.openPrivateChat(uid) },
-                                onOpenSavedMessages = { viewModel.openSavedMessages() },
-                                onCreateGroup = { title, ids -> viewModel.createGroup(title, ids) },
-                                onCreateChannel = { title, desc -> viewModel.createChannel(title, desc) },
-                                onLoadStory = { cid, sid -> viewModel.loadStory(cid, sid) },
-                                onDeleteStory = { sid -> viewModel.deleteStory(sid) },
-                                onRefreshStories = { viewModel.refreshStories() },
-                                onReactToStory = { sid, oid, emoji -> viewModel.reactToStory(sid, oid, emoji) }
-                            )
-                        } else {
-                            val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
-                            SettingsScreen(
-                                strings = strings,
-                                currentUser = currentUser,
-                                accounts = prefs.accounts,
-                                activeAccountId = prefs.activeAccountId,
-                                onSwitchAccount = { accId -> viewModel.switchAccount(accId) },
-                                onBackToChats = {
-                                    scope.launch {
-                                        pagerState.animateScrollToPage(
-                                            0,
-                                            animationSpec = tween(navAnimMs.coerceAtLeast(1), easing = FastOutSlowInEasing)
-                                        )
-                                    }
-                                },
-                                onOpenSection = { section ->
-                                    navController.navigate("settings_sub/${section.name}")
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        HorizontalPager(
+                            state = pagerState,
+                            beyondViewportPageCount = 0,
+                            modifier = Modifier.fillMaxSize()
+                        ) { page ->
+                            val isChatsPage = page == 0
+                            val isContactsPage = useBottomBar && page == 1
+                            when {
+                                isChatsPage -> {
+                                    ChatsScreen(
+                                        strings = strings,
+                                        chats = chats,
+                                        storyStatuses = storyStatuses,
+                                        chatFolders = chatFolders,
+                                        selectedFolderId = selectedFolderId,
+                                        playingAudio = playingAudio,
+                                        activeGroupCall = activeGroupCall,
+                                        accounts = prefs.accounts,
+                                        activeAccountId = prefs.activeAccountId,
+                                        connectionState = connectionState,
+                                        selectedTab = selectedTab,
+                                        searchQuery = searchQuery,
+                                        globalSearchResults = globalSearchResults,
+                                        messageSearchResults = messageSearchResults,
+                                        showEdgeRail = !useBottomBar,
+                                        onSelectTab = { viewModel.selectTab(it) },
+                                        onSelectFolder = { viewModel.selectFolder(it) },
+                                        onCreateFolder = { t, grp, ch, cnt, bots -> viewModel.createChatFolder(t, grp, ch, cnt, bots) },
+                                        onPostPhotoStory = { path, cap -> viewModel.postPhotoStoryFile(path, cap) },
+                                        onPostVideoStory = { path, dur, cap -> viewModel.postVideoStoryFile(path, dur, cap) },
+                                        onTogglePlayPauseAudio = { viewModel.togglePlayPauseAudio() },
+                                        onStopAudioPlayer = { viewModel.stopAudioPlayer() },
+                                        onOpenGroupCallSheet = { showGroupCallSheet = true },
+                                        onToggleGroupCallMute = { id, mute -> viewModel.toggleGroupCallMyMute(id, mute) },
+                                        onLeaveGroupCall = { id -> viewModel.leaveGroupCall(id) },
+                                        onSwitchAccount = { accId -> viewModel.switchAccount(accId) },
+                                        onSearchQueryChange = { viewModel.updateSearchQuery(it) },
+                                        onOpenChat = { chatId -> navController.navigate("chat/$chatId") },
+                                        onOpenSearchResult = { resultChat ->
+                                            val existing = chats.firstOrNull { it.id == resultChat.id }
+                                            if (existing != null) {
+                                                navController.navigate("chat/${existing.id}")
+                                            } else {
+                                                val peerUid = resultChat.peerUserId
+                                                if (peerUid != null && peerUid > 0L) {
+                                                    scope.launch {
+                                                        val opened = viewModel.openPrivateChat(peerUid)
+                                                        if (opened != null) {
+                                                            navController.navigate("chat/$opened")
+                                                        } else {
+                                                            navController.navigate("user_profile/$peerUid")
+                                                        }
+                                                    }
+                                                } else if (resultChat.id != 0L) {
+                                                    navController.navigate("chat/${resultChat.id}")
+                                                }
+                                            }
+                                        },
+                                        onOpenChatAtMessage = { cid, mid ->
+                                            navController.navigate("chat/$cid?jumpMsgId=$mid")
+                                        },
+                                        onOpenSettings = {
+                                            scope.launch {
+                                                val settingsPage = if (useBottomBar) 2 else 1
+                                                pagerState.animateScrollToPage(
+                                                    settingsPage,
+                                                    animationSpec = tween(navAnimMs.coerceAtLeast(1), easing = FastOutSlowInEasing)
+                                                )
+                                            }
+                                        },
+                                        onOpenCalls = { navController.navigate(ROUTE_CALLS) },
+                                        onOpenDiscovery = { navController.navigate(ROUTE_DISCOVERY) },
+                                        onTogglePin = { id, pin -> viewModel.toggleChatPin(id, pin) },
+                                        onToggleMute = { id, mute -> viewModel.toggleChatMute(id, mute) },
+                                        onToggleArchive = { id, archive -> viewModel.toggleArchiveChat(id, archive) },
+                                        onMarkRead = { id -> viewModel.markChatRead(id) },
+                                        onLeaveOrDelete = { id -> viewModel.leaveOrDeleteChat(id) },
+                                        onLoadMoreChats = { viewModel.loadMoreChats() },
+                                        onFetchContacts = { viewModel.fetchContacts() },
+                                        onImportPhoneContacts = { phones -> viewModel.importPhoneContacts(phones) },
+                                        onCreatePrivateChat = { uid -> viewModel.openPrivateChat(uid) },
+                                        onOpenSavedMessages = { viewModel.openSavedMessages() },
+                                        onCreateGroup = { title, ids -> viewModel.createGroup(title, ids) },
+                                        onCreateChannel = { title, desc -> viewModel.createChannel(title, desc) },
+                                        onLoadStory = { cid, sid -> viewModel.loadStory(cid, sid) },
+                                        onDeleteStory = { sid -> viewModel.deleteStory(sid) },
+                                        onRefreshStories = { viewModel.refreshStories() },
+                                        onReactToStory = { sid, oid, emoji -> viewModel.reactToStory(sid, oid, emoji) }
+                                    )
                                 }
+                                isContactsPage -> {
+                                    FluxContactsTabScreen(
+                                        onFetchContacts = { viewModel.fetchContacts() },
+                                        onOpenUserChat = { uid ->
+                                            val cid = viewModel.openPrivateChat(uid)
+                                            if (cid != null) {
+                                                navController.navigate("chat/$cid")
+                                            } else {
+                                                navController.navigate("user_profile/$uid")
+                                            }
+                                        },
+                                        onOpenUserProfile = { uid ->
+                                            navController.navigate("user_profile/$uid") {
+                                                launchSingleTop = true
+                                            }
+                                        }
+                                    )
+                                }
+                                else -> {
+                                    SettingsScreen(
+                                        strings = strings,
+                                        currentUser = currentUser,
+                                        accounts = prefs.accounts,
+                                        activeAccountId = prefs.activeAccountId,
+                                        showEdgeRail = !useBottomBar,
+                                        onSwitchAccount = { accId -> viewModel.switchAccount(accId) },
+                                        onBackToChats = {
+                                            scope.launch {
+                                                pagerState.animateScrollToPage(
+                                                    0,
+                                                    animationSpec = tween(navAnimMs.coerceAtLeast(1), easing = FastOutSlowInEasing)
+                                                )
+                                            }
+                                        },
+                                        onOpenSection = { section ->
+                                            navController.navigate("settings_sub/${section.name}")
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        if (useBottomBar) {
+                            FluxBottomNavigationPill(
+                                selectedPage = pagerState.currentPage.coerceIn(0, 2),
+                                unreadCount = totalUnread,
+                                onSelectPage = { targetPage ->
+                                    scope.launch {
+                                        pagerState.animateScrollToPage(
+                                            targetPage,
+                                            animationSpec = tween(navAnimMs.coerceAtLeast(1), easing = FastOutSlowInEasing)
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.align(Alignment.BottomCenter)
                             )
                         }
                     }
@@ -603,7 +697,13 @@ fun FluxRootApp(
 
                 composable(
                     route = ROUTE_CHAT_DETAIL,
-                    arguments = listOf(navArgument("chatId") { type = NavType.LongType }),
+                    arguments = listOf(
+                        navArgument("chatId") { type = NavType.LongType },
+                        navArgument("jumpMsgId") {
+                            type = NavType.LongType
+                            defaultValue = 0L
+                        }
+                    ),
                     enterTransition = {
                         slideIntoContainer(
                             AnimatedContentTransitionScope.SlideDirection.Left,
@@ -630,6 +730,7 @@ fun FluxRootApp(
                     }
                 ) { backStackEntry ->
                     val chatId = backStackEntry.arguments?.getLong("chatId") ?: 0L
+                    val jumpMsgId = backStackEntry.arguments?.getLong("jumpMsgId") ?: 0L
                     val chats by viewModel.chats.collectAsStateWithLifecycle()
                     val activeMessages by viewModel.activeChatMessages.collectAsStateWithLifecycle()
                     val activeGroupCall by viewModel.activeGroupCall.collectAsStateWithLifecycle()
@@ -748,7 +849,24 @@ fun FluxRootApp(
                         },
                         initialDraft = draftsByChat[chatId] ?: chat?.draftText.orEmpty(),
                         onSaveDraft = { cid, txt -> viewModel.saveChatDraft(cid, txt) },
-                        onFetchChatMembers = { cid -> viewModel.fetchChatMembers(cid) }
+                        onFetchChatMembers = { cid -> viewModel.fetchChatMembers(cid) },
+                        onFetchMessageReadStatus = { cid, tsMs, sid ->
+                            viewModel.fetchMessageReadStatus(cid, tsMs, sid)
+                        },
+                        onOpenUserProfile = { uid ->
+                            if (uid > 0L) {
+                                navController.navigate("user_profile/$uid") {
+                                    launchSingleTop = true
+                                }
+                            }
+                        },
+                        initialJumpMessageId = jumpMsgId,
+                        isCurrentUserOwner = isCurrentUserOwner,
+                        onForwardMessages = { to, from, ids, hideAuthor ->
+                            viewModel.forwardMessages(to, from, ids, hideAuthor)
+                        },
+                        onCancelPollVote = { cid, mid -> viewModel.cancelPollVote(cid, mid) },
+                        onDeleteMessageForFlux = { cid, msg -> viewModel.deleteMessageForFlux(cid, msg) }
                     )
                 }
 
@@ -771,6 +889,52 @@ fun FluxRootApp(
                     val chatId = backStackEntry.arguments?.getLong("chatId") ?: 0L
                     ProfileDetailScreen(
                         chatId = chatId,
+                        strings = strings,
+                        onBack = { navController.popBackStack() },
+                        onOpenChat = { targetChatId ->
+                            navController.navigate("chat/$targetChatId") {
+                                launchSingleTop = true
+                            }
+                        },
+                        onCreatePrivateChat = { uid -> viewModel.openPrivateChat(uid) },
+                        onFetchChatProfile = { cid -> viewModel.fetchChatFullProfile(cid) },
+                        onFetchUserProfile = { uid -> viewModel.fetchUserFullProfile(uid) },
+                        onFetchCommonGroups = { uid -> viewModel.fetchCommonGroups(uid) },
+                        onFetchChatMembers = { cid -> viewModel.fetchChatMembers(cid) },
+                        onStartCall = { uid, isVideo -> viewModel.startCall(uid, isVideo) },
+                        onToggleMute = { cid, mute -> viewModel.toggleChatMute(cid, mute) },
+                        onLeaveOrDelete = { cid -> viewModel.leaveOrDeleteChat(cid) },
+                        onAddOrEditContact = { uid, f, l, ph -> viewModel.addOrEditContact(uid, f, l, ph) },
+                        onSetBlocked = { uid, blocked -> viewModel.setUserBlocked(uid, blocked) },
+                        onStartOrJoinVoiceChat = { cid, t -> viewModel.startOrJoinVoiceChat(cid, t) },
+                        onUpdateChatDetails = { cid, t, d -> viewModel.updateChatDetails(cid, t, d) },
+                        onFetchContacts = { viewModel.fetchContacts() },
+                        onAddChatMember = { cid, uid -> viewModel.addChatMember(cid, uid) },
+                        onRemoveChatMember = { cid, uid -> viewModel.removeChatMember(cid, uid) },
+                        onShowToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
+                    )
+                }
+
+                composable(
+                    route = ROUTE_USER_PROFILE,
+                    arguments = listOf(navArgument("userId") { type = NavType.LongType }),
+                    enterTransition = {
+                        slideIntoContainer(
+                            AnimatedContentTransitionScope.SlideDirection.Left,
+                            animationSpec = tween(navAnimMs, easing = FastOutSlowInEasing)
+                        ) + fadeIn(animationSpec = tween(navAnimMs, easing = FastOutSlowInEasing))
+                    },
+                    exitTransition = {
+                        slideOutOfContainer(
+                            AnimatedContentTransitionScope.SlideDirection.Right,
+                            animationSpec = tween(navExitMs, easing = FastOutSlowInEasing)
+                        ) + fadeOut(animationSpec = tween(navExitMs, easing = FastOutSlowInEasing))
+                    }
+                ) { backStackEntry ->
+                    val targetUserId = backStackEntry.arguments?.getLong("userId") ?: 0L
+                    ProfileDetailScreen(
+                        chatId = 0L,
+                        initialUserId = targetUserId,
                         strings = strings,
                         onBack = { navController.popBackStack() },
                         onOpenChat = { targetChatId ->
@@ -882,16 +1046,25 @@ fun FluxRootApp(
                             onMaterial3ExpressiveChange = { viewModel.setMaterial3Expressive(it) },
                             onCustomColorsEnabledChange = { viewModel.setCustomColorsEnabled(it) },
                             onCustomColorHexChange = { slot, hex -> viewModel.setCustomColorHex(slot, hex) },
-                            onResetCustomColors = { viewModel.resetCustomColors() }
+                            onResetCustomColors = { viewModel.resetCustomColors() },
+                            onChatDesignChange = { viewModel.setChatDesignStyle(it) },
+                            onGlassInterfaceChange = { viewModel.setGlassInterfaceEnabled(it) },
+                            onNavStyleChange = { viewModel.setNavigationBarStyle(it) }
                         )
 
                         SettingsSection.NOTIFICATIONS -> {
                             val bgRunning by viewModel.isBackgroundServiceRunning.collectAsStateWithLifecycle()
+                            val notifChats by viewModel.chats.collectAsStateWithLifecycle()
                             NotificationsSettingsScreen(
                                 strings = strings,
+                                prefs = prefs,
+                                mutedChats = notifChats.filter { it.isMuted },
                                 onBack = onBack,
                                 onFetchScopes = { viewModel.fetchNotificationScopes() },
                                 onUpdateScope = { idx, muted, preview -> viewModel.updateNotificationScope(idx, muted, preview) },
+                                onUpdateNotifToggle = { k, v -> viewModel.updateNotificationToggle(k, v) },
+                                onUnmuteChat = { cid -> viewModel.toggleChatMute(cid, false) },
+                                onResetNotifications = { viewModel.resetNotificationSettings() },
                                 backgroundSyncEnabled = prefs.backgroundSyncEnabled,
                                 onToggleBackgroundSync = { viewModel.setBackgroundSyncEnabled(it) },
                                 showBackgroundNotification = prefs.showBackgroundNotification,
@@ -1049,6 +1222,90 @@ fun FluxRootApp(
                     ),
                     onOpenInAppLink = openLinkInFlux,
                     onDismiss = { globalMiniAppState = null }
+                )
+            }
+
+            if (isCurrentUserBanned) {
+                val supportCid = bannedSupportChatId
+                if (supportCid != null) {
+                    BackHandler(enabled = true) {
+                        bannedSupportChatId = null
+                    }
+                    val allChatsNow by viewModel.chats.collectAsStateWithLifecycle()
+                    val activeMessagesNow by viewModel.activeChatMessages.collectAsStateWithLifecycle()
+                    val supportChat = remember(allChatsNow, supportCid) {
+                        allChatsNow.firstOrNull { it.id == supportCid } ?: viewModel.getChatById(supportCid)
+                    }
+                    ChatDetailScreen(
+                        chatId = supportCid,
+                        chat = supportChat,
+                        allChats = allChatsNow,
+                        messages = activeMessagesNow[supportCid].orEmpty(),
+                        quickReplies = emptyList(),
+                        textSizeSp = prefs.chatTextSizeSp,
+                        strings = strings,
+                        onBack = { bannedSupportChatId = null },
+                        onWatchChat = { viewModel.watchChat(it) },
+                        onCloseChatWatch = { viewModel.closeChatWatch(it) },
+                        onLoadOlder = { cid, oldest -> viewModel.loadOlderMessages(cid, oldest) },
+                        onMarkVisible = { cid, ids -> viewModel.markMessagesVisible(cid, ids) },
+                        onTyping = { viewModel.sendTyping(it) },
+                        onSendText = { cid, txt, reply -> viewModel.sendTextMessage(cid, txt, reply) },
+                        onSendPhotoUri = { cid, uri -> viewModel.sendPhotoUri(cid, uri) },
+                        onSendDocumentUri = { cid, uri -> viewModel.sendDocumentUri(cid, uri) },
+                        onSendVoiceFile = { cid, path, dur -> viewModel.sendVoiceFile(cid, path, dur) },
+                        onSendSticker = { cid, path, w, h, emoji, sid, rUrl -> viewModel.sendSticker(cid, path, w, h, emoji, sid, rUrl) },
+                        onSendPoll = { cid, q, opts, anon, multi -> viewModel.sendPoll(cid, q, opts, anon, multi) },
+                        onVotePoll = { cid, mid, ids -> viewModel.votePoll(cid, mid, ids) },
+                        onFetchStickerSets = { viewModel.fetchInstalledStickerSets() },
+                        onFetchContacts = { emptyList() },
+                        onEditMessage = { cid, mid, txt -> viewModel.editMessage(cid, mid, txt) },
+                        onDeleteMessage = { cid, mid, forAll -> viewModel.deleteMessage(cid, mid, forAll) },
+                        onForwardMessage = { _, _, _ -> },
+                        onPinMessage = { _, _ -> },
+                        onToggleReaction = { cid, mid, emoji, chosen -> viewModel.toggleReaction(cid, mid, emoji, chosen) },
+                        onRequestFileDownload = { fid -> viewModel.requestFileDownload(fid) },
+                        onToggleMute = { _, _ -> },
+                        onOpenProfile = {},
+                        onStartCall = { _, _ -> },
+                        onSearchMessages = { _, _ -> emptyList() },
+                        isSupportOnlyBannedMode = true
+                    )
+                } else {
+                    FluxBannedScreen(
+                        onOpenSupportChat = {
+                            val cid = viewModel.openSupportChat()
+                            if (cid != null) {
+                                bannedSupportChatId = cid
+                                true
+                            } else {
+                                false
+                            }
+                        },
+                        onCheckStatus = {
+                            checkingBanStatus = true
+                            viewModel.refreshBanAndBadgesStatus()
+                            checkingBanStatus = false
+                            currentUserIdStr != null &&
+                                FluxBadgesService.snapshot.value.users[currentUserIdStr]?.banned == true
+                        },
+                        onShowToast = { msg ->
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                }
+            } else if (authState is AuthUiState.Ready && !prefs.postLoginSetupCompleted) {
+                PostLoginSetupWizardScreen(
+                    currentDesign = prefs.chatDesignStyle,
+                    currentNavStyle = prefs.navigationBarStyle,
+                    backgroundSyncEnabled = prefs.backgroundSyncEnabled,
+                    onSelectDesign = { viewModel.setChatDesignStyle(it) },
+                    onSelectNavStyle = { viewModel.setNavigationBarStyle(it) },
+                    onToggleBackgroundSync = { enabled ->
+                        viewModel.setBackgroundSyncEnabled(enabled)
+                        viewModel.setShowBackgroundNotification(enabled)
+                    },
+                    onComplete = { viewModel.completePostLoginSetup() }
                 )
             }
 

@@ -82,7 +82,8 @@ fun SettingsScreen(
     activeAccountId: String = "default",
     onSwitchAccount: (String) -> Unit = {},
     onBackToChats: () -> Unit,
-    onOpenSection: (SettingsSection) -> Unit
+    onOpenSection: (SettingsSection) -> Unit,
+    showEdgeRail: Boolean = true
 ) {
     val context = LocalContext.current
     val fluxColors = LocalFluxColors.current
@@ -92,12 +93,14 @@ fun SettingsScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        FluxEdgeRail(
-            label = strings.chatsAndCommunities,
-            isLeftEdge = true,
-            onClick = onBackToChats,
-            testTag = "edge_rail_chats"
-        )
+        if (showEdgeRail) {
+            FluxEdgeRail(
+                label = strings.chatsAndCommunities,
+                isLeftEdge = true,
+                onClick = onBackToChats,
+                testTag = "edge_rail_chats"
+            )
+        }
 
         Column(
             modifier = Modifier
@@ -377,7 +380,7 @@ fun SettingsScreen(
             }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(if (showEdgeRail) 16.dp else 92.dp))
         }
     }
 }

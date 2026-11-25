@@ -12,8 +12,10 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.localization.AppLanguage
 import com.example.ui.theme.AnimationSpeedMode
+import com.example.ui.theme.ChatDesignStyle
 import com.example.ui.theme.FluxAccentPreset
 import com.example.ui.theme.FluxWallpaperPreset
+import com.example.ui.theme.NavigationBarStyle
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -37,6 +39,10 @@ data class UserAppPreferences(
     val animationsEnabled: Boolean = true,
     val animationSpeed: AnimationSpeedMode = AnimationSpeedMode.SLOW_SMOOTH,
     val glassHeaderEnabled: Boolean = true,
+    val chatDesignStyle: ChatDesignStyle = ChatDesignStyle.MODERN,
+    val navigationBarStyle: NavigationBarStyle = NavigationBarStyle.RAIL,
+    val glassInterfaceEnabled: Boolean = false,
+    val postLoginSetupCompleted: Boolean = false,
     val backgroundSyncEnabled: Boolean = true,
     val showBackgroundNotification: Boolean = true,
     val vpnBypassEnabled: Boolean = true,
@@ -55,12 +61,26 @@ data class UserAppPreferences(
     val quickReplies: List<String> = emptyList(),
     val activeAccountId: String = "default",
     val accounts: List<AccountSlotUi> = listOf(AccountSlotUi("default", "max_default", "Основной аккаунт", "")),
+    val notificationsMasterEnabled: Boolean = true,
     val notifPrivateMuted: Boolean = false,
     val notifPrivatePreview: Boolean = true,
+    val notifPrivateSound: Boolean = true,
+    val notifPrivateVibrate: Boolean = true,
     val notifGroupMuted: Boolean = false,
     val notifGroupPreview: Boolean = true,
+    val notifGroupSound: Boolean = true,
+    val notifGroupVibrate: Boolean = true,
     val notifChannelMuted: Boolean = false,
     val notifChannelPreview: Boolean = true,
+    val notifChannelSound: Boolean = false,
+    val notifChannelVibrate: Boolean = false,
+    val notifCallsEnabled: Boolean = true,
+    val notifCallsVibrate: Boolean = true,
+    val notifMentionsReplies: Boolean = true,
+    val notifReactions: Boolean = true,
+    val notifInAppSound: Boolean = true,
+    val notifInAppVibrate: Boolean = true,
+    val notifBadgeCount: Boolean = true,
     val privacyLastSeen: Int = 0,
     val privacyPhone: Int = 1,
     val privacyPhoto: Int = 0,
@@ -88,6 +108,10 @@ class PreferencesRepository(private val context: Context) {
         val ANIMATIONS_ENABLED = booleanPreferencesKey("animations_enabled")
         val ANIMATION_SPEED = stringPreferencesKey("animation_speed")
         val GLASS_HEADER_ENABLED = booleanPreferencesKey("glass_header_enabled")
+        val CHAT_DESIGN_STYLE = stringPreferencesKey("chat_design_style")
+        val NAV_BAR_STYLE = stringPreferencesKey("nav_bar_style")
+        val GLASS_INTERFACE_ENABLED = booleanPreferencesKey("glass_interface_enabled")
+        val POST_LOGIN_SETUP_DONE = booleanPreferencesKey("post_login_setup_done")
         val BACKGROUND_SYNC_ENABLED = booleanPreferencesKey("background_sync_enabled")
         val SHOW_BG_NOTIFICATION = booleanPreferencesKey("show_bg_notification")
         val VPN_BYPASS_ENABLED = booleanPreferencesKey("vpn_bypass_enabled")
@@ -106,12 +130,26 @@ class PreferencesRepository(private val context: Context) {
         val QUICK_REPLIES = stringPreferencesKey("quick_replies")
         val ACTIVE_ACCOUNT_ID = stringPreferencesKey("active_account_id")
         val ACCOUNTS_DATA = stringPreferencesKey("accounts_data")
+        val NOTIF_MASTER_ENABLED = booleanPreferencesKey("notif_master_enabled")
         val NOTIF_PRIV_MUTED = booleanPreferencesKey("notif_priv_muted")
         val NOTIF_PRIV_PREVIEW = booleanPreferencesKey("notif_priv_preview")
+        val NOTIF_PRIV_SOUND = booleanPreferencesKey("notif_priv_sound")
+        val NOTIF_PRIV_VIBRATE = booleanPreferencesKey("notif_priv_vibrate")
         val NOTIF_GRP_MUTED = booleanPreferencesKey("notif_grp_muted")
         val NOTIF_GRP_PREVIEW = booleanPreferencesKey("notif_grp_preview")
+        val NOTIF_GRP_SOUND = booleanPreferencesKey("notif_grp_sound")
+        val NOTIF_GRP_VIBRATE = booleanPreferencesKey("notif_grp_vibrate")
         val NOTIF_CH_MUTED = booleanPreferencesKey("notif_ch_muted")
         val NOTIF_CH_PREVIEW = booleanPreferencesKey("notif_ch_preview")
+        val NOTIF_CH_SOUND = booleanPreferencesKey("notif_ch_sound")
+        val NOTIF_CH_VIBRATE = booleanPreferencesKey("notif_ch_vibrate")
+        val NOTIF_CALLS_ENABLED = booleanPreferencesKey("notif_calls_enabled")
+        val NOTIF_CALLS_VIBRATE = booleanPreferencesKey("notif_calls_vibrate")
+        val NOTIF_MENTIONS_REPLIES = booleanPreferencesKey("notif_mentions_replies")
+        val NOTIF_REACTIONS = booleanPreferencesKey("notif_reactions")
+        val NOTIF_IN_APP_SOUND = booleanPreferencesKey("notif_in_app_sound")
+        val NOTIF_IN_APP_VIBRATE = booleanPreferencesKey("notif_in_app_vibrate")
+        val NOTIF_BADGE_COUNT = booleanPreferencesKey("notif_badge_count")
         val PRIVACY_LAST_SEEN = intPreferencesKey("privacy_last_seen")
         val PRIVACY_PHONE = intPreferencesKey("privacy_phone")
         val PRIVACY_PHOTO = intPreferencesKey("privacy_photo")
@@ -189,6 +227,14 @@ class PreferencesRepository(private val context: Context) {
             AnimationSpeedMode.entries.firstOrNull { it.id == id }
         } ?: AnimationSpeedMode.SLOW_SMOOTH
 
+        val chatDesign = prefs[Keys.CHAT_DESIGN_STYLE]?.let { id ->
+            ChatDesignStyle.entries.firstOrNull { it.id == id }
+        } ?: ChatDesignStyle.MODERN
+
+        val navStyle = prefs[Keys.NAV_BAR_STYLE]?.let { id ->
+            NavigationBarStyle.entries.firstOrNull { it.id == id }
+        } ?: NavigationBarStyle.RAIL
+
         UserAppPreferences(
             acceptedTerms = prefs[Keys.ACCEPTED_TERMS] ?: false,
             themeMode = theme,
@@ -199,6 +245,10 @@ class PreferencesRepository(private val context: Context) {
             animationsEnabled = prefs[Keys.ANIMATIONS_ENABLED] ?: true,
             animationSpeed = animSpeed,
             glassHeaderEnabled = prefs[Keys.GLASS_HEADER_ENABLED] ?: true,
+            chatDesignStyle = chatDesign,
+            navigationBarStyle = navStyle,
+            glassInterfaceEnabled = prefs[Keys.GLASS_INTERFACE_ENABLED] ?: (chatDesign == ChatDesignStyle.GLASS),
+            postLoginSetupCompleted = prefs[Keys.POST_LOGIN_SETUP_DONE] ?: false,
             backgroundSyncEnabled = prefs[Keys.BACKGROUND_SYNC_ENABLED] ?: true,
             showBackgroundNotification = prefs[Keys.SHOW_BG_NOTIFICATION] ?: true,
             vpnBypassEnabled = prefs[Keys.VPN_BYPASS_ENABLED] ?: true,
@@ -217,12 +267,26 @@ class PreferencesRepository(private val context: Context) {
             quickReplies = quickReplies,
             activeAccountId = activeAcc,
             accounts = accounts,
+            notificationsMasterEnabled = prefs[Keys.NOTIF_MASTER_ENABLED] ?: true,
             notifPrivateMuted = prefs[Keys.NOTIF_PRIV_MUTED] ?: false,
             notifPrivatePreview = prefs[Keys.NOTIF_PRIV_PREVIEW] ?: true,
+            notifPrivateSound = prefs[Keys.NOTIF_PRIV_SOUND] ?: true,
+            notifPrivateVibrate = prefs[Keys.NOTIF_PRIV_VIBRATE] ?: true,
             notifGroupMuted = prefs[Keys.NOTIF_GRP_MUTED] ?: false,
             notifGroupPreview = prefs[Keys.NOTIF_GRP_PREVIEW] ?: true,
+            notifGroupSound = prefs[Keys.NOTIF_GRP_SOUND] ?: true,
+            notifGroupVibrate = prefs[Keys.NOTIF_GRP_VIBRATE] ?: true,
             notifChannelMuted = prefs[Keys.NOTIF_CH_MUTED] ?: false,
             notifChannelPreview = prefs[Keys.NOTIF_CH_PREVIEW] ?: true,
+            notifChannelSound = prefs[Keys.NOTIF_CH_SOUND] ?: false,
+            notifChannelVibrate = prefs[Keys.NOTIF_CH_VIBRATE] ?: false,
+            notifCallsEnabled = prefs[Keys.NOTIF_CALLS_ENABLED] ?: true,
+            notifCallsVibrate = prefs[Keys.NOTIF_CALLS_VIBRATE] ?: true,
+            notifMentionsReplies = prefs[Keys.NOTIF_MENTIONS_REPLIES] ?: true,
+            notifReactions = prefs[Keys.NOTIF_REACTIONS] ?: true,
+            notifInAppSound = prefs[Keys.NOTIF_IN_APP_SOUND] ?: true,
+            notifInAppVibrate = prefs[Keys.NOTIF_IN_APP_VIBRATE] ?: true,
+            notifBadgeCount = prefs[Keys.NOTIF_BADGE_COUNT] ?: true,
             privacyLastSeen = prefs[Keys.PRIVACY_LAST_SEEN] ?: 0,
             privacyPhone = prefs[Keys.PRIVACY_PHONE] ?: 1,
             privacyPhoto = prefs[Keys.PRIVACY_PHOTO] ?: 0,
@@ -277,6 +341,32 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setGlassHeaderEnabled(enabled: Boolean) {
         context.fluxDataStore.edit { it[Keys.GLASS_HEADER_ENABLED] = enabled }
+    }
+
+    suspend fun setChatDesignStyle(style: ChatDesignStyle) {
+        context.fluxDataStore.edit {
+            it[Keys.CHAT_DESIGN_STYLE] = style.id
+            it[Keys.GLASS_INTERFACE_ENABLED] = (style == ChatDesignStyle.GLASS)
+        }
+    }
+
+    suspend fun setGlassInterfaceEnabled(enabled: Boolean) {
+        context.fluxDataStore.edit {
+            it[Keys.GLASS_INTERFACE_ENABLED] = enabled
+            if (enabled) {
+                it[Keys.CHAT_DESIGN_STYLE] = ChatDesignStyle.GLASS.id
+            } else if (it[Keys.CHAT_DESIGN_STYLE] == ChatDesignStyle.GLASS.id) {
+                it[Keys.CHAT_DESIGN_STYLE] = ChatDesignStyle.MODERN.id
+            }
+        }
+    }
+
+    suspend fun setNavigationBarStyle(style: NavigationBarStyle) {
+        context.fluxDataStore.edit { it[Keys.NAV_BAR_STYLE] = style.id }
+    }
+
+    suspend fun setPostLoginSetupCompleted(completed: Boolean) {
+        context.fluxDataStore.edit { it[Keys.POST_LOGIN_SETUP_DONE] = completed }
     }
 
     suspend fun setBackgroundSyncEnabled(enabled: Boolean) {
@@ -339,6 +429,54 @@ class PreferencesRepository(private val context: Context) {
                     it[Keys.NOTIF_CH_PREVIEW] = preview
                 }
             }
+        }
+    }
+
+    suspend fun setNotificationToggle(key: String, enabled: Boolean) {
+        context.fluxDataStore.edit {
+            when (key) {
+                "master" -> it[Keys.NOTIF_MASTER_ENABLED] = enabled
+                "priv_sound" -> it[Keys.NOTIF_PRIV_SOUND] = enabled
+                "priv_vibrate" -> it[Keys.NOTIF_PRIV_VIBRATE] = enabled
+                "grp_sound" -> it[Keys.NOTIF_GRP_SOUND] = enabled
+                "grp_vibrate" -> it[Keys.NOTIF_GRP_VIBRATE] = enabled
+                "ch_sound" -> it[Keys.NOTIF_CH_SOUND] = enabled
+                "ch_vibrate" -> it[Keys.NOTIF_CH_VIBRATE] = enabled
+                "calls_enabled" -> it[Keys.NOTIF_CALLS_ENABLED] = enabled
+                "calls_vibrate" -> it[Keys.NOTIF_CALLS_VIBRATE] = enabled
+                "mentions_replies" -> it[Keys.NOTIF_MENTIONS_REPLIES] = enabled
+                "reactions" -> it[Keys.NOTIF_REACTIONS] = enabled
+                "in_app_sound" -> it[Keys.NOTIF_IN_APP_SOUND] = enabled
+                "in_app_vibrate" -> it[Keys.NOTIF_IN_APP_VIBRATE] = enabled
+                "badge_count" -> it[Keys.NOTIF_BADGE_COUNT] = enabled
+                "lock_hide_preview" -> it[Keys.PRIVACY_LOCK_HIDE_PREVIEW] = enabled
+            }
+        }
+    }
+
+    suspend fun resetNotificationSettings() {
+        context.fluxDataStore.edit {
+            it[Keys.NOTIF_MASTER_ENABLED] = true
+            it[Keys.NOTIF_PRIV_MUTED] = false
+            it[Keys.NOTIF_PRIV_PREVIEW] = true
+            it[Keys.NOTIF_PRIV_SOUND] = true
+            it[Keys.NOTIF_PRIV_VIBRATE] = true
+            it[Keys.NOTIF_GRP_MUTED] = false
+            it[Keys.NOTIF_GRP_PREVIEW] = true
+            it[Keys.NOTIF_GRP_SOUND] = true
+            it[Keys.NOTIF_GRP_VIBRATE] = true
+            it[Keys.NOTIF_CH_MUTED] = false
+            it[Keys.NOTIF_CH_PREVIEW] = true
+            it[Keys.NOTIF_CH_SOUND] = false
+            it[Keys.NOTIF_CH_VIBRATE] = false
+            it[Keys.NOTIF_CALLS_ENABLED] = true
+            it[Keys.NOTIF_CALLS_VIBRATE] = true
+            it[Keys.NOTIF_MENTIONS_REPLIES] = true
+            it[Keys.NOTIF_REACTIONS] = true
+            it[Keys.NOTIF_IN_APP_SOUND] = true
+            it[Keys.NOTIF_IN_APP_VIBRATE] = true
+            it[Keys.NOTIF_BADGE_COUNT] = true
+            it[Keys.PRIVACY_LOCK_HIDE_PREVIEW] = false
         }
     }
 

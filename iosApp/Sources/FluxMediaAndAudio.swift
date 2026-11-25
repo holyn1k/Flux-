@@ -538,6 +538,7 @@ struct FluxVoiceMessageBubble: View {
     let palette: FluxPalette
     @EnvironmentObject private var maxClient: FluxMaxClient
     @ObservedObject private var player = FluxVoicePlayerManager.shared
+    @State private var transcriptExpanded: Bool = true
 
     private var isActive: Bool { player.playingMessageId == msg.id }
 
@@ -624,8 +625,26 @@ struct FluxVoiceMessageBubble: View {
                             .buttonStyle(.plain)
                         }
 
-                        if msg.audioId > 0 && transcript == nil {
+                        if let transcript, !transcript.isEmpty {
                             Button {
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    transcriptExpanded.toggle()
+                                }
+                            } label: {
+                                Text(transcriptExpanded ? "Скрыть" : "А→")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        msg.isOutgoing ? Color.white.opacity(0.22) : palette.primary.opacity(0.16),
+                                        in: Capsule()
+                                    )
+                                    .foregroundStyle(msg.isOutgoing ? .white : palette.primary)
+                            }
+                            .buttonStyle(.plain)
+                        } else if msg.audioId > 0 {
+                            Button {
+                                transcriptExpanded = true
                                 maxClient.requestVoiceTranscription(
                                     chatId: msg.chatId,
                                     messageId: msg.id,
@@ -656,17 +675,33 @@ struct FluxVoiceMessageBubble: View {
                 }
             }
 
-            if let transcript, !transcript.isEmpty {
-                Text(transcript)
-                    .font(.caption)
-                    .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.95) : .primary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 6)
-                    .background(
-                        msg.isOutgoing ? Color.white.opacity(0.16) : Color.primary.opacity(0.07),
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    )
-                    .fixedSize(horizontal: false, vertical: true)
+            if let transcript, !transcript.isEmpty, transcriptExpanded {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Расшифровка")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.85) : palette.primary)
+                        Spacer()
+                        Button("Скрыть") {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                transcriptExpanded = false
+                            }
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.9) : palette.primary)
+                        .buttonStyle(.plain)
+                    }
+                    Text(transcript)
+                        .font(.caption)
+                        .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.95) : .primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(
+                    msg.isOutgoing ? Color.white.opacity(0.16) : Color.primary.opacity(0.07),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                )
             }
         }
         .padding(.vertical, 2)
@@ -707,78 +742,152 @@ struct FluxVideoNoteBubble: View {
     @State private var isLoading: Bool = false
     @State private var isMuted: Bool = false
     @State private var errorHint: String? = nil
+    @State private var transcriptExpanded: Bool = true
 
     var body: some View {
-        ZStack {
-            Circle()
-                .fill(Color.black.opacity(0.85))
-                .frame(width: 196, height: 196)
-
-            if let player = avPlayer {
-                FluxAVPlayerLayerView(player: player)
-                    .frame(width: 196, height: 196)
-                    .clipShape(Circle())
-            } else if let thumb = msg.videoThumbUrl ?? msg.photoUrl, !thumb.isEmpty {
-                FluxRemoteImageView(urlString: thumb, contentMode: .fill)
-                    .frame(width: 196, height: 196)
-                    .clipShape(Circle())
-            }
-
-            if isLoading {
+        let transcript = maxClient.voiceTranscriptions[msg.id]
+        let isTranscribing = maxClient.transcribingMessageIds.contains(msg.id)
+        VStack(alignment: .center, spacing: 6) {
+            ZStack {
                 Circle()
-                    .fill(Color.black.opacity(0.35))
+                    .fill(Color.black.opacity(0.85))
                     .frame(width: 196, height: 196)
-                    .overlay(ProgressView().tint(.white))
-            } else if !isPlaying {
-                Circle()
-                    .fill(Color.black.opacity(0.28))
-                    .frame(width: 196, height: 196)
-                    .overlay(
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 36))
-                            .foregroundStyle(.white.opacity(0.94))
-                            .padding(.leading, 4)
-                    )
-            }
 
-            VStack {
-                Spacer()
-                HStack {
-                    if msg.videoDurationSec > 0 {
-                        Text(String(format: "%d:%02d", msg.videoDurationSec / 60, msg.videoDurationSec % 60))
-                            .font(.system(size: 11, weight: .bold).monospacedDigit())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Color.black.opacity(0.55), in: Capsule())
-                    }
+                if let player = avPlayer {
+                    FluxAVPlayerLayerView(player: player)
+                        .frame(width: 196, height: 196)
+                        .clipShape(Circle())
+                } else if let thumb = msg.videoThumbUrl ?? msg.photoUrl, !thumb.isEmpty {
+                    FluxRemoteImageView(urlString: thumb, contentMode: .fill)
+                        .frame(width: 196, height: 196)
+                        .clipShape(Circle())
+                }
+
+                if isLoading {
+                    Circle()
+                        .fill(Color.black.opacity(0.35))
+                        .frame(width: 196, height: 196)
+                        .overlay(ProgressView().tint(.white))
+                } else if !isPlaying {
+                    Circle()
+                        .fill(Color.black.opacity(0.28))
+                        .frame(width: 196, height: 196)
+                        .overlay(
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 36))
+                                .foregroundStyle(.white.opacity(0.94))
+                                .padding(.leading, 4)
+                        )
+                }
+
+                VStack {
                     Spacer()
-                    if isPlaying {
-                        Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                            .font(.caption2.bold())
-                            .foregroundStyle(.white)
-                            .padding(6)
-                            .background(Color.black.opacity(0.55), in: Circle())
+                    HStack {
+                        if msg.videoDurationSec > 0 {
+                            Text(String(format: "%d:%02d", msg.videoDurationSec / 60, msg.videoDurationSec % 60))
+                                .font(.system(size: 11, weight: .bold).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.black.opacity(0.55), in: Capsule())
+                        }
+                        Spacer()
+                        if isPlaying {
+                            Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                .font(.caption2.bold())
+                                .foregroundStyle(.white)
+                                .padding(6)
+                                .background(Color.black.opacity(0.55), in: Circle())
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 12)
+                }
+                .frame(width: 196, height: 196)
+            }
+            .overlay(
+                Circle()
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [palette.primary.opacity(0.85), palette.secondary.opacity(0.85)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: isPlaying ? 3.0 : 1.5
+                    )
+            )
+            .onTapGesture {
+                togglePlayback()
+            }
+
+            if let transcript, !transcript.isEmpty {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        transcriptExpanded.toggle()
+                    }
+                } label: {
+                    Text(transcriptExpanded ? "Скрыть расшифровку" : "Показать расшифровку (А→)")
+                        .font(.system(size: 11, weight: .bold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Color(.secondarySystemBackground).opacity(0.9), in: Capsule())
+                        .foregroundStyle(palette.primary)
+                }
+                .buttonStyle(.plain)
+
+                if transcriptExpanded {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Расшифровка")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(palette.primary)
+                            Spacer()
+                            Button("Скрыть") {
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    transcriptExpanded = false
+                                }
+                            }
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.primary)
+                            .buttonStyle(.plain)
+                        }
+                        Text(transcript)
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: 220, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(Color(.secondarySystemBackground).opacity(0.95), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+            } else if msg.videoId > 0 {
+                Button {
+                    transcriptExpanded = true
+                    maxClient.requestVoiceTranscription(
+                        chatId: msg.chatId,
+                        messageId: msg.id,
+                        mediaId: msg.videoId
+                    )
+                } label: {
+                    if isTranscribing {
+                        ProgressView()
+                            .scaleEffect(0.7)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color(.secondarySystemBackground).opacity(0.9), in: Capsule())
+                    } else {
+                        Text("А→")
+                            .font(.system(size: 11, weight: .bold))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Color(.secondarySystemBackground).opacity(0.9), in: Capsule())
+                            .foregroundStyle(palette.primary)
                     }
                 }
-                .padding(.horizontal, 18)
-                .padding(.bottom, 12)
+                .buttonStyle(.plain)
+                .disabled(isTranscribing)
             }
-            .frame(width: 196, height: 196)
-        }
-        .overlay(
-            Circle()
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [palette.primary.opacity(0.85), palette.secondary.opacity(0.85)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: isPlaying ? 3.0 : 1.5
-                )
-        )
-        .onTapGesture {
-            togglePlayback()
         }
         .onDisappear {
             avPlayer?.pause()
