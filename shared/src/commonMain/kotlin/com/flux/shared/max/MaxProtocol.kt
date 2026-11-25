@@ -299,6 +299,8 @@ object MaxOpcode {
     const val POLL_VOTE = 304
     const val POLL_VOTERS_LIST = 305
     const val POLL_GET_UPDATES = 306
+    const val POLL_RETRACT = 307
+    const val POLL_CANCEL_VOTE = 308
 
     // Stories (verified from Komet opcode_map)
     const val STORIES_LIST = 208
@@ -338,6 +340,14 @@ object MaxCmd {
     const val RESPONSE = 1
     const val ERROR = 3
 }
+
+class MaxProtocolException(
+    val errorCode: String,
+    val localizedText: String,
+    val opcode: Int
+) : IllegalStateException(
+    localizedText.ifBlank { errorCode.ifBlank { "Ошибка MAX ($opcode)" } }
+)
 
 data class MaxBinaryHeader(
     val ver: Int,

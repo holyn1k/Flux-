@@ -8,6 +8,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -16,8 +20,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -69,20 +76,29 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import androidx.core.content.ContextCompat
 import com.example.data.UserProfileUi
 import com.example.data.UserStatusUi
@@ -327,16 +343,16 @@ fun PostLoginSetupWizardScreen(
         if (step > 0) step--
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -354,7 +370,8 @@ fun PostLoginSetupWizardScreen(
                     Text(
                         text = "Настройка flux",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
                     )
                 }
                 Text(
@@ -506,6 +523,7 @@ private fun SetupNotificationsStep(
             text = "Включите уведомления",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground,
             textAlign = TextAlign.Center
         )
 
@@ -614,6 +632,7 @@ private fun SetupDesignStep(
             text = "Выберите дизайн",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground,
             textAlign = TextAlign.Center
         )
 
@@ -878,11 +897,12 @@ private fun SetupNavigationStep(
             text = "Стиль навигации",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground,
             textAlign = TextAlign.Center
         )
 
         Text(
-            text = "Выберите привычную боковую полоску Flux или нижнюю панель с плавными свайпами между разделами.",
+            text = "Выберите привычную боковую полоску Flux или нижний тактильный ползунок для плавного переключения экранов.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
@@ -904,7 +924,7 @@ private fun SetupNavigationStep(
             )
             NavStylePreviewOptionCard(
                 title = "Без полоски",
-                subtitle = "Панель снизу + свайпы",
+                subtitle = "Нижний ползунок",
                 selected = selectedNavStyle == NavigationBarStyle.BOTTOM_BAR,
                 isBottomBar = true,
                 isGlass = isGlass,
@@ -1058,8 +1078,9 @@ private fun NavStylePreviewOptionCard(
 }
 
 /**
- * Sleek bottom floating pill/bar used when NavigationBarStyle.BOTTOM_BAR is selected.
- * Renders as a lightweight glass capsule in Glass mode, or a crisp minimalist pill otherwise.
+ * Tactile floating slider pill used when NavigationBarStyle.BOTTOM_BAR is selected.
+ * Supports both smooth finger dragging across the capsule (with haptic ticks per section)
+ * and direct taps — acting as the dedicated, responsive switcher between Чаты / Контакты / Настройки.
  */
 @Composable
 fun FluxBottomNavigationPill(
@@ -1069,20 +1090,32 @@ fun FluxBottomNavigationPill(
     modifier: Modifier = Modifier
 ) {
     val visual = LocalFluxVisualConfig.current
+    val haptic = LocalHapticFeedback.current
     val isGlass = visual.isGlassActive
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.45f
 
     val containerColor = when {
-        isGlass && isDark -> Color(0xFF1A2030).copy(alpha = 0.80f)
-        isGlass -> Color(0xFFFFFFFF).copy(alpha = 0.78f)
-        isDark -> MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
-        else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.97f)
+        isGlass && isDark -> Color(0xFF141B29).copy(alpha = 0.86f)
+        isGlass -> Color(0xFFFFFFFF).copy(alpha = 0.86f)
+        isDark -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
+        else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.98f)
     }
     val borderStroke = if (isGlass) {
-        BorderStroke(0.9.dp, Color.White.copy(alpha = if (isDark) 0.22f else 0.78f))
+        BorderStroke(1.dp, Color.White.copy(alpha = if (isDark) 0.24f else 0.85f))
     } else {
-        BorderStroke(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.6f))
     }
+    val thumbColor = when {
+        isGlass && isDark -> MaterialTheme.colorScheme.primary.copy(alpha = 0.34f)
+        isGlass -> MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+        isDark -> MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+        else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f)
+    }
+    val thumbBorder = BorderStroke(
+        1.dp,
+        if (isGlass) Color.White.copy(alpha = if (isDark) 0.34f else 0.9f)
+        else MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.45f else 0.25f)
+    )
 
     val items: List<Triple<Int, String, ImageVector>> = listOf(
         Triple(0, "Чаты", Icons.AutoMirrored.Rounded.Chat),
@@ -1090,94 +1123,194 @@ fun FluxBottomNavigationPill(
         Triple(2, "Настройки", Icons.Rounded.Settings)
     )
 
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(selectedPage.coerceIn(0, 2).toFloat()) }
+    var lastHapticIdx by remember { mutableIntStateOf(selectedPage.coerceIn(0, 2)) }
+    val currentOnSelect by rememberUpdatedState(onSelectPage)
+
+    LaunchedEffect(selectedPage, isDragging) {
+        if (!isDragging) {
+            dragFraction = selectedPage.coerceIn(0, 2).toFloat()
+            lastHapticIdx = selectedPage.coerceIn(0, 2)
+        }
+    }
+
+    val animatedFraction by animateFloatAsState(
+        targetValue = if (isDragging) dragFraction else selectedPage.coerceIn(0, 2).toFloat(),
+        animationSpec = if (isDragging) {
+            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh)
+        } else {
+            spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
+        },
+        label = "bottom_slider_fraction"
+    )
+    val thumbScale by animateFloatAsState(
+        targetValue = if (isDragging) 1.04f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        label = "bottom_slider_scale"
+    )
+    val highlightedPage = animatedFraction.roundToInt().coerceIn(0, items.lastIndex)
+
     Box(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 10.dp),
+            .padding(horizontal = 20.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
         Surface(
             shape = CircleShape,
             color = containerColor,
             border = borderStroke,
-            shadowElevation = if (isGlass) 6.dp else 4.dp,
+            shadowElevation = if (isDark) 10.dp else 8.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 420.dp)
-                .height(62.dp)
+                .widthIn(max = 396.dp)
+                .height(66.dp)
                 .testTag("flux_bottom_nav_pill")
         ) {
-            Row(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceEvenly
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                    .pointerInput(items.size) {
+                        detectTapGestures { offset ->
+                            val segWidth = (size.width / items.size.toFloat()).coerceAtLeast(1f)
+                            val idx = (offset.x / segWidth).toInt().coerceIn(0, items.lastIndex)
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            dragFraction = idx.toFloat()
+                            lastHapticIdx = idx
+                            currentOnSelect(idx)
+                        }
+                    }
+                    .pointerInput(items.size) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { startOffset ->
+                                isDragging = true
+                                val segWidth = (size.width / items.size.toFloat()).coerceAtLeast(1f)
+                                val frac = ((startOffset.x / segWidth) - 0.5f).coerceIn(0f, items.lastIndex.toFloat())
+                                dragFraction = frac
+                                val idx = frac.roundToInt().coerceIn(0, items.lastIndex)
+                                lastHapticIdx = idx
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            },
+                            onHorizontalDrag = { change, _ ->
+                                change.consume()
+                                val segWidth = (size.width / items.size.toFloat()).coerceAtLeast(1f)
+                                val frac = ((change.position.x / segWidth) - 0.5f).coerceIn(0f, items.lastIndex.toFloat())
+                                dragFraction = frac
+                                val idx = frac.roundToInt().coerceIn(0, items.lastIndex)
+                                if (idx != lastHapticIdx) {
+                                    lastHapticIdx = idx
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    currentOnSelect(idx)
+                                }
+                            },
+                            onDragEnd = {
+                                val targetIdx = dragFraction.roundToInt().coerceIn(0, items.lastIndex)
+                                isDragging = false
+                                dragFraction = targetIdx.toFloat()
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                currentOnSelect(targetIdx)
+                            },
+                            onDragCancel = {
+                                isDragging = false
+                                dragFraction = selectedPage.coerceIn(0, items.lastIndex).toFloat()
+                            }
+                        )
+                    }
             ) {
-                items.forEach { (idx, label, icon) ->
-                    val selected = selectedPage == idx
-                    val pillColor by animateColorAsState(
-                        targetValue = if (selected) {
-                            if (isGlass) MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.30f else 0.16f)
-                            else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
-                        } else Color.Transparent,
-                        label = "bottom_pill_tab"
-                    )
-                    val contentColor by animateColorAsState(
-                        targetValue = if (selected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                        label = "bottom_pill_tint"
-                    )
+                val segmentWidthDp = maxWidth / items.size
+                val thumbOffsetX by animateDpAsState(
+                    targetValue = segmentWidthDp * animatedFraction,
+                    animationSpec = if (isDragging) {
+                        spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh)
+                    } else {
+                        spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
+                    },
+                    label = "slider_thumb_offset"
+                )
 
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(CircleShape)
-                            .background(pillColor)
-                            .clickable { onSelectPage(idx) }
-                            .testTag("bottom_nav_tab_$idx"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
+                // Gliding tactile slider thumb
+                Surface(
+                    shape = CircleShape,
+                    color = thumbColor,
+                    border = thumbBorder,
+                    shadowElevation = if (isDragging) 6.dp else 2.dp,
+                    modifier = Modifier
+                        .offset { IntOffset(thumbOffsetX.roundToPx(), 0) }
+                        .width(segmentWidthDp)
+                        .fillMaxHeight()
+                        .scale(thumbScale)
+                ) {}
+
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    items.forEach { (idx, label, icon) ->
+                        val selected = highlightedPage == idx
+                        val contentColor by animateColorAsState(
+                            targetValue = if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f)
+                            },
+                            label = "bottom_pill_tint_$idx"
+                        )
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (selected) 1.12f else 0.96f,
+                            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+                            label = "bottom_pill_icon_scale_$idx"
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .testTag("bottom_nav_tab_$idx"),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = label,
-                                    tint = contentColor,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                                if (idx == 0 && unreadCount > 0) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .size(16.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Text(
-                                                text = if (unreadCount > 99) "99" else unreadCount.toString(),
-                                                fontSize = 9.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onPrimary
-                                            )
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Box(modifier = Modifier.scale(iconScale)) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = label,
+                                        tint = contentColor,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    if (idx == 0 && unreadCount > 0) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .size(16.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Text(
+                                                    text = if (unreadCount > 99) "99" else unreadCount.toString(),
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onPrimary
+                                                )
+                                            }
                                         }
                                     }
                                 }
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = contentColor,
+                                    maxLines = 1
+                                )
                             }
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontSize = 11.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = contentColor,
-                                maxLines = 1
-                            )
                         }
                     }
                 }

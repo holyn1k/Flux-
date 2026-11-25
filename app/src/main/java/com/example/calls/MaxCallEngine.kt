@@ -92,6 +92,11 @@ class MaxCallEngine(
     private var activePeerUserId: Long = 0L
     private var activeIsVideo: Boolean = false
     private var activeIsOutgoing: Boolean = false
+    private var micMutedState: Boolean = false
+    private var remoteVideoExplicitlyOff: Boolean = false
+    @Volatile
+    private var lastRemoteFrameAtMs: Long = 0L
+    private var remoteFrameWatchJob: Job? = null
     private var localDescriptionSet: Boolean = false
     private var remoteDescriptionSet: Boolean = false
     private var answeredIncomingOffer: Boolean = false
@@ -100,6 +105,16 @@ class MaxCallEngine(
     private val pendingRemoteIce = mutableListOf<IceCandidate>()
     private val outgoingIceBuffer = mutableListOf<MaxIceCandidateDto>()
     private var iceFlushJob: Job? = null
+
+    private val remoteFrameProbeSink = VideoSink { frame ->
+        if (frame.rotatedWidth > 0 && frame.rotatedHeight > 0) {
+            lastRemoteFrameAtMs = System.currentTimeMillis()
+            if (!remoteVideoExplicitlyOff && !_mediaState.value.hasRemoteVideo) {
+                _mediaState.update { it.copy(hasRemoteVideo = true) }
+            }
+            runCatching { remoteSink?.onFrame(frame) }
+        }
+    }
 
     init {
         scope.launch {
@@ -132,9 +147,21 @@ class MaxCallEngine(
             activePeerUserId = call.peerUserId
             activeIsVideo = call.isVideo
             activeIsOutgoing = call.isOutgoing
+            remoteVideoExplicitlyOff = !call.isVideo && !call.remoteVideoEnabled
+            startRemoteFrameWatchdog()
         } else {
             activePeerUserId = call.peerUserId
-            activeIsVideo = call.isVideo
+            activeIsVideo = activeIsVideo || call.isVideo
+            if (call.remoteVideoEnabled) {
+                remoteVideoExplicitlyOff = false
+            } else if (!call.isVideo || _mediaState.value.hasRemoteVideo) {
+                // If peer explicitly turned video OFF via ws2 media-settings-changed, hide black surface immediately
+                val stale = (System.currentTimeMillis() - lastRemoteFrameAtMs) > 1_200L
+                if (stale) {
+                    remoteVideoExplicitlyOff = true
+                    _mediaState.update { it.copy(hasRemoteVideo = false) }
+                }
+            }
         }
 
         // For outgoing calls, wait until MAX ws2 delivers `connection` (ICE/TURN + peer callsUserId)
@@ -314,9 +341,11 @@ class MaxCallEngine(
                 scope.launch {
                     remoteDescriptionSet = true
                     flushPendingIceCandidates(pc)
+                    val offerHasVideo = offer.sdp.contains("m=video")
+                    val wantVideo = call.isVideo || activeIsVideo || offerHasVideo
                     val constraints = MediaConstraints().apply {
                         mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
-                        mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "true"))
+                        mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", if (wantVideo) "true" else "false"))
                     }
                     pc.createAnswer(object : SdpObserver {
                         override fun onCreateSuccess(answerSdp: SessionDescription?) {
@@ -326,7 +355,6 @@ class MaxCallEngine(
                                 override fun onSetSuccess() {
                                     scope.launch {
                                         localDescriptionSet = true
-                                        val compactSdp = compactSdpForSignaling(answerSdp.description, call.isVideo)
                                         val myId = maxEngine.currentUser.value?.id ?: 0L
                                         maxEngine.sendCallSignal(
                                             peerUserId = call.peerUserId,
@@ -334,8 +362,8 @@ class MaxCallEngine(
                                                 callId = call.callId,
                                                 fromUserId = myId,
                                                 kind = "ANSWER",
-                                                isVideo = call.isVideo,
-                                                sdp = compactSdp
+                                                isVideo = wantVideo,
+                                                sdp = answerSdp.description
                                             )
                                         )
                                         _mediaState.update { it.copy(transportStatus = "Подключение аудио…") }
@@ -596,10 +624,7 @@ class MaxCallEngine(
             override fun onAddStream(stream: MediaStream?) {
                 val vTrack = stream?.videoTracks?.firstOrNull() ?: return
                 scope.launch {
-                    remoteVideoTrack = vTrack
-                    vTrack.setEnabled(true)
-                    remoteSink?.let { sink -> runCatching { vTrack.addSink(sink) } }
-                    _mediaState.update { it.copy(hasRemoteVideo = true) }
+                    attachRemoteVideoTrackInternal(vTrack)
                 }
             }
             override fun onRemoveStream(p0: MediaStream?) {}
@@ -609,10 +634,7 @@ class MaxCallEngine(
                 val track = receiver?.track()
                 if (track is VideoTrack) {
                     scope.launch {
-                        remoteVideoTrack = track
-                        track.setEnabled(true)
-                        remoteSink?.let { sink -> runCatching { track.addSink(sink) } }
-                        _mediaState.update { it.copy(hasRemoteVideo = true) }
+                        attachRemoteVideoTrackInternal(track)
                     }
                 }
             }
@@ -630,10 +652,40 @@ class MaxCallEngine(
         }
     }
 
+    private fun attachRemoteVideoTrackInternal(track: VideoTrack) {
+        if (remoteVideoTrack !== track) {
+            runCatching { remoteVideoTrack?.removeSink(remoteFrameProbeSink) }
+            remoteVideoTrack = track
+        }
+        track.setEnabled(true)
+        remoteVideoExplicitlyOff = false
+        runCatching { track.removeSink(remoteFrameProbeSink) }
+        runCatching { track.addSink(remoteFrameProbeSink) }
+        // Do NOT set hasRemoteVideo = true here: wait for actual non-empty frames via remoteFrameProbeSink
+        // so audio-only calls or camera-off peers NEVER show a black video surface!
+    }
+
+    private fun startRemoteFrameWatchdog() {
+        remoteFrameWatchJob?.cancel()
+        remoteFrameWatchJob = scope.launch {
+            while (activeCallId.isNotEmpty()) {
+                delay(1_000L)
+                if (_mediaState.value.hasRemoteVideo) {
+                    val elapsed = System.currentTimeMillis() - lastRemoteFrameAtMs
+                    val peerSignaledOff = maxEngine.activeCall.value?.remoteVideoEnabled == false
+                    if (elapsed > 2_500L || (peerSignaledOff && elapsed > 1_000L)) {
+                        _mediaState.update { it.copy(hasRemoteVideo = false) }
+                    }
+                }
+            }
+        }
+    }
+
     private fun createAndSendOffer(pc: PeerConnection, call: MaxActiveCall, iceRestart: Boolean) {
+        val wantVideo = call.isVideo || activeIsVideo || videoTrack != null
         val offerConstraints = MediaConstraints().apply {
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "true"))
+            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", if (wantVideo) "true" else "false"))
             if (iceRestart) {
                 mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
             }
@@ -646,7 +698,6 @@ class MaxCallEngine(
                     override fun onSetSuccess() {
                         scope.launch {
                             localDescriptionSet = true
-                            val compactSdp = compactSdpForSignaling(sdp.description, call.isVideo)
                             val me = maxEngine.currentUser.value
                             maxEngine.sendCallSignal(
                                 peerUserId = call.peerUserId,
@@ -654,8 +705,8 @@ class MaxCallEngine(
                                     callId = call.callId,
                                     fromUserId = me?.id ?: 0L,
                                     kind = "OFFER",
-                                    isVideo = call.isVideo,
-                                    sdp = compactSdp,
+                                    isVideo = wantVideo,
+                                    sdp = sdp.description,
                                     callerName = me?.fullName.orEmpty()
                                 )
                             )
@@ -708,23 +759,27 @@ class MaxCallEngine(
     fun attachVideoSinks(local: VideoSink?, remote: VideoSink?) {
         scope.launch {
             localSink?.let { prev -> if (prev !== local) runCatching { videoTrack?.removeSink(prev) } }
-            remoteSink?.let { prev -> if (prev !== remote) runCatching { remoteVideoTrack?.removeSink(prev) } }
             localSink = local
             remoteSink = remote
             local?.let { sink ->
                 runCatching { videoTrack?.removeSink(sink) }
                 runCatching { videoTrack?.addSink(sink) }
             }
-            remote?.let { sink ->
-                runCatching { remoteVideoTrack?.removeSink(sink) }
-                runCatching { remoteVideoTrack?.addSink(sink) }
+            remoteVideoTrack?.let { rTrack ->
+                runCatching { rTrack.removeSink(remoteFrameProbeSink) }
+                runCatching { rTrack.addSink(remoteFrameProbeSink) }
             }
         }
     }
 
     fun setMicMuted(muted: Boolean) {
         scope.launch {
+            micMutedState = muted
             runCatching { audioTrack?.setEnabled(!muted) }
+            maxEngine.sendCallMediaSettings(
+                isVideoEnabled = _mediaState.value.hasLocalVideo,
+                isAudioEnabled = !muted
+            )
         }
     }
 
@@ -735,22 +790,41 @@ class MaxCallEngine(
                 val createdNewTrack = videoTrack == null
                 if (createdNewTrack) {
                     startVideoCaptureInternal()
+                } else {
+                    runCatching { videoCapturer?.startCapture(640, 480, 24) }
                 }
-                runCatching { videoTrack?.setEnabled(true) }
+                val vTrack = videoTrack
+                runCatching { vTrack?.setEnabled(true) }
+                if (vTrack != null) {
+                    bindVideoTrackToPeerConnection(vTrack)
+                }
                 localSink?.let { sink ->
-                    runCatching { videoTrack?.removeSink(sink) }
-                    runCatching { videoTrack?.addSink(sink) }
+                    runCatching { vTrack?.removeSink(sink) }
+                    runCatching { vTrack?.addSink(sink) }
                 }
-                _mediaState.update { it.copy(hasLocalVideo = videoTrack != null) }
-                // Renegotiate SDP so remote peer immediately receives our newly added video track!
+                _mediaState.update { it.copy(hasLocalVideo = vTrack != null) }
+                maxEngine.sendCallMediaSettings(isVideoEnabled = vTrack != null, isAudioEnabled = !micMutedState)
+                // Always renegotiate SDP when enabling camera so remote peer receives our video m-line & SSRC
                 val pc = peerConnection
                 val curCall = maxEngine.activeCall.value
-                if (createdNewTrack && videoTrack != null && pc != null && curCall != null && localDescriptionSet) {
+                if (vTrack != null && pc != null && curCall != null && localDescriptionSet) {
                     createAndSendOffer(pc, curCall.copy(isVideo = true), iceRestart = false)
                 }
             } else {
                 runCatching { videoTrack?.setEnabled(false) }
+                runCatching {
+                    peerConnection?.transceivers
+                        ?.firstOrNull { it.mediaType == org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }
+                        ?.let { t ->
+                            if (t.direction == RtpTransceiver.RtpTransceiverDirection.SEND_RECV) {
+                                t.direction = RtpTransceiver.RtpTransceiverDirection.RECV_ONLY
+                            } else if (t.direction == RtpTransceiver.RtpTransceiverDirection.SEND_ONLY) {
+                                t.direction = RtpTransceiver.RtpTransceiverDirection.INACTIVE
+                            }
+                        }
+                }
                 _mediaState.update { it.copy(hasLocalVideo = false) }
+                maxEngine.sendCallMediaSettings(isVideoEnabled = false, isAudioEnabled = !micMutedState)
             }
         }
     }
@@ -758,6 +832,23 @@ class MaxCallEngine(
     fun switchCamera() {
         scope.launch {
             runCatching { videoCapturer?.switchCamera(null) }
+        }
+    }
+
+    private fun bindVideoTrackToPeerConnection(vTrack: VideoTrack) {
+        val pc = peerConnection ?: return
+        val existingVideoTransceiver = runCatching {
+            pc.transceivers.firstOrNull { it.mediaType == org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }
+        }.getOrNull()
+        if (existingVideoTransceiver != null) {
+            runCatching {
+                if (existingVideoTransceiver.sender.track() !== vTrack) {
+                    existingVideoTransceiver.sender.setTrack(vTrack, false)
+                }
+                existingVideoTransceiver.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+            }
+        } else {
+            runCatching { pc.addTrack(vTrack, listOf("ARDAMS")) }
         }
     }
 
@@ -779,7 +870,7 @@ class MaxCallEngine(
             val vTrack = pcf.createVideoTrack("ARDAMSv0", vSource)
             vTrack.setEnabled(true)
             localSink?.let { vTrack.addSink(it) }
-            peerConnection?.addTrack(vTrack, listOf("ARDAMS"))
+            bindVideoTrackToPeerConnection(vTrack)
 
             videoCapturer = capturer
             surfaceTextureHelper = helper
@@ -794,6 +885,11 @@ class MaxCallEngine(
     }
 
     private fun teardownInternal() {
+        remoteFrameWatchJob?.cancel()
+        remoteFrameWatchJob = null
+        lastRemoteFrameAtMs = 0L
+        remoteVideoExplicitlyOff = false
+        micMutedState = false
         iceFlushJob?.cancel()
         iceFlushJob = null
         outgoingIceBuffer.clear()
@@ -801,6 +897,7 @@ class MaxCallEngine(
         pendingRemoteAnswerSdp = null
         activeCallId = ""
         activePeerUserId = 0L
+        activeIsVideo = false
         activeIsOutgoing = false
         localDescriptionSet = false
         remoteDescriptionSet = false
@@ -819,6 +916,7 @@ class MaxCallEngine(
         audioTrack = null
         runCatching { audioSource?.dispose() }
         audioSource = null
+        runCatching { remoteVideoTrack?.removeSink(remoteFrameProbeSink) }
         remoteVideoTrack = null
         runCatching { peerConnection?.close() }
         runCatching { peerConnection?.dispose() }

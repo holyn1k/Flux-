@@ -207,13 +207,17 @@ class MaxBackgroundService : Service() {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                acquireBriefWakeLock(5_000L)
+                acquireBriefWakeLock(4_000L)
                 (application as? FluxApp)?.maxEngine?.ensureConnectedNow()
             }
 
             override fun onLost(network: Network) {
-                acquireBriefWakeLock(4_000L)
-                (application as? FluxApp)?.maxEngine?.ensureConnectedNow()
+                // Do not forcibly tear down an already healthy socket on transient secondary interface loss
+                val app = application as? FluxApp ?: return
+                if (!app.isUiInForeground) {
+                    acquireBriefWakeLock(3_000L)
+                    app.maxEngine.ensureConnectedNow()
+                }
             }
         }
         networkCallback = cb
@@ -229,12 +233,12 @@ class MaxBackgroundService : Service() {
         watchdogJob?.cancel()
         watchdogJob = serviceScope.launch {
             while (isActive) {
-                delay(25_000L)
+                delay(30_000L)
                 val app = application as? FluxApp ?: continue
                 if (!app.isUiInForeground) {
                     acquireBriefWakeLock(4_000L)
+                    app.maxEngine.keepAliveTick()
                 }
-                app.maxEngine.keepAliveTick()
             }
         }
     }

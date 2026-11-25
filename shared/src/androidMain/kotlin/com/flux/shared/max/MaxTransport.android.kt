@@ -416,7 +416,8 @@ private object SharedOkHttp {
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
+        // Do NOT set OkHttp RFC6455 pingInterval: MAX ws-api uses application-level opcode 1 PING,
+        // and VPN/NAT gateways frequently drop WS control ping frames causing 20-40s reconnect loops.
         .retryOnConnectionFailure(true)
         .build()
 
@@ -660,8 +661,8 @@ actual class PlatformBinarySocket actual constructor() {
         }
         try {
             ssl.startHandshake()
-            // Heartbeat pings every 20s; a 75s read timeout detects silent half-open TCP drops after Doze
-            ssl.soTimeout = 75_000
+            // Heartbeat pings every 25s; a 120s read timeout avoids false reconnects during mobile jitter
+            ssl.soTimeout = 120_000
             return ssl
         } catch (t: Throwable) {
             runCatching { ssl.close() }
@@ -846,7 +847,14 @@ private fun isUploadBodyValid(body: String?, expectPhotoToken: Boolean): Boolean
     if (body == null) return false
     val trimmed = body.trim()
     val lower = trimmed.lowercase()
-    if (lower.contains("\"error_code\"") || lower.contains("\"error_msg\"") || lower.contains("\"error\":")) {
+    if (lower.startsWith("<!doctype") || lower.startsWith("<html")) {
+        return false
+    }
+    if (lower.contains("\"error_code\"") ||
+        lower.contains("\"error_msg\"") ||
+        lower.contains("\"error\":") ||
+        lower.contains("<error>")
+    ) {
         return false
     }
     if (expectPhotoToken && !lower.contains("token") && !lower.contains("photos")) {
@@ -864,11 +872,16 @@ actual suspend fun platformHttpUpload(
 ): String? = withContext(Dispatchers.IO) {
     runCatching {
         val clients = SharedOkHttp.httpClientsForCurrentRoute()
-        val mediaType = mimeType.toMediaTypeOrNull()
+        val mediaType = mimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaTypeOrNull()
         val safeName = fileName.replace("\"", "").ifBlank { "media.bin" }
+        val urlLower = uploadUrl.lowercase()
+        val isAudioEndpoint = urlLower.contains("uploadaudio") ||
+            urlLower.contains("au.") ||
+            mimeType.startsWith("audio/", ignoreCase = true)
         val isImage = mimeType.startsWith("image/", ignoreCase = true) &&
-            !uploadUrl.contains("vu.", ignoreCase = true) &&
-            !uploadUrl.contains("fu.", ignoreCase = true)
+            !urlLower.contains("vu.") &&
+            !urlLower.contains("fu.") &&
+            !isAudioEndpoint
 
         fun tryMultipart(client: OkHttpClient, formField: String): String? {
             val multipartBody = MultipartBody.Builder()
@@ -893,20 +906,20 @@ actual suspend fun platformHttpUpload(
             }.getOrNull()
         }
 
-        fun tryRawBinary(client: OkHttpClient): String? {
-            // Komet / kolibri protocol for vu.mycdn.me & fu.mycdn.me (voice, video notes, videos, files):
-            // raw binary POST with Content-Disposition, Content-Range, application/octet-stream, Connection: close
+        fun tryRawBinary(client: OkHttpClient, contentTypeOverride: String? = null, includeContentRange: Boolean = true): String? {
             val endByte = (bytes.size - 1).coerceAtLeast(0)
-            val rawReq = Request.Builder()
+            val ct = (contentTypeOverride ?: "application/octet-stream").toMediaTypeOrNull()
+            val builder = Request.Builder()
                 .url(uploadUrl)
                 .header("Origin", MaxEndpoints.ORIGIN)
                 .header("User-Agent", MaxEndpoints.DEFAULT_MOBILE_USER_AGENT)
                 .header("Content-Disposition", "attachment; filename=\"$safeName\"")
-                .header("Content-Range", "bytes 0-$endByte/${bytes.size}")
                 .header("X-File-Name", safeName)
                 .header("Connection", "close")
-                .post(bytes.toRequestBody("application/octet-stream".toMediaTypeOrNull()))
-                .build()
+            if (includeContentRange) {
+                builder.header("Content-Range", "bytes 0-$endByte/${bytes.size}")
+            }
+            val rawReq = builder.post(bytes.toRequestBody(ct)).build()
             return runCatching {
                 client.newCall(rawReq).execute().use { resp ->
                     if (resp.isSuccessful) resp.body?.string().orEmpty() else null
@@ -933,12 +946,41 @@ actual suspend fun platformHttpUpload(
                     return@runCatching raw
                 }
                 if (bestFallback == null) bestFallback = mp1 ?: mp2 ?: raw
-            } else {
-                // Voice, video notes, videos, files -> raw binary FIRST (matching Komet/kolibri!)
-                val raw = tryRawBinary(client)
+            } else if (isAudioEndpoint && urlLower.contains("uploadaudio")) {
+                // au.oneme.ru/uploadAudio accepts multipart ("file"/"data") or raw binary with Content-Range
+                val mp1 = tryMultipart(client, fieldName)
+                if (isUploadBodyValid(mp1, expectPhotoToken = false)) {
+                    if (boundNet != null) MaxNetworkRouter.markWorkingDirectNetwork(boundNet)
+                    return@runCatching mp1
+                }
+                val raw = tryRawBinary(client, contentTypeOverride = "application/octet-stream", includeContentRange = true)
                 if (isUploadBodyValid(raw, expectPhotoToken = false)) {
                     if (boundNet != null) MaxNetworkRouter.markWorkingDirectNetwork(boundNet)
                     return@runCatching raw
+                }
+                val rawMime = tryRawBinary(client, contentTypeOverride = mimeType, includeContentRange = false)
+                if (isUploadBodyValid(rawMime, expectPhotoToken = false)) {
+                    if (boundNet != null) MaxNetworkRouter.markWorkingDirectNetwork(boundNet)
+                    return@runCatching rawMime
+                }
+                val mp2 = if (fieldName != "data") tryMultipart(client, "data") else null
+                if (isUploadBodyValid(mp2, expectPhotoToken = false)) {
+                    if (boundNet != null) MaxNetworkRouter.markWorkingDirectNetwork(boundNet)
+                    return@runCatching mp2
+                }
+                if (bestFallback == null) bestFallback = mp1 ?: raw ?: rawMime ?: mp2
+            } else {
+                // vu.mycdn.me / vu.okcdn.ru / fu.mycdn.me (voice, video notes, videos, files):
+                // raw binary with Content-Range FIRST (matching Komet/kolibri), then raw with mimeType, then multipart
+                val raw = tryRawBinary(client, contentTypeOverride = "application/octet-stream", includeContentRange = true)
+                if (isUploadBodyValid(raw, expectPhotoToken = false)) {
+                    if (boundNet != null) MaxNetworkRouter.markWorkingDirectNetwork(boundNet)
+                    return@runCatching raw
+                }
+                val rawMime = tryRawBinary(client, contentTypeOverride = mimeType, includeContentRange = true)
+                if (isUploadBodyValid(rawMime, expectPhotoToken = false)) {
+                    if (boundNet != null) MaxNetworkRouter.markWorkingDirectNetwork(boundNet)
+                    return@runCatching rawMime
                 }
                 val mp1 = tryMultipart(client, fieldName)
                 if (isUploadBodyValid(mp1, expectPhotoToken = false)) {
@@ -950,7 +992,7 @@ actual suspend fun platformHttpUpload(
                     if (boundNet != null) MaxNetworkRouter.markWorkingDirectNetwork(boundNet)
                     return@runCatching mp2
                 }
-                if (bestFallback == null) bestFallback = raw ?: mp1 ?: mp2
+                if (bestFallback == null) bestFallback = raw ?: rawMime ?: mp1 ?: mp2
             }
         }
         bestFallback

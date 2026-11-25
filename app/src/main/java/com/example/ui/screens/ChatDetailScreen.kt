@@ -68,6 +68,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -160,6 +161,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -168,6 +171,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -406,6 +412,15 @@ fun ChatDetailScreen(
     var readStatusResult by remember(chatId) { mutableStateOf<com.flux.shared.max.MaxMessageReadStatus?>(null) }
     var readStatusLoading by remember(chatId) { mutableStateOf(false) }
     var lastSeenNewestMsgId by remember(chatId) { mutableStateOf<Long?>(null) }
+    val composerFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(replyingTo?.id, editingMessage?.id) {
+        if (replyingTo != null || editingMessage != null) {
+            runCatching { composerFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
 
     // Forum topics support
     var forumTopics by remember(chatId) { mutableStateOf<List<ForumTopicUi>>(emptyList()) }
@@ -1142,10 +1157,16 @@ fun ChatDetailScreen(
                             },
                             visualTransformation = composerTransformation,
                             placeholder = { Text(strings.messagePlaceholder) },
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Sentences,
+                                autoCorrectEnabled = true,
+                                keyboardType = KeyboardType.Text
+                            ),
                             maxLines = 5,
                             shape = RoundedCornerShape(24.dp),
                             modifier = Modifier
                                 .weight(1f)
+                                .focusRequester(composerFocusRequester)
                                 .testTag("message_input")
                         )
                     }
@@ -1320,7 +1341,8 @@ fun ChatDetailScreen(
                             voiceSpeed = voiceSpeed,
                             documentDownloadState = fileDownloads[msg.id],
                             playingAudioPath = if (playingAudio?.isPlaying == true) playingAudio.path else null,
-                            showSenderName = !msg.isOutgoing,
+                            showSenderName = !msg.isOutgoing && (chat?.kind == ChatKind.GROUP || chat?.kind == ChatKind.SUPERGROUP),
+                            showSenderAvatar = !msg.isOutgoing && (chat?.kind == ChatKind.GROUP || chat?.kind == ChatKind.SUPERGROUP),
                             isHighlighted = highlightedMessageId == msg.id,
                             isBotChat = chat?.isBot == true,
                             isSelectionMode = selectedMessageIds.isNotEmpty(),
@@ -2838,6 +2860,7 @@ private fun MessageBubbleRow(
     documentDownloadState: FileDownloadStateUi?,
     playingAudioPath: String?,
     showSenderName: Boolean,
+    showSenderAvatar: Boolean = showSenderName,
     isHighlighted: Boolean = false,
     isBotChat: Boolean = false,
     isSelectionMode: Boolean = false,
@@ -3009,7 +3032,7 @@ private fun MessageBubbleRow(
                     )
                 }
             }
-            if (!message.isOutgoing) {
+            if (!message.isOutgoing && showSenderAvatar) {
                 Box(
                     modifier = Modifier
                         .padding(end = 6.dp, bottom = 2.dp)

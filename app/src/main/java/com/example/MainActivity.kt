@@ -533,6 +533,7 @@ fun FluxRootApp(
                         HorizontalPager(
                             state = pagerState,
                             beyondViewportPageCount = 0,
+                            userScrollEnabled = !useBottomBar,
                             modifier = Modifier.fillMaxSize()
                         ) { page ->
                             val isChatsPage = page == 0

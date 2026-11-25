@@ -400,7 +400,8 @@ data class MaxActiveCall(
     val endpointUrl: String = "",
     val connectedAtMillis: Long = 0L,
     val iceServers: List<MaxIceServerConfig> = emptyList(),
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val remoteVideoEnabled: Boolean = false
 )
 
 @Serializable
