@@ -1483,6 +1483,7 @@ private const val MAX_WEBAPP_BRIDGE_SHIM_JS = """
       if (!window.WebApp.MainButton) window.WebApp.MainButton = mainBtn;
       if (!window.WebApp.HapticFeedback) window.WebApp.HapticFeedback = haptic;
     }
+    window.MaxWebApp = window.WebApp;
     window.Telegram = window.Telegram || {};
     if (!window.Telegram.WebApp) window.Telegram.WebApp = window.WebApp;
   } catch (e) {}

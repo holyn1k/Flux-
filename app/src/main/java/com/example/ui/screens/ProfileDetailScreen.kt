@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.Call
@@ -43,14 +44,20 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.PersonRemove
+import androidx.compose.material.icons.rounded.RemoveModerator
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -126,6 +133,8 @@ fun ProfileDetailScreen(
     onFetchContacts: suspend () -> List<com.example.data.UserProfileUi> = { emptyList() },
     onAddChatMember: (Long, Long) -> Unit = { _, _ -> },
     onRemoveChatMember: (Long, Long) -> Unit = { _, _ -> },
+    onSetChatMemberAdmin: (Long, Long, Boolean) -> Unit = { _, _, _ -> },
+    onRevokeInviteLink: (Long) -> Unit = {},
     onShowToast: (String) -> Unit,
     initialUserId: Long = 0L
 ) {
@@ -549,6 +558,35 @@ fun ProfileDetailScreen(
                                     }
                                 )
                             }
+                            if (cp != null && cp.canEditInfo && (cp.kind == ChatKind.GROUP || cp.kind == ChatKind.SUPERGROUP || cp.kind == ChatKind.CHANNEL)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { showEditGroupDialog = true },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.weight(1f).testTag("profile_admin_edit_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Управление", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            onRevokeInviteLink(chatId)
+                                            onShowToast("Ссылка обновлена")
+                                            scope.launch { reload() }
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.weight(1f).testTag("profile_admin_revoke_link_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Новая ссылка", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -680,7 +718,7 @@ fun ProfileDetailScreen(
                         }
                     }
                 }
-            } else if (cp != null && (cp.kind == ChatKind.GROUP || cp.kind == ChatKind.SUPERGROUP || members.isNotEmpty())) {
+            } else if (cp != null && (cp.kind == ChatKind.GROUP || cp.kind == ChatKind.SUPERGROUP || (cp.kind == ChatKind.CHANNEL && (cp.canEditInfo || members.isNotEmpty())) || members.isNotEmpty())) {
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -693,16 +731,18 @@ fun ProfileDetailScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(
-                                onClick = {
-                                    showAddMemberDialog = true
-                                    scope.launch { availableContacts = onFetchContacts() }
-                                },
-                                modifier = Modifier.testTag("profile_add_member_button")
-                            ) {
-                                Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Добавить")
+                            if (cp.canEditInfo || cp.kind != ChatKind.CHANNEL) {
+                                TextButton(
+                                    onClick = {
+                                        showAddMemberDialog = true
+                                        scope.launch { availableContacts = onFetchContacts() }
+                                    },
+                                    modifier = Modifier.testTag("profile_add_member_button")
+                                ) {
+                                    Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Добавить")
+                                }
                             }
                             TextButton(
                                 onClick = { scope.launch { reload() } },
@@ -735,6 +775,9 @@ fun ProfileDetailScreen(
                     }
                 } else {
                     items(members, key = { it.userId }) { m ->
+                        var memberMenuExpanded by remember(m.userId) { mutableStateOf(false) }
+                        val isOwnerRole = m.roleLabel.equals("OWNER", ignoreCase = true) || m.roleLabel.contains("Владелец", ignoreCase = true)
+                        val isAdminRole = m.roleLabel.isNotBlank()
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -774,21 +817,59 @@ fun ProfileDetailScreen(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
                                 }
-                            } else {
-                                IconButton(
-                                    onClick = {
-                                        onRemoveChatMember(chatId, m.userId)
-                                        members = members.filterNot { it.userId == m.userId }
-                                        onShowToast("Участник удалён")
-                                    },
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Удалить участника",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                            }
+                            if (cp.canEditInfo && !isOwnerRole) {
+                                Box {
+                                    IconButton(
+                                        onClick = { memberMenuExpanded = true },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreVert,
+                                            contentDescription = "Управление участником",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = memberMenuExpanded,
+                                        onDismissRequest = { memberMenuExpanded = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text(if (isAdminRole) "Снять права админа" else "Назначить админом") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = if (isAdminRole) Icons.Rounded.RemoveModerator else Icons.Rounded.AdminPanelSettings,
+                                                    contentDescription = null
+                                                )
+                                            },
+                                            onClick = {
+                                                memberMenuExpanded = false
+                                                val promote = !isAdminRole
+                                                onSetChatMemberAdmin(chatId, m.userId, promote)
+                                                members = members.map {
+                                                    if (it.userId == m.userId) it.copy(roleLabel = if (promote) "Админ" else "") else it
+                                                }
+                                                onShowToast(if (promote) "Назначен администратором" else "Права администратора сняты")
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Удалить участника", color = MaterialTheme.colorScheme.error) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.PersonRemove,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error
+                                                )
+                                            },
+                                            onClick = {
+                                                memberMenuExpanded = false
+                                                onRemoveChatMember(chatId, m.userId)
+                                                members = members.filterNot { it.userId == m.userId }
+                                                onShowToast("Участник удалён")
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }

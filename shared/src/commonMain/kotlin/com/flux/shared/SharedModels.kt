@@ -110,11 +110,12 @@ data class SharedWallpaperPreset(
 object SharedFormatting {
     fun formatDuration(seconds: Int): String {
         val safe = seconds.coerceAtLeast(0)
-        val m = safe / 60
+        val h = safe / 3600
+        val m = (safe % 3600) / 60
         val s = safe % 60
         val ms = if (m < 10) "0$m" else "$m"
         val ss = if (s < 10) "0$s" else "$s"
-        return "$ms:$ss"
+        return if (h > 0) "$h:$ms:$ss" else "$ms:$ss"
     }
 
     fun formatFileSize(bytes: Long): String {

@@ -220,10 +220,13 @@ struct FluxTranslucentHeader<Content: View>: View {
     let palette: FluxPalette
     var useGlass: Bool = true
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "modern"
+    @AppStorage("flux_glass_interface") private var glassInterfaceEnabled: Bool = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         let isDark = colorScheme == .dark
+        let effectiveGlass = glassInterfaceEnabled || chatDesignStyle == "glass" || (useGlass && chatDesignStyle != "classic")
         VStack(spacing: 0) {
             content()
                 .padding(.horizontal, 16)
@@ -232,30 +235,42 @@ struct FluxTranslucentHeader<Content: View>: View {
         }
         .background(
             ZStack {
-                if useGlass {
+                if chatDesignStyle == "classic" && !glassInterfaceEnabled {
+                    Rectangle().fill(isDark ? Color(red: 0.11, green: 0.12, blue: 0.15) : Color(.systemBackground))
+                } else if effectiveGlass {
                     Rectangle().fill(.ultraThinMaterial)
                     if isDark {
                         LinearGradient(
-                            colors: [Color.black.opacity(0.28), palette.primary.opacity(0.08)],
-                            startPoint: .top,
-                            endPoint: .bottom
+                            colors: [
+                                Color.black.opacity(chatDesignStyle == "glass" ? 0.18 : 0.28),
+                                palette.primary.opacity(chatDesignStyle == "glass" ? 0.16 : 0.08)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
                         )
                     } else {
                         LinearGradient(
-                            colors: [Color.white.opacity(0.78), Color.white.opacity(0.52)],
-                            startPoint: .top,
-                            endPoint: .bottom
+                            colors: [
+                                Color.white.opacity(chatDesignStyle == "glass" ? 0.62 : 0.80),
+                                palette.primary.opacity(chatDesignStyle == "glass" ? 0.10 : 0.03)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
                         )
                     }
                 } else {
-                    Rectangle().fill(isDark ? Color(.systemBackground) : Color(.systemBackground))
+                    Rectangle().fill(Color(.systemBackground))
                 }
             }
         )
         .overlay(
             Rectangle()
-                .frame(height: 0.33)
-                .foregroundStyle(isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.10)),
+                .frame(height: chatDesignStyle == "glass" ? 0.75 : 0.33)
+                .foregroundStyle(
+                    chatDesignStyle == "glass"
+                        ? palette.primary.opacity(isDark ? 0.32 : 0.22)
+                        : (isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.10))
+                ),
             alignment: .bottom
         )
     }
@@ -264,28 +279,46 @@ struct FluxTranslucentHeader<Content: View>: View {
 struct FluxCardModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("flux_m3_expressive") private var m3Expressive: Bool = false
+    @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "modern"
+    @AppStorage("flux_glass_interface") private var glassInterfaceEnabled: Bool = false
     var cornerRadius: CGFloat = 18
 
     func body(content: Content) -> some View {
         let isDark = colorScheme == .dark
-        let radius = m3Expressive ? max(cornerRadius, 24) : cornerRadius
+        let isGlass = glassInterfaceEnabled || chatDesignStyle == "glass"
+        let isClassic = chatDesignStyle == "classic" && !glassInterfaceEnabled
+        let radius: CGFloat = isClassic ? min(cornerRadius, 10) : (m3Expressive ? max(cornerRadius, 24) : cornerRadius)
+
         content
-            .background(
-                isDark ? Color(.secondarySystemGroupedBackground) : Color(.systemBackground),
-                in: RoundedRectangle(cornerRadius: radius, style: .continuous)
-            )
+            .background {
+                if isGlass {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                                .fill(isDark ? Color.white.opacity(0.05) : Color.white.opacity(0.45))
+                        )
+                } else {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(isDark ? Color(.secondarySystemGroupedBackground) : Color(.systemBackground))
+                }
+            }
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .strokeBorder(
-                        isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05),
-                        lineWidth: 0.5
+                        isGlass
+                            ? (isDark ? Color.white.opacity(0.22) : Color.white.opacity(0.75))
+                            : (isClassic
+                                ? (isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.08))
+                                : (isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.04))),
+                        lineWidth: isGlass ? 1.0 : 0.5
                     )
             )
             .shadow(
-                color: Color.black.opacity(isDark ? 0.16 : 0.035),
-                radius: m3Expressive ? 12 : 6,
+                color: Color.black.opacity(isClassic ? 0.0 : (isDark ? 0.16 : 0.04)),
+                radius: isClassic ? 0 : (m3Expressive ? 12 : 6),
                 x: 0,
-                y: m3Expressive ? 5 : 2
+                y: isClassic ? 0 : (m3Expressive ? 5 : 2)
             )
     }
 }

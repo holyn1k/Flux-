@@ -105,6 +105,8 @@ import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -765,6 +767,7 @@ fun ChatDetailScreen(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0),
         bottomBar = {
+            val isReadOnlyChannel = chat?.kind == ChatKind.CHANNEL && !chat.canWrite && !isSupportOnlyBannedMode
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -777,6 +780,32 @@ fun ChatDetailScreen(
                     color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)
                 )
 
+                if (isReadOnlyChannel && chat != null) {
+                    val muted = chat.isMuted
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onToggleMute(chatId, !muted) }
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                            .testTag("channel_toggle_mute_bar"),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (muted) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (muted) "Включить уведомления" else "Выключить уведомления",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                } else {
                 // Reply or Edit preview strip
                 val activeBanner = editingMessage ?: replyingTo
                 if (activeBanner != null) {
@@ -1327,6 +1356,7 @@ fun ChatDetailScreen(
                             }
                         )
                     }
+                }
                 }
             }
         }

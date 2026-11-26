@@ -615,6 +615,17 @@ struct FluxGifPickerView: View {
 
 // MARK: - iOS Stories Strip, Composer & Viewer
 
+private struct FluxAuthorStoryGroup: Identifiable {
+    let id: Int64
+    let authorName: String
+    let authorAvatarUrl: String?
+    let stories: [FluxStoryItem]
+
+    var firstToOpen: FluxStoryItem {
+        stories.first(where: { !$0.isViewed }) ?? stories[0]
+    }
+}
+
 struct FluxStoryStripView: View {
     let stories: [FluxStoryItem]
     let meName: String
@@ -623,12 +634,38 @@ struct FluxStoryStripView: View {
     let onSelectStory: (FluxStoryItem) -> Void
     var onRefreshStories: (() -> Void)? = nil
 
+    private var groupedAuthors: [FluxAuthorStoryGroup] {
+        var order: [Int64] = []
+        var map: [Int64: [FluxStoryItem]] = [:]
+        for st in stories {
+            let key = st.authorId != 0 ? st.authorId : st.chatId
+            if map[key] == nil {
+                order.append(key)
+                map[key] = [st]
+            } else {
+                map[key]?.append(st)
+            }
+        }
+        return order.compactMap { key in
+            guard let list = map[key], !list.isEmpty else { return nil }
+            let name = list.first(where: { !$0.authorName.isEmpty })?.authorName ?? meName
+            let avatar = list.first(where: { !($0.authorAvatarUrl ?? "").isEmpty })?.authorAvatarUrl
+                ?? list.first(where: { !$0.isVideo && !($0.mediaUrl ?? "").isEmpty })?.mediaUrl
+            return FluxAuthorStoryGroup(
+                id: key,
+                authorName: name,
+                authorAvatarUrl: avatar,
+                stories: list
+            )
+        }
+    }
+
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 12) {
                 addStoryBubble
-                ForEach(stories) { story in
-                    storyItemBubble(story)
+                ForEach(groupedAuthors) { group in
+                    storyGroupBubble(group)
                 }
                 if let onRefreshStories {
                     Button(action: onRefreshStories) {
@@ -688,25 +725,25 @@ struct FluxStoryStripView: View {
         .buttonStyle(.plain)
     }
 
-    private func storyItemBubble(_ story: FluxStoryItem) -> some View {
+    private func storyGroupBubble(_ group: FluxAuthorStoryGroup) -> some View {
         Button {
-            onSelectStory(story)
+            onSelectStory(group.firstToOpen)
         } label: {
             VStack(spacing: 4) {
-                Circle()
-                    .strokeBorder(
-                        story.isViewed
-                            ? AnyShapeStyle(Color.secondary.opacity(0.35))
-                            : AnyShapeStyle(LinearGradient(colors: [palette.primary, palette.secondary], startPoint: .topLeading, endPoint: .bottomTrailing)),
-                        lineWidth: 2.5
+                ZStack {
+                    segmentedRing(stories: group.stories)
+                        .frame(width: 62, height: 62)
+
+                    FluxAvatarView(
+                        urlString: group.authorAvatarUrl,
+                        initials: String(group.authorName.prefix(1)).uppercased(),
+                        size: 52,
+                        palette: palette
                     )
-                    .frame(width: 60, height: 60)
-                    .overlay(
-                        storyAvatar(story)
-                            .frame(width: 52, height: 52)
-                            .clipShape(Circle())
-                    )
-                Text(story.authorName.isEmpty ? meName : story.authorName)
+                    .frame(width: 52, height: 52)
+                    .clipShape(Circle())
+                }
+                Text(group.authorName.isEmpty ? meName : group.authorName)
                     .font(.caption2)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
@@ -717,14 +754,38 @@ struct FluxStoryStripView: View {
     }
 
     @ViewBuilder
-    private func storyAvatar(_ story: FluxStoryItem) -> some View {
-        let previewUrl = story.authorAvatarUrl ?? (story.isVideo ? nil : story.mediaUrl)
-        FluxAvatarView(
-            urlString: previewUrl,
-            initials: String(story.authorName.prefix(1)).uppercased(),
-            size: 52,
-            palette: palette
+    private func segmentedRing(stories: [FluxStoryItem]) -> some View {
+        let count = max(1, stories.count)
+        let activeGradient = LinearGradient(
+            colors: [palette.primary, palette.secondary],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
         )
+        if count == 1 {
+            let viewed = stories.first?.isViewed ?? false
+            Circle()
+                .strokeBorder(
+                    viewed ? AnyShapeStyle(Color.secondary.opacity(0.35)) : AnyShapeStyle(activeGradient),
+                    lineWidth: 2.5
+                )
+        } else {
+            let gap: CGFloat = min(0.032, 0.25 / CGFloat(count))
+            let segLen = max(0.02, (1.0 / CGFloat(count)) - gap)
+            ZStack {
+                ForEach(Array(stories.enumerated()), id: \.element.id) { idx, st in
+                    let start = CGFloat(idx) / CGFloat(count) + gap * 0.5
+                    let end = min(1.0, start + segLen)
+                    Circle()
+                        .trim(from: start, to: end)
+                        .stroke(
+                            st.isViewed ? AnyShapeStyle(Color.secondary.opacity(0.35)) : AnyShapeStyle(activeGradient),
+                            style: StrokeStyle(lineWidth: 2.6, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(-90))
+                }
+            }
+            .padding(1.3)
+        }
     }
 }
 
@@ -886,6 +947,8 @@ struct FluxStoryViewerSheet: View {
     @Environment(\.dismiss) private var dismiss
     let story: FluxStoryItem
     let palette: FluxPalette
+    var storyIndex: Int = 0
+    var totalStories: Int = 1
     let onMarkViewed: () -> Void
     var onPrev: (() -> Void)? = nil
     var onNext: (() -> Void)? = nil
@@ -918,13 +981,19 @@ struct FluxStoryViewerSheet: View {
             .padding(.top, 90)
 
             VStack(spacing: 10) {
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color.white.opacity(0.28))
-                        Capsule()
-                            .fill(Color.white)
-                            .frame(width: geo.size.width * min(max(progress, 0), 1))
+                HStack(spacing: 4) {
+                    ForEach(0..<max(1, totalStories), id: \.self) { segIdx in
+                        GeometryReader { geo in
+                            let fillFraction: CGFloat = segIdx < storyIndex ? 1.0 : (segIdx == storyIndex ? min(max(progress, 0), 1) : 0.0)
+                            ZStack(alignment: .leading) {
+                                Capsule()
+                                    .fill(Color.white.opacity(0.28))
+                                Capsule()
+                                    .fill(Color.white)
+                                    .frame(width: geo.size.width * fillFraction)
+                            }
+                        }
+                        .frame(height: 3)
                     }
                 }
                 .frame(height: 3)

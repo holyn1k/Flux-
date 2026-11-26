@@ -128,7 +128,9 @@ data class ChatItemUi(
     val webAppUrl: String? = null,
     val draftText: String = "",
     val linkedChatId: Long? = null,
-    val commentsEnabled: Boolean = false
+    val commentsEnabled: Boolean = false,
+    val isAdmin: Boolean = false,
+    val canWrite: Boolean = true
 )
 
 @Immutable
@@ -705,7 +707,9 @@ fun MaxChat.toUi(): ChatItemUi = ChatItemUi(
     webAppUrl = webAppUrl,
     draftText = draftText,
     linkedChatId = linkedChatId,
-    commentsEnabled = commentsEnabled
+    commentsEnabled = commentsEnabled,
+    isAdmin = isAdmin,
+    canWrite = canWrite
 )
 
 fun MaxAttachment.toUi(): MessageMediaUi = when (this) {

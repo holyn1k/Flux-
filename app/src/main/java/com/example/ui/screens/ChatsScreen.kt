@@ -874,18 +874,22 @@ fun ChatsScreen(
     }
 
     activeStory?.let { story ->
-        val currentIdx = storyStatuses.indexOfFirst { it.storyId == story.storyId }
+        val selectedOwnerKey = story.authorId.takeIf { it > 0L } ?: story.senderChatId
+        val authorStories = storyStatuses.filter { s ->
+            (s.authorId.takeIf { it > 0L } ?: s.senderChatId) == selectedOwnerKey
+        }.ifEmpty { listOf(story) }
+        val currentIdx = authorStories.indexOfFirst { it.storyId == story.storyId }.coerceAtLeast(0)
         val hasPrev = currentIdx > 0
-        val hasNext = currentIdx >= 0 && currentIdx < storyStatuses.lastIndex
+        val hasNext = currentIdx < authorStories.lastIndex
         StoryViewerDialog(
             story = story,
-            storyIndex = currentIdx.coerceAtLeast(0),
-            totalStories = storyStatuses.size.coerceAtLeast(1),
+            storyIndex = currentIdx,
+            totalStories = authorStories.size.coerceAtLeast(1),
             strings = strings,
             onDismiss = { activeStory = null },
             onPrev = if (hasPrev) {
                 {
-                    val prev = storyStatuses[currentIdx - 1]
+                    val prev = authorStories[currentIdx - 1]
                     scope.launch {
                         val loaded = onLoadStory(prev.senderChatId, prev.storyId)
                         activeStory = if (loaded != null) prev.copy(content = loaded) else prev
@@ -894,7 +898,7 @@ fun ChatsScreen(
             } else null,
             onNext = if (hasNext) {
                 {
-                    val next = storyStatuses[currentIdx + 1]
+                    val next = authorStories[currentIdx + 1]
                     scope.launch {
                         val loaded = onLoadStory(next.senderChatId, next.storyId)
                         activeStory = if (loaded != null) next.copy(content = loaded) else next

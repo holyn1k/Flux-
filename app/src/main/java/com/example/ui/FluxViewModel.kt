@@ -1497,7 +1497,11 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun fetchChatFullProfile(chatId: Long): ChatFullProfileUi? {
-        val c = max.chats.value.firstOrNull { it.id == chatId } ?: return null
+        var c = max.chats.value.firstOrNull { it.id == chatId } ?: return null
+        if ((c.kind == MaxChatKind.CHANNEL || c.kind == MaxChatKind.GROUP) && c.inviteLink.isBlank()) {
+            max.refreshChatInfo(chatId)
+            c = max.chats.value.firstOrNull { it.id == chatId } ?: c
+        }
         val peerPhotos = c.peerUserId?.takeIf { it > 0L }?.let { uid ->
             max.fetchUserProfilePhotos(uid)
         }.orEmpty()
@@ -1510,12 +1514,23 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             title = c.title,
             kind = c.toUi().kind,
             peerUserId = c.peerUserId,
+            description = c.description,
+            inviteLink = c.inviteLink,
             memberCount = c.memberCount,
             isMuted = c.isMuted,
             avatarLocalPath = allPhotos.firstOrNull() ?: c.avatarUrl,
             photoUrls = allPhotos,
+            canEditInfo = c.isAdmin,
             isVerified = c.isVerified
         )
+    }
+
+    fun setChatMemberAdmin(chatId: Long, userId: Long, makeAdmin: Boolean) {
+        max.setChatMemberAdmin(chatId, userId, makeAdmin)
+    }
+
+    fun revokeChatInviteLink(chatId: Long) {
+        max.revokeChatInviteLink(chatId)
     }
 
     suspend fun fetchCommonGroups(userId: Long): List<ChatItemUi> = emptyList()

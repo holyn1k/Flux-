@@ -46,6 +46,8 @@ targets:
           - processing
           - remote-notification
           - location
+          - audio
+          - voip
         BGTaskSchedulerPermittedIdentifiers:
           - ru.flux.app.refresh
         NSAppTransportSecurity:

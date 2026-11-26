@@ -14,6 +14,17 @@ object MaxMappers {
     fun normalizeTimestampSec(raw: Long): Long =
         if (raw > 10_000_000_000L) raw / 1000L else raw
 
+    fun normalizeDurationSec(raw: Long?): Int {
+        if (raw == null || raw <= 0L) return 0
+        // MAX protocol sends video/audio/call attachment durations in milliseconds (>= 1000ms for >= 1s).
+        // Values in 600..999 are sub-second ms clips -> round to 1s; values 1..599 stay seconds if an older field uses seconds.
+        return when {
+            raw >= 1000L -> ((raw + 500L) / 1000L).toInt().coerceAtLeast(1)
+            raw >= 600L -> 1
+            else -> raw.toInt()
+        }
+    }
+
     fun formatPhoneDisplay(raw: String?): String {
         val clean = raw?.trim().orEmpty()
         if (clean.isBlank()) return ""
@@ -314,6 +325,49 @@ object MaxMappers {
             (obj.obj("options")?.boolOrNull("COMMENTS") == true) ||
             (obj.obj("options")?.boolOrNull("commentsEnabled") == true)
 
+        val ownerId = obj.longOrNull("owner") ?: 0L
+        val adminIds = buildSet {
+            if (ownerId > 0L) add(ownerId)
+            obj.obj("admins")?.keys?.mapNotNull { it.toLongOrNull() }?.let { addAll(it) }
+            obj.arr("admins")?.mapNotNull {
+                runCatching { it.jsonPrimitive.longOrNull }.getOrNull()
+            }?.let { addAll(it) }
+            obj.obj("adminParticipants")?.keys?.mapNotNull { it.toLongOrNull() }?.let { addAll(it) }
+        }
+        val myAdminObj = if (myUserId > 0L) {
+            obj.obj("admins")?.obj(myUserId.toString())
+                ?: obj.obj("adminParticipants")?.obj(myUserId.toString())
+        } else null
+        val isAdmin = (myUserId > 0L && (myUserId == ownerId || myUserId in adminIds)) ||
+            "OWNER" in chatOptions ||
+            "ADMIN" in chatOptions ||
+            (obj.boolOrNull("isAdmin") == true) ||
+            (obj.boolOrNull("admin") == true) ||
+            (myAdminObj != null) ||
+            ((obj.intOrNull("permissions") ?: 0) > 0)
+
+        val explicitCanWrite = obj.boolOrNull("canWrite")
+            ?: obj.obj("permissions")?.boolOrNull("POST_MESSAGES")
+            ?: obj.obj("options")?.boolOrNull("CAN_WRITE")
+        val isReadOnly = "READ_ONLY" in chatOptions ||
+            "RESTRICTED" in chatOptions ||
+            "ONLY_ADMIN_CAN_POST" in chatOptions ||
+            (obj.obj("options")?.boolOrNull("ONLY_ADMIN_CAN_ADD_MEMBER") == true && kind == MaxChatKind.CHANNEL)
+        val canWrite = when {
+            kind == MaxChatKind.CHANNEL -> explicitCanWrite ?: isAdmin
+            explicitCanWrite != null -> explicitCanWrite || isAdmin
+            isReadOnly -> isAdmin
+            else -> true
+        }
+
+        val resolvedInviteLink = listOfNotNull(
+            obj.str("link"),
+            obj.str("inviteLink"),
+            obj.str("joinLink"),
+            obj.str("publicLink"),
+            obj.str("url")
+        ).firstOrNull { it.isNotBlank() }.orEmpty()
+
         return MaxChat(
             id = id,
             title = title,
@@ -332,7 +386,7 @@ object MaxMappers {
             isVerified = isVerified,
             memberCount = memberCount,
             description = obj.str("description").orEmpty(),
-            inviteLink = obj.str("link").orEmpty(),
+            inviteLink = resolvedInviteLink,
             folderIds = folderIds,
             orderScore = lastTs,
             webAppUrl = chatWebAppUrl,
@@ -341,7 +395,11 @@ object MaxMappers {
             lastMessageTimestampMs = rawLastMsgMs,
             lastMessageId = lastMsgId,
             linkedChatId = linkedChatId,
-            commentsEnabled = commentsEnabled
+            commentsEnabled = commentsEnabled,
+            ownerId = ownerId,
+            adminIds = adminIds,
+            isAdmin = isAdmin,
+            canWrite = canWrite
         )
     }
 
@@ -705,9 +763,7 @@ object MaxMappers {
                             videoId = obj.longOrNull("videoId") ?: obj.longOrNull("id") ?: 0L,
                             url = embeddedUrl,
                             thumbUrl = obj.str("thumbnail") ?: obj.str("previewUrl") ?: obj.str("baseThumbUrl"),
-                            durationSec = ((obj.longOrNull("duration") ?: 0L).let {
-                                if (it > 10_000L) it / 1000L else it
-                            }).toInt(),
+                            durationSec = normalizeDurationSec(obj.longOrNull("duration")),
                             width = obj.intOrNull("width") ?: 0,
                             height = obj.intOrNull("height") ?: 0,
                             isVideoNote = isCircle,
@@ -721,9 +777,7 @@ object MaxMappers {
                         MaxAttachment.Audio(
                             audioId = obj.longOrNull("audioId") ?: obj.longOrNull("id") ?: obj.longOrNull("fileId") ?: 0L,
                             url = obj.str("url") ?: obj.str("audioUrl") ?: obj.str("mp3Url") ?: obj.str("baseUrl"),
-                            durationSec = ((obj.longOrNull("duration") ?: 0L).let {
-                                if (it > 10_000L) it / 1000L else it
-                            }).toInt(),
+                            durationSec = normalizeDurationSec(obj.longOrNull("duration")),
                             isVoice = (obj.str("audioType")?.uppercase() != "MUSIC"),
                             title = obj.str("title").orEmpty(),
                             performer = obj.str("artist").orEmpty(),
@@ -775,7 +829,7 @@ object MaxMappers {
                         MaxAttachment.Call(
                             callId = obj.str("callId").orEmpty(),
                             isVideo = obj.str("callType")?.uppercase() == "VIDEO",
-                            durationSec = obj.intOrNull("duration") ?: 0
+                            durationSec = normalizeDurationSec(obj.longOrNull("duration"))
                         )
                     )
                 }

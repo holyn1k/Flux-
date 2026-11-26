@@ -67,12 +67,28 @@ struct FluxChatItem: Identifiable, Hashable {
     var chatDescription: String = ""
     var draftText: String = ""
     var lastMessageId: Int64 = 0
+    var isAdmin: Bool = false
+    var canWrite: Bool = true
+    var commentsEnabled: Bool = false
+    var linkedChatId: Int64? = nil
 
     var initials: String {
         let parts = title.split(separator: " ").prefix(2)
         let letters = parts.compactMap { $0.first }.map { String($0).uppercased() }.joined()
         return letters.isEmpty ? "F" : letters
     }
+}
+
+struct FluxMessageEditVersionItem: Identifiable, Hashable {
+    var id: String { "\(timestampMs)_\(text.hashValue)" }
+    let text: String
+    let timestampMs: Int64
+}
+
+struct FluxIceServerItem: Hashable {
+    let urls: [String]
+    let username: String
+    let credential: String
 }
 
 struct FluxReactionItem: Hashable {
@@ -211,6 +227,12 @@ struct FluxMessageItem: Identifiable {
     var senderAvatarUrl: String? = nil
     var replyToMessageId: Int64? = nil
     var timestampMs: Int64 = 0
+    var isVideo: Bool = false
+    var stickerSetId: Int64 = 0
+    var replyCount: Int = 0
+    var commentChatId: Int64? = nil
+    var commentThreadId: Int64? = nil
+    var editHistory: [FluxMessageEditVersionItem] = []
 }
 
 struct FluxStoryItem: Identifiable {
@@ -238,6 +260,7 @@ struct FluxActiveCall: Identifiable {
     let isVideo: Bool
     let phase: MaxCallPhase
     let connectedAt: Date?
+    var iceServers: [FluxIceServerItem] = []
 }
 
 struct FluxCallHistoryItem: Identifiable {
@@ -299,6 +322,7 @@ final class FluxMaxClient: ObservableObject {
     @Published var vpnActiveDetected: Bool = false
     @Published var networkRouteText: String = "Прямой маршрут"
     @Published var keepDeletedMessages: Bool = false
+    @Published var keepEditHistory: Bool = true
     @Published var hideTyping: Bool = false
     @Published var ghostRead: Bool = false
     @Published var pendingDeepLinkChat: FluxChatItem? = nil
@@ -307,9 +331,12 @@ final class FluxMaxClient: ObservableObject {
     @Published var transcribingMessageIds: Set<Int64> = []
     @Published var draftsByChat: [Int64: String] = [:]
 
+    let callSignalSubject = PassthroughSubject<MaxCallSignal, Never>()
+
     private var activeChatId: Int64? = nil
     private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
     private var lastNotifiedTimestampByChat: [Int64: Int64] = [:]
+    private var lastNotifiedIncomingCallId: String? = nil
     private var isInBackground: Bool = false
     private var rawFolders: [MaxFolder] = []
 
@@ -415,6 +442,10 @@ final class FluxMaxClient: ObservableObject {
         let savedKeepDeleted = UserDefaults.standard.bool(forKey: "flux_keep_deleted_messages")
         keepDeletedMessages = savedKeepDeleted
         engine.setKeepDeletedMessages(enabled: savedKeepDeleted)
+
+        let savedKeepEdits = UserDefaults.standard.object(forKey: "flux_keep_edit_history") as? Bool ?? true
+        keepEditHistory = savedKeepEdits
+        engine.setKeepEditHistory(enabled: savedKeepEdits)
         refreshNetworkRouteInfo()
 
         watchers.append(engine.watchAuthStage { [weak self] stage in
@@ -520,11 +551,15 @@ final class FluxMaxClient: ObservableObject {
 
         watchers.append(engine.watchActiveCall { [weak self] call in
             DispatchQueue.main.async {
+                guard let self else { return }
                 if let call {
                     let connectedDate: Date? = call.connectedAtMillis > 0
                         ? Date(timeIntervalSince1970: TimeInterval(call.connectedAtMillis) / 1000.0)
                         : nil
-                    self?.activeCall = FluxActiveCall(
+                    let mappedIce = call.iceServers.map {
+                        FluxIceServerItem(urls: $0.urls, username: $0.username, credential: $0.credential)
+                    }
+                    self.activeCall = FluxActiveCall(
                         id: call.callId,
                         peerUserId: call.peerUserId,
                         peerName: call.peerName,
@@ -532,11 +567,27 @@ final class FluxMaxClient: ObservableObject {
                         isOutgoing: call.isOutgoing,
                         isVideo: call.isVideo,
                         phase: call.phase,
-                        connectedAt: connectedDate
+                        connectedAt: connectedDate,
+                        iceServers: mappedIce
                     )
+                    if call.phase == .incomingRinging && self.lastNotifiedIncomingCallId != call.callId {
+                        self.lastNotifiedIncomingCallId = call.callId
+                        self.postIncomingCallNotification(
+                            callId: call.callId,
+                            peerName: call.peerName,
+                            isVideo: call.isVideo
+                        )
+                    }
                 } else {
-                    self?.activeCall = nil
+                    self.activeCall = nil
+                    self.lastNotifiedIncomingCallId = nil
                 }
+            }
+        })
+
+        watchers.append(engine.watchCallSignals { [weak self] signal in
+            DispatchQueue.main.async {
+                self?.callSignalSubject.send(signal)
             }
         })
 
@@ -735,6 +786,27 @@ final class FluxMaxClient: ObservableObject {
         UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
     }
 
+    private func postIncomingCallNotification(callId: String, peerName: String, isVideo: Bool) {
+        let defaults = UserDefaults.standard
+        let masterEnabled = defaults.object(forKey: "flux_notif_master") as? Bool ?? true
+        let callsEnabled = defaults.object(forKey: "flux_notif_calls_enabled") as? Bool ?? true
+        guard masterEnabled && callsEnabled else { return }
+
+        let content = UNMutableNotificationContent()
+        content.title = peerName.isEmpty ? "Входящий звонок MAX" : peerName
+        content.body = isVideo ? "Входящий видеозвонок MAX" : "Входящий аудиозвонок MAX"
+        content.sound = .default
+        if #available(iOS 15.0, *) {
+            content.interruptionLevel = .timeSensitive
+        }
+        let req = UNNotificationRequest(
+            identifier: "max_call_\(callId)",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
+    }
+
     // MARK: - VPN Bypass & Network Route
 
     func setVpnBypassEnabled(_ enabled: Bool) {
@@ -749,12 +821,18 @@ final class FluxMaxClient: ObservableObject {
         networkRouteText = engine.networkRouteLabel()
     }
 
-    // MARK: - Privacy (Keep Deleted Messages) & Cache Optimization
+    // MARK: - Privacy (Keep Deleted Messages & Edit History) & Cache Optimization
 
     func setKeepDeletedMessages(_ enabled: Bool) {
         keepDeletedMessages = enabled
         UserDefaults.standard.set(enabled, forKey: "flux_keep_deleted_messages")
         engine.setKeepDeletedMessages(enabled: enabled)
+    }
+
+    func setKeepEditHistory(_ enabled: Bool) {
+        keepEditHistory = enabled
+        UserDefaults.standard.set(enabled, forKey: "flux_keep_edit_history")
+        engine.setKeepEditHistory(enabled: enabled)
     }
 
     func setGhostReadEnabled(_ enabled: Bool) {
@@ -842,6 +920,20 @@ final class FluxMaxClient: ObservableObject {
 
     func buildBotMiniAppUrl(botUserId: Int64, chatId: Int64, rawUrl: String) -> String {
         engine.buildBotMiniAppUrl(botUserId: botUserId, chatId: chatId, rawUrl: rawUrl)
+    }
+
+    func requestBotMiniAppUrl(botUserId: Int64, chatId: Int64, rawUrl: String, startParam: String = "") async -> String {
+        await withCheckedContinuation { cont in
+            engine.requestBotMiniAppUrlAsync(
+                botUserId: botUserId,
+                chatId: chatId,
+                rawUrl: rawUrl,
+                startParam: startParam,
+                platform: "ios"
+            ) { url in
+                cont.resume(returning: url)
+            }
+        }
     }
 
     func buildMiniAppBridgeConfigJson(botUserId: Int64, chatId: Int64, url: String, isDark: Bool) -> String {
@@ -1079,8 +1171,41 @@ final class FluxMaxClient: ObservableObject {
         engine.removeChatMember(chatId: chatId, userId: userId)
     }
 
+    func setChatMemberAdmin(chatId: Int64, userId: Int64, makeAdmin: Bool) {
+        engine.setChatMemberAdmin(chatId: chatId, userId: userId, makeAdmin: makeAdmin, permissions: 255)
+    }
+
+    func revokeChatInviteLink(chatId: Int64) {
+        engine.revokeChatInviteLink(chatId: chatId)
+    }
+
+    func refreshChatInfo(chatId: Int64) {
+        engine.refreshChatInfo(chatId: chatId)
+    }
+
     func leaveChat(chatId: Int64) {
         engine.leaveChat(chatId: chatId)
+    }
+
+    func fetchChannelPostComments(channelChatId: Int64, postMessageId: Int64) async -> (threadChatId: Int64, comments: [FluxMessageItem]) {
+        await withCheckedContinuation { cont in
+            engine.fetchChannelPostCommentsAsync(channelChatId: channelChatId, postMessageId: postMessageId) { threadId, list in
+                cont.resume(returning: (threadId.int64Value, list.map(Self.mapMessage)))
+            }
+        }
+    }
+
+    func sendChannelPostComment(channelChatId: Int64, postMessageId: Int64, threadChatId: Int64, text: String) async -> Bool {
+        await withCheckedContinuation { cont in
+            engine.sendChannelPostCommentAsync(
+                channelChatId: channelChatId,
+                postMessageId: postMessageId,
+                threadChatId: threadChatId,
+                text: text
+            ) { ok in
+                cont.resume(returning: ok.boolValue)
+            }
+        }
     }
 
     func reactToStory(storyId: Int64, ownerId: Int64, ownerType: Int = 0, emoji: String) {
@@ -1375,6 +1500,35 @@ final class FluxMaxClient: ObservableObject {
         stickerSets = sets.map(Self.mapStickerSet)
     }
 
+    func fetchStickerSetById(_ setId: Int64) async -> FluxStickerSetItem? {
+        guard setId != 0 else { return nil }
+        return await withCheckedContinuation { cont in
+            engine.fetchStickerSetByIdAsync(setId: setId) { raw in
+                cont.resume(returning: raw.map(Self.mapStickerSet))
+            }
+        }
+    }
+
+    func addStickerSet(_ setId: Int64) async -> Bool {
+        let ok: Bool = await withCheckedContinuation { cont in
+            engine.addStickerSetAsync(setId: setId) { res in
+                cont.resume(returning: res.boolValue)
+            }
+        }
+        if ok { await loadStickerSets() }
+        return ok
+    }
+
+    func removeStickerSet(_ setId: Int64) async -> Bool {
+        let ok: Bool = await withCheckedContinuation { cont in
+            engine.removeStickerSetAsync(setId: setId) { res in
+                cont.resume(returning: res.boolValue)
+            }
+        }
+        if ok { await loadStickerSets() }
+        return ok
+    }
+
     func sendSticker(chatId: Int64, sticker: FluxStickerItem) {
         engine.sendStickerSimple(
             chatId: chatId,
@@ -1596,6 +1750,39 @@ final class FluxMaxClient: ObservableObject {
         engine.endCall()
     }
 
+    func sendCallSignal(
+        peerUserId: Int64,
+        callId: String,
+        kind: String,
+        isVideo: Bool,
+        sdp: String = "",
+        iceCandidate: String = "",
+        iceSdpMid: String = "",
+        iceSdpMLineIndex: Int = 0
+    ) {
+        let sig = MaxCallSignal(
+            callId: callId,
+            fromUserId: me.id,
+            kind: kind,
+            isVideo: isVideo,
+            sdp: sdp,
+            iceCandidate: iceCandidate,
+            iceSdpMid: iceSdpMid,
+            iceSdpMLineIndex: Int32(iceSdpMLineIndex),
+            callerName: me.fullName,
+            iceBatch: []
+        )
+        engine.sendCallSignal(peerUserId: peerUserId, signal: sig)
+    }
+
+    func consumePendingOffer(callId: String) -> MaxCallSignal? {
+        engine.consumePendingOffer(callId: callId)
+    }
+
+    func markCallActiveLocal() {
+        engine.markCallActiveLocal()
+    }
+
     func clearCallHistory() {
         engine.clearCallHistory()
     }
@@ -1687,7 +1874,11 @@ final class FluxMaxClient: ObservableObject {
             folderIds: c.folderIds,
             chatDescription: c.chatDescriptionText,
             draftText: c.draftText,
-            lastMessageId: c.lastMessageId
+            lastMessageId: c.lastMessageId,
+            isAdmin: c.isAdmin,
+            canWrite: c.canWrite,
+            commentsEnabled: c.commentsEnabled,
+            linkedChatId: c.linkedChatId?.int64Value
         )
     }
 
@@ -1729,7 +1920,9 @@ final class FluxMaxClient: ObservableObject {
         var photoUrl: String? = nil
         var photoLocalPath: String? = nil
         var stickerUrl: String? = nil
+        var stickerSetId: Int64 = 0
         var isSticker = false
+        var isVideo = false
         var isVideoNote = false
         var isAudio = false
         var audioId: Int64 = 0
@@ -1773,6 +1966,7 @@ final class FluxMaxClient: ObservableObject {
                     videoDurationSec = Int(vid.durationSec)
                 }
                 if !vid.isVideoNote {
+                    isVideo = true
                     let u = vid.thumbUrl ?? vid.url ?? vid.localPath ?? ""
                     mediaItems.append(FluxMediaItem(id: "\(m.id)_v_\(idx)", url: u, isVideo: true))
                 }
@@ -1786,6 +1980,7 @@ final class FluxMaxClient: ObservableObject {
                 mediaLabel = mediaItems.count > 1 ? "📷 Фото (\(mediaItems.count))" : "📷 Фото"
             } else if let vid = first as? MaxAttachmentVideo {
                 isVideoNote = vid.isVideoNote
+                isVideo = !vid.isVideoNote
                 videoId = vid.videoId
                 videoUrl = vid.url
                 videoThumbUrl = vid.thumbUrl
@@ -1806,6 +2001,7 @@ final class FluxMaxClient: ObservableObject {
             } else if let sticker = first as? MaxAttachmentSticker {
                 isSticker = true
                 stickerUrl = sticker.url
+                stickerSetId = sticker.setId
                 mediaLabel = sticker.emoji.isEmpty ? "🎨 Стикер" : sticker.emoji
             } else if let loc = first as? MaxAttachmentLocation {
                 locationLat = loc.latitude
@@ -1817,7 +2013,8 @@ final class FluxMaxClient: ObservableObject {
                 contactUserId = contact.userId
                 mediaLabel = "👤 \(contact.name)"
             } else if let call = first as? MaxAttachmentCall {
-                mediaLabel = call.isVideo ? "📹 Видеозвонок MAX" : "📞 Звонок MAX"
+                let durText = call.durationSec > 0 ? " (\(SharedFormatting.shared.formatDuration(seconds: call.durationSec)))" : ""
+                mediaLabel = (call.isVideo ? "📹 Видеозвонок MAX" : "📞 Звонок MAX") + durText
             } else if let poll = first as? MaxAttachmentPoll {
                 pollQuestion = poll.question
                 pollId = poll.pollId
@@ -1863,6 +2060,9 @@ final class FluxMaxClient: ObservableObject {
                 kind: kind,
                 url: e.url
             )
+        }
+        let mappedEdits: [FluxMessageEditVersionItem] = m.editHistory.map { ev in
+            FluxMessageEditVersionItem(text: ev.text, timestampMs: ev.timestampMs)
         }
         return FluxMessageItem(
             id: m.id,
@@ -1916,7 +2116,13 @@ final class FluxMaxClient: ObservableObject {
             pollIsAnonymous: pollIsAnonymous,
             senderAvatarUrl: m.senderAvatarUrl,
             replyToMessageId: m.replyTo?.messageId,
-            timestampMs: m.timestampMs
+            timestampMs: m.timestampMs,
+            isVideo: isVideo,
+            stickerSetId: stickerSetId,
+            replyCount: Int(m.replyCount),
+            commentChatId: m.commentChatId?.int64Value,
+            commentThreadId: m.commentThreadId?.int64Value,
+            editHistory: mappedEdits
         )
     }
 }

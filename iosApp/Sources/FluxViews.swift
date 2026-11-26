@@ -134,6 +134,22 @@ struct FluxRootView: View {
             .animation(FluxMotion.flow(speed: animSpeed), value: acceptedBgAgreement)
             .animation(FluxMotion.flow(speed: animSpeed), value: maxClient.authStage)
 
+            if let call = maxClient.activeCall, isCallMinimized {
+                FluxCallMinimizedPill(call: call, strings: strings) {
+                    withAnimation(.spring()) { isCallMinimized = false }
+                }
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .zIndex(50)
+            }
+        }
+        .fullScreenCover(isPresented: Binding(
+            get: { maxClient.activeCall != nil && !isCallMinimized },
+            set: { presented in
+                if !presented && maxClient.activeCall != nil {
+                    isCallMinimized = true
+                }
+            }
+        )) {
             if let call = maxClient.activeCall {
                 FluxCallOverlayView(
                     call: call,
@@ -141,17 +157,22 @@ struct FluxRootView: View {
                     palette: palette,
                     isMinimized: $isCallMinimized
                 )
-                .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                .zIndex(50)
+                .environmentObject(maxClient)
+                .interactiveDismissDisabled(true)
             }
         }
         .onChange(of: maxClient.activeCall?.id) { _ in
             isCallMinimized = false
+            FluxIosWebRtcSession.shared.sync(call: maxClient.activeCall, client: maxClient)
+        }
+        .onChange(of: maxClient.activeCall?.phase) { _ in
+            FluxIosWebRtcSession.shared.sync(call: maxClient.activeCall, client: maxClient)
         }
         .animation(FluxMotion.spring(speed: animSpeed), value: maxClient.activeCall?.id)
         .preferredColorScheme(themeMode == "dark" ? .dark : (themeMode == "light" ? .light : nil))
         .onAppear {
             maxClient.start()
+            FluxIosWebRtcSession.shared.sync(call: maxClient.activeCall, client: maxClient)
         }
     }
 }
@@ -669,16 +690,38 @@ private struct MainShellScreen: View {
                 let totalUnread = maxClient.chats.filter { !$0.isArchived && !$0.isMuted }.reduce(0) { $0 + $1.unreadCount }
                 if navBarStyle == "rail" {
                     HStack(spacing: 0) {
-                        VStack(spacing: 14) {
-                            railButton(tab: 0, icon: "bubble.left.and.bubble.right.fill", badge: totalUnread)
-                            railButton(tab: 1, icon: "phone.fill", badge: 0)
-                            railButton(tab: 2, icon: "qrcode.viewfinder", badge: 0)
-                            railButton(tab: 3, icon: "gearshape.fill", badge: 0)
-                            Spacer()
+                        // Signature Striped Flux Edge Rail (matching Android "С полоской")
+                        ZStack {
+                            FluxStripeBackground(palette: palette)
+                                .ignoresSafeArea(edges: [.top, .bottom])
+                            VStack(spacing: 14) {
+                                Text("FLUX")
+                                    .font(.system(size: 10, weight: .black, design: .rounded))
+                                    .tracking(1.6)
+                                    .foregroundStyle(palette.primary)
+                                    .padding(.top, 10)
+
+                                railButton(tab: 0, icon: "bubble.left.and.bubble.right.fill", label: "Чаты", badge: totalUnread)
+                                railButton(tab: 1, icon: "phone.fill", label: "Звонки", badge: 0)
+                                railButton(tab: 2, icon: "qrcode.viewfinder", label: "Поиск", badge: 0)
+                                railButton(tab: 3, icon: "gearshape.fill", label: "Опции", badge: 0)
+
+                                Spacer()
+
+                                Circle()
+                                    .fill(maxClient.connectionStatus == .ready ? Color.green : palette.primary)
+                                    .frame(width: 8, height: 8)
+                                    .padding(.bottom, 12)
+                            }
+                            .padding(.vertical, 8)
                         }
-                        .padding(.vertical, 16)
-                        .frame(width: 54)
-                        .background(Color(.secondarySystemGroupedBackground))
+                        .frame(width: 60)
+                        .overlay(
+                            Rectangle()
+                                .frame(width: 0.6)
+                                .foregroundStyle(palette.primary.opacity(0.24)),
+                            alignment: .trailing
+                        )
 
                         Group {
                             switch currentTab {
@@ -781,29 +824,40 @@ private struct MainShellScreen: View {
     }
 
     @ViewBuilder
-    private func railButton(tab: Int, icon: String, badge: Int) -> some View {
+    private func railButton(tab: Int, icon: String, label: String, badge: Int) -> some View {
         let selected = currentTab == tab
         Button {
-            currentTab = tab
+            withAnimation(FluxMotion.spring(speed: animSpeed)) {
+                currentTab = tab
+            }
         } label: {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: icon)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(selected ? .white : .secondary)
-                    .frame(width: 40, height: 40)
-                    .background(
-                        selected ? palette.primary : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    )
-                if badge > 0 {
-                    Text(badge > 99 ? "99+" : "\(badge)")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(Color.red, in: Capsule())
-                        .offset(x: 4, y: -2)
+            VStack(spacing: 3) {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: icon)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(selected ? .white : .primary.opacity(0.75))
+                        .frame(width: 42, height: 36)
+                        .background(
+                            selected
+                                ? AnyShapeStyle(LinearGradient(colors: [palette.primary, palette.secondary], startPoint: .topLeading, endPoint: .bottomTrailing))
+                                : AnyShapeStyle(Color(.systemBackground).opacity(0.45)),
+                            in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        )
+                        .shadow(color: selected ? palette.primary.opacity(0.35) : .clear, radius: 6, x: 0, y: 3)
+                    if badge > 0 {
+                        Text(badge > 99 ? "99+" : "\(badge)")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.red, in: Capsule())
+                            .offset(x: 4, y: -3)
+                    }
                 }
+                Text(label)
+                    .font(.system(size: 9, weight: selected ? .bold : .medium))
+                    .foregroundStyle(selected ? palette.primary : .secondary)
+                    .lineLimit(1)
             }
         }
         .buttonStyle(.plain)
@@ -814,6 +868,9 @@ private struct ChatsTabView: View {
     @EnvironmentObject private var maxClient: FluxMaxClient
     @AppStorage("flux_compact_mode") private var compactMode: Bool = false
     @AppStorage("flux_glass_header") private var glassHeader: Bool = true
+    @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "modern"
+    @AppStorage("flux_glass_interface") private var glassInterfaceEnabled: Bool = false
+    @AppStorage("flux_wallpaper_id") private var wallpaperId: String = "pastel_breeze"
     let strings: FluxStrings
     let palette: FluxPalette
     let animSpeed: String
@@ -850,8 +907,16 @@ private struct ChatsTabView: View {
     }
 
     var body: some View {
+        let isGlassMode = glassInterfaceEnabled || chatDesignStyle == "glass"
+        let isClassicMode = chatDesignStyle == "classic" && !glassInterfaceEnabled
         ZStack {
-            Color(.systemGroupedBackground).ignoresSafeArea()
+            if isGlassMode {
+                FluxWallpaperBackground(wallpaperId: wallpaperId, palette: palette)
+            } else if isClassicMode {
+                Color(.systemBackground).ignoresSafeArea()
+            } else {
+                Color(.systemGroupedBackground).ignoresSafeArea()
+            }
 
             VStack(spacing: 0) {
                 FluxTranslucentHeader(palette: palette, useGlass: glassHeader) {
@@ -966,13 +1031,13 @@ private struct ChatsTabView: View {
                     }
                 } else {
                     ScrollView {
-                        LazyVStack(spacing: compactMode ? 6 : 10) {
+                        LazyVStack(spacing: isClassicMode ? 0 : (compactMode ? 6 : 10)) {
                             if !searchQuery.isEmpty && !visibleChats.isEmpty {
                                 Text("Чаты и пользователи")
                                     .font(.caption.bold())
                                     .foregroundStyle(.secondary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 4)
+                                    .padding(.horizontal, isClassicMode ? 14 : 4)
                             }
                             FluxStoryStripView(
                                 stories: maxClient.stories,
@@ -1013,15 +1078,26 @@ private struct ChatsTabView: View {
                                     .fluxCard(cornerRadius: compactMode ? 14 : 18)
                                 }
                                 .buttonStyle(.plain)
+                                .padding(.horizontal, isClassicMode ? 12 : 0)
+                                .padding(.bottom, isClassicMode ? 6 : 0)
                             }
 
                             ForEach(visibleChats) { chat in
                                 let activeDraft = maxClient.draftsByChat[chat.id] ?? chat.draftText
                                 NavigationLink(value: chat) {
-                                    ChatRowView(chat: chat, palette: palette, compact: compactMode, draftText: activeDraft)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, compactMode ? 8 : 11)
-                                        .fluxCard(cornerRadius: compactMode ? 14 : 18)
+                                    if isClassicMode {
+                                        VStack(spacing: 0) {
+                                            ChatRowView(chat: chat, palette: palette, compact: compactMode, draftText: activeDraft)
+                                                .padding(.horizontal, 14)
+                                                .padding(.vertical, compactMode ? 7 : 10)
+                                            Divider().padding(.leading, 72)
+                                        }
+                                    } else {
+                                        ChatRowView(chat: chat, palette: palette, compact: compactMode, draftText: activeDraft)
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, compactMode ? 8 : 11)
+                                            .fluxCard(cornerRadius: compactMode ? 14 : 18)
+                                    }
                                 }
                                 .buttonStyle(.plain)
                                 .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -1133,8 +1209,8 @@ private struct ChatsTabView: View {
                                 }
                             }
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
+                        .padding(.horizontal, isClassicMode ? 0 : 14)
+                        .padding(.vertical, isClassicMode ? 4 : 12)
                         .animation(FluxMotion.flow(speed: animSpeed), value: visibleChats.count)
                     }
                     .refreshable {
@@ -1171,13 +1247,18 @@ private struct ChatsTabView: View {
             .environmentObject(maxClient)
         }
         .fullScreenCover(item: $viewingStory) { story in
-            let allStories = maxClient.stories
-            let currentIdx = allStories.firstIndex(where: { $0.id == story.id })
-            let prevStory: FluxStoryItem? = (currentIdx != nil && currentIdx! > 0) ? allStories[currentIdx! - 1] : nil
-            let nextStory: FluxStoryItem? = (currentIdx != nil && currentIdx! + 1 < allStories.count) ? allStories[currentIdx! + 1] : nil
+            let authorKey = story.authorId != 0 ? story.authorId : story.chatId
+            let authorStories = maxClient.stories.filter {
+                ($0.authorId != 0 ? $0.authorId : $0.chatId) == authorKey
+            }
+            let currentIdx = authorStories.firstIndex(where: { $0.id == story.id }) ?? 0
+            let prevStory: FluxStoryItem? = currentIdx > 0 ? authorStories[currentIdx - 1] : nil
+            let nextStory: FluxStoryItem? = currentIdx + 1 < authorStories.count ? authorStories[currentIdx + 1] : nil
             FluxStoryViewerSheet(
                 story: story,
                 palette: palette,
+                storyIndex: currentIdx,
+                totalStories: max(1, authorStories.count),
                 onMarkViewed: {
                     maxClient.markStoryViewed(storyId: story.id)
                 },
@@ -2246,6 +2327,9 @@ private struct FluxAppearanceSettingsView: View {
     var body: some View {
         Form {
             Section {
+                let isGlassPreview = glassInterfaceEnabled || chatDesignStyle == "glass"
+                let isClassicPreview = chatDesignStyle == "classic" && !glassInterfaceEnabled
+                let previewRadius: CGFloat = isClassicPreview ? min(bubbleRadius, 12) : bubbleRadius
                 VStack(spacing: 8) {
                     HStack {
                         Text("Привет! Обновлённый Flux просто космос")
@@ -2253,27 +2337,44 @@ private struct FluxAppearanceSettingsView: View {
                             .foregroundStyle(.primary)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
-                            .background(
-                                palette.incomingBubble,
-                                in: RoundedRectangle(cornerRadius: bubbleRadius, style: .continuous)
-                            )
+                            .background {
+                                if isGlassPreview {
+                                    RoundedRectangle(cornerRadius: previewRadius, style: .continuous)
+                                        .fill(.ultraThinMaterial)
+                                        .overlay(RoundedRectangle(cornerRadius: previewRadius, style: .continuous).strokeBorder(Color.white.opacity(0.45), lineWidth: 1))
+                                } else {
+                                    RoundedRectangle(cornerRadius: previewRadius, style: .continuous)
+                                        .fill(palette.incomingBubble)
+                                }
+                            }
                         Spacer()
                     }
                     HStack {
                         Spacer()
-                        Text("flux • MAX ✨")
+                        Text("flux • \(isGlassPreview ? "Стеклянный" : (isClassicPreview ? "Обычный" : "Новый дизайн")) ✨")
                             .font(.subheadline)
                             .foregroundStyle(.white)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 9)
-                            .background(
-                                LinearGradient(
-                                    colors: [palette.outgoingBubble, palette.secondary],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                in: RoundedRectangle(cornerRadius: bubbleRadius, style: .continuous)
-                            )
+                            .background {
+                                if isGlassPreview {
+                                    RoundedRectangle(cornerRadius: previewRadius, style: .continuous)
+                                        .fill(palette.outgoingBubble.opacity(0.72))
+                                        .overlay(RoundedRectangle(cornerRadius: previewRadius, style: .continuous).strokeBorder(Color.white.opacity(0.35), lineWidth: 1))
+                                } else if isClassicPreview {
+                                    RoundedRectangle(cornerRadius: previewRadius, style: .continuous)
+                                        .fill(palette.outgoingBubble)
+                                } else {
+                                    RoundedRectangle(cornerRadius: previewRadius, style: .continuous)
+                                        .fill(
+                                            LinearGradient(
+                                                colors: [palette.outgoingBubble, palette.secondary],
+                                                startPoint: .topLeading,
+                                                endPoint: .bottomTrailing
+                                            )
+                                        )
+                                }
+                            }
                     }
                 }
                 .padding(12)
@@ -2598,6 +2699,20 @@ private struct FluxPrivacySettingsView: View {
                         Text("Режим удалёнок")
                             .font(.subheadline.weight(.semibold))
                         Text("Сохраняет удалённые собеседником сообщения в чате с пометкой «Удалено»")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(palette.primary)
+
+                Toggle(isOn: Binding(
+                    get: { maxClient.keepEditHistory },
+                    set: { maxClient.setKeepEditHistory($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Режим изменений (история)")
+                            .font(.subheadline.weight(.semibold))
+                        Text("Сохраняет все прошлые версии отредактированных сообщений — просмотр в меню сообщения")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

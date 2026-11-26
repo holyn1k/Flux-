@@ -1,32 +1,851 @@
 import SwiftUI
 import Combine
 import AVFoundation
+import AudioToolbox
+import WebKit
 import FluxShared
+
+// MARK: - Persistent iOS WebRTC Call Engine (WKWebView-backed RTCPeerConnection)
+
+@MainActor
+final class FluxIosWebRtcSession: NSObject, ObservableObject, WKUIDelegate, WKScriptMessageHandler {
+    static let shared = FluxIosWebRtcSession()
+
+    @Published var remoteVideoActive: Bool = false
+    @Published var localVideoActive: Bool = false
+    @Published var isMuted: Bool = false
+    @Published var isSpeaker: Bool = false
+    @Published var isCameraEnabled: Bool = false
+    @Published var connectionHint: String = ""
+
+    private(set) var webView: WKWebView?
+    private var activeCallId: String?
+    private var peerUserId: Int64 = 0
+    private var isVideoCall: Bool = false
+    private var isOutgoingCall: Bool = false
+    private var isPageReady: Bool = false
+    private var startedMedia: Bool = false
+    private var pendingJsQueue: [String] = []
+    private var signalCancellable: AnyCancellable?
+    private weak var boundClient: FluxMaxClient?
+    private var ringTimer: Timer?
+
+    private override init() {
+        super.init()
+    }
+
+    func sync(call: FluxActiveCall?, client: FluxMaxClient) {
+        boundClient = client
+        guard let call, call.phase != .ended else {
+            teardown()
+            return
+        }
+
+        if activeCallId != call.id {
+            teardown()
+            activeCallId = call.id
+            peerUserId = call.peerUserId
+            isVideoCall = call.isVideo
+            isOutgoingCall = call.isOutgoing
+            isCameraEnabled = call.isVideo
+            isSpeaker = call.isVideo
+            isMuted = false
+            remoteVideoActive = false
+            localVideoActive = call.isVideo
+            connectionHint = ""
+            subscribeToSignals(client: client)
+        }
+
+        if call.phase == .incomingRinging {
+            startRingtoneLoop()
+        } else {
+            stopRingtoneLoop()
+        }
+
+        // Start WebRTC media as soon as outgoing starts OR incoming is accepted (connecting/active)
+        let shouldRunWebRtc = call.isOutgoing || call.phase == .connecting || call.phase == .active
+        if shouldRunWebRtc && !startedMedia {
+            startedMedia = true
+            configureAudioSession(speaker: call.isVideo)
+            ensureWebViewAndBoot(call: call, client: client)
+        }
+    }
+
+    func teardown() {
+        stopRingtoneLoop()
+        signalCancellable?.cancel()
+        signalCancellable = nil
+        if let wv = webView {
+            wv.evaluateJavaScript("window.__fluxHangup && window.__fluxHangup();", completionHandler: nil)
+            wv.configuration.userContentController.removeScriptMessageHandler(forName: "fluxCallBridge")
+            wv.removeFromSuperview()
+            wv.stopLoading()
+        }
+        webView = nil
+        activeCallId = nil
+        startedMedia = false
+        isPageReady = false
+        pendingJsQueue.removeAll()
+        remoteVideoActive = false
+        localVideoActive = false
+        connectionHint = ""
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    func toggleMute() {
+        isMuted.toggle()
+        runJs("window.__fluxSetMuted && window.__fluxSetMuted(\(isMuted ? "true" : "false"));")
+    }
+
+    func toggleSpeaker() {
+        isSpeaker.toggle()
+        configureAudioSession(speaker: isSpeaker)
+    }
+
+    func toggleCamera() {
+        isCameraEnabled.toggle()
+        localVideoActive = isCameraEnabled
+        runJs("window.__fluxSetVideoEnabled && window.__fluxSetVideoEnabled(\(isCameraEnabled ? "true" : "false"));")
+    }
+
+    func switchCamera() {
+        runJs("window.__fluxSwitchCamera && window.__fluxSwitchCamera();")
+    }
+
+    private func startRingtoneLoop() {
+        guard ringTimer == nil else { return }
+        AudioServicesPlaySystemSound(1005)
+        ringTimer = Timer.scheduledTimer(withTimeInterval: 2.6, repeats: true) { _ in
+            AudioServicesPlaySystemSound(1005)
+        }
+    }
+
+    private func stopRingtoneLoop() {
+        ringTimer?.invalidate()
+        ringTimer = nil
+    }
+
+    private func configureAudioSession(speaker: Bool) {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            var options: AVAudioSession.CategoryOptions = [.allowBluetooth, .allowBluetoothA2DP]
+            if speaker {
+                options.insert(.defaultToSpeaker)
+            }
+            try session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
+            try session.setActive(true)
+            try session.overrideOutputAudioPort(speaker ? .speaker : .none)
+        } catch {
+            // Best-effort audio session configuration
+        }
+    }
+
+    private func subscribeToSignals(client: FluxMaxClient) {
+        signalCancellable?.cancel()
+        signalCancellable = client.callSignalSubject
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] signal in
+                self?.handleIncomingSignal(signal)
+            }
+    }
+
+    private func handleIncomingSignal(_ signal: MaxCallSignal) {
+        guard let currentCallId = activeCallId,
+              signal.callId.isEmpty || signal.callId == currentCallId else { return }
+        switch signal.kind.uppercased() {
+        case "OFFER":
+            if !signal.sdp.isEmpty {
+                let b64 = Data(signal.sdp.utf8).base64EncodedString()
+                runJs("window.__fluxOnRemoteOffer && window.__fluxOnRemoteOffer('\(b64)');")
+            }
+        case "ANSWER":
+            if !signal.sdp.isEmpty {
+                let b64 = Data(signal.sdp.utf8).base64EncodedString()
+                runJs("window.__fluxOnRemoteAnswer && window.__fluxOnRemoteAnswer('\(b64)');")
+            }
+        case "ICE":
+            if !signal.iceCandidate.isEmpty {
+                let payload: [String: Any] = [
+                    "candidate": signal.iceCandidate,
+                    "sdpMid": signal.iceSdpMid,
+                    "sdpMLineIndex": Int(signal.iceSdpMLineIndex)
+                ]
+                if let data = try? JSONSerialization.data(withJSONObject: payload),
+                   let b64 = String(data: data, encoding: .utf8).map({ Data($0.utf8).base64EncodedString() }) {
+                    runJs("window.__fluxOnRemoteIce && window.__fluxOnRemoteIce('\(b64)');")
+                }
+            }
+        case "ICE_BATCH":
+            for item in signal.iceBatch where !item.candidate.isEmpty {
+                let payload: [String: Any] = [
+                    "candidate": item.candidate,
+                    "sdpMid": item.sdpMid,
+                    "sdpMLineIndex": Int(item.sdpMLineIndex)
+                ]
+                if let data = try? JSONSerialization.data(withJSONObject: payload),
+                   let b64 = String(data: data, encoding: .utf8).map({ Data($0.utf8).base64EncodedString() }) {
+                    runJs("window.__fluxOnRemoteIce && window.__fluxOnRemoteIce('\(b64)');")
+                }
+            }
+        default:
+            break
+        }
+    }
+
+    private func ensureWebViewAndBoot(call: FluxActiveCall, client: FluxMaxClient) {
+        let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+        let controller = WKUserContentController()
+        controller.add(self, name: "fluxCallBridge")
+        config.userContentController = controller
+
+        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 568), configuration: config)
+        wv.isOpaque = false
+        wv.backgroundColor = .clear
+        wv.scrollView.backgroundColor = .clear
+        wv.scrollView.isScrollEnabled = false
+        wv.uiDelegate = self
+        self.webView = wv
+        self.isPageReady = false
+
+        var iceList: [[String: Any]] = call.iceServers.compactMap { s in
+            guard !s.urls.isEmpty else { return nil }
+            var d: [String: Any] = ["urls": s.urls]
+            if !s.username.isEmpty { d["username"] = s.username }
+            if !s.credential.isEmpty { d["credential"] = s.credential }
+            return d
+        }
+        iceList.append(["urls": ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"]])
+
+        let bootPayload: [String: Any] = [
+            "isOutgoing": call.isOutgoing,
+            "isVideo": call.isVideo,
+            "iceServers": iceList
+        ]
+        let bootData = (try? JSONSerialization.data(withJSONObject: bootPayload)) ?? Data("{}".utf8)
+        let bootB64 = bootData.base64EncodedString()
+
+        let html = """
+        <!doctype html>
+        <html>
+        <head>
+        <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+        <style>
+          html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden;}
+          #remoteVideo{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:transparent;opacity:0;transition:opacity 0.25s ease;}
+          #remoteVideo.visible{opacity:1;}
+          #localVideo{position:fixed;top:76px;right:16px;width:108px;height:152px;border-radius:16px;object-fit:cover;transform:scaleX(-1);background:#101420;box-shadow:0 8px 24px rgba(0,0,0,0.45);border:1.5px solid rgba(255,255,255,0.28);opacity:0;transition:opacity 0.25s ease;z-index:5;}
+          #localVideo.visible{opacity:1;}
+          #remoteAudio{display:none;}
+        </style>
+        </head>
+        <body>
+          <video id="remoteVideo" autoplay playsinline></video>
+          <video id="localVideo" autoplay muted playsinline></video>
+          <audio id="remoteAudio" autoplay playsinline></audio>
+          <script>
+          (function() {
+            const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.fluxCallBridge;
+            const post = (type, data) => { try { bridge && bridge.postMessage({ type, data: data || {} }); } catch(e) {} };
+            const b64Decode = (s) => {
+              const bin = atob(s);
+              const bytes = new Uint8Array(bin.length);
+              for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+              return new TextDecoder().decode(bytes);
+            };
+            const boot = JSON.parse(b64Decode('\(bootB64)'));
+            let pc = null;
+            let localStream = null;
+            let facingMode = 'user';
+            let pendingIce = [];
+            let remoteDescSet = false;
+            const rv = document.getElementById('remoteVideo');
+            const lv = document.getElementById('localVideo');
+            const ra = document.getElementById('remoteAudio');
+
+            async function ensureLocalStream(videoOn) {
+              if (localStream) return localStream;
+              try {
+                localStream = await navigator.mediaDevices.getUserMedia({
+                  audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+                  video: videoOn ? { facingMode: facingMode, width: { ideal: 640 }, height: { ideal: 480 } } : false
+                });
+              } catch (e) {
+                if (videoOn) {
+                  try {
+                    localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+                  } catch (e2) {
+                    post('error', { message: String(e2) });
+                    return null;
+                  }
+                } else {
+                  post('error', { message: String(e) });
+                  return null;
+                }
+              }
+              if (localStream && localStream.getVideoTracks().length > 0 && videoOn) {
+                lv.srcObject = localStream;
+                lv.classList.add('visible');
+                post('localVideo', { active: true });
+              }
+              return localStream;
+            }
+
+            async function ensurePc() {
+              if (pc) return pc;
+              pc = new RTCPeerConnection({ iceServers: boot.iceServers || [] });
+              const stream = await ensureLocalStream(!!boot.isVideo);
+              if (stream) {
+                stream.getTracks().forEach(t => pc.addTrack(t, stream));
+              }
+              pc.onicecandidate = (ev) => {
+                if (ev.candidate && ev.candidate.candidate) {
+                  post('ice', {
+                    candidate: ev.candidate.candidate,
+                    sdpMid: ev.candidate.sdpMid || '',
+                    sdpMLineIndex: ev.candidate.sdpMLineIndex || 0
+                  });
+                }
+              };
+              pc.oniceconnectionstatechange = () => {
+                const st = pc.iceConnectionState;
+                post('state', { state: st });
+                if (st === 'connected' || st === 'completed') {
+                  post('connected', {});
+                }
+              };
+              pc.onconnectionstatechange = () => {
+                const st = pc.connectionState;
+                post('state', { state: st });
+                if (st === 'connected') {
+                  post('connected', {});
+                }
+              };
+              pc.ontrack = (ev) => {
+                const stream = (ev.streams && ev.streams[0]) || new MediaStream([ev.track]);
+                if (ev.track.kind === 'video') {
+                  rv.srcObject = stream;
+                  const updateVis = () => {
+                    const hasLive = ev.track.readyState === 'live' && !ev.track.muted;
+                    rv.classList.toggle('visible', hasLive);
+                    post('remoteVideo', { active: hasLive });
+                  };
+                  ev.track.onunmute = updateVis;
+                  ev.track.onmute = updateVis;
+                  ev.track.onended = () => { rv.classList.remove('visible'); post('remoteVideo', { active: false }); };
+                  rv.play().catch(() => {});
+                  updateVis();
+                } else {
+                  ra.srcObject = stream;
+                  ra.play().catch(() => {});
+                }
+                post('connected', {});
+              };
+              return pc;
+            }
+
+            async function flushIce() {
+              if (!pc || !remoteDescSet) return;
+              while (pendingIce.length > 0) {
+                const c = pendingIce.shift();
+                try { await pc.addIceCandidate(new RTCIceCandidate(c)); } catch(e) {}
+              }
+            }
+
+            window.__fluxStartOutgoing = async () => {
+              const p = await ensurePc();
+              const offer = await p.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: !!boot.isVideo });
+              await p.setLocalDescription(offer);
+              post('offer', { sdp: offer.sdp || '' });
+            };
+
+            window.__fluxOnRemoteOffer = async (b64Sdp) => {
+              const sdp = b64Decode(b64Sdp);
+              const p = await ensurePc();
+              await p.setRemoteDescription(new RTCSessionDescription({ type: 'offer', sdp }));
+              remoteDescSet = true;
+              await flushIce();
+              const answer = await p.createAnswer();
+              await p.setLocalDescription(answer);
+              post('answer', { sdp: answer.sdp || '' });
+            };
+
+            window.__fluxOnRemoteAnswer = async (b64Sdp) => {
+              if (!pc) return;
+              const sdp = b64Decode(b64Sdp);
+              await pc.setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp }));
+              remoteDescSet = true;
+              await flushIce();
+            };
+
+            window.__fluxOnRemoteIce = async (b64Json) => {
+              const obj = JSON.parse(b64Decode(b64Json));
+              if (!pc || !remoteDescSet) {
+                pendingIce.push(obj);
+              } else {
+                try { await pc.addIceCandidate(new RTCIceCandidate(obj)); } catch(e) {}
+              }
+            };
+
+            window.__fluxSetMuted = (muted) => {
+              if (!localStream) return;
+              localStream.getAudioTracks().forEach(t => { t.enabled = !muted; });
+            };
+
+            window.__fluxSetVideoEnabled = async (enabled) => {
+              if (!localStream) return;
+              const vTracks = localStream.getVideoTracks();
+              if (vTracks.length > 0) {
+                vTracks.forEach(t => { t.enabled = !!enabled; });
+                lv.classList.toggle('visible', !!enabled);
+              } else if (enabled && pc) {
+                try {
+                  const camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode } });
+                  const track = camStream.getVideoTracks()[0];
+                  if (track) {
+                    localStream.addTrack(track);
+                    pc.addTrack(track, localStream);
+                    lv.srcObject = localStream;
+                    lv.classList.add('visible');
+                  }
+                } catch(e) {}
+              }
+            };
+
+            window.__fluxSwitchCamera = async () => {
+              if (!pc || !localStream) return;
+              facingMode = (facingMode === 'user') ? 'environment' : 'user';
+              try {
+                const camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode } });
+                const newTrack = camStream.getVideoTracks()[0];
+                if (!newTrack) return;
+                const oldTracks = localStream.getVideoTracks();
+                const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
+                if (sender) {
+                  await sender.replaceTrack(newTrack);
+                }
+                oldTracks.forEach(t => { t.stop(); localStream.removeTrack(t); });
+                localStream.addTrack(newTrack);
+                lv.srcObject = localStream;
+              } catch(e) {}
+            };
+
+            window.__fluxHangup = () => {
+              try { if (localStream) localStream.getTracks().forEach(t => t.stop()); } catch(e) {}
+              try { if (pc) pc.close(); } catch(e) {}
+              pc = null;
+              localStream = null;
+            };
+
+            post('ready', {});
+          })();
+          </script>
+        </body>
+        </html>
+        """
+
+        wv.loadHTMLString(html, baseURL: URL(string: "https://calls.max.ru/"))
+
+        if call.isOutgoing {
+            runJs("window.__fluxStartOutgoing && window.__fluxStartOutgoing();")
+        } else if let pending = client.consumePendingOffer(callId: call.id) {
+            handleIncomingSignal(pending)
+        }
+    }
+
+    private func runJs(_ js: String) {
+        if isPageReady, let wv = webView {
+            wv.evaluateJavaScript(js, completionHandler: nil)
+        } else {
+            pendingJsQueue.append(js)
+        }
+    }
+
+    // MARK: WKUIDelegate (iOS 15+ auto-grant WebRTC mic/cam inside our in-app WKWebView)
+
+    @available(iOS 15.0, *)
+    func webView(
+        _ webView: WKWebView,
+        requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+        initiatedByFrame frame: WKFrameInfo,
+        type: WKMediaCaptureType,
+        decisionHandler: @escaping (WKPermissionDecision) -> Void
+    ) {
+        decisionHandler(.grant)
+    }
+
+    // MARK: WKScriptMessageHandler
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let dict = message.body as? [String: Any],
+              let type = dict["type"] as? String else { return }
+        let data = dict["data"] as? [String: Any] ?? [:]
+
+        guard let callId = self.activeCallId, let client = self.boundClient else { return }
+        switch type {
+            case "ready":
+                self.isPageReady = true
+                let queued = self.pendingJsQueue
+                self.pendingJsQueue.removeAll()
+                for js in queued {
+                    self.webView?.evaluateJavaScript(js, completionHandler: nil)
+                }
+            case "offer":
+                if let sdp = data["sdp"] as? String, !sdp.isEmpty {
+                    client.sendCallSignal(
+                        peerUserId: self.peerUserId,
+                        callId: callId,
+                        kind: "OFFER",
+                        isVideo: self.isVideoCall,
+                        sdp: sdp
+                    )
+                }
+            case "answer":
+                if let sdp = data["sdp"] as? String, !sdp.isEmpty {
+                    client.sendCallSignal(
+                        peerUserId: self.peerUserId,
+                        callId: callId,
+                        kind: "ANSWER",
+                        isVideo: self.isVideoCall,
+                        sdp: sdp
+                    )
+                }
+            case "ice":
+                if let cand = data["candidate"] as? String, !cand.isEmpty {
+                    let mid = data["sdpMid"] as? String ?? ""
+                    let idx = data["sdpMLineIndex"] as? Int ?? 0
+                    client.sendCallSignal(
+                        peerUserId: self.peerUserId,
+                        callId: callId,
+                        kind: "ICE",
+                        isVideo: self.isVideoCall,
+                        iceCandidate: cand,
+                        iceSdpMid: mid,
+                        iceSdpMLineIndex: idx
+                    )
+                }
+            case "connected":
+                self.connectionHint = ""
+                client.markCallActiveLocal()
+            case "remoteVideo":
+                self.remoteVideoActive = (data["active"] as? Bool) ?? false
+            case "localVideo":
+                self.localVideoActive = (data["active"] as? Bool) ?? false
+            case "state":
+                if let st = data["state"] as? String {
+                    if st == "failed" || st == "disconnected" {
+                        self.connectionHint = "Переподключение…"
+                    } else if st == "connected" || st == "completed" {
+                        self.connectionHint = ""
+                    }
+                }
+            case "error":
+                if let msg = data["message"] as? String, !msg.isEmpty {
+                    self.connectionHint = "Нет доступа к микрофону/камере"
+                }
+            default:
+                break
+            }
+    }
+}
+
+private struct FluxIosWebRtcContainerView: UIViewRepresentable {
+    @ObservedObject var session: FluxIosWebRtcSession
+
+    func makeUIView(context: Context) -> UIView {
+        let container = UIView()
+        container.backgroundColor = .clear
+        attachWebView(to: container)
+        return container
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        attachWebView(to: uiView)
+    }
+
+    private func attachWebView(to container: UIView) {
+        guard let wv = session.webView else { return }
+        if wv.superview !== container {
+            wv.removeFromSuperview()
+            wv.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(wv)
+            NSLayoutConstraint.activate([
+                wv.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                wv.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                wv.topAnchor.constraint(equalTo: container.topAnchor),
+                wv.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+            ])
+        }
+    }
+}
+
+// MARK: - Minimized Call Pill (stays over app when user minimizes active call)
+
+struct FluxCallMinimizedPill: View {
+    @EnvironmentObject private var maxClient: FluxMaxClient
+    let call: FluxActiveCall
+    let strings: FluxStrings
+    let onExpand: () -> Void
+
+    @State private var elapsedSeconds = 0
+    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    private var statusText: String {
+        switch call.phase {
+        case .outgoingRinging: return strings.outgoingCall
+        case .incomingRinging: return strings.incomingCall
+        case .connecting: return strings.exchangingKeys
+        case .active: return SharedFormatting.shared.formatDuration(seconds: Int32(elapsedSeconds))
+        case .ended: return strings.callEnded
+        default: return strings.outgoingCall
+        }
+    }
+
+    var body: some View {
+        VStack {
+            HStack(spacing: 12) {
+                Circle()
+                    .fill(Color.green)
+                    .frame(width: 9, height: 9)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(call.peerName)
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text("\(strings.returnToCall) • \(statusText)")
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+                Spacer()
+                Button {
+                    FluxIosWebRtcSession.shared.teardown()
+                    Task { await maxClient.endCall() }
+                } label: {
+                    Image(systemName: "phone.down.fill")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(Color.red, in: Circle())
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(
+                Capsule()
+                    .fill(Color(red: 0.10, green: 0.13, blue: 0.20))
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
+            )
+            .shadow(color: Color.black.opacity(0.35), radius: 12, x: 0, y: 6)
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            .onTapGesture(perform: onExpand)
+            Spacer()
+        }
+        .onReceive(timer) { _ in
+            if call.phase == .active, let start = call.connectedAt {
+                elapsedSeconds = max(0, Int(Date().timeIntervalSince(start)))
+            }
+        }
+    }
+}
+
+// MARK: - 100% Opaque Fullscreen Call Screen
 
 struct FluxCallOverlayView: View {
     @EnvironmentObject private var maxClient: FluxMaxClient
+    @ObservedObject private var rtc = FluxIosWebRtcSession.shared
     let call: FluxActiveCall
     let strings: FluxStrings
     let palette: FluxPalette
     @Binding var isMinimized: Bool
 
-    @State private var isMuted = false
-    @State private var isSpeaker = false
     @State private var elapsedSeconds = 0
     @State private var pulse = false
 
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        Group {
-            if isMinimized {
-                minimizedBar
-            } else {
-                fullScreenCall
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
+        ZStack {
+            // 100% OPAQUE base so chat messages/photos behind can NEVER bleed through
+            Color(red: 0.05, green: 0.07, blue: 0.12)
+                .ignoresSafeArea()
+
+            LinearGradient(
+                colors: [
+                    Color(red: 0.07, green: 0.10, blue: 0.18),
+                    palette.primary.opacity(0.36),
+                    Color(red: 0.05, green: 0.07, blue: 0.12)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .ignoresSafeArea()
+
+            RadialGradient(
+                colors: [palette.secondary.opacity(0.28), .clear],
+                center: .center,
+                startRadius: 20,
+                endRadius: 340
+            )
+            .ignoresSafeArea()
+
+            // Live WebRTC Video + Audio container (transparent when audio-only or remote camera off)
+            if rtc.webView != nil {
+                FluxIosWebRtcContainerView(session: rtc)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+            }
+
+            VStack(spacing: 0) {
+                HStack {
+                    Button {
+                        withAnimation(.spring()) { isMinimized = true }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .background(Color.black.opacity(0.38), in: Circle())
+                    }
+                    Spacer()
+                    Text(call.isVideo ? "MAX Video" : "MAX Call")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.38), in: Capsule())
+                    if call.isVideo && rtc.isCameraEnabled && call.phase != .incomingRinging {
+                        Spacer().frame(width: 8)
+                        Button {
+                            rtc.switchCamera()
+                        } label: {
+                            Image(systemName: "arrow.triangle.2.circlepath.camera.fill")
+                                .font(.subheadline)
+                                .foregroundStyle(.white)
+                                .frame(width: 38, height: 38)
+                                .background(Color.black.opacity(0.38), in: Circle())
+                        }
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+
+                Spacer()
+
+                // Show peer avatar & name when audio-only OR remote camera is off
+                if !call.isVideo || !rtc.remoteVideoActive {
+                    ZStack {
+                        if call.phase != .active {
+                            Circle()
+                                .stroke(palette.primary.opacity(0.42), lineWidth: 2)
+                                .frame(width: 170, height: 170)
+                                .scaleEffect(pulse ? 1.25 : 0.94)
+                                .opacity(pulse ? 0.15 : 0.65)
+                            Circle()
+                                .fill(palette.primary.opacity(0.22))
+                                .frame(width: 146, height: 146)
+                                .scaleEffect(pulse ? 1.12 : 0.98)
+                        }
+
+                        let peerAvatar = call.peerAvatarUrl ?? maxClient.chats.first(where: { $0.peerUserId == call.peerUserId })?.avatarUrl
+                        FluxAvatarView(
+                            urlString: peerAvatar,
+                            initials: String(call.peerName.prefix(1)),
+                            size: 120,
+                            palette: palette,
+                            isOnline: call.phase == .active
+                        )
+                        .shadow(color: palette.primary.opacity(0.45), radius: 22, x: 0, y: 10)
+                    }
+                    .onAppear {
+                        withAnimation(.easeInOut(duration: 1.35).repeatForever(autoreverses: true)) {
+                            pulse = true
+                        }
+                    }
+
+                    Spacer().frame(height: 24)
+
+                    Text(call.peerName)
+                        .font(.system(size: 28, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+
+                    Spacer().frame(height: 8)
+                }
+
+                Text(rtc.connectionHint.isEmpty ? statusText : rtc.connectionHint)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(Color.black.opacity(0.40), in: Capsule())
+
+                Spacer()
+
+                HStack(spacing: call.isVideo ? 16 : 24) {
+                    if call.phase == .incomingRinging {
+                        callControlButton(
+                            icon: "phone.down.fill",
+                            label: strings.declineCall,
+                            bg: .red
+                        ) {
+                            rtc.teardown()
+                            Task { await maxClient.endCall() }
+                        }
+                        callControlButton(
+                            icon: call.isVideo ? "video.fill" : "phone.fill",
+                            label: strings.acceptCall,
+                            bg: Color(red: 0.18, green: 0.72, blue: 0.36)
+                        ) {
+                            Task { await maxClient.acceptCall() }
+                        }
+                    } else {
+                        callControlButton(
+                            icon: rtc.isMuted ? "mic.slash.fill" : "mic.fill",
+                            label: strings.muteMic,
+                            bg: rtc.isMuted ? .white : Color.white.opacity(0.20),
+                            fg: rtc.isMuted ? .black : .white
+                        ) {
+                            rtc.toggleMute()
+                        }
+                        if call.isVideo {
+                            callControlButton(
+                                icon: rtc.isCameraEnabled ? "video.fill" : "video.slash.fill",
+                                label: "Камера",
+                                bg: rtc.isCameraEnabled ? .white : Color.white.opacity(0.20),
+                                fg: rtc.isCameraEnabled ? .black : .white
+                            ) {
+                                rtc.toggleCamera()
+                            }
+                        }
+                        callControlButton(
+                            icon: rtc.isSpeaker ? "speaker.wave.3.fill" : "speaker.wave.2.fill",
+                            label: strings.speakerOn,
+                            bg: rtc.isSpeaker ? .white : Color.white.opacity(0.20),
+                            fg: rtc.isSpeaker ? .black : .white
+                        ) {
+                            rtc.toggleSpeaker()
+                        }
+                        callControlButton(
+                            icon: "phone.down.fill",
+                            label: strings.endCall,
+                            bg: .red
+                        ) {
+                            rtc.teardown()
+                            Task { await maxClient.endCall() }
+                        }
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
+                .background(Color.black.opacity(0.44), in: RoundedRectangle(cornerRadius: 32, style: .continuous))
+                .padding(.horizontal, 18)
+                .padding(.bottom, 30)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onReceive(timer) { _ in
             if call.phase == .active, let start = call.connectedAt {
                 elapsedSeconds = max(0, Int(Date().timeIntervalSince(start)))
@@ -45,195 +864,6 @@ struct FluxCallOverlayView: View {
         }
     }
 
-    private var minimizedBar: some View {
-        VStack {
-            HStack(spacing: 12) {
-                Circle()
-                    .fill(Color.green)
-                    .frame(width: 9, height: 9)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(call.peerName)
-                        .font(.subheadline.bold())
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    Text("\(strings.returnToCall) • \(statusText)")
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.8))
-                }
-                Spacer()
-                Button {
-                    Task { await maxClient.endCall() }
-                } label: {
-                    Image(systemName: "phone.down.fill")
-                        .font(.subheadline.bold())
-                        .foregroundStyle(.white)
-                        .frame(width: 34, height: 34)
-                        .background(Color.red, in: Circle())
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(
-                Capsule()
-                    .fill(.ultraThinMaterial)
-                    .overlay(Capsule().fill(Color.black.opacity(0.45)))
-            )
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
-            .onTapGesture {
-                withAnimation(.spring()) { isMinimized = false }
-            }
-            Spacer()
-        }
-    }
-
-    private var fullScreenCall: some View {
-        ZStack {
-            LinearGradient(
-                colors: [
-                    Color(red: 0.08, green: 0.11, blue: 0.17),
-                    palette.primary.opacity(0.45),
-                    Color(red: 0.07, green: 0.09, blue: 0.13)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
-
-            RadialGradient(
-                colors: [palette.secondary.opacity(0.32), .clear],
-                center: .center,
-                startRadius: 20,
-                endRadius: 340
-            )
-            .ignoresSafeArea()
-
-            VStack(spacing: 0) {
-                HStack {
-                    Button {
-                        withAnimation(.spring()) { isMinimized = true }
-                    } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.headline)
-                            .foregroundStyle(.white)
-                            .frame(width: 44, height: 44)
-                            .background(Color.white.opacity(0.14), in: Circle())
-                    }
-                    Spacer()
-                    Text(call.isVideo ? "MAX Video" : "MAX Call")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Color.white.opacity(0.14), in: Capsule())
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 14)
-
-                Spacer()
-
-                ZStack {
-                    if call.phase != .active {
-                        Circle()
-                            .stroke(palette.primary.opacity(0.35), lineWidth: 2)
-                            .frame(width: 170, height: 170)
-                            .scaleEffect(pulse ? 1.25 : 0.94)
-                            .opacity(pulse ? 0.15 : 0.65)
-                        Circle()
-                            .fill(palette.primary.opacity(0.18))
-                            .frame(width: 146, height: 146)
-                            .scaleEffect(pulse ? 1.12 : 0.98)
-                    }
-
-                    let peerAvatar = maxClient.chats.first(where: { $0.peerUserId == call.peerUserId })?.avatarUrl
-                    FluxAvatarView(
-                        urlString: peerAvatar,
-                        initials: String(call.peerName.prefix(1)),
-                        size: 118,
-                        palette: palette,
-                        isOnline: call.phase == .active
-                    )
-                    .shadow(color: palette.primary.opacity(0.4), radius: 20, x: 0, y: 10)
-                }
-                .onAppear {
-                    withAnimation(.easeInOut(duration: 1.35).repeatForever(autoreverses: true)) {
-                        pulse = true
-                    }
-                }
-
-                Spacer().frame(height: 26)
-
-                Text(call.peerName)
-                    .font(.system(size: 28, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 24)
-
-                Spacer().frame(height: 8)
-
-                Text(statusText)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.78))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 5)
-                    .background(Color.white.opacity(0.10), in: Capsule())
-
-                Spacer()
-
-                HStack(spacing: 24) {
-                    if call.phase == .incomingRinging {
-                        callControlButton(
-                            icon: "phone.down.fill",
-                            label: strings.declineCall,
-                            bg: .red
-                        ) {
-                            Task { await maxClient.endCall() }
-                        }
-                        callControlButton(
-                            icon: "phone.fill",
-                            label: strings.acceptCall,
-                            bg: Color(red: 0.18, green: 0.72, blue: 0.36)
-                        ) {
-                            Task { await maxClient.acceptCall() }
-                        }
-                    } else {
-                        callControlButton(
-                            icon: isMuted ? "mic.slash.fill" : "mic.fill",
-                            label: strings.muteMic,
-                            bg: isMuted ? .white : Color.white.opacity(0.18),
-                            fg: isMuted ? .black : .white
-                        ) {
-                            isMuted.toggle()
-                        }
-                        callControlButton(
-                            icon: "speaker.wave.2.fill",
-                            label: strings.speakerOn,
-                            bg: isSpeaker ? .white : Color.white.opacity(0.18),
-                            fg: isSpeaker ? .black : .white
-                        ) {
-                            isSpeaker.toggle()
-                            let session = AVAudioSession.sharedInstance()
-                            try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth, .defaultToSpeaker])
-                            try? session.overrideOutputAudioPort(isSpeaker ? .speaker : .none)
-                        }
-                        callControlButton(
-                            icon: "phone.down.fill",
-                            label: strings.endCall,
-                            bg: .red
-                        ) {
-                            Task { await maxClient.endCall() }
-                        }
-                    }
-                }
-                .padding(.horizontal, 24)
-                .padding(.vertical, 16)
-                .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 32, style: .continuous))
-                .padding(.horizontal, 20)
-                .padding(.bottom, 30)
-            }
-        }
-    }
-
     private func callControlButton(
         icon: String,
         label: String,
@@ -246,12 +876,12 @@ struct FluxCallOverlayView: View {
                 Image(systemName: icon)
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(fg)
-                    .frame(width: 60, height: 60)
+                    .frame(width: 58, height: 58)
                     .background(bg, in: Circle())
             }
             Text(label)
                 .font(.caption2)
-                .foregroundStyle(.white.opacity(0.85))
+                .foregroundStyle(.white.opacity(0.90))
                 .lineLimit(1)
         }
     }

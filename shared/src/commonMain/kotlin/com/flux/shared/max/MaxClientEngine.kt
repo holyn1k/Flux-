@@ -5966,6 +5966,43 @@ class MaxClientEngine {
                     })
                 }
             )
+            // Variant 8: Flat photoToken / videoId + duration + text (compact OneMe story schema)
+            storyPayloads.add(
+                buildJsonObject {
+                    put("cid", JsonPrimitive(baseCid + 8L))
+                    if (isVideo) {
+                        if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
+                        if (videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
+                        if (durationSec > 0) put("duration", JsonPrimitive(durationSec * 1000L))
+                    } else {
+                        if (photoToken.isNotBlank()) put("photoToken", JsonPrimitive(photoToken))
+                        if (photoId > 0L) put("photoId", JsonPrimitive(photoId))
+                    }
+                    if (caption.isNotBlank()) put("text", JsonPrimitive(caption.trim()))
+                    put("privacy", JsonPrimitive("ALL"))
+                }
+            )
+            // Variant 9: Stories array with privacy & top-level mediaType/photoToken/videoId
+            storyPayloads.add(
+                buildJsonObject {
+                    put("stories", buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("cid", JsonPrimitive(baseCid + 9L))
+                                put("type", JsonPrimitive(if (isVideo) "VIDEO" else "PHOTO"))
+                                if (isVideo) {
+                                    if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
+                                    if (videoToken.isNotBlank()) put("videoToken", JsonPrimitive(videoToken))
+                                } else {
+                                    if (photoToken.isNotBlank()) put("photoToken", JsonPrimitive(photoToken))
+                                    if (photoId > 0L) put("photoId", JsonPrimitive(photoId))
+                                }
+                                if (caption.isNotBlank()) put("text", JsonPrimitive(caption.trim()))
+                            }
+                        )
+                    })
+                }
+            )
             if (isVideo) {
                 val media2 = buildMediaPayload(2, includeTypeField = true)
                 storyPayloads.add(
@@ -5989,8 +6026,8 @@ class MaxClientEngine {
                 postRes = sendRequestWithNotReadyRetry(
                     opcode = MaxOpcode.STORIES_SEND,
                     payload = payload,
-                    maxAttempts = if (idx == 0) 12 else 5,
-                    retryDelayMs = 800L
+                    maxAttempts = if (idx == 0) 8 else 3,
+                    retryDelayMs = 600L
                 )
                 if (postRes.isSuccess) break
             }
@@ -6834,6 +6871,8 @@ class MaxClientEngine {
             return list
         }
 
+        val channelMessageIds = _messagesByChat.value[channelChatId].orEmpty().map { it.id }.toSet()
+
         if (discussionChatId != null && discussionChatId != 0L) {
             // Try querying by threadId first
             val byThread = queryHistory(
@@ -6846,37 +6885,69 @@ class MaxClientEngine {
                     put("getMessages", JsonPrimitive(true))
                 }
             )
-            if (byThread.isNotEmpty()) {
-                rawMessages.addAll(byThread)
+            // Verify the server didn't ignore threadId and return the whole discussion group
+            val postTextPrefix = postMsg?.text?.trim()?.take(40).orEmpty()
+            val matchedRootFromThread = byThread.firstOrNull { m ->
+                m.id == threadId ||
+                    m.id == postMessageId ||
+                    m.commentThreadId == threadId ||
+                    (postTextPrefix.length >= 6 && m.text.trim().startsWith(postTextPrefix))
+            }
+            val rootId = matchedRootFromThread?.id ?: threadId
+            val strictThreadReplies = byThread.filter { m ->
+                m.id != rootId &&
+                    m.id != postMessageId &&
+                    (m.replyTo?.messageId == rootId ||
+                        m.replyTo?.messageId == postMessageId ||
+                        m.commentThreadId == threadId ||
+                        m.commentThreadId == rootId)
+            }
+            if (strictThreadReplies.isNotEmpty()) {
+                rawMessages.addAll(strictThreadReplies)
             } else {
-                // Fallback: load discussion chat history and filter replies belonging to this channel post
-                val allDiscussion = queryHistory(
+                // Fallback: load discussion chat history and strictly filter replies to this specific post
+                val allDiscussion = if (byThread.isNotEmpty()) byThread else queryHistory(
                     buildJsonObject {
                         put("chatId", JsonPrimitive(discussionChatId))
                         put("from", JsonPrimitive(platformEpochMillis()))
                         put("forward", JsonPrimitive(0))
-                        put("backward", JsonPrimitive(80))
+                        put("backward", JsonPrimitive(100))
                         put("getMessages", JsonPrimitive(true))
                     }
                 )
-                val postTextPrefix = postMsg?.text?.trim()?.take(40).orEmpty()
-                val matchedRoot = allDiscussion.firstOrNull { m ->
+                val matchedRoot = matchedRootFromThread ?: allDiscussion.firstOrNull { m ->
                     m.id == threadId ||
+                        m.id == postMessageId ||
                         m.commentThreadId == threadId ||
                         (postTextPrefix.length >= 6 && m.text.trim().startsWith(postTextPrefix))
                 }
-                val rootId = matchedRoot?.id ?: threadId
-                val threadReplies = allDiscussion.filter { m ->
-                    m.id != rootId && (
-                        m.replyTo?.messageId == rootId ||
-                            m.commentThreadId == threadId ||
-                            m.commentThreadId == rootId
-                        )
+                val resolvedRootId = matchedRoot?.id ?: threadId
+                // Collect direct replies AND transitive replies inside this post's thread
+                val threadIds = HashSet<Long>().apply {
+                    add(resolvedRootId)
+                    add(threadId)
+                    add(postMessageId)
                 }
-                rawMessages.addAll(if (threadReplies.isNotEmpty()) threadReplies else allDiscussion.filter { it.id != rootId }.takeLast(30))
+                var expanded = true
+                while (expanded) {
+                    expanded = false
+                    for (m in allDiscussion) {
+                        val repId = m.replyTo?.messageId ?: 0L
+                        val ctId = m.commentThreadId ?: 0L
+                        if (m.id !in threadIds && ((repId != 0L && repId in threadIds) || (ctId != 0L && ctId in threadIds))) {
+                            threadIds.add(m.id)
+                            expanded = true
+                        }
+                    }
+                }
+                val threadReplies = allDiscussion.filter { m ->
+                    m.id != resolvedRootId && m.id != postMessageId && m.id in threadIds
+                }
+                // NEVER dump unrelated discussion/channel messages when this post has 0 comments
+                rawMessages.addAll(threadReplies)
             }
         } else {
-            // Try direct threadId query on channel itself (some MAX channels host inline comment threads)
+            // Channel has no separate linked discussion chat ID yet: ONLY show explicit replies to this post
             val inlineThread = queryHistory(
                 buildJsonObject {
                     put("chatId", JsonPrimitive(channelChatId))
@@ -6886,7 +6957,14 @@ class MaxClientEngine {
                     put("backward", JsonPrimitive(50))
                     put("getMessages", JsonPrimitive(true))
                 }
-            ).filter { it.id != postMessageId }
+            ).filter { m ->
+                m.id != postMessageId &&
+                    m.id !in channelMessageIds &&
+                    (m.replyTo?.messageId == postMessageId ||
+                        m.replyTo?.messageId == threadId ||
+                        m.commentThreadId == postMessageId ||
+                        m.commentThreadId == threadId)
+            }
             rawMessages.addAll(inlineThread)
         }
 
@@ -7198,7 +7276,8 @@ class MaxClientEngine {
         botUserId: Long,
         chatId: Long,
         rawUrl: String,
-        startParam: String = ""
+        startParam: String = "",
+        platform: String = "android"
     ): String {
         val safeDirect = normalizeSafeWebAppUrl(rawUrl).takeUnless { isGenericMaxProfileUrl(it) }.orEmpty()
         val targetBotId = if (botUserId > 0L) botUserId else {
@@ -7207,25 +7286,43 @@ class MaxClientEngine {
 
         // 1. Ask MAX server for a signed Mini App launch URL (#WebAppData=...) via WEB_APP_INFO (opcode 160)
         if (targetBotId > 0L && isSocketOpen && handshakeCompleted) {
-            val req = buildJsonObject {
-                put("botId", JsonPrimitive(targetBotId))
-                if (chatId != 0L) put("chatId", JsonPrimitive(chatId))
-                if (startParam.isNotBlank()) put("startParam", JsonPrimitive(startParam))
-                if (safeDirect.isNotBlank()) put("url", JsonPrimitive(safeDirect))
-            }
-            val resp = sendRequest(MaxOpcode.WEB_APP_INFO, req).getOrNull()
-            val signedUrl = resp?.str("url")
-                ?: resp?.str("webAppUrl")
-                ?: resp?.obj("webApp")?.str("url")
-            val safeSigned = normalizeSafeWebAppUrl(signedUrl.orEmpty())
-            if (safeSigned.isNotBlank() && !isGenericMaxProfileUrl(safeSigned)) {
-                updateBotVerifiedWebAppUrl(targetBotId, chatId, safeSigned)
-                return safeSigned
-            }
-            val initDataFromResp = resp?.str("initData") ?: resp?.str("webAppData")
-            if (!initDataFromResp.isNullOrBlank() && safeDirect.isNotBlank()) {
-                val base = safeDirect.substringBefore("#")
-                return "$base#WebAppData=${percentEncodeUrl(initDataFromResp)}&WebAppPlatform=android&WebAppVersion=7.10"
+            val requestVariants = listOf(
+                buildJsonObject {
+                    put("botId", JsonPrimitive(targetBotId))
+                    if (chatId != 0L) put("chatId", JsonPrimitive(chatId))
+                    if (startParam.isNotBlank()) put("startParam", JsonPrimitive(startParam))
+                    if (safeDirect.isNotBlank()) put("url", JsonPrimitive(safeDirect))
+                    put("platform", JsonPrimitive(platform))
+                },
+                buildJsonObject {
+                    put("botId", JsonPrimitive(targetBotId))
+                    if (startParam.isNotBlank()) put("startParam", JsonPrimitive(startParam))
+                }
+            )
+            for (req in requestVariants) {
+                val resp = sendRequest(MaxOpcode.WEB_APP_INFO, req).getOrNull() ?: continue
+                val signedUrl = resp.str("url")
+                    ?: resp.str("webAppUrl")
+                    ?: resp.obj("webApp")?.str("url")
+                val safeSigned = normalizeSafeWebAppUrl(signedUrl.orEmpty())
+                val initDataFromResp = resp.str("initData")
+                    ?: resp.str("webAppData")
+                    ?: resp.str("query")
+                    ?: resp.obj("webApp")?.str("initData")
+                if (safeSigned.isNotBlank() && !isGenericMaxProfileUrl(safeSigned)) {
+                    val finalSigned = if (!initDataFromResp.isNullOrBlank() && !safeSigned.contains("WebAppData=", ignoreCase = true)) {
+                        val base = safeSigned.substringBefore("#")
+                        "$base#WebAppData=${percentEncodeUrl(initDataFromResp)}&WebAppPlatform=$platform&WebAppVersion=26.37.1"
+                    } else {
+                        safeSigned
+                    }
+                    updateBotVerifiedWebAppUrl(targetBotId, chatId, finalSigned)
+                    return finalSigned
+                }
+                if (!initDataFromResp.isNullOrBlank() && safeDirect.isNotBlank()) {
+                    val base = safeDirect.substringBefore("#")
+                    return "$base#WebAppData=${percentEncodeUrl(initDataFromResp)}&WebAppPlatform=$platform&WebAppVersion=26.37.1"
+                }
             }
         }
 
@@ -7244,6 +7341,28 @@ class MaxClientEngine {
         return ""
     }
 
+    fun requestBotMiniAppUrlAsync(
+        botUserId: Long,
+        chatId: Long,
+        rawUrl: String,
+        startParam: String = "",
+        platform: String = "ios",
+        onComplete: (String) -> Unit
+    ) {
+        scope.launch {
+            val res = runCatching {
+                requestBotMiniAppUrl(
+                    botUserId = botUserId,
+                    chatId = chatId,
+                    rawUrl = rawUrl,
+                    startParam = startParam,
+                    platform = platform
+                )
+            }.getOrDefault("")
+            onComplete(res)
+        }
+    }
+
     fun buildBotMiniAppUrl(botUserId: Long, chatId: Long, rawUrl: String): String {
         val safeDirect = normalizeSafeWebAppUrl(rawUrl)
         if (safeDirect.isNotBlank() && !isGenericMaxProfileUrl(safeDirect)) return safeDirect
@@ -7254,6 +7373,28 @@ class MaxClientEngine {
         )
         if (known.isNotBlank() && !isGenericMaxProfileUrl(known)) return known
         return ""
+    }
+
+    private fun percentDecodeUrl(encoded: String): String {
+        if (!encoded.contains('%') && !encoded.contains('+')) return encoded
+        val out = ArrayList<Byte>(encoded.length)
+        var i = 0
+        while (i < encoded.length) {
+            val ch = encoded[i]
+            if (ch == '%' && i + 2 < encoded.length) {
+                val hi = encoded[i + 1].digitToIntOrNull(16)
+                val lo = encoded[i + 2].digitToIntOrNull(16)
+                if (hi != null && lo != null) {
+                    out.add(((hi shl 4) or lo).toByte())
+                    i += 3
+                    continue
+                }
+            }
+            val bytes = ch.toString().encodeToByteArray()
+            for (b in bytes) out.add(b)
+            i++
+        }
+        return out.toByteArray().decodeToString()
     }
 
     fun buildMiniAppBridgeConfigJson(
@@ -7271,13 +7412,18 @@ class MaxClientEngine {
         val chat = _chats.value.firstOrNull { it.id == chatId }
         val hashPart = url.substringAfter("#", "")
         val queryPart = url.substringBefore("#").substringAfter("?", "")
-        val rawWebAppData = hashPart.split("&")
-            .firstOrNull { it.startsWith("WebAppData=") }
-            ?.substringAfter("WebAppData=")
+        val rawWebAppDataEncoded = (hashPart.split("&") + queryPart.split("&"))
+            .firstOrNull {
+                it.startsWith("WebAppData=", ignoreCase = true) ||
+                    it.startsWith("tgWebAppData=", ignoreCase = true)
+            }
+            ?.substringAfter("=")
             .orEmpty()
+        val decodedWebAppData = percentDecodeUrl(rawWebAppDataEncoded)
         val startParam = (queryPart.split("&") + hashPart.split("&"))
             .firstOrNull { it.startsWith("startapp=", ignoreCase = true) || it.startsWith("start_param=", ignoreCase = true) }
             ?.substringAfter("=")
+            ?.let { percentDecodeUrl(it) }
             .orEmpty()
         val chatTypeStr = when (chat?.kind) {
             MaxChatKind.CHANNEL -> "CHANNEL"
@@ -7285,9 +7431,9 @@ class MaxClientEngine {
             else -> "DIALOG"
         }
         val obj = buildJsonObject {
-            put("initData", JsonPrimitive(rawWebAppData))
+            put("initData", JsonPrimitive(decodedWebAppData))
             put("platform", JsonPrimitive(platform))
-            put("version", JsonPrimitive("7.10"))
+            put("version", JsonPrimitive("26.37.1"))
             put("colorScheme", JsonPrimitive(if (isDark) "dark" else "light"))
             put("auth_date", JsonPrimitive(platformEpochMillis() / 1000L))
             put("start_param", JsonPrimitive(startParam))
@@ -9186,6 +9332,17 @@ class MaxClientEngine {
     fun watchActiveCall(callback: (MaxActiveCall?) -> Unit): SharedCancellable =
         watchFlow(_activeCall, callback)
 
+    fun watchCallSignals(callback: (MaxCallSignal) -> Unit): SharedCancellable {
+        val job = scope.launch {
+            _callSignals.collect { sig -> callback(sig) }
+        }
+        return object : SharedCancellable {
+            override fun cancel() {
+                job.cancel()
+            }
+        }
+    }
+
     fun watchCallHistory(callback: (List<MaxCallRecord>) -> Unit): SharedCancellable =
         watchFlow(_callHistory, callback)
 
@@ -9463,6 +9620,120 @@ class MaxClientEngine {
         scope.launch {
             val sets = runCatching { fetchStickerSets() }.getOrDefault(emptyList())
             onComplete(sets)
+        }
+    }
+
+    fun fetchStickerSetByIdAsync(setId: Long, onComplete: (MaxStickerSet?) -> Unit) {
+        scope.launch {
+            val set = runCatching { fetchStickerSetById(setId) }.getOrNull()
+            onComplete(set)
+        }
+    }
+
+    fun addStickerSetAsync(setId: Long, onComplete: (Boolean) -> Unit) {
+        scope.launch {
+            val ok = runCatching {
+                val target = _stickerSets.value.firstOrNull { it.id == setId }
+                    ?: fetchStickerSetById(setId)
+                    ?: MaxStickerSet(id = setId, title = "")
+                addStickerSet(target)
+            }.getOrDefault(false)
+            onComplete(ok)
+        }
+    }
+
+    fun removeStickerSetAsync(setId: Long, onComplete: (Boolean) -> Unit) {
+        scope.launch {
+            val ok = runCatching { removeStickerSet(setId) }.getOrDefault(false)
+            onComplete(ok)
+        }
+    }
+
+    fun fetchChannelPostCommentsAsync(
+        channelChatId: Long,
+        postMessageId: Long,
+        onComplete: (Long, List<MaxMessage>) -> Unit
+    ) {
+        scope.launch {
+            val pair = runCatching { fetchChannelPostComments(channelChatId, postMessageId) }.getOrNull()
+            onComplete(pair?.first ?: channelChatId, pair?.second.orEmpty())
+        }
+    }
+
+    fun sendChannelPostCommentAsync(
+        channelChatId: Long,
+        postMessageId: Long,
+        threadChatId: Long,
+        text: String,
+        onComplete: (Boolean) -> Unit
+    ) {
+        scope.launch {
+            val ok = runCatching {
+                sendChannelPostComment(channelChatId, postMessageId, threadChatId, text)
+            }.getOrDefault(false)
+            onComplete(ok)
+        }
+    }
+
+    fun setChatMemberAdmin(chatId: Long, userId: Long, makeAdmin: Boolean, permissions: Int = 255) {
+        if (chatId == 0L || userId <= 0L) return
+        scope.launch {
+            val res = sendRequest(
+                MaxOpcode.CHAT_MEMBERS_UPDATE,
+                buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
+                    put("userIds", buildJsonArray { add(JsonPrimitive(userId)) })
+                    put("type", JsonPrimitive("ADMIN"))
+                    put("operation", JsonPrimitive(if (makeAdmin) "add" else "remove"))
+                    if (makeAdmin) put("permissions", JsonPrimitive(permissions))
+                }
+            )
+            res.onSuccess { p ->
+                val myId = _currentUser.value?.id ?: 0L
+                p.obj("chat")?.let { MaxMappers.parseChat(it, myId, usersById) }?.let {
+                    upsertChat(adjustChatUnreadForLocalReadState(it))
+                }
+            }.onFailure { err ->
+                _errors.tryEmit(err.message ?: "Не удалось изменить права администратора")
+            }
+        }
+    }
+
+    fun revokeChatInviteLink(chatId: Long) {
+        if (chatId == 0L) return
+        scope.launch {
+            val res = sendRequest(
+                MaxOpcode.CHAT_UPDATE,
+                buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
+                    put("revokePrivateLink", JsonPrimitive(true))
+                }
+            )
+            res.onSuccess { p ->
+                val myId = _currentUser.value?.id ?: 0L
+                p.obj("chat")?.let { MaxMappers.parseChat(it, myId, usersById) }?.let {
+                    upsertChat(adjustChatUnreadForLocalReadState(it))
+                    saveCachedSnapshot()
+                }
+            }.onFailure { err ->
+                _errors.tryEmit(err.message ?: "Не удалось обновить ссылку приглашения")
+            }
+        }
+    }
+
+    fun refreshChatInfo(chatId: Long) {
+        if (chatId == 0L) return
+        scope.launch {
+            val infoRes = sendRequest(
+                MaxOpcode.CHAT_INFO,
+                buildJsonObject { put("chatIds", buildJsonArray { add(JsonPrimitive(chatId)) }) }
+            ).getOrNull() ?: return@launch
+            val cObj = infoRes.arr("chats")?.firstOrNull()?.asObjOrNull() ?: infoRes.obj("chat") ?: return@launch
+            val myId = _currentUser.value?.id ?: 0L
+            MaxMappers.parseChat(cObj, myId, usersById)?.let { parsed ->
+                upsertChat(adjustChatUnreadForLocalReadState(parsed))
+                saveCachedSnapshot()
+            }
         }
     }
 

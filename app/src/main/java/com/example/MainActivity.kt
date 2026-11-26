@@ -923,6 +923,8 @@ fun FluxRootApp(
                         onFetchContacts = { viewModel.fetchContacts() },
                         onAddChatMember = { cid, uid -> viewModel.addChatMember(cid, uid) },
                         onRemoveChatMember = { cid, uid -> viewModel.removeChatMember(cid, uid) },
+                        onSetChatMemberAdmin = { cid, uid, makeAdmin -> viewModel.setChatMemberAdmin(cid, uid, makeAdmin) },
+                        onRevokeInviteLink = { cid -> viewModel.revokeChatInviteLink(cid) },
                         onShowToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
                     )
                 }
@@ -969,6 +971,8 @@ fun FluxRootApp(
                         onFetchContacts = { viewModel.fetchContacts() },
                         onAddChatMember = { cid, uid -> viewModel.addChatMember(cid, uid) },
                         onRemoveChatMember = { cid, uid -> viewModel.removeChatMember(cid, uid) },
+                        onSetChatMemberAdmin = { cid, uid, makeAdmin -> viewModel.setChatMemberAdmin(cid, uid, makeAdmin) },
+                        onRevokeInviteLink = { cid -> viewModel.revokeChatInviteLink(cid) },
                         onShowToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
                     )
                 }
