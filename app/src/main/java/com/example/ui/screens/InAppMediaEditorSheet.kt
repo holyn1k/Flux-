@@ -13,6 +13,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.view.TextureView
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
@@ -62,12 +63,18 @@ import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FaceRetouchingNatural
 import androidx.compose.material.icons.rounded.HideImage
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RotateRight
 import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -787,6 +794,12 @@ private fun InAppPhotoViewerEditor(
     }
 }
 
+private enum class VideoEditTab(val label: String) {
+    TRIM("Обрезка"),
+    QUALITY("Качество"),
+    FILTER("Фильтр")
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 private fun InAppVideoPlayerEditor(
@@ -800,22 +813,40 @@ private fun InAppVideoPlayerEditor(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val totalDurationMs = remember(videoPath) {
+    val videoMeta = remember(videoPath) {
         val r = MediaMetadataRetriever()
-        val ms = runCatching {
+        var durMs = 5000L
+        var width = 0
+        var height = 0
+        var metaRot = 0
+        runCatching {
             r.setDataSource(videoPath)
-            r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 5000L
-        }.getOrDefault(5000L)
+            durMs = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 5000L
+            width = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            height = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            metaRot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+        }
         runCatching { r.release() }
-        ms.coerceAtLeast(1000L)
+        val effW = if (metaRot % 180 != 0) height else width
+        val effH = if (metaRot % 180 != 0) width else height
+        val ratio = if (effW > 0 && effH > 0) (effW.toFloat() / effH.toFloat()).coerceIn(0.35f, 3.0f) else (9f / 16f)
+        Triple(durMs.coerceAtLeast(1000L), ratio, metaRot)
     }
+    val totalDurationMs = videoMeta.first
+    var videoAspectRatio by remember(videoPath) { mutableFloatStateOf(videoMeta.second) }
 
-    var isEditing by remember(startInEditor) { mutableStateOf(startInEditor) }
+    // Start in clean uncluttered preview mode; expand edit tools ONLY when user taps the edit icon
+    var showEditPanel by remember(videoPath) { mutableStateOf(false) }
+    var activeEditTab by remember(videoPath) { mutableStateOf(VideoEditTab.TRIM) }
+    var showMoreActions by remember { mutableStateOf(false) }
+    var isPlaying by remember(videoPath) { mutableStateOf(true) }
+    var currentPosMs by remember(videoPath) { mutableFloatStateOf(0f) }
+
     var trimStartSec by remember(videoPath) { mutableFloatStateOf(0f) }
     var trimEndSec by remember(videoPath) { mutableFloatStateOf((totalDurationMs / 1000f).coerceAtLeast(1f)) }
     var rotationDegrees by remember(videoPath) { mutableIntStateOf(0) }
     var filterPreset by remember(videoPath) { mutableStateOf(MediaFilterPreset.ORIGINAL) }
-    var qualityPreset by remember(videoPath) { mutableStateOf(VideoQualityPreset.HD_720) }
+    var qualityPreset by remember(videoPath) { mutableStateOf(VideoQualityPreset.ORIGINAL) }
     var muteAudio by remember(videoPath) { mutableStateOf(false) }
     var hasSpoiler by remember(videoPath) { mutableStateOf(false) }
     var caption by remember(videoPath) { mutableStateOf("") }
@@ -831,21 +862,42 @@ private fun InAppVideoPlayerEditor(
     }
 
     DisposableEffect(exoPlayer) {
-        onDispose { exoPlayer.release() }
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    val par = if (videoSize.pixelWidthHeightRatio > 0f) videoSize.pixelWidthHeightRatio else 1f
+                    val rawRatio = (videoSize.width.toFloat() * par) / videoSize.height.toFloat()
+                    if (rawRatio in 0.25f..4.0f) {
+                        videoAspectRatio = rawRatio
+                    }
+                }
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
     }
 
     LaunchedEffect(muteAudio) {
         exoPlayer.volume = if (muteAudio) 0f else 1f
     }
 
-    LaunchedEffect(trimStartSec, trimEndSec, isEditing) {
+    LaunchedEffect(trimStartSec, trimEndSec, exoPlayer) {
         while (true) {
             val startMs = (trimStartSec * 1000f).toLong()
             val endMs = (trimEndSec * 1000f).toLong()
-            if (exoPlayer.currentPosition < startMs || exoPlayer.currentPosition >= endMs) {
+            val pos = exoPlayer.currentPosition
+            currentPosMs = pos.toFloat()
+            if (pos < startMs || (endMs > startMs + 300L && pos >= endMs)) {
                 exoPlayer.seekTo(startMs)
             }
-            delay(200)
+            delay(180)
         }
     }
 
@@ -857,108 +909,135 @@ private fun InAppVideoPlayerEditor(
         MediaFilterPreset.ORIGINAL -> Color.Transparent
     }
 
+    val effectiveRatio = if (rotationDegrees % 180 != 0) {
+        (1f / videoAspectRatio.coerceAtLeast(0.25f)).coerceIn(0.35f, 3.0f)
+    } else {
+        videoAspectRatio
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(Color(0xFF0B0D11))
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
+        // Minimal, clean top bar (Close, Mute, Edit Tools toggle, Spoiler)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             IconButton(onClick = onDismiss) {
                 Icon(Icons.Rounded.Close, contentDescription = strings.close, tint = Color.White)
             }
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = if (isEditing) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.16f),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(20.dp))
-                    .clickable { isEditing = !isEditing }
-                    .testTag("toggle_video_editor_mode")
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                IconButton(
+                    onClick = { muteAudio = !muteAudio },
+                    modifier = Modifier.testTag("editor_video_mute_button")
                 ) {
                     Icon(
-                        imageVector = if (isEditing) Icons.Rounded.Visibility else Icons.Rounded.Edit,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp)
+                        imageVector = if (muteAudio) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                        contentDescription = strings.muteAudio,
+                        tint = if (muteAudio) Color(0xFFFF8A80) else Color.White.copy(alpha = 0.85f)
                     )
-                    Text(
-                        text = if (isEditing) strings.viewMedia else strings.editMedia,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Color.White
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = if (showEditPanel) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.14f),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable { showEditPanel = !showEditPanel }
+                        .testTag("toggle_video_editor_mode")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (showEditPanel) "Готово" else "Изменить",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
+                    }
+                }
+
+                IconButton(onClick = { hasSpoiler = !hasSpoiler }) {
+                    Icon(
+                        imageVector = Icons.Rounded.HideImage,
+                        contentDescription = strings.spoilerLabel,
+                        tint = if (hasSpoiler) Color(0xFFFFD54F) else Color.White.copy(alpha = 0.78f)
                     )
                 }
             }
-            var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
-            val speeds = remember { listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
-            Surface(
-                shape = CircleShape,
-                color = Color.White.copy(alpha = 0.16f),
-                modifier = Modifier
-                    .clickable {
-                        val nextIdx = (speeds.indexOfFirst { kotlin.math.abs(it - playbackSpeed) < 0.01f } + 1) % speeds.size
-                        playbackSpeed = speeds[nextIdx]
-                        exoPlayer.setPlaybackSpeed(playbackSpeed)
-                    }
-                    .testTag("editor_video_speed_button")
-            ) {
-                val spdLabel = if (playbackSpeed == 1.0f) "1x" else if (playbackSpeed == 2.0f) "2x" else "${playbackSpeed}x"
-                Text(
-                    text = spdLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
-            }
-            IconButton(onClick = { hasSpoiler = !hasSpoiler }) {
-                Icon(
-                    imageVector = Icons.Rounded.HideImage,
-                    contentDescription = strings.spoilerLabel,
-                    tint = if (hasSpoiler) Color(0xFFFFD54F) else Color.White.copy(alpha = 0.7f)
-                )
-            }
         }
 
-        Box(
+        // Spacious, exact aspect-ratio TextureView video preview (NEVER squashed or stretched!)
+        BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             contentAlignment = Alignment.Center
         ) {
+            val containerW = maxWidth
+            val containerH = maxHeight
+            val containerRatio = if (containerH.value > 0f) containerW.value / containerH.value else 1f
+            val (fitW, fitH) = if (effectiveRatio > containerRatio) {
+                containerW to (containerW / effectiveRatio)
+            } else {
+                (containerH * effectiveRatio) to containerH
+            }
+            val unrotatedW = if (rotationDegrees % 180 != 0) fitH else fitW
+            val unrotatedH = if (rotationDegrees % 180 != 0) fitW else fitH
+
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { rotationZ = rotationDegrees.toFloat() }
+                    .size(width = fitW, height = fitH)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.Black)
+                    .clickable {
+                        if (exoPlayer.isPlaying) {
+                            exoPlayer.pause()
+                        } else {
+                            exoPlayer.play()
+                        }
+                    },
+                contentAlignment = Alignment.Center
             ) {
                 AndroidView(
                     factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            player = exoPlayer
-                            useController = !isEditing
-                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        TextureView(ctx).apply {
                             layoutParams = FrameLayout.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT
                             )
+                            exoPlayer.setVideoTextureView(this)
                         }
                     },
-                    update = { pv ->
-                        pv.useController = !isEditing
-                        pv.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    update = { tv ->
+                        exoPlayer.setVideoTextureView(tv)
                     },
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .size(width = unrotatedW, height = unrotatedH)
+                        .graphicsLayer { rotationZ = rotationDegrees.toFloat() }
                 )
+
                 if (tintOverlay != Color.Transparent) {
                     Box(
                         modifier = Modifier
@@ -966,13 +1045,47 @@ private fun InAppVideoPlayerEditor(
                             .background(tintOverlay)
                     )
                 }
+
+                if (!isPlaying && !exporting) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.56f),
+                        modifier = Modifier.size(62.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "Воспроизвести",
+                                tint = Color.White,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Compact unobtrusive duration + quality badge at bottom-start of preview
+            val clipDurSec = (trimEndSec - trimStartSec).toInt().coerceAtLeast(1)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color.Black.copy(alpha = 0.55f),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(10.dp)
+            ) {
+                Text(
+                    text = "${MaxUiHelpers.formatDuration(clipDurSec)} • ${qualityPreset.shortLabel}${if (muteAudio) " • Без звука" else ""}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.92f),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
             }
 
             if (exporting) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.6f)),
+                        .background(Color.Black.copy(alpha = 0.62f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -984,11 +1097,47 @@ private fun InAppVideoPlayerEditor(
             }
         }
 
-        AnimatedVisibility(visible = isEditing) {
+        // Sleek minimal playback scrubber when edit panel is collapsed
+        if (!showEditPanel) {
+            val startMs = (trimStartSec * 1000f).coerceAtLeast(0f)
+            val endMs = (trimEndSec * 1000f).coerceAtLeast(startMs + 500f)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = MaxUiHelpers.formatDuration((currentPosMs / 1000f).toInt().coerceAtLeast(0)),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.72f)
+                )
+                Slider(
+                    value = currentPosMs.coerceIn(startMs, endMs),
+                    onValueChange = { target ->
+                        currentPosMs = target
+                        exoPlayer.seekTo(target.toLong())
+                    },
+                    valueRange = startMs..endMs,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(28.dp)
+                )
+                Text(
+                    text = MaxUiHelpers.formatDuration((endMs / 1000f).toInt()),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.72f)
+                )
+            }
+        }
+
+        // Collapsible single-tool edit tray (only ONE compact control row visible at a time)
+        AnimatedVisibility(visible = showEditPanel) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF17191E))
+                    .background(Color(0xFF15181F))
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -997,75 +1146,96 @@ private fun InAppVideoPlayerEditor(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "${strings.trimVideo}: ${MaxUiHelpers.formatDuration(trimStartSec.toInt())} – ${MaxUiHelpers.formatDuration(trimEndSec.toInt())}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        FilterChip(
-                            selected = rotationDegrees != 0,
-                            onClick = { rotationDegrees = (rotationDegrees + 90) % 360 },
-                            label = { Text("${rotationDegrees}°") },
-                            leadingIcon = { Icon(Icons.Rounded.RotateRight, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        VideoEditTab.entries.forEach { tab ->
+                            FilterChip(
+                                selected = activeEditTab == tab,
+                                onClick = { activeEditTab = tab },
+                                label = { Text(tab.label, style = MaterialTheme.typography.labelMedium) }
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { rotationDegrees = (rotationDegrees + 90) % 360 },
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.RotateRight,
+                            contentDescription = "Повернуть",
+                            tint = if (rotationDegrees != 0) MaterialTheme.colorScheme.primary else Color.White
                         )
-                        FilterChip(
-                            selected = muteAudio,
-                            onClick = { muteAudio = !muteAudio },
-                            label = { Text(strings.muteAudio) },
-                            leadingIcon = {
-                                Icon(
-                                    if (muteAudio) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
+                    }
+                }
+
+                when (activeEditTab) {
+                    VideoEditTab.TRIM -> {
+                        val maxSec = (totalDurationMs / 1000f).coerceAtLeast(1f)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = MaxUiHelpers.formatDuration(trimStartSec.toInt()),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.8f)
+                            )
+                            Text(
+                                text = "${strings.trimVideo}: ${MaxUiHelpers.formatDuration((trimEndSec - trimStartSec).toInt().coerceAtLeast(1))}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.7f)
+                            )
+                            Text(
+                                text = MaxUiHelpers.formatDuration(trimEndSec.toInt()),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.8f)
+                            )
+                        }
+                        RangeSlider(
+                            value = trimStartSec..trimEndSec,
+                            onValueChange = { range ->
+                                if (range.endInclusive - range.start >= 0.8f) {
+                                    trimStartSec = range.start
+                                    trimEndSec = range.endInclusive
+                                }
+                            },
+                            valueRange = 0f..maxSec
+                        )
+                    }
+                    VideoEditTab.QUALITY -> {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(VideoQualityPreset.entries) { q ->
+                                FilterChip(
+                                    selected = qualityPreset == q,
+                                    onClick = { qualityPreset = q },
+                                    label = { Text(q.label) },
+                                    modifier = Modifier.testTag("video_quality_${q.name.lowercase()}")
                                 )
                             }
-                        )
-                    }
-                }
-
-                val maxSec = (totalDurationMs / 1000f).coerceAtLeast(1f)
-                RangeSlider(
-                    value = trimStartSec..trimEndSec,
-                    onValueChange = { range ->
-                        if (range.endInclusive - range.start >= 0.8f) {
-                            trimStartSec = range.start
-                            trimEndSec = range.endInclusive
                         }
-                    },
-                    valueRange = 0f..maxSec
-                )
-
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(VideoQualityPreset.entries) { q ->
-                        FilterChip(
-                            selected = qualityPreset == q,
-                            onClick = { qualityPreset = q },
-                            label = { Text("Качество: ${q.label}") },
-                            modifier = Modifier.testTag("video_quality_${q.name.lowercase()}")
-                        )
                     }
-                }
-
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(MediaFilterPreset.entries) { preset ->
-                        FilterChip(
-                            selected = filterPreset == preset,
-                            onClick = { filterPreset = preset },
-                            label = { Text(preset.label) }
-                        )
+                    VideoEditTab.FILTER -> {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(MediaFilterPreset.entries) { preset ->
+                                FilterChip(
+                                    selected = filterPreset == preset,
+                                    onClick = { filterPreset = preset },
+                                    label = { Text(preset.label) }
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
 
+        // Clean, uncluttered bottom send bar (Caption + compact More menu + Send)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF14161A))
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .background(Color(0xFF12141A))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             OutlinedTextField(
                 value = caption,
@@ -1081,68 +1251,87 @@ private fun InAppVideoPlayerEditor(
                     focusedTextColor = Color.White,
                     unfocusedTextColor = Color.White,
                     cursorColor = Color.White,
-                    focusedBorderColor = Color.White.copy(alpha = 0.65f),
-                    unfocusedBorderColor = Color.White.copy(alpha = 0.28f)
+                    focusedBorderColor = Color.White.copy(alpha = 0.55f),
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.24f)
                 ),
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(24.dp),
                 modifier = Modifier.weight(1f)
             )
-            OutlinedButton(
-                onClick = {
-                    scope.launch {
-                        exporting = true
-                        val isUnmodified = trimStartSec <= 0.1f &&
-                            trimEndSec >= (totalDurationMs / 1000f) - 0.2f &&
-                            rotationDegrees == 0 &&
-                            filterPreset == MediaFilterPreset.ORIGINAL &&
-                            qualityPreset == VideoQualityPreset.ORIGINAL &&
-                            !muteAudio
-                        val outPath = if (isUnmodified) {
-                            videoPath
-                        } else {
-                            transformVideoWithMedia3(
-                                context = context,
-                                srcPath = videoPath,
-                                startMs = (trimStartSec * 1000f).toLong(),
-                                endMs = (trimEndSec * 1000f).toLong(),
-                                rotationDegrees = rotationDegrees,
-                                filter = filterPreset,
-                                muteAudio = muteAudio,
-                                maxHeight = qualityPreset.maxHeight
-                            ) ?: videoPath
+
+            Box {
+                IconButton(
+                    onClick = { showMoreActions = true },
+                    modifier = Modifier.testTag("video_editor_more_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "Дополнительно",
+                        tint = Color.White.copy(alpha = 0.85f)
+                    )
+                }
+                DropdownMenu(
+                    expanded = showMoreActions,
+                    onDismissRequest = { showMoreActions = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Опубликовать в историю") },
+                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
+                        onClick = {
+                            showMoreActions = false
+                            scope.launch {
+                                exporting = true
+                                val isUnmodified = trimStartSec <= 0.1f &&
+                                    trimEndSec >= (totalDurationMs / 1000f) - 0.2f &&
+                                    rotationDegrees == 0 &&
+                                    filterPreset == MediaFilterPreset.ORIGINAL &&
+                                    qualityPreset == VideoQualityPreset.ORIGINAL &&
+                                    !muteAudio
+                                val outPath = if (isUnmodified) {
+                                    videoPath
+                                } else {
+                                    transformVideoWithMedia3(
+                                        context = context,
+                                        srcPath = videoPath,
+                                        startMs = (trimStartSec * 1000f).toLong(),
+                                        endMs = (trimEndSec * 1000f).toLong(),
+                                        rotationDegrees = rotationDegrees,
+                                        filter = filterPreset,
+                                        muteAudio = muteAudio,
+                                        maxHeight = qualityPreset.maxHeight
+                                    ) ?: videoPath
+                                }
+                                val dur = (trimEndSec - trimStartSec).toDouble().coerceAtLeast(1.0)
+                                exporting = false
+                                onPostStory(outPath, dur, caption)
+                            }
                         }
-                        val dur = (trimEndSec - trimStartSec).toDouble().coerceAtLeast(1.0)
-                        exporting = false
-                        onPostStory(outPath, dur, caption)
-                    }
-                },
-                contentPadding = PaddingValues(horizontal = 8.dp)
-            ) {
-                Icon(Icons.Rounded.AutoAwesome, contentDescription = strings.postToStory, modifier = Modifier.size(16.dp))
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Отправить кружком") },
+                        leadingIcon = { Icon(Icons.Rounded.FaceRetouchingNatural, contentDescription = null) },
+                        onClick = {
+                            showMoreActions = false
+                            scope.launch {
+                                exporting = true
+                                val outPath = transformVideoWithMedia3(
+                                    context = context,
+                                    srcPath = videoPath,
+                                    startMs = (trimStartSec * 1000f).toLong(),
+                                    endMs = ((trimStartSec + (trimEndSec - trimStartSec).coerceAtMost(59f)) * 1000f).toLong(),
+                                    rotationDegrees = rotationDegrees,
+                                    filter = filterPreset,
+                                    muteAudio = muteAudio,
+                                    maxHeight = 480
+                                ) ?: videoPath
+                                val dur = (trimEndSec - trimStartSec).toInt().coerceIn(1, 59)
+                                exporting = false
+                                onSendVideo(outPath, "", false, dur, true)
+                            }
+                        }
+                    )
+                }
             }
-            OutlinedButton(
-                onClick = {
-                    scope.launch {
-                        exporting = true
-                        val outPath = transformVideoWithMedia3(
-                            context = context,
-                            srcPath = videoPath,
-                            startMs = (trimStartSec * 1000f).toLong(),
-                            endMs = ((trimStartSec + (trimEndSec - trimStartSec).coerceAtMost(59f)) * 1000f).toLong(),
-                            rotationDegrees = rotationDegrees,
-                            filter = filterPreset,
-                            muteAudio = muteAudio,
-                            maxHeight = 480
-                        ) ?: videoPath
-                        val dur = (trimEndSec - trimStartSec).toInt().coerceIn(1, 59)
-                        exporting = false
-                        onSendVideo(outPath, "", false, dur, true)
-                    }
-                },
-                contentPadding = PaddingValues(horizontal = 8.dp)
-            ) {
-                Icon(Icons.Rounded.FaceRetouchingNatural, contentDescription = strings.sendAsVideoNote, modifier = Modifier.size(16.dp))
-            }
+
             IconButton(
                 onClick = {
                     scope.launch {
@@ -1346,10 +1535,10 @@ private suspend fun renderEditedPhoto(
     }.getOrNull()
 }
 
-private enum class VideoQualityPreset(val label: String, val maxHeight: Int?) {
-    ORIGINAL("Оригинал", null),
-    HD_720("720p (Сжатие)", 720),
-    SD_480("480p (Эконом)", 480)
+private enum class VideoQualityPreset(val label: String, val shortLabel: String, val maxHeight: Int?) {
+    ORIGINAL("Оригинал", "Оригинал", null),
+    HD_720("720p (Сжатие)", "720p", 720),
+    SD_480("480p (Эконом)", "480p", 480)
 }
 
 @OptIn(UnstableApi::class)
@@ -1376,7 +1565,7 @@ private suspend fun transformVideoWithMedia3(
 
         val videoEffects = buildList<Effect> {
             if (maxHeight != null) {
-                add(Presentation.createForHeight(maxHeight))
+                add(Presentation.createForShortSide(maxHeight))
             }
             if (rotationDegrees != 0) {
                 add(ScaleAndRotateTransformation.Builder().setRotationDegrees(rotationDegrees.toFloat()).build())

@@ -52,10 +52,13 @@ class MaxClientEngine {
         private const val KEY_SCHEDULED_MESSAGES = "scheduled_messages_v1"
         private const val KEY_VIDEO_NOTE_IDS = "known_video_note_ids_v1"
         private const val KEY_PENDING_READ_MARKS = "pending_read_marks_v1"
+        private const val KEY_STABLE_STRATEGY_ID = "stable_strategy_id_v1"
+        private const val KEY_2FA_ENABLED = "twofa_enabled_v1"
+        private const val KEY_2FA_HINT = "twofa_hint_v1"
         private const val FLUX_CALL_SIGNAL_PREFIX = "\u2063FLUX_CALL:"
         private const val CALLS_API_URL = "https://calls.okcdn.ru/fb.do"
         private const val DEFAULT_CALLS_APP_KEY = "CBAFJIICABABABABA"
-        private const val RESPONSE_TIMEOUT_MS = 18_000L
+        private const val RESPONSE_TIMEOUT_MS = 22_000L
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -216,6 +219,7 @@ class MaxClientEngine {
     private var openChatId: Long? = null
     private var isAppInForeground: Boolean = true
     private var serverStoriesApiUrl: String? = null
+    private var serverDigitalIdUrl: String? = null
     private var storiesFeedUnsupported: Boolean = false
     private var lastStoriesRefreshMs: Long = 0L
     private var storiesRefreshInFlight: Boolean = false
@@ -302,14 +306,14 @@ class MaxClientEngine {
             if (!isSocketOpen && !isConnecting) {
                 reconnectAttempt = 0
                 connectSocket()
-            } else if (isSocketOpen && handshakeCompleted && idleMs > 40_000L) {
+            } else if (isSocketOpen && handshakeCompleted && idleMs > 75_000L) {
                 val res = sendRequest(
                     MaxOpcode.PING,
                     buildJsonObject { put("interactive", JsonPrimitive(isAppInForeground)) }
                 )
                 if (res.isFailure) {
-                    val afterIdleMs = if (lastFrameReceivedMs > 0L) platformEpochMillis() - lastFrameReceivedMs else 60_000L
-                    if (afterIdleMs > 55_000L) {
+                    val afterIdleMs = if (lastFrameReceivedMs > 0L) platformEpochMillis() - lastFrameReceivedMs else 100_000L
+                    if (afterIdleMs > 105_000L && isSocketOpen) {
                         closeActiveSockets()
                         handleDisconnect("background resume ping failed")
                     }
@@ -327,13 +331,15 @@ class MaxClientEngine {
                 reconnectAttempt = 0
                 connectSocket()
             } else if (isSocketOpen && handshakeCompleted) {
+                val idleMs = if (lastFrameReceivedMs > 0L) platformEpochMillis() - lastFrameReceivedMs else 0L
+                if (idleMs < 35_000L) return@launch
                 val res = sendRequest(
                     MaxOpcode.PING,
                     buildJsonObject { put("interactive", JsonPrimitive(false)) }
                 )
                 if (res.isFailure) {
-                    val idleMs = if (lastFrameReceivedMs > 0L) platformEpochMillis() - lastFrameReceivedMs else 60_000L
-                    if (idleMs > 55_000L) {
+                    val afterIdleMs = if (lastFrameReceivedMs > 0L) platformEpochMillis() - lastFrameReceivedMs else 100_000L
+                    if (afterIdleMs > 100_000L && isSocketOpen) {
                         closeActiveSockets()
                         handleDisconnect("background watchdog ping failed")
                     }
@@ -600,6 +606,11 @@ class MaxClientEngine {
 
     private fun preferredInitialStrategyIndex(): Int {
         val methods = negotiationMethods()
+        val stableId = storage.getString(slotKey(KEY_STABLE_STRATEGY_ID))
+        if (!stableId.isNullOrBlank()) {
+            val idx = methods.indexOfFirst { it.id == stableId }
+            if (idx >= 0) return idx
+        }
         val hasToken = !storage.getString(slotKey(KEY_AUTH_TOKEN)).isNullOrBlank()
         val savedTransport = storage.getString(slotKey(KEY_AUTH_TRANSPORT))
         return if (hasToken && savedTransport == "WEB") {
@@ -657,6 +668,14 @@ class MaxClientEngine {
         restoreCachedStickerSets()
         restoreMutedChats()
         restoreScheduledMessages()
+        val cachedTwoFa = storage.getString(slotKey(KEY_2FA_ENABLED)) == "1"
+        val cachedHint = storage.getString(slotKey(KEY_2FA_HINT)).orEmpty()
+        if (cachedTwoFa) {
+            _twoFactorStatus.value = _twoFactorStatus.value.copy(
+                isEnabled = true,
+                hint = cachedHint.ifBlank { _twoFactorStatus.value.hint }
+            )
+        }
         val raw = storage.getString(slotKey(KEY_SNAPSHOT)) ?: return
         runCatching {
             val snap = MaxPacketCodec.json.decodeFromString(MaxCachedSnapshot.serializer(), raw)
@@ -1113,6 +1132,10 @@ class MaxClientEngine {
     }
 
     private fun handleDisconnect(reason: String) {
+        if (!started) return
+        if (!isSocketOpen && !isConnecting && reconnectJob?.isActive == true) {
+            return
+        }
         val wasHandshaked = handshakeCompleted
         val wasAuthenticated = _authStage.value is MaxAuthStage.Ready
         val transient = isTransientSocketDrop(reason)
@@ -1135,21 +1158,23 @@ class MaxClientEngine {
         }
         if (!wasHandshaked) {
             consecutiveHandshakeFailures++
-            if (!pendingQrAuthOnOpen) {
+            // Only rotate transport after 2 consecutive handshake failures so transient VPN/mobile
+            // blips don't throw away a working TCP v11 session onto incompatible fallback profiles.
+            if (!pendingQrAuthOnOpen && consecutiveHandshakeFailures >= 2) {
                 advanceConnectionStrategy()
             }
-            if (consecutiveHandshakeFailures >= 4) {
-                // Rotate mtInstanceId & clear stale config hash so a stuck session fingerprint recovers
+            if (consecutiveHandshakeFailures >= 6) {
                 storage.remove(slotKey(KEY_CONFIG_HASH))
+                storage.remove(slotKey(KEY_STABLE_STRATEGY_ID))
                 storage.putString(slotKey(KEY_MT_INSTANCE_ID), MaxSha256.randomHex(8))
                 consecutiveHandshakeFailures = 0
             }
         } else {
             consecutiveHandshakeFailures = 0
-            if (!pendingQrAuthOnOpen && (reconnectAttempt >= 2 || rapidDisconnectStreak >= 2)) {
+            if (!pendingQrAuthOnOpen && (reconnectAttempt >= 3 || rapidDisconnectStreak >= 3)) {
                 advanceConnectionStrategy()
             }
-            if (reconnectAttempt >= 3 || rapidDisconnectStreak >= 3) {
+            if (reconnectAttempt >= 4 || rapidDisconnectStreak >= 4) {
                 storage.remove(slotKey(KEY_CONFIG_HASH))
             }
         }
@@ -1163,7 +1188,7 @@ class MaxClientEngine {
         if (!hasCachedReadyUi || reconnectAttempt >= 2 || rapidDisconnectStreak >= 2) {
             _connectionStatus.value = MaxConnectionStatus.RECONNECTING
         }
-        scheduleReconnect(fastRetry = !wasHandshaked && strategyIndex != 0 && rapidDisconnectStreak == 0)
+        scheduleReconnect(fastRetry = !wasHandshaked && consecutiveHandshakeFailures == 1 && rapidDisconnectStreak == 0)
     }
 
     private fun scheduleReconnect(fastRetry: Boolean = false) {
@@ -1172,11 +1197,11 @@ class MaxClientEngine {
         reconnectJob = scope.launch {
             val effectiveStep = maxOf(reconnectAttempt, rapidDisconnectStreak)
             val delayMs = if (fastRetry) {
-                350L
+                700L
             } else {
                 when (effectiveStep) {
-                    0 -> 1800L
-                    1 -> 3500L
+                    0 -> 1500L
+                    1 -> 3000L
                     2 -> 6000L
                     3 -> 10000L
                     else -> 15000L
@@ -1366,22 +1391,29 @@ class MaxClientEngine {
         pingJob = scope.launch {
             var failedPings = 0
             while (isSocketOpen && handshakeCompleted) {
-                delay(25_000L)
-                if (isSocketOpen && handshakeCompleted) {
-                    val res = sendRequest(
-                        MaxOpcode.PING,
-                        buildJsonObject { put("interactive", JsonPrimitive(isAppInForeground)) }
-                    )
-                    if (res.isSuccess) {
-                        failedPings = 0
-                    } else if (isSocketOpen) {
-                        failedPings++
-                        val idleMs = platformEpochMillis() - lastFrameReceivedMs
-                        if (failedPings >= 3 && idleMs > 70_000L) {
-                            closeActiveSockets()
-                            handleDisconnect("ping timeout")
-                            break
-                        }
+                delay(30_000L)
+                if (!isSocketOpen || !handshakeCompleted) break
+                val sinceLastFrame = platformEpochMillis() - lastFrameReceivedMs
+                // If server already sent frames recently, the socket is provably alive — skip redundant ping
+                if (lastFrameReceivedMs > 0L && sinceLastFrame < 24_000L) {
+                    failedPings = 0
+                    continue
+                }
+                val res = sendRequest(
+                    MaxOpcode.PING,
+                    buildJsonObject { put("interactive", JsonPrimitive(isAppInForeground)) }
+                )
+                if (res.isSuccess) {
+                    failedPings = 0
+                    // Persist proven stable transport strategy once the connection passes a live heartbeat
+                    storage.putString(slotKey(KEY_STABLE_STRATEGY_ID), currentMethod().id)
+                } else if (isSocketOpen) {
+                    failedPings++
+                    val idleMs = platformEpochMillis() - lastFrameReceivedMs
+                    if (failedPings >= 3 && idleMs > 95_000L) {
+                        closeActiveSockets()
+                        handleDisconnect("ping timeout")
+                        break
                     }
                 }
             }
@@ -1425,7 +1457,7 @@ class MaxClientEngine {
         realtimeSyncJob = scope.launch {
             var tick = 0
             while (started && isSocketOpen && handshakeCompleted) {
-                delay(6_000L)
+                delay(12_000L)
                 if (!started || !isSocketOpen || !handshakeCompleted) break
                 if (!isAppInForeground || _authStage.value != MaxAuthStage.Ready) continue
                 if (isRealtimeSyncInFlight) continue
@@ -1434,25 +1466,24 @@ class MaxClientEngine {
                     tick++
                     val activeCid = openChatId
                     if (activeCid != null) {
-                        // Lightweight CHAT_INFO every 6s updates live read checkmarks without flooding MAX
+                        // Gentle CHAT_INFO every 12s updates live read checkmarks without hammering MAX
                         runCatching { refreshSingleChatReadMarks(activeCid) }
                         val latestChatMsgId = _chats.value.firstOrNull { it.id == activeCid }?.lastMessageId ?: 0L
                         val msgChanged = latestChatMsgId != 0L && latestChatMsgId != lastOpenChatKnownMsgId
                         if (msgChanged) {
                             lastOpenChatKnownMsgId = latestChatMsgId
                         }
-                        // Only fetch full CHAT_HISTORY when lastMessageId actually changed or every ~30s
                         if (msgChanged || tick % 5 == 0) {
                             runCatching { refreshChatHistory(activeCid) }
                         }
-                        if (tick % 10 == 0) {
+                        if (tick % 8 == 0) {
                             runCatching { refreshChats() }
                         }
                     } else if (tick % 8 == 0) {
-                        // Refresh chat list every ~48s when browsing list (push NOTIF_MESSAGE handles live updates)
+                        // Refresh chat list every ~96s when browsing list (push NOTIF_MESSAGE handles live updates)
                         runCatching { refreshChats() }
                     }
-                    if (tick % 50 == 0) {
+                    if (tick % 30 == 0) {
                         runCatching { fetchStories() }
                     }
                 } finally {
@@ -2559,6 +2590,14 @@ class MaxClientEngine {
                 if (!errMsg.isNullOrBlank()) {
                     _errors.tryEmit(errMsg)
                 } else {
+                    storage.putString(slotKey(KEY_2FA_ENABLED), "1")
+                    if (stage.hint.isNotBlank()) storage.putString(slotKey(KEY_2FA_HINT), stage.hint)
+                    _twoFactorStatus.value = _twoFactorStatus.value.copy(
+                        isEnabled = true,
+                        hint = stage.hint.ifBlank { _twoFactorStatus.value.hint },
+                        trackId = stage.trackId.ifBlank { _twoFactorStatus.value.trackId },
+                        isLoaded = true
+                    )
                     handleAuthTokenResponse(p)
                 }
             }.onFailure { _errors.tryEmit(it.message ?: "Неверный пароль") }
@@ -2735,6 +2774,15 @@ class MaxClientEngine {
                     flushPendingServerReadMarks()
                 }
             }
+            // Silently sync 2FA cloud password status after login so Security settings shows accurate state immediately
+            if (!_twoFactorStatus.value.isLoaded) {
+                scope.launch {
+                    delay(3_200L)
+                    if (isSocketOpen && handshakeCompleted && _authStage.value == MaxAuthStage.Ready) {
+                        runCatching { fetchTwoFactorStatus() }
+                    }
+                }
+            }
         }
     }
 
@@ -2856,6 +2904,13 @@ class MaxClientEngine {
                     if (!ak.isNullOrBlank()) {
                         serverCallsAppKey = ak
                     }
+                    val digIdEp = sCfg.str("digital-id-url")
+                        ?: sCfg.str("digitalIdUrl")
+                        ?: sCfg.str("digital_id_url")
+                        ?: sCfg.str("digitalIdMiniAppUrl")
+                    if (!digIdEp.isNullOrBlank() && digIdEp.startsWith("http", ignoreCase = true)) {
+                        serverDigitalIdUrl = digIdEp
+                    }
                 }
                 cfg.obj("user")?.let { uCfg ->
                     collectAssetIdsFromJson(uCfg.arr("STICKERS_SETS"), loginSyncedStickerSetIds)
@@ -2863,8 +2918,11 @@ class MaxClientEngine {
                     collectAssetIdsFromJson(uCfg.arr("FAVORITE_STICKERS"), loginSyncedFavStickerIds)
                     collectAssetIdsFromJson(uCfg.arr("FAVORITE_STICKER_SETS"), loginSyncedStickerSetIds)
                     applyServerPrivacyFromUserConfig(uCfg)
+                    extractTwoFactorHintFromJson(uCfg)
                 }
             }
+            extractTwoFactorHintFromJson(payload)
+            payload.obj("profile")?.let { extractTwoFactorHintFromJson(it) }
             payload.obj("assets")?.let { aMap ->
                 collectAssetIdsFromJson(aMap.arr("STICKER_SET"), loginSyncedStickerSetIds)
                 collectAssetIdsFromJson(aMap.arr("FAVORITE_STICKER_SET"), loginSyncedStickerSetIds)
@@ -6242,9 +6300,9 @@ class MaxClientEngine {
                 return false
             }
             val infoObj = initPayload.arr("info")?.firstOrNull()?.asObjOrNull()
+                ?: initPayload.obj("info")
             val uploadUrl = initPayload.str("url")
                 ?: infoObj?.str("url")
-                ?: initPayload.arr("urls")?.firstOrNull()?.let { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }
             if (uploadUrl.isNullOrBlank()) {
                 uploadErrorDetail = "Сервер MAX не вернул URL загрузки истории"
                 return false
@@ -6305,11 +6363,10 @@ class MaxClientEngine {
             }
         }
 
-        fun buildMediaPayload(includeAltFields: Boolean = false): JsonObject = if (isVideo) {
+        fun buildMediaPayload(includeAltFields: Boolean = false, useTypeKey: Boolean = false): JsonObject = if (isVideo) {
             buildJsonObject {
-                put("_type", JsonPrimitive("VIDEO"))
+                put(if (useTypeKey) "type" else "_type", JsonPrimitive("VIDEO"))
                 if (includeAltFields) put("type", JsonPrimitive("VIDEO"))
-                put("videoType", JsonPrimitive(0))
                 if (videoToken.isNotBlank()) {
                     put("token", JsonPrimitive(videoToken))
                     if (includeAltFields) put("videoToken", JsonPrimitive(videoToken))
@@ -6319,7 +6376,7 @@ class MaxClientEngine {
             }
         } else {
             buildJsonObject {
-                put("_type", JsonPrimitive("PHOTO"))
+                put(if (useTypeKey) "type" else "_type", JsonPrimitive("PHOTO"))
                 if (includeAltFields) put("type", JsonPrimitive("PHOTO"))
                 if (photoToken.isNotBlank()) {
                     put("photoToken", JsonPrimitive(photoToken))
@@ -6329,9 +6386,9 @@ class MaxClientEngine {
             }
         }
 
-        fun buildOwnerObj(): JsonObject = buildJsonObject {
+        fun buildOwnerObj(stringType: Boolean = false): JsonObject = buildJsonObject {
             put("ownerId", JsonPrimitive(myOwnerId))
-            put("type", JsonPrimitive(0))
+            put("type", if (stringType) JsonPrimitive("USER") else JsonPrimitive(0))
         }
 
         val cid = platformEpochMillis()
@@ -6347,18 +6404,39 @@ class MaxClientEngine {
 
         if (uploadedOk) {
             // Give MAX CDN time to index the uploaded media before STORIES_SEND
-            delay(if (isVideo) 1_400L else 650L)
-            val mediaClean = buildMediaPayload(includeAltFields = false)
-            val mediaFull = buildMediaPayload(includeAltFields = true)
+            delay(if (isVideo) 1_500L else 700L)
+            val mediaClean = buildMediaPayload(includeAltFields = false, useTypeKey = false)
+            val mediaTypeKey = buildMediaPayload(includeAltFields = false, useTypeKey = true)
+            val mediaFull = buildMediaPayload(includeAltFields = true, useTypeKey = false)
             val trimmedCaption = caption.trim()
             val storyPayloads = listOf(
-                // 1. Official OneMe/MAX STORIES_SEND (215): owner + stories array
+                // 1. Clean OneMe STORIES_SEND (215): stories array without extra owner override
                 buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
                     put("stories", buildJsonArray {
                         add(
                             buildJsonObject {
                                 put("cid", JsonPrimitive(cid))
+                                put("media", mediaClean)
+                                if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
+                            }
+                        )
+                    })
+                },
+                // 2. Clean singular `story` with `attach` (matches OneMe mobile story composer)
+                buildJsonObject {
+                    put("story", buildJsonObject {
+                        put("cid", JsonPrimitive(cid + 1L))
+                        put("attach", mediaClean)
+                        if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
+                    })
+                },
+                // 3. Official OneMe/MAX STORIES_SEND (215): owner (numeric type 0) + stories array
+                buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = false))
+                    put("stories", buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("cid", JsonPrimitive(cid + 2L))
                                 put("media", mediaClean)
                                 put("elements", JsonArray(emptyList()))
                                 if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
@@ -6366,51 +6444,39 @@ class MaxClientEngine {
                         )
                     })
                 },
-                // 2. Singular `story` wrapper with `media` (matches MSG_SEND message wrapper pattern)
+                // 4. `stories` array with `attaches` + `privacy` + string owner type
                 buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("story", buildJsonObject {
-                        put("cid", JsonPrimitive(cid + 1L))
-                        put("media", mediaFull)
-                        put("elements", JsonArray(emptyList()))
-                        if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                    })
-                },
-                // 3. `stories` array with `attaches` + `privacy` (OneMe mobile gateway schema)
-                buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = true))
                     put("privacy", buildJsonObject { put("type", JsonPrimitive("ALL")) })
                     put("stories", buildJsonArray {
                         add(
                             buildJsonObject {
-                                put("cid", JsonPrimitive(cid + 2L))
+                                put("cid", JsonPrimitive(cid + 3L))
                                 put("attaches", buildJsonArray { add(mediaClean) })
                                 if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
                             }
                         )
                     })
                 },
-                // 4. Singular `story` wrapper with `attaches`
+                // 5. Singular `story` wrapper with `media` (`type` key)
                 buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
                     put("story", buildJsonObject {
-                        put("cid", JsonPrimitive(cid + 3L))
-                        put("attaches", buildJsonArray { add(mediaClean) })
+                        put("cid", JsonPrimitive(cid + 4L))
+                        put("media", mediaTypeKey)
+                        put("elements", JsonArray(emptyList()))
                         if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
                     })
                 },
-                // 5. Flat story payload with both `media` and `attaches`
-                buildJsonObject {
-                    put("cid", JsonPrimitive(cid + 4L))
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", mediaFull)
-                    put("attaches", buildJsonArray { add(mediaClean) })
-                    put("elements", JsonArray(emptyList()))
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                },
-                // 6. Minimal flat token payload (direct photoToken / videoId)
+                // 6. Flat payload with `attach` / `media` + `cid`
                 buildJsonObject {
                     put("cid", JsonPrimitive(cid + 5L))
+                    put("attach", mediaClean)
+                    put("media", mediaFull)
+                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
+                },
+                // 7. Minimal flat token payload (direct photoToken / videoId)
+                buildJsonObject {
+                    put("cid", JsonPrimitive(cid + 6L))
                     if (!isVideo && photoToken.isNotBlank()) put("photoToken", JsonPrimitive(photoToken))
                     if (!isVideo && photoId > 0L) put("photoId", JsonPrimitive(photoId))
                     if (isVideo && videoId > 0L) put("videoId", JsonPrimitive(videoId))
@@ -6421,17 +6487,17 @@ class MaxClientEngine {
 
             for (payload in storyPayloads) {
                 if (!isSocketOpen || !handshakeCompleted) {
-                    waitUntilConnected(4_500L)
+                    waitUntilConnected(5_000L)
                 }
                 postRes = sendRequestWithNotReadyRetry(
                     opcode = MaxOpcode.STORIES_SEND,
                     payload = payload,
-                    maxAttempts = 4,
+                    maxAttempts = 3,
                     retryDelayMs = 900L
                 )
                 if (postRes.isSuccess) break
                 val errLow = postRes.exceptionOrNull()?.message.orEmpty().lowercase()
-                if (errLow.contains("disabled") || errLow.contains("forbidden") || errLow.contains("denied") || errLow.contains("method.not.found")) {
+                if (errLow.contains("feature.disabled") || errLow.contains("forbidden") || errLow.contains("denied")) {
                     break
                 }
             }
@@ -7798,24 +7864,25 @@ class MaxClientEngine {
      */
     suspend fun resolveOfficialDigitalIdMiniAppUrl(platform: String = "android"): MaxResolvedLink {
         if (!isSocketOpen || !handshakeCompleted) {
-            waitUntilConnected(4_500L)
+            waitUntilConnected(5_000L)
         }
 
         var botUserId = 0L
         var botChatId = 0L
-        var rawWebAppUrl = ""
+        var rawWebAppUrl = serverDigitalIdUrl.orEmpty()
         var title = "Цифровой ID"
 
-        // 1. Check already known chats/users for official MAX Digital ID bot (@digitalid_bot / Цифровой ID)
+        // 1. Check already known chats/users for official MAX Digital ID / Gosuslugi bot
         val knownMatchUser = usersById.values.firstOrNull { u ->
             val un = u.username.lowercase()
             val fn = u.fullName.lowercase()
             un == "digitalid_bot" || un == "digital_id_bot" || un == "digitalid" ||
-                (u.isBot && (fn.contains("цифровой id") || fn.contains("цифровой айди")))
+                un == "id_bot" || un == "gosuslugi_bot" || un == "gosuslugi" ||
+                (u.isBot && (fn.contains("цифровой id") || fn.contains("цифровой айди") || fn.contains("digital id")))
         }
         if (knownMatchUser != null) {
             botUserId = knownMatchUser.id
-            rawWebAppUrl = knownMatchUser.webAppUrl.orEmpty()
+            if (rawWebAppUrl.isBlank()) rawWebAppUrl = knownMatchUser.webAppUrl.orEmpty()
             if (knownMatchUser.fullName.isNotBlank()) title = knownMatchUser.fullName
         }
         val knownMatchChat = _chats.value.firstOrNull { c ->
@@ -7835,12 +7902,14 @@ class MaxClientEngine {
             if (knownMatchChat.title.isNotBlank()) title = knownMatchChat.title
         }
 
-        // 2. Resolve official @digitalid_bot link via LINK_INFO (89) if not already found
+        // 2. Resolve official Digital ID / Gosuslugi bot handles via LINK_INFO (89)
         if (botUserId <= 0L && isSocketOpen && handshakeCompleted) {
             val linkCandidates = listOf(
                 "https://max.ru/digitalid_bot",
                 "https://max.ru/digital_id_bot",
-                "https://max.ru/digitalid"
+                "https://max.ru/id_bot",
+                "https://max.ru/gosuslugi_bot",
+                "https://max.ru/gosuslugi"
             )
             for (cand in linkCandidates) {
                 val res = sendRequest(
@@ -7860,7 +7929,7 @@ class MaxClientEngine {
                     ?: cObj?.str("webAppUrl")
                     ?: chatObj?.str("webAppUrl")
                     ?: ""
-                if (resolvedUid > 0L || resolvedAppUrl.isNotBlank()) {
+                if (resolvedUid > 0L || (resolvedAppUrl.isNotBlank() && !isGenericMaxProfileUrl(resolvedAppUrl))) {
                     if (resolvedUid > 0L) botUserId = resolvedUid
                     if (resolvedCid != 0L) botChatId = resolvedCid
                     if (resolvedAppUrl.isNotBlank()) rawWebAppUrl = resolvedAppUrl
@@ -7876,7 +7945,7 @@ class MaxClientEngine {
 
         // 3. Fallback search via PUBLIC_SEARCH (60) for official MAX Digital ID bot
         if (botUserId <= 0L && isSocketOpen && handshakeCompleted) {
-            for (q in listOf("digitalid_bot", "Цифровой ID")) {
+            for (q in listOf("Цифровой ID", "digitalid_bot", "Госуслуги")) {
                 val searchRes = sendRequest(
                     MaxOpcode.PUBLIC_SEARCH,
                     buildJsonObject {
@@ -7890,8 +7959,9 @@ class MaxClientEngine {
                     .firstOrNull { u ->
                         val un = u.username.lowercase()
                         val fn = u.fullName.lowercase()
-                        un.contains("digitalid") || un.contains("digital_id") ||
-                            fn.contains("цифровой id") || fn.contains("цифровой айди")
+                        un.contains("digitalid") || un.contains("digital_id") || un == "id_bot" ||
+                            fn.contains("цифровой id") || fn.contains("цифровой айди") ||
+                            (u.isBot && u.isVerified && fn.contains("госуслуг"))
                     }
                 if (match != null) {
                     usersById[match.id] = match
@@ -7912,7 +7982,7 @@ class MaxClientEngine {
                 startParam = "",
                 platform = platform
             )
-            if (signedUrl.isNotBlank()) {
+            if (signedUrl.isNotBlank() && !isGenericMaxProfileUrl(signedUrl)) {
                 return MaxResolvedLink(
                     kind = "DIGITAL_ID_MINIAPP",
                     chatId = botChatId.takeIf { it != 0L },
@@ -7923,14 +7993,24 @@ class MaxClientEngine {
             }
         }
 
-        // 5. Direct official MAX Digital ID / Gosuslugi portal fallback if WEB_APP_INFO unavailable
-        val fallbackUrl = rawWebAppUrl.takeIf { it.startsWith("https://", ignoreCase = true) }
-            ?: "https://max.ru/digitalid"
+        // 5. Only return a verified non-generic Mini App URL; NEVER dump user onto broken https://max.ru/digitalid 404 page
+        val verifiedDirect = rawWebAppUrl.takeIf {
+            it.startsWith("https://", ignoreCase = true) && !isGenericMaxProfileUrl(it)
+        }.orEmpty()
+        if (verifiedDirect.isNotBlank()) {
+            return MaxResolvedLink(
+                kind = "DIGITAL_ID_MINIAPP",
+                chatId = botChatId.takeIf { it != 0L },
+                userId = botUserId.takeIf { it > 0L },
+                url = verifiedDirect,
+                title = title
+            )
+        }
         return MaxResolvedLink(
-            kind = "DIGITAL_ID_WEB",
+            kind = "DIGITAL_ID_UNAVAILABLE",
             chatId = botChatId.takeIf { it != 0L },
             userId = botUserId.takeIf { it > 0L },
-            url = fallbackUrl,
+            url = "",
             title = title
         )
     }
@@ -7944,8 +8024,8 @@ class MaxClientEngine {
                 resolveOfficialDigitalIdMiniAppUrl(platform = platform)
             }.getOrElse {
                 MaxResolvedLink(
-                    kind = "DIGITAL_ID_WEB",
-                    url = "https://max.ru/digitalid",
+                    kind = "DIGITAL_ID_UNAVAILABLE",
+                    url = "",
                     title = "Цифровой ID"
                 )
             }
@@ -10549,7 +10629,59 @@ class MaxClientEngine {
 
     // --- Two-Factor Authentication (Cloud Password 2FA) ---
 
+    private fun extractTwoFactorHintFromJson(obj: JsonObject) {
+        val nested = obj.obj("details")
+            ?: obj.obj("twoFa")
+            ?: obj.obj("twoFactor")
+            ?: obj.obj("twoFactorAuth")
+            ?: obj.obj("password")
+            ?: obj.obj("passwordChallenge")
+            ?: obj
+        val explicitFlag = nested.boolOrNull("hasPassword")
+            ?: nested.boolOrNull("enabled")
+            ?: nested.boolOrNull("isEnabled")
+            ?: nested.boolOrNull("passwordSet")
+            ?: nested.boolOrNull("has2fa")
+            ?: nested.boolOrNull("is2faEnabled")
+            ?: nested.boolOrNull("passwordEnabled")
+            ?: obj.boolOrNull("TWO_FACTOR_AUTH")
+            ?: obj.boolOrNull("PASSWORD_ENABLED")
+            ?: obj.boolOrNull("hasPassword")
+        val stateStr = (nested.str("state") ?: nested.str("status") ?: obj.str("twoFactorState")).orEmpty().uppercase()
+        val hint = nested.str("hint")
+            ?: nested.str("passwordHint")
+            ?: obj.str("passwordHint")
+            ?: obj.str("hint")
+            ?: ""
+        val email = nested.str("email")
+            ?: nested.str("recoveryEmail")
+            ?: nested.str("maskedEmail")
+            ?: obj.str("recoveryEmail")
+            ?: ""
+        val inferredEnabled = when {
+            explicitFlag != null -> explicitFlag
+            stateStr in setOf("ENABLED", "ACTIVE", "SET", "ON", "CONFIGURED") -> true
+            stateStr in setOf("DISABLED", "OFF", "NONE", "NOT_SET") -> false
+            obj.obj("passwordChallenge") != null -> true
+            hint.isNotBlank() || email.isNotBlank() -> true
+            else -> null
+        }
+        if (inferredEnabled != null) {
+            storage.putString(slotKey(KEY_2FA_ENABLED), if (inferredEnabled) "1" else "0")
+            if (hint.isNotBlank()) storage.putString(slotKey(KEY_2FA_HINT), hint)
+            _twoFactorStatus.value = _twoFactorStatus.value.copy(
+                isEnabled = inferredEnabled,
+                hint = hint.ifBlank { _twoFactorStatus.value.hint },
+                email = email.ifBlank { _twoFactorStatus.value.email },
+                trackId = nested.str("trackId") ?: obj.str("trackId") ?: _twoFactorStatus.value.trackId
+            )
+        }
+    }
+
     suspend fun fetchTwoFactorStatus(): MaxTwoFactorStatus {
+        if (!isSocketOpen || !handshakeCompleted) {
+            waitUntilConnected(4_500L)
+        }
         if (!isSocketOpen || !handshakeCompleted) {
             return _twoFactorStatus.value
         }
@@ -10558,30 +10690,72 @@ class MaxClientEngine {
             buildJsonObject {}
         )
         res.onSuccess { p ->
-            val container = p.obj("details") ?: p.obj("twoFa") ?: p.obj("password") ?: p
-            val enabled = container.boolOrNull("hasPassword")
+            val container = p.obj("details")
+                ?: p.obj("twoFa")
+                ?: p.obj("twoFactor")
+                ?: p.obj("twoFactorAuth")
+                ?: p.obj("password")
+                ?: p.obj("passwordChallenge")
+                ?: p.obj("info")
+                ?: p.obj("result")
+                ?: p
+            val stateStr = (container.str("state") ?: container.str("status") ?: p.str("state") ?: p.str("status")).orEmpty().uppercase()
+            val hint = container.str("hint")
+                ?: container.str("passwordHint")
+                ?: p.str("hint")
+                ?: p.str("passwordHint")
+                ?: ""
+            val email = container.str("email")
+                ?: container.str("recoveryEmail")
+                ?: container.str("maskedEmail")
+                ?: p.str("email")
+                ?: p.str("recoveryEmail")
+                ?: ""
+            val trackId = container.str("trackId") ?: p.str("trackId") ?: _twoFactorStatus.value.trackId
+            val explicitBool = container.boolOrNull("hasPassword")
                 ?: container.boolOrNull("enabled")
                 ?: container.boolOrNull("isEnabled")
                 ?: container.boolOrNull("passwordSet")
                 ?: container.boolOrNull("has2fa")
-                ?: !container.str("hint").isNullOrBlank()
-                ?: false
-            val hint = container.str("hint") ?: container.str("passwordHint") ?: p.str("hint").orEmpty()
-            val email = container.str("email") ?: container.str("recoveryEmail") ?: p.str("email").orEmpty()
-            val trackId = container.str("trackId") ?: p.str("trackId") ?: _twoFactorStatus.value.trackId
+                ?: container.boolOrNull("is2faEnabled")
+                ?: container.boolOrNull("passwordEnabled")
+                ?: container.boolOrNull("active")
+                ?: container.boolOrNull("configured")
+                ?: p.boolOrNull("hasPassword")
+                ?: p.boolOrNull("enabled")
+            val cachedKnownEnabled = storage.getString(slotKey(KEY_2FA_ENABLED)) == "1"
+            val enabled = when {
+                explicitBool != null -> explicitBool
+                stateStr in setOf("ENABLED", "ACTIVE", "SET", "ON", "CONFIGURED") -> true
+                stateStr in setOf("DISABLED", "OFF", "NONE", "NOT_SET") -> false
+                p.obj("passwordChallenge") != null || container.obj("passwordChallenge") != null -> true
+                hint.isNotBlank() || email.isNotBlank() -> true
+                container.boolOrNull("hasEmail") == true || container.boolOrNull("hasHint") == true -> true
+                cachedKnownEnabled -> true
+                else -> false
+            }
             val minLen = container.intOrNull("minPasswordLength")
                 ?: container.intOrNull("minLength")
+                ?: p.intOrNull("minPasswordLength")
                 ?: 6
+            storage.putString(slotKey(KEY_2FA_ENABLED), if (enabled) "1" else "0")
+            if (hint.isNotBlank()) storage.putString(slotKey(KEY_2FA_HINT), hint)
             _twoFactorStatus.value = MaxTwoFactorStatus(
                 isEnabled = enabled,
-                hint = hint,
+                hint = hint.ifBlank { if (enabled) storage.getString(slotKey(KEY_2FA_HINT)).orEmpty() else "" },
                 email = email,
                 trackId = trackId,
                 minPasswordLength = minLen.coerceIn(4, 32),
                 isLoaded = true
             )
         }.onFailure {
-            _twoFactorStatus.value = _twoFactorStatus.value.copy(isLoaded = true)
+            val cachedEnabled = storage.getString(slotKey(KEY_2FA_ENABLED)) == "1"
+            val cachedHint = storage.getString(slotKey(KEY_2FA_HINT)).orEmpty()
+            _twoFactorStatus.value = _twoFactorStatus.value.copy(
+                isEnabled = _twoFactorStatus.value.isEnabled || cachedEnabled,
+                hint = _twoFactorStatus.value.hint.ifBlank { cachedHint },
+                isLoaded = true
+            )
         }
         return _twoFactorStatus.value
     }
@@ -10594,6 +10768,7 @@ class MaxClientEngine {
         val cleanPass = password.trim()
         val minLen = _twoFactorStatus.value.minPasswordLength.coerceAtLeast(4)
         if (cleanPass.length < minLen) return "Пароль должен содержать минимум $minLen символов"
+        if (!isSocketOpen || !handshakeCompleted) waitUntilConnected(4_500L)
         if (!isSocketOpen || !handshakeCompleted) return "Нет подключения к серверу MAX"
         val curTrack = _twoFactorStatus.value.trackId
         val res = sendRequest(
@@ -10608,6 +10783,8 @@ class MaxClientEngine {
         return res.fold(
             onSuccess = { p ->
                 val newTrack = p.str("trackId") ?: curTrack
+                storage.putString(slotKey(KEY_2FA_ENABLED), "1")
+                storage.putString(slotKey(KEY_2FA_HINT), hint.trim())
                 _twoFactorStatus.value = _twoFactorStatus.value.copy(
                     isEnabled = true,
                     hint = hint.trim(),
@@ -10711,6 +10888,8 @@ class MaxClientEngine {
         )
         return res.fold(
             onSuccess = {
+                storage.putString(slotKey(KEY_2FA_ENABLED), "0")
+                storage.remove(slotKey(KEY_2FA_HINT))
                 _twoFactorStatus.value = _twoFactorStatus.value.copy(
                     isEnabled = false,
                     hint = "",

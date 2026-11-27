@@ -735,11 +735,12 @@ fun FluxRootApp(
 
                     Box(modifier = Modifier.fillMaxSize()) {
                         if (useBottomBar) {
-                            // Smooth horizontal sliding pager (0 offscreen pages in Ultra Optimization mode)
+                            // Zero-lag horizontal pager: never read currentPageOffsetFraction in parent scope!
                             HorizontalPager(
                                 state = bottomPagerState,
-                                beyondViewportPageCount = if (visualConfig.isUltraLite) 0 else 1,
+                                beyondViewportPageCount = 0,
                                 userScrollEnabled = true,
+                                key = { it },
                                 modifier = Modifier.fillMaxSize()
                             ) { page ->
                                 when (page) {
@@ -767,8 +768,7 @@ fun FluxRootApp(
                             }
 
                             FluxBottomNavigationPill(
-                                selectedPage = bottomPagerState.currentPage.coerceIn(0, 2),
-                                pageOffsetFraction = bottomPagerState.currentPageOffsetFraction,
+                                pagerState = bottomPagerState,
                                 unreadCount = totalUnread,
                                 onSelectPage = { targetPage ->
                                     val clamped = targetPage.coerceIn(0, 2)
@@ -778,7 +778,7 @@ fun FluxRootApp(
                                         } else {
                                             bottomPagerState.animateScrollToPage(
                                                 clamped,
-                                                animationSpec = tween(navAnimMs.coerceIn(180, 280), easing = FastOutSlowInEasing)
+                                                animationSpec = tween(navAnimMs.coerceIn(170, 250), easing = FastOutSlowInEasing)
                                             )
                                         }
                                     }
@@ -1214,8 +1214,8 @@ fun FluxRootApp(
                                 onSetPasscode = { enabled, pin -> viewModel.setPasscode(enabled, pin) },
                                 onSetBiometricUnlock = { viewModel.setBiometricUnlockEnabled(it) },
                                 onAutoLockMinutesChange = { mins -> viewModel.setAutoLockMinutes(mins) },
-                                onOpenTwoFactor = { navController.navigate("settings/${SettingsSection.TWO_FACTOR.name}") },
-                                onOpenBlacklist = { navController.navigate("settings/${SettingsSection.BLOCKED.name}") },
+                                onOpenTwoFactor = { navController.navigate("settings_sub/${SettingsSection.TWO_FACTOR.name}") },
+                                onOpenBlacklist = { navController.navigate("settings_sub/${SettingsSection.BLOCKED.name}") },
                                 onFetchSessions = { viewModel.fetchSessions() },
                                 onTerminateSession = { sid -> viewModel.terminateSession(sid) },
                                 onTerminateAllOtherSessions = { viewModel.terminateAllOtherSessions() },
@@ -1349,7 +1349,7 @@ fun FluxRootApp(
                                 onUpdatePrivacyToggle = { key, enabled -> viewModel.updatePrivacyToggle(key, enabled) },
                                 onAutoLockMinutesChange = { mins -> viewModel.setAutoLockMinutes(mins) },
                                 blockedCount = blockedList.size,
-                                onOpenBlacklist = { navController.navigate("settings/${SettingsSection.BLOCKED.name}") },
+                                onOpenBlacklist = { navController.navigate("settings_sub/${SettingsSection.BLOCKED.name}") },
                                 onFetchBlocked = { viewModel.fetchBlockedUsers() },
                                 onUnblock = { uid -> viewModel.unblockUser(uid) }
                             )

@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -70,9 +71,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -1076,11 +1080,10 @@ private fun NavStylePreviewOptionCard(
  */
 @Composable
 fun FluxBottomNavigationPill(
-    selectedPage: Int,
+    pagerState: PagerState,
     unreadCount: Int,
     onSelectPage: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-    pageOffsetFraction: Float = 0f
+    modifier: Modifier = Modifier
 ) {
     val visual = LocalFluxVisualConfig.current
     val haptic = LocalHapticFeedback.current
@@ -1088,8 +1091,8 @@ fun FluxBottomNavigationPill(
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.45f
 
     val containerColor = when {
-        isGlass && isDark -> Color(0xFF141B29).copy(alpha = 0.86f)
-        isGlass -> Color(0xFFFFFFFF).copy(alpha = 0.86f)
+        isGlass && isDark -> Color(0xFF141B29).copy(alpha = 0.88f)
+        isGlass -> Color(0xFFFFFFFF).copy(alpha = 0.88f)
         isDark -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
         else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.98f)
     }
@@ -1110,40 +1113,34 @@ fun FluxBottomNavigationPill(
         else MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.45f else 0.25f)
     )
 
-    val items: List<Triple<Int, String, ImageVector>> = listOf(
-        Triple(0, "Чаты", Icons.AutoMirrored.Rounded.Chat),
-        Triple(1, "Контакты", Icons.Rounded.People),
-        Triple(2, "Настройки", Icons.Rounded.Settings)
-    )
+    val items = remember {
+        listOf(
+            Triple(0, "Чаты", Icons.AutoMirrored.Rounded.Chat),
+            Triple(1, "Контакты", Icons.Rounded.People),
+            Triple(2, "Настройки", Icons.Rounded.Settings)
+        )
+    }
 
     var isDragging by remember { mutableStateOf(false) }
-    var dragFraction by remember { mutableFloatStateOf(selectedPage.coerceIn(0, 2).toFloat()) }
-    var lastHapticIdx by remember { mutableIntStateOf(selectedPage.coerceIn(0, 2)) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+    var lastHapticIdx by remember { mutableIntStateOf(0) }
+    var trackWidthPx by remember { mutableIntStateOf(0) }
     val currentOnSelect by rememberUpdatedState(onSelectPage)
 
-    LaunchedEffect(selectedPage, isDragging) {
-        if (!isDragging) {
-            dragFraction = selectedPage.coerceIn(0, 2).toFloat()
-            lastHapticIdx = selectedPage.coerceIn(0, 2)
+    // Only recomposes tab labels/icons when crossing a tab midpoint (1-2x per swipe, NOT 120fps)
+    val highlightedPage by remember(pagerState) {
+        derivedStateOf {
+            val f = if (isDragging) {
+                dragFraction
+            } else {
+                (pagerState.currentPage.toFloat() + pagerState.currentPageOffsetFraction)
+            }
+            f.roundToInt().coerceIn(0, items.lastIndex)
         }
     }
 
-    val livePagerFraction = (selectedPage.toFloat() + pageOffsetFraction).coerceIn(0f, items.lastIndex.toFloat())
-    val animatedFraction by animateFloatAsState(
-        targetValue = if (isDragging) dragFraction else livePagerFraction,
-        animationSpec = if (isDragging || kotlin.math.abs(pageOffsetFraction) > 0.005f) {
-            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh)
-        } else {
-            spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow)
-        },
-        label = "bottom_slider_fraction"
-    )
-    val thumbScale by animateFloatAsState(
-        targetValue = if (isDragging) 1.04f else 1f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
-        label = "bottom_slider_scale"
-    )
-    val highlightedPage = animatedFraction.roundToInt().coerceIn(0, items.lastIndex)
+    val activeTint = MaterialTheme.colorScheme.primary
+    val inactiveTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f)
 
     Box(
         modifier = modifier
@@ -1156,23 +1153,23 @@ fun FluxBottomNavigationPill(
             shape = CircleShape,
             color = containerColor,
             border = borderStroke,
-            shadowElevation = if (isDark) 10.dp else 8.dp,
+            shadowElevation = if (visual.isUltraLite) 0.dp else 4.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 396.dp)
-                .height(66.dp)
+                .height(64.dp)
                 .testTag("flux_bottom_nav_pill")
         ) {
-            BoxWithConstraints(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 6.dp, vertical = 6.dp)
+                    .onSizeChanged { trackWidthPx = it.width }
                     .pointerInput(items.size) {
                         detectTapGestures { offset ->
                             val segWidth = (size.width / items.size.toFloat()).coerceAtLeast(1f)
                             val idx = (offset.x / segWidth).toInt().coerceIn(0, items.lastIndex)
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            dragFraction = idx.toFloat()
                             lastHapticIdx = idx
                             currentOnSelect(idx)
                         }
@@ -1203,39 +1200,37 @@ fun FluxBottomNavigationPill(
                             onDragEnd = {
                                 val targetIdx = dragFraction.roundToInt().coerceIn(0, items.lastIndex)
                                 isDragging = false
-                                dragFraction = targetIdx.toFloat()
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 currentOnSelect(targetIdx)
                             },
                             onDragCancel = {
                                 isDragging = false
-                                dragFraction = selectedPage.coerceIn(0, items.lastIndex).toFloat()
                             }
                         )
                     }
             ) {
-                val segmentWidthDp = maxWidth / items.size
-                val thumbOffsetX by animateDpAsState(
-                    targetValue = segmentWidthDp * animatedFraction,
-                    animationSpec = if (isDragging) {
-                        spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh)
-                    } else {
-                        spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
-                    },
-                    label = "slider_thumb_offset"
-                )
-
-                // Gliding tactile slider thumb
+                // Pure GPU-translated thumb: reads pagerState inside graphicsLayer -> ZERO recompositions while swiping!
                 Surface(
                     shape = CircleShape,
                     color = thumbColor,
                     border = thumbBorder,
-                    shadowElevation = if (isDragging) 6.dp else 2.dp,
+                    shadowElevation = 0.dp,
                     modifier = Modifier
-                        .offset { IntOffset(thumbOffsetX.roundToPx(), 0) }
-                        .width(segmentWidthDp)
+                        .fillMaxWidth(1f / items.size.toFloat())
                         .fillMaxHeight()
-                        .scale(thumbScale)
+                        .graphicsLayer {
+                            val segW = if (trackWidthPx > 0) trackWidthPx / items.size.toFloat() else size.width
+                            val frac = if (isDragging) {
+                                dragFraction
+                            } else {
+                                (pagerState.currentPage.toFloat() + pagerState.currentPageOffsetFraction)
+                                    .coerceIn(0f, items.lastIndex.toFloat())
+                            }
+                            translationX = segW * frac
+                            val sc = if (isDragging) 1.03f else 1f
+                            scaleX = sc
+                            scaleY = sc
+                        }
                 ) {}
 
                 Row(
@@ -1244,19 +1239,7 @@ fun FluxBottomNavigationPill(
                 ) {
                     items.forEach { (idx, label, icon) ->
                         val selected = highlightedPage == idx
-                        val contentColor by animateColorAsState(
-                            targetValue = if (selected) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f)
-                            },
-                            label = "bottom_pill_tint_$idx"
-                        )
-                        val iconScale by animateFloatAsState(
-                            targetValue = if (selected) 1.12f else 0.96f,
-                            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
-                            label = "bottom_pill_icon_scale_$idx"
-                        )
+                        val contentColor = if (selected) activeTint else inactiveTint
 
                         Box(
                             modifier = Modifier
@@ -1269,12 +1252,12 @@ fun FluxBottomNavigationPill(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
                             ) {
-                                Box(modifier = Modifier.scale(iconScale)) {
+                                Box {
                                     Icon(
                                         imageVector = icon,
                                         contentDescription = label,
                                         tint = contentColor,
-                                        modifier = Modifier.size(22.dp)
+                                        modifier = Modifier.size(if (selected) 23.dp else 21.dp)
                                     )
                                     if (idx == 0 && unreadCount > 0) {
                                         Surface(

@@ -114,33 +114,66 @@ fun DigitalIdScreen(
 
     var resolvingService by remember { mutableStateOf(false) }
     var activeMiniApp by remember { mutableStateOf<MaxResolvedLink?>(null) }
+    var serviceNotice by remember { mutableStateOf<String?>(null) }
     var autoLaunchedOnce by remember { mutableStateOf(false) }
     var lookupInput by remember { mutableStateOf("") }
     var lookupBusy by remember { mutableStateOf(false) }
     var lookupResult by remember { mutableStateOf<UserProfileUi?>(null) }
     var lookupError by remember { mutableStateOf<String?>(null) }
 
-    fun launchOfficialDigitalId() {
+    fun launchOfficialDigitalId(isUserTap: Boolean = false) {
         if (resolvingService) return
         resolvingService = true
+        serviceNotice = null
         scope.launch {
             val resolved = runCatching { onResolveOfficialDigitalId() }.getOrElse {
                 MaxResolvedLink(
-                    kind = "DIGITAL_ID_WEB",
-                    url = "https://max.ru/digitalid",
+                    kind = "DIGITAL_ID_UNAVAILABLE",
+                    url = "",
                     title = "Цифровой ID MAX"
                 )
             }
             resolvingService = false
-            activeMiniApp = resolved
+            if (resolved.url.startsWith("https://", ignoreCase = true) &&
+                resolved.kind == "DIGITAL_ID_MINIAPP"
+            ) {
+                activeMiniApp = resolved
+            } else {
+                // Never dump the user onto the broken https://max.ru/digitalid 404 chat page!
+                val launchedOfficialApp = if (isUserTap) {
+                    runCatching {
+                        val pm = context.packageManager
+                        val launchIntent = pm.getLaunchIntentForPackage("ru.oneme.app")
+                            ?: pm.getLaunchIntentForPackage("ru.vk.max")
+                        if (launchIntent != null) {
+                            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(launchIntent)
+                            true
+                        } else false
+                    }.getOrDefault(false)
+                } else false
+
+                if (!launchedOfficialApp) {
+                    if (isUserTap) {
+                        // Open official Gosuslugi Digital ID portal directly inside Flux WebView
+                        activeMiniApp = MaxResolvedLink(
+                            kind = "DIGITAL_ID_WEB",
+                            url = "https://www.gosuslugi.ru/",
+                            title = "Госуслуги • Цифровой ID"
+                        )
+                    } else {
+                        serviceNotice = "Мини-приложение «Цифровой ID» доступно через официальный клиент MAX или портал Госуслуг — нажмите кнопку ниже."
+                    }
+                }
+            }
         }
     }
 
-    // Automatically open the official MAX «Цифровой ID» service page on first entry
+    // Silently check if MAX server exposes signed Digital ID Mini App URL on first entry
     LaunchedEffect(Unit) {
         if (!autoLaunchedOnce) {
             autoLaunchedOnce = true
-            launchOfficialDigitalId()
+            launchOfficialDigitalId(isUserTap = false)
         }
     }
 
@@ -248,8 +281,17 @@ fun DigitalIdScreen(
                         textAlign = TextAlign.Center
                     )
 
+                    serviceNotice?.let { notice ->
+                        Text(
+                            text = notice,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+
                     Button(
-                        onClick = { launchOfficialDigitalId() },
+                        onClick = { launchOfficialDigitalId(isUserTap = true) },
                         enabled = !resolvingService,
                         modifier = Modifier
                             .fillMaxWidth()

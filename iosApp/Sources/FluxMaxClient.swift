@@ -2308,7 +2308,7 @@ final class FluxMaxClient: ObservableObject {
         await withCheckedContinuation { cont in
             engine.resolveOfficialDigitalIdMiniAppUrlAsync(platform: "ios") { link in
                 let title = link.title.isEmpty ? "Цифровой ID MAX" : link.title
-                let url = link.url.isEmpty ? "https://max.ru/digitalid" : link.url
+                let url = link.url
                 cont.resume(returning: (
                     title: title,
                     url: url,

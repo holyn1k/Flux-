@@ -82,7 +82,7 @@ struct FluxDigitalIdView: View {
 
                     // Primary Launch Button: Real Official MAX Digital ID Page / Mini App
                     Button {
-                        launchOfficialDigitalId()
+                        launchOfficialDigitalId(isUserTap: true)
                     } label: {
                         HStack(spacing: 8) {
                             if isResolvingOfficial {
@@ -279,7 +279,7 @@ struct FluxDigitalIdView: View {
         .task {
             if !didAutoLaunch {
                 didAutoLaunch = true
-                launchOfficialDigitalId()
+                launchOfficialDigitalId(isUserTap: false)
             }
         }
         .fullScreenCover(item: $webLaunch) { launch in
@@ -310,7 +310,7 @@ struct FluxDigitalIdView: View {
         }
     }
 
-    private func launchOfficialDigitalId() {
+    private func launchOfficialDigitalId(isUserTap: Bool) {
         guard !isResolvingOfficial else { return }
         isResolvingOfficial = true
         statusText = "Подключение к официальному сервису MAX…"
@@ -318,13 +318,25 @@ struct FluxDigitalIdView: View {
             let res = await maxClient.resolveOfficialDigitalIdMiniApp()
             await MainActor.run {
                 isResolvingOfficial = false
-                statusText = nil
-                webLaunch = FluxDigitalIdWebLaunch(
-                    title: res.title,
-                    url: res.url,
-                    botId: res.botId,
-                    chatId: res.chatId
-                )
+                if res.url.lowercased().hasPrefix("https://") {
+                    statusText = nil
+                    webLaunch = FluxDigitalIdWebLaunch(
+                        title: res.title,
+                        url: res.url,
+                        botId: res.botId,
+                        chatId: res.chatId
+                    )
+                } else if isUserTap {
+                    statusText = nil
+                    webLaunch = FluxDigitalIdWebLaunch(
+                        title: "Госуслуги • Цифровой ID",
+                        url: "https://www.gosuslugi.ru/",
+                        botId: 0,
+                        chatId: 0
+                    )
+                } else {
+                    statusText = "Мини-приложение «Цифровой ID» доступно через официальный клиент MAX или портал Госуслуг — нажмите кнопку ниже."
+                }
             }
         }
     }
