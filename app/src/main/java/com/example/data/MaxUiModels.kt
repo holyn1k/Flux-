@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.compose.runtime.Immutable
 import com.example.localization.FluxStrings
@@ -18,10 +19,16 @@ import com.flux.shared.max.MaxChatMediaItem
 import com.flux.shared.max.MaxChatMember
 import com.flux.shared.max.MaxConnectionStatus
 import com.flux.shared.max.MaxFolder
+import com.flux.shared.max.MaxGroupCall
+import com.flux.shared.max.MaxGroupCallParticipant
 import com.flux.shared.max.MaxMessage
 import com.flux.shared.max.MaxSession
 import com.flux.shared.max.MaxStickerSet
+import com.flux.shared.max.MaxAdminPermissions
+import com.flux.shared.max.MaxJoinRequest
 import com.flux.shared.max.MaxStory
+import com.flux.shared.max.MaxStoryStats
+import com.flux.shared.max.MaxStoryViewer
 import com.flux.shared.max.MaxTextEntity
 import com.flux.shared.max.MaxTextEntityKind
 import com.flux.shared.max.MaxUser
@@ -250,12 +257,18 @@ sealed class MessageMediaUi {
         val emoji: String,
         val format: StickerFormatKind = StickerFormatKind.WEBP,
         val stickerId: Long = 0L,
-        val setId: Long = 0L
+        val setId: Long = 0L,
+        val lottieUrl: String? = null,
+        val isAnimated: Boolean = false
     ) : MessageMediaUi()
 
     data class Location(
         val latitude: Double,
-        val longitude: Double
+        val longitude: Double,
+        val isLive: Boolean = false,
+        val livePeriodSec: Int = 0,
+        val liveExpiresAtSec: Long = 0L,
+        val address: String = ""
     ) : MessageMediaUi()
 
     data class Contact(
@@ -322,7 +335,9 @@ data class MessageItemUi(
     val isSending: Boolean = false,
     val isDeletedByPeer: Boolean = false,
     val timestampMs: Long = timestamp.toLong() * 1000L,
-    val editHistory: List<MessageEditVersionUi> = emptyList()
+    val editHistory: List<MessageEditVersionUi> = emptyList(),
+    val isScheduled: Boolean = false,
+    val scheduledAtSec: Long = 0L
 )
 
 @Immutable
@@ -383,7 +398,76 @@ data class ChatMemberUi(
     val displayName: String,
     val avatarPath: String?,
     val roleLabel: String,
-    val isOnline: Boolean
+    val isOnline: Boolean,
+    val permissionsBitmask: Int = 0,
+    val customTitle: String = "",
+    val isBanned: Boolean = false
+)
+
+@Immutable
+data class AdminPermissionsUi(
+    val canPostMessages: Boolean = true,
+    val canDeleteMessages: Boolean = true,
+    val canBanUsers: Boolean = true,
+    val canPinMessages: Boolean = true,
+    val canInviteUsers: Boolean = true,
+    val canAddAdmins: Boolean = false,
+    val canChangeInfo: Boolean = true,
+    val customTitle: String = ""
+) {
+    fun toMax(): MaxAdminPermissions = MaxAdminPermissions(
+        canPostMessages = canPostMessages,
+        canDeleteMessages = canDeleteMessages,
+        canBanUsers = canBanUsers,
+        canPinMessages = canPinMessages,
+        canInviteUsers = canInviteUsers,
+        canAddAdmins = canAddAdmins,
+        canChangeInfo = canChangeInfo,
+        customTitle = customTitle
+    )
+
+    companion object {
+        fun fromBitmask(mask: Int, customTitle: String = ""): AdminPermissionsUi {
+            val m = MaxAdminPermissions.fromBitmask(mask, customTitle)
+            return AdminPermissionsUi(
+                canPostMessages = m.canPostMessages,
+                canDeleteMessages = m.canDeleteMessages,
+                canBanUsers = m.canBanUsers,
+                canPinMessages = m.canPinMessages,
+                canInviteUsers = m.canInviteUsers,
+                canAddAdmins = m.canAddAdmins,
+                canChangeInfo = m.canChangeInfo,
+                customTitle = m.customTitle
+            )
+        }
+    }
+}
+
+@Immutable
+data class JoinRequestUi(
+    val userId: Long,
+    val displayName: String,
+    val username: String,
+    val avatarPath: String?,
+    val requestedAtSec: Long,
+    val note: String = ""
+)
+
+@Immutable
+data class StoryViewerUi(
+    val userId: Long,
+    val displayName: String,
+    val avatarPath: String?,
+    val viewedAtSec: Long,
+    val reactionEmoji: String = ""
+)
+
+@Immutable
+data class StoryStatsUi(
+    val storyId: Long,
+    val viewsCount: Int,
+    val reactionsCount: Int,
+    val viewers: List<StoryViewerUi> = emptyList()
 )
 
 data class ChatFullProfileUi(
@@ -482,13 +566,17 @@ data class StickerItemUi(
     val height: Int = 512,
     val format: StickerFormatKind = StickerFormatKind.WEBP,
     val stickerId: Long = 0L,
-    val remoteUrl: String? = null
+    val remoteUrl: String? = null,
+    val lottieUrl: String? = null,
+    val isAnimated: Boolean = false
 )
 
 data class StickerSetUi(
     val id: Long,
     val title: String,
-    val stickers: List<StickerItemUi>
+    val stickers: List<StickerItemUi>,
+    val isAnimated: Boolean = false,
+    val isInstalled: Boolean = true
 )
 
 data class GifItemUi(
@@ -551,17 +639,28 @@ data class ForumTopicUi(
 data class GroupCallParticipantUi(
     val userId: Long,
     val displayName: String,
-    val isMuted: Boolean,
-    val isSpeaking: Boolean
+    val avatarUrl: String? = null,
+    val isMuted: Boolean = false,
+    val isSpeaking: Boolean = false,
+    val isVideoEnabled: Boolean = false,
+    val isScreenSharing: Boolean = false,
+    val isHost: Boolean = false
 )
 
 data class GroupCallUi(
     val callId: Int,
-    val chatId: Long,
+    val serverCallId: String = "",
+    val chatId: Long = 0L,
     val title: String,
-    val participantCount: Int,
-    val isMyMuted: Boolean,
-    val canEndCall: Boolean,
+    val joinLink: String = "",
+    val isVideo: Boolean = true,
+    val participantCount: Int = 1,
+    val isMyMuted: Boolean = false,
+    val isCameraEnabled: Boolean = false,
+    val isScreenSharing: Boolean = false,
+    val isNoiseSuppressionEnabled: Boolean = true,
+    val canEndCall: Boolean = true,
+    val statusText: String = "",
     val participants: List<GroupCallParticipantUi> = emptyList()
 )
 
@@ -643,10 +742,56 @@ object MaxUiHelpers {
         }
     }
 
+    fun resolveDisplayName(context: Context, uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && cursor.moveToFirst()) {
+                cursor.getString(idx)?.trim()?.takeIf { it.isNotBlank() }
+            } else null
+        } ?: uri.lastPathSegment
+            ?.substringAfterLast('/')
+            ?.substringAfterLast(':')
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+    }.getOrNull()
+
+    fun copyUriKeepingOriginalName(context: Context, uri: Uri, fallbackPrefix: String = "file"): Pair<File, String>? = runCatching {
+        val resolver = context.contentResolver
+        val mime = resolver.getType(uri)
+        val rawName = resolveDisplayName(context, uri)
+            ?.replace('/', '_')
+            ?.replace('\\', '_')
+            ?.trim()
+        val originalName = if (!rawName.isNullOrBlank()) {
+            rawName
+        } else {
+            val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)?.let { ".$it" } ?: ""
+            "${fallbackPrefix}_${System.currentTimeMillis()}$ext"
+        }
+        val safeDiskName = originalName
+            .replace(Regex("""[<>:"/\\|?*\u0000-\u001F]"""), "_")
+            .ifBlank { "${fallbackPrefix}_${System.currentTimeMillis()}" }
+        val outDir = File(context.cacheDir, "flux_uploads").apply { mkdirs() }
+        val target = File(outDir, "${System.currentTimeMillis()}_$safeDiskName")
+        resolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(target).use { output ->
+                input.copyTo(output)
+            }
+        }
+        if (target.exists() && target.length() > 0L) target to originalName else null
+    }.getOrNull()
+
     fun copyUriToTempFile(context: Context, uri: Uri, prefix: String): File? = runCatching {
         val resolver = context.contentResolver
         val mime = resolver.getType(uri)
-        val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)?.let { ".$it" } ?: ".bin"
+        val originalName = resolveDisplayName(context, uri)
+        val extFromName = originalName
+            ?.substringAfterLast('.', "")
+            ?.takeIf { it.isNotBlank() && it.length <= 12 && it.all { ch -> ch.isLetterOrDigit() } }
+            ?.let { ".$it" }
+        val ext = extFromName
+            ?: MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)?.let { ".$it" }
+            ?: ".bin"
         val outDir = File(context.cacheDir, "flux_uploads").apply { mkdirs() }
         val target = File(outDir, "${prefix}_${System.currentTimeMillis()}$ext")
         resolver.openInputStream(uri)?.use { input ->
@@ -781,13 +926,19 @@ fun MaxAttachment.toUi(): MessageMediaUi = when (this) {
         localPath = null,
         remoteUrl = url,
         emoji = emoji,
-        format = StickerFormatKind.WEBP,
+        format = if (isAnimated || !lottieUrl.isNullOrBlank()) StickerFormatKind.TGS else StickerFormatKind.WEBP,
         stickerId = stickerId,
-        setId = setId
+        setId = setId,
+        lottieUrl = lottieUrl,
+        isAnimated = isAnimated || !lottieUrl.isNullOrBlank()
     )
     is MaxAttachment.Location -> MessageMediaUi.Location(
         latitude = latitude,
-        longitude = longitude
+        longitude = longitude,
+        isLive = isLive,
+        livePeriodSec = livePeriodSec,
+        liveExpiresAtSec = liveExpiresAtSec,
+        address = address
     )
     is MaxAttachment.Contact -> MessageMediaUi.Contact(
         userId = userId,
@@ -867,13 +1018,16 @@ fun MaxMessage.toUi(): MessageItemUi = MessageItemUi(
     isSending = isSending,
     isDeletedByPeer = isDeletedByPeer,
     timestampMs = timestampMs,
-    editHistory = editHistory.map { MessageEditVersionUi(text = it.text, timestampMs = it.timestampMs) }
+    editHistory = editHistory.map { MessageEditVersionUi(text = it.text, timestampMs = it.timestampMs) },
+    isScheduled = isScheduled,
+    scheduledAtSec = scheduledAtSec
 )
 
 fun MaxStickerSet.toUi(): StickerSetUi = StickerSetUi(
     id = id,
     title = title,
     stickers = stickers.map { st ->
+        val animated = st.isAnimated || !st.lottieUrl.isNullOrBlank()
         StickerItemUi(
             fileId = st.id.toInt(),
             localPath = null,
@@ -881,11 +1035,15 @@ fun MaxStickerSet.toUi(): StickerSetUi = StickerSetUi(
             emoji = st.emoji,
             width = st.width,
             height = st.height,
-            format = StickerFormatKind.WEBP,
+            format = if (animated) StickerFormatKind.TGS else StickerFormatKind.WEBP,
             stickerId = st.id,
-            remoteUrl = st.url
+            remoteUrl = st.url,
+            lottieUrl = st.lottieUrl,
+            isAnimated = animated
         )
-    }
+    },
+    isAnimated = isAnimated || stickers.any { it.isAnimated || !it.lottieUrl.isNullOrBlank() },
+    isInstalled = isInstalled
 )
 
 fun MaxUser.toUi(): UserProfileUi = UserProfileUi(
@@ -1005,12 +1163,67 @@ fun MaxCallRecord.toUi(): CallRecordUi = CallRecordUi(
     isMissed = isMissed
 )
 
+fun MaxGroupCallParticipant.toUi(): GroupCallParticipantUi = GroupCallParticipantUi(
+    userId = userId,
+    displayName = displayName,
+    avatarUrl = avatarUrl,
+    isMuted = isMuted,
+    isSpeaking = isSpeaking,
+    isVideoEnabled = isVideoEnabled,
+    isScreenSharing = isScreenSharing,
+    isHost = isHost
+)
+
+fun MaxGroupCall.toUi(): GroupCallUi = GroupCallUi(
+    callId = callId.hashCode(),
+    serverCallId = callId,
+    chatId = chatId,
+    title = title,
+    joinLink = joinLink,
+    isVideo = isVideo,
+    participantCount = participants.size.coerceAtLeast(1),
+    isMyMuted = isMuted,
+    isCameraEnabled = isCameraEnabled,
+    isScreenSharing = isScreenSharing,
+    isNoiseSuppressionEnabled = isNoiseSuppressionEnabled,
+    canEndCall = isHost,
+    statusText = statusText,
+    participants = participants.map { it.toUi() }
+)
+
 fun MaxChatMember.toUi(): ChatMemberUi = ChatMemberUi(
     userId = user.id,
     displayName = user.fullName,
     avatarPath = user.avatarUrl,
-    roleLabel = role,
-    isOnline = user.isOnline
+    roleLabel = customTitle.ifBlank { role },
+    isOnline = user.isOnline,
+    permissionsBitmask = permissionsBitmask,
+    customTitle = customTitle,
+    isBanned = isBanned
+)
+
+fun MaxStoryViewer.toUi(): StoryViewerUi = StoryViewerUi(
+    userId = userId,
+    displayName = displayName,
+    avatarPath = avatarUrl,
+    viewedAtSec = viewedAtSec,
+    reactionEmoji = reactionEmoji
+)
+
+fun MaxStoryStats.toUi(): StoryStatsUi = StoryStatsUi(
+    storyId = storyId,
+    viewsCount = viewsCount,
+    reactionsCount = reactionsCount,
+    viewers = viewers.map { it.toUi() }
+)
+
+fun MaxJoinRequest.toUi(): JoinRequestUi = JoinRequestUi(
+    userId = user.id,
+    displayName = user.fullName,
+    username = user.username,
+    avatarPath = user.avatarUrl,
+    requestedAtSec = requestedAtSec,
+    note = note
 )
 
 fun MaxChatMediaItem.toUi(): SharedMediaItemUi = when (val att = attachment) {

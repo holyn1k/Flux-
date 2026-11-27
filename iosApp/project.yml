@@ -26,6 +26,7 @@ targets:
         NSPhotoLibraryUsageDescription: "Нужен доступ к галерее для отправки фотографий и видео"
         NSPhotoLibraryAddUsageDescription: "Нужен доступ к галерее для сохранения медиа из чатов MAX"
         NSContactsUsageDescription: "Нужен доступ к контактам для поиска друзей в MAX"
+        NSFaceIDUsageDescription: "Используется для быстрой разблокировки приложения flux с помощью Face ID"
         NSLocationWhenInUseUsageDescription: "Доступ к геолокации нужен для отправки местоположения и поддержания фоновых уведомлений MAX на iPhone (координаты никуда не передаются)"
         NSLocationAlwaysAndWhenInUseUsageDescription: "Постоянный доступ к геолокации («Всегда») с минимальной точностью (3 км) нужен исключительно для работы фоновых уведомлений на iPhone. Ваши координаты никуда не передаются и не сохраняются."
         NSLocationAlwaysUsageDescription: "Постоянный доступ к геолокации («Всегда») с минимальной точностью (3 км) нужен исключительно для работы фоновых уведомлений на iPhone. Ваши координаты никуда не передаются и не сохраняются."
@@ -78,3 +79,44 @@ targets:
     dependencies:
       - framework: ../shared/build/XCFrameworks/release/FluxShared.xcframework
         embed: false
+      - target: FluxShareExtension
+        embed: true
+
+  FluxShareExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ShareExtension
+    info:
+      path: ShareExtension/Info.plist
+      properties:
+        CFBundleDisplayName: flux
+        CFBundleName: FluxShareExtension
+        CFBundleShortVersionString: "1.1"
+        CFBundleVersion: "2"
+        NSExtension:
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsImageWithMaxCount: 1
+              NSExtensionActivationSupportsFileWithMaxCount: 1
+          NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).ShareViewController"
+          NSExtensionPointIdentifier: com.apple.share-services
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ru.flux.app.ShareExtension
+        PRODUCT_NAME: FluxShareExtension
+        MARKETING_VERSION: "1.1"
+        CURRENT_PROJECT_VERSION: "2"
+        SWIFT_VERSION: "5.9"
+        SWIFT_STRICT_CONCURRENCY: minimal
+        ENABLE_BITCODE: NO
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+        DEVELOPMENT_TEAM: ""
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES

@@ -10,6 +10,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -49,10 +50,12 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -81,7 +84,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -113,12 +120,14 @@ import com.example.data.ConnectionUiState
 import com.example.data.GroupCallUi
 import com.example.data.MaxUiHelpers
 import com.example.data.StoryContentUi
+import com.example.data.StoryStatsUi
 import com.example.data.StoryStatusUi
 import com.example.data.UserProfileUi
 import com.example.localization.FluxStrings
 import com.example.ui.PlayingAudioUi
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.provider.ContactsContract
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.material.icons.rounded.ContactPhone
@@ -143,6 +152,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+
+private data class AuthorStoryGroup(
+    val key: String,
+    val authorId: Long,
+    val senderChatId: Long,
+    val senderName: String,
+    val senderAvatarPath: String?,
+    val stories: List<StoryStatusUi>
+) {
+    val hasUnseen: Boolean get() = stories.any { !it.isViewed }
+}
+
+private fun StoryStatusUi.normalizedAuthorKey(): String = when {
+    authorId > 0L -> "u:$authorId"
+    senderChatId != 0L -> "c:$senderChatId"
+    else -> "n:${senderName.trim().lowercase()}"
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -192,7 +218,13 @@ fun ChatsScreen(
     onOpenSavedMessages: suspend () -> Long?,
     onCreateGroup: suspend (String, List<Long>) -> Long?,
     onCreateChannel: suspend (String, String) -> Long?,
+    onCreateGroupOrChannelWizard: suspend (String, String, Boolean, Boolean, String, List<Long>, Uri?) -> Long? = { title, desc, isCh, _, _, ids, _ ->
+        if (isCh) onCreateChannel(title, desc) else onCreateGroup(title, ids)
+    },
+    currentUserId: Long = 0L,
     onLoadStory: suspend (Long, Long) -> StoryContentUi?,
+    onFetchStoryStats: suspend (Long, Long) -> StoryStatsUi = { sid, _ -> StoryStatsUi(sid, 0, 0) },
+    onEditStoryCaption: suspend (Long, String, Long) -> Boolean = { _, _, _ -> false },
     onDeleteStory: (Long) -> Unit = {},
     onRefreshStories: () -> Unit = {},
     onReactToStory: (Long, Long, String) -> Unit = { _, _, _ -> }
@@ -203,6 +235,8 @@ fun ChatsScreen(
     val badgesSnap by FluxBadgesService.snapshot.collectAsStateWithLifecycle()
     val animMs = visual.animationDurationMillis.coerceAtLeast(1)
     var showNewChatSheet by remember { mutableStateOf(false) }
+    var wizardInitialIsChannel by remember { mutableStateOf<Boolean?>(null) }
+    var wizardContacts by remember { mutableStateOf<List<UserProfileUi>>(emptyList()) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var activeStory by remember { mutableStateOf<StoryStatusUi?>(null) }
     var loadingStory by remember { mutableStateOf(false) }
@@ -346,32 +380,109 @@ fun ChatsScreen(
                         }
                     }
 
-                    items(storyStatuses, key = { it.storyId }) { st ->
-                        val previewThumb = when (val c = st.content) {
+                    val groupedStories = storyStatuses
+                        .groupBy { it.normalizedAuthorKey() }
+                        .values
+                        .map { list ->
+                            val ordered = list.sortedBy { it.date }
+                            val first = ordered.first()
+                            AuthorStoryGroup(
+                                key = first.normalizedAuthorKey(),
+                                authorId = first.authorId,
+                                senderChatId = first.senderChatId,
+                                senderName = first.senderName,
+                                senderAvatarPath = ordered.firstNotNullOfOrNull { it.senderAvatarPath?.takeIf { p -> p.isNotBlank() } },
+                                stories = ordered
+                            )
+                        }
+
+                    items(groupedStories, key = { it.key }) { group ->
+                        val latest = group.stories.last()
+                        val previewThumb = group.senderAvatarPath ?: when (val c = latest.content) {
                             is StoryContentUi.Photo -> c.localPath?.takeIf { File(it).exists() } ?: c.remoteUrl
-                            is StoryContentUi.Video -> st.senderAvatarPath
-                        } ?: st.senderAvatarPath
+                            is StoryContentUi.Video -> group.senderAvatarPath
+                        }
+                        val unseenColor = MaterialTheme.colorScheme.primary
+                        val seenColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
-                                .width(54.dp)
+                                .width(56.dp)
                                 .clickable {
+                                    val startStory = group.stories.firstOrNull { !it.isViewed } ?: group.stories.first()
                                     scope.launch {
                                         loadingStory = true
-                                        val loaded = onLoadStory(st.senderChatId, st.storyId)
+                                        val loaded = onLoadStory(startStory.senderChatId, startStory.storyId)
                                         loadingStory = false
-                                        activeStory = if (loaded != null) st.copy(content = loaded) else st
+                                        activeStory = if (loaded != null) startStory.copy(content = loaded) else startStory
                                     }
                                 }
                         ) {
-                            FluxAvatar(
-                                title = st.senderName,
-                                localPath = previewThumb,
-                                size = 44.dp,
-                                hasUnreadStory = !st.isViewed
-                            )
+                            Box(
+                                modifier = Modifier.size(48.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val count = group.stories.size.coerceAtLeast(1)
+                                    val strokePx = 2.4.dp.toPx()
+                                    val inset = strokePx / 2f
+                                    val arcSize = Size(size.width - strokePx, size.height - strokePx)
+                                    val topLeft = Offset(inset, inset)
+                                    if (count == 1) {
+                                        drawArc(
+                                            color = if (!group.stories[0].isViewed) unseenColor else seenColor,
+                                            startAngle = -90f,
+                                            sweepAngle = 360f,
+                                            useCenter = false,
+                                            topLeft = topLeft,
+                                            size = arcSize,
+                                            style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                                        )
+                                    } else {
+                                        val gapDeg = if (count <= 4) 12f else 8f
+                                        val segDeg = (360f / count) - gapDeg
+                                        group.stories.forEachIndexed { idx, s ->
+                                            val start = -90f + idx * (360f / count) + gapDeg / 2f
+                                            drawArc(
+                                                color = if (!s.isViewed) unseenColor else seenColor,
+                                                startAngle = start,
+                                                sweepAngle = segDeg.coerceAtLeast(4f),
+                                                useCenter = false,
+                                                topLeft = topLeft,
+                                                size = arcSize,
+                                                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                                            )
+                                        }
+                                    }
+                                }
+                                FluxAvatar(
+                                    title = group.senderName,
+                                    localPath = previewThumb,
+                                    size = 40.dp,
+                                    hasUnreadStory = false
+                                )
+                                if (group.stories.size > 1) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (group.hasUnseen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                        border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.background),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .size(17.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = group.stories.size.toString(),
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (group.hasUnseen) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             Text(
-                                text = st.senderName,
+                                text = group.senderName,
                                 style = MaterialTheme.typography.labelSmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -846,19 +957,36 @@ fun ChatsScreen(
                     if (cid != null) onOpenChat(cid)
                 }
             },
-            onCreateGroup = { title, ids ->
-                scope.launch {
-                    val cid = onCreateGroup(title, ids)
-                    showNewChatSheet = false
-                    if (cid != null) onOpenChat(cid)
-                }
+            onCreateGroup = { _, _ ->
+                showNewChatSheet = false
+                wizardInitialIsChannel = false
+                scope.launch { wizardContacts = onFetchContacts() }
             },
-            onCreateChannel = { title, desc ->
-                scope.launch {
-                    val cid = onCreateChannel(title, desc)
-                    showNewChatSheet = false
-                    if (cid != null) onOpenChat(cid)
+            onCreateChannel = { _, _ ->
+                showNewChatSheet = false
+                wizardInitialIsChannel = true
+                scope.launch { wizardContacts = onFetchContacts() }
+            },
+            onOpenCreateWizard = { isChannel, loadedContacts ->
+                showNewChatSheet = false
+                wizardContacts = loadedContacts
+                wizardInitialIsChannel = isChannel
+                if (loadedContacts.isEmpty()) {
+                    scope.launch { wizardContacts = onFetchContacts() }
                 }
+            }
+        )
+    }
+
+    wizardInitialIsChannel?.let { initIsChannel ->
+        CreateGroupChannelWizardSheet(
+            initialIsChannel = initIsChannel,
+            contacts = wizardContacts,
+            onDismiss = { wizardInitialIsChannel = null },
+            onCreate = onCreateGroupOrChannelWizard,
+            onCreated = { createdId ->
+                wizardInitialIsChannel = null
+                onOpenChat(createdId)
             }
         )
     }
@@ -874,17 +1002,22 @@ fun ChatsScreen(
     }
 
     activeStory?.let { story ->
-        val selectedOwnerKey = story.authorId.takeIf { it > 0L } ?: story.senderChatId
-        val authorStories = storyStatuses.filter { s ->
-            (s.authorId.takeIf { it > 0L } ?: s.senderChatId) == selectedOwnerKey
-        }.ifEmpty { listOf(story) }
+        val selectedOwnerKey = story.normalizedAuthorKey()
+        val authorStories = storyStatuses
+            .filter { it.normalizedAuthorKey() == selectedOwnerKey }
+            .sortedBy { it.date }
+            .ifEmpty { listOf(story) }
         val currentIdx = authorStories.indexOfFirst { it.storyId == story.storyId }.coerceAtLeast(0)
         val hasPrev = currentIdx > 0
         val hasNext = currentIdx < authorStories.lastIndex
+        val resolvedOwnerId = story.authorId.takeIf { it > 0L } ?: story.senderChatId
+        val isOwnStory = story.senderChatId == 0L ||
+            (currentUserId > 0L && (story.authorId == currentUserId || story.senderChatId == currentUserId))
         StoryViewerDialog(
             story = story,
             storyIndex = currentIdx,
             totalStories = authorStories.size.coerceAtLeast(1),
+            isOwnStory = isOwnStory,
             strings = strings,
             onDismiss = { activeStory = null },
             onPrev = if (hasPrev) {
@@ -910,12 +1043,24 @@ fun ChatsScreen(
                 if (story.senderChatId != 0L) onOpenChat(story.senderChatId)
             },
             onReact = { emoji ->
-                onReactToStory(story.storyId, story.authorId.takeIf { it > 0L } ?: story.senderChatId, emoji)
+                onReactToStory(story.storyId, resolvedOwnerId, emoji)
             },
-            onDelete = {
-                activeStory = null
-                onDeleteStory(story.storyId)
-            }
+            onFetchStats = {
+                onFetchStoryStats(story.storyId, resolvedOwnerId)
+            },
+            onEditCaption = { newCaption ->
+                val ok = onEditStoryCaption(story.storyId, newCaption, resolvedOwnerId)
+                if (ok) {
+                    activeStory = activeStory?.copy(caption = newCaption)
+                }
+                ok
+            },
+            onDelete = if (isOwnStory) {
+                {
+                    activeStory = null
+                    onDeleteStory(story.storyId)
+                }
+            } else null
         )
     }
 
@@ -1310,7 +1455,8 @@ private fun NewChatBottomSheet(
     onOpenUserChat: (Long) -> Unit,
     onOpenSavedMessages: () -> Unit,
     onCreateGroup: (String, List<Long>) -> Unit,
-    onCreateChannel: (String, String) -> Unit
+    onCreateChannel: (String, String) -> Unit,
+    onOpenCreateWizard: (Boolean, List<UserProfileUi>) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1411,7 +1557,8 @@ private fun NewChatBottomSheet(
                     Surface(
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { mode = 1 },
+                            .clickable { onOpenCreateWizard(false, contacts) }
+                            .testTag("new_chat_create_group_button"),
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.secondaryContainer
                     ) {
@@ -1435,7 +1582,8 @@ private fun NewChatBottomSheet(
                     Surface(
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { mode = 2 },
+                            .clickable { onOpenCreateWizard(true, contacts) }
+                            .testTag("new_chat_create_channel_button"),
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.tertiaryContainer
                     ) {
@@ -1610,20 +1758,28 @@ private fun StoryViewerDialog(
     story: StoryStatusUi,
     storyIndex: Int = 0,
     totalStories: Int = 1,
+    isOwnStory: Boolean = false,
     strings: FluxStrings,
     onDismiss: () -> Unit,
     onPrev: (() -> Unit)? = null,
     onNext: (() -> Unit)? = null,
     onOpenChat: () -> Unit,
     onReact: ((String) -> Unit)? = null,
+    onFetchStats: (suspend () -> StoryStatsUi)? = null,
+    onEditCaption: (suspend (String) -> Boolean)? = null,
     onDelete: (() -> Unit)? = null
 ) {
     val isVideo = story.content is StoryContentUi.Video
     val durationMs = if (isVideo) 15000 else 6500
     val progress = remember(story.storyId) { Animatable(0f) }
-    LaunchedEffect(story.storyId) {
-        progress.snapTo(0f)
-        progress.animateTo(1f, animationSpec = tween(durationMillis = durationMs, easing = LinearEasing))
+    var showStatsSheet by remember(story.storyId) { mutableStateOf(false) }
+    var showEditDialog by remember(story.storyId) { mutableStateOf(false) }
+    val paused = showStatsSheet || showEditDialog
+
+    LaunchedEffect(story.storyId, paused) {
+        if (paused) return@LaunchedEffect
+        val remaining = ((1f - progress.value).coerceIn(0f, 1f) * durationMs).toInt().coerceAtLeast(150)
+        progress.animateTo(1f, animationSpec = tween(durationMillis = remaining, easing = LinearEasing))
         if (onNext != null) onNext() else onDismiss()
     }
 
@@ -1756,6 +1912,14 @@ private fun StoryViewerDialog(
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (isOwnStory && onEditCaption != null) {
+                            IconButton(
+                                onClick = { showEditDialog = true },
+                                modifier = Modifier.testTag("story_edit_caption_button")
+                            ) {
+                                Icon(Icons.Rounded.Edit, contentDescription = "Редактировать", tint = Color.White)
+                            }
+                        }
                         if (onDelete != null) {
                             IconButton(onClick = onDelete) {
                                 Icon(Icons.Rounded.Delete, contentDescription = strings.delete, tint = Color.White)
@@ -1816,7 +1980,18 @@ private fun StoryViewerDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (story.senderChatId != 0L) {
+                    if (isOwnStory && onFetchStats != null) {
+                        Button(
+                            onClick = { showStatsSheet = true },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("story_views_stats_button")
+                        ) {
+                            Icon(Icons.Rounded.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Просмотры и реакции")
+                        }
+                    } else if (story.senderChatId != 0L) {
                         Button(
                             onClick = onOpenChat,
                             modifier = Modifier.weight(1f)
@@ -1826,12 +2001,28 @@ private fun StoryViewerDialog(
                     }
                     TextButton(
                         onClick = onDismiss,
-                        modifier = Modifier.weight(if (story.senderChatId != 0L) 0.6f else 1f)
+                        modifier = Modifier.weight(if (isOwnStory || story.senderChatId != 0L) 0.55f else 1f)
                     ) {
                         Text(strings.close, color = Color.White)
                     }
                 }
             }
         }
+    }
+
+    if (showStatsSheet && onFetchStats != null) {
+        StoryStatsBottomSheet(
+            storyId = story.storyId,
+            onDismiss = { showStatsSheet = false },
+            onLoadStats = onFetchStats
+        )
+    }
+
+    if (showEditDialog && onEditCaption != null) {
+        EditStoryCaptionDialog(
+            initialCaption = story.caption,
+            onDismiss = { showEditDialog = false },
+            onSave = onEditCaption
+        )
     }
 }

@@ -77,10 +77,13 @@ import com.example.ui.screens.SettingsSection
 import com.example.ui.screens.SharedMediaScreen
 import com.example.ui.screens.StorageCacheSettingsScreen
 import com.example.ui.screens.WelcomeScreen
+import com.example.ui.screens.BlockedUsersScreen
 import com.example.ui.screens.FluxBannedScreen
 import com.example.ui.screens.FluxBottomNavigationPill
 import com.example.ui.screens.FluxContactsTabScreen
+import com.example.ui.screens.FluxPasscodeLockScreen
 import com.example.ui.screens.PostLoginSetupWizardScreen
+import com.example.ui.screens.TwoFactorSettingsScreen
 import com.example.ui.components.LocalFluxBadgesSnapshot
 import com.example.ui.components.MiniAppWebViewDialog
 import com.example.ui.theme.FluxTheme
@@ -109,6 +112,7 @@ const val ROUTE_SHARED_MEDIA = "shared_media/{chatId}"
 class MainActivity : ComponentActivity() {
     private var openChatIdState = mutableStateOf<Long?>(null)
     private var deepLinkUrlState = mutableStateOf<String?>(null)
+    private var sharedPayloadState = mutableStateOf<com.example.ui.screens.PendingSharedPayload?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -117,11 +121,14 @@ class MainActivity : ComponentActivity() {
         setContent {
             val pendingOpenChatId by openChatIdState
             val pendingDeepLink by deepLinkUrlState
+            val pendingShared by sharedPayloadState
             FluxRootApp(
                 pendingOpenChatId = pendingOpenChatId,
                 onConsumedOpenChatId = { openChatIdState.value = null },
                 pendingDeepLink = pendingDeepLink,
-                onConsumedDeepLink = { deepLinkUrlState.value = null }
+                onConsumedDeepLink = { deepLinkUrlState.value = null },
+                pendingSharedPayload = pendingShared,
+                onConsumedSharedPayload = { sharedPayloadState.value = null }
             )
         }
     }
@@ -153,16 +160,52 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
     }
 
+    @Suppress("DEPRECATION")
     private fun handleIncomingIntent(intent: Intent?) {
         val cid = intent?.getLongExtra(FluxNotificationHelper.EXTRA_OPEN_CHAT_ID, 0L) ?: 0L
         if (cid != 0L) {
             openChatIdState.value = cid
             intent?.removeExtra(FluxNotificationHelper.EXTRA_OPEN_CHAT_ID)
         }
-        if (intent?.action == Intent.ACTION_VIEW) {
-            val dataUrl = intent.dataString
-            if (!dataUrl.isNullOrBlank()) {
-                deepLinkUrlState.value = dataUrl
+        when (intent?.action) {
+            Intent.ACTION_VIEW -> {
+                val dataUrl = intent.dataString
+                if (!dataUrl.isNullOrBlank()) {
+                    deepLinkUrlState.value = dataUrl
+                }
+            }
+            Intent.ACTION_SEND -> {
+                val mime = intent.type.orEmpty().ifBlank { "*/*" }
+                val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+                val streamUri: android.net.Uri? = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, android.net.Uri::class.java)
+                } else {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                val uris = listOfNotNull(streamUri)
+                if (sharedText.isNotBlank() || uris.isNotEmpty()) {
+                    sharedPayloadState.value = com.example.ui.screens.PendingSharedPayload(
+                        text = sharedText,
+                        uris = uris,
+                        mimeType = mime
+                    )
+                }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val mime = intent.type.orEmpty().ifBlank { "*/*" }
+                val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+                val uris: List<android.net.Uri> = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, android.net.Uri::class.java).orEmpty()
+                } else {
+                    intent.getParcelableArrayListExtra<android.net.Uri>(Intent.EXTRA_STREAM).orEmpty()
+                }
+                if (sharedText.isNotBlank() || uris.isNotEmpty()) {
+                    sharedPayloadState.value = com.example.ui.screens.PendingSharedPayload(
+                        text = sharedText,
+                        uris = uris,
+                        mimeType = mime
+                    )
+                }
             }
         }
     }
@@ -174,7 +217,9 @@ fun FluxRootApp(
     pendingOpenChatId: Long? = null,
     onConsumedOpenChatId: () -> Unit = {},
     pendingDeepLink: String? = null,
-    onConsumedDeepLink: () -> Unit = {}
+    onConsumedDeepLink: () -> Unit = {},
+    pendingSharedPayload: com.example.ui.screens.PendingSharedPayload? = null,
+    onConsumedSharedPayload: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -321,6 +366,11 @@ fun FluxRootApp(
                             err ?: strings.qrApprovedSuccess,
                             Toast.LENGTH_SHORT
                         ).show()
+                    }
+                    resolved?.kind == "CALL_LINK" -> {
+                        val callUrl = resolved.url.ifBlank { rawUrl }
+                        viewModel.joinCallByLink(callUrl, isVideo = true)
+                        showGroupCallSheet = true
                     }
                     resolved?.kind == "WEB_APP" -> {
                         val targetUrl = resolved.url.ifBlank { rawUrl }
@@ -615,7 +665,13 @@ fun FluxRootApp(
                                         onOpenSavedMessages = { viewModel.openSavedMessages() },
                                         onCreateGroup = { title, ids -> viewModel.createGroup(title, ids) },
                                         onCreateChannel = { title, desc -> viewModel.createChannel(title, desc) },
+                                        onCreateGroupOrChannelWizard = { title, desc, isCh, isPub, link, ids, uri ->
+                                            viewModel.createGroupOrChannelWizard(title, desc, isCh, isPub, link, ids, uri)
+                                        },
+                                        currentUserId = currentUser?.id ?: 0L,
                                         onLoadStory = { cid, sid -> viewModel.loadStory(cid, sid) },
+                                        onFetchStoryStats = { sid, oid -> viewModel.fetchStoryStats(sid, oid) },
+                                        onEditStoryCaption = { sid, caption, oid -> viewModel.editStoryCaption(sid, caption, oid) },
                                         onDeleteStory = { sid -> viewModel.deleteStory(sid) },
                                         onRefreshStories = { viewModel.refreshStories() },
                                         onReactToStory = { sid, oid, emoji -> viewModel.reactToStory(sid, oid, emoji) }
@@ -737,9 +793,13 @@ fun FluxRootApp(
                     val activeGroupCall by viewModel.activeGroupCall.collectAsStateWithLifecycle()
                     val playingAudio by viewModel.playingAudio.collectAsStateWithLifecycle()
                     val fileDownloads by viewModel.fileDownloads.collectAsStateWithLifecycle()
+                    val uploadProgressByMsgId by viewModel.uploadProgressByMsgId.collectAsStateWithLifecycle()
                     val voiceTranscriptions by viewModel.voiceTranscriptions.collectAsStateWithLifecycle()
                     val transcribingMessageIds by viewModel.transcribingMessageIds.collectAsStateWithLifecycle()
                     val draftsByChat by viewModel.draftsByChat.collectAsStateWithLifecycle()
+                    val scheduledMessagesByChat by viewModel.scheduledMessagesByChat.collectAsStateWithLifecycle()
+                    val activeLiveLocations by viewModel.activeLiveLocations.collectAsStateWithLifecycle()
+                    val botCommandsByChat by viewModel.botCommandsByChat.collectAsStateWithLifecycle()
                     val chat = remember(chats, chatId) {
                         chats.firstOrNull { it.id == chatId } ?: viewModel.getChatById(chatId)
                     }
@@ -793,7 +853,10 @@ fun FluxRootApp(
                         onFetchTopicMessages = { cid, tid -> viewModel.fetchForumTopicMessages(cid, tid) },
                         onFetchThreadComments = { cid, mid -> viewModel.fetchThreadComments(cid, mid) },
                         onSetAutoDeleteTime = { cid, sec -> viewModel.setChatAutoDeleteTime(cid, sec) },
-                        onStartOrJoinVoiceChat = { cid, t -> viewModel.startOrJoinVoiceChat(cid, t) },
+                        onStartOrJoinVoiceChat = { cid, t ->
+                            viewModel.startOrJoinVoiceChat(cid, t, isVideo = true)
+                            showGroupCallSheet = true
+                        },
                         onOpenGroupCallSheet = { showGroupCallSheet = true },
                         onToggleGroupCallMute = { id, mute -> viewModel.toggleGroupCallMyMute(id, mute) },
                         onLeaveGroupCall = { id -> viewModel.leaveGroupCall(id) },
@@ -878,7 +941,24 @@ fun FluxRootApp(
                         },
                         onExportMessageFileToUri = { cid, msg, destUri ->
                             viewModel.exportMessageToUri(cid, msg, destUri)
-                        }
+                        },
+                        uploadProgressByMsgId = uploadProgressByMsgId,
+                        scheduledMessages = scheduledMessagesByChat[chatId].orEmpty(),
+                        activeLiveLocation = activeLiveLocations[chatId],
+                        botCommands = botCommandsByChat[chatId].orEmpty(),
+                        onFetchTrendingStickerSets = { viewModel.fetchTrendingStickerSets() },
+                        onSearchStickerSets = { q -> viewModel.searchStickerSets(q) },
+                        onRefreshScheduledMessages = { cid -> viewModel.refreshScheduledMessages(cid) },
+                        onEditScheduledMessage = { cid, mid, txt, timeMs ->
+                            viewModel.editScheduledMessage(cid, mid, txt, timeMs)
+                        },
+                        onCancelScheduledMessage = { cid, mid -> viewModel.cancelScheduledMessage(cid, mid) },
+                        onSendScheduledMessageNow = { cid, mid -> viewModel.sendScheduledMessageNow(cid, mid) },
+                        onFetchBotCommands = { cid -> viewModel.fetchBotCommands(cid) },
+                        onSendLiveLocation = { cid, lat, lon, mins, acc, addr ->
+                            viewModel.sendLiveLocation(cid, lat, lon, mins, acc, addr)
+                        },
+                        onStopLiveLocation = { cid -> viewModel.stopLiveLocation(cid) }
                     )
                 }
 
@@ -924,6 +1004,13 @@ fun FluxRootApp(
                         onAddChatMember = { cid, uid -> viewModel.addChatMember(cid, uid) },
                         onRemoveChatMember = { cid, uid -> viewModel.removeChatMember(cid, uid) },
                         onSetChatMemberAdmin = { cid, uid, makeAdmin -> viewModel.setChatMemberAdmin(cid, uid, makeAdmin) },
+                        onUpdateChatMemberAdminPermissions = { cid, uid, isAdmin, perms ->
+                            viewModel.updateChatMemberAdminPermissions(cid, uid, isAdmin, perms)
+                        },
+                        onFetchChatBannedMembers = { cid -> viewModel.fetchChatBannedMembers(cid) },
+                        onBanChatMember = { cid, uid, ban -> viewModel.banChatMember(cid, uid, ban) },
+                        onFetchChatJoinRequests = { cid -> viewModel.fetchChatJoinRequests(cid) },
+                        onHandleChatJoinRequest = { cid, uid, approve -> viewModel.handleChatJoinRequest(cid, uid, approve) },
                         onRevokeInviteLink = { cid -> viewModel.revokeChatInviteLink(cid) },
                         onShowToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
                     )
@@ -972,6 +1059,13 @@ fun FluxRootApp(
                         onAddChatMember = { cid, uid -> viewModel.addChatMember(cid, uid) },
                         onRemoveChatMember = { cid, uid -> viewModel.removeChatMember(cid, uid) },
                         onSetChatMemberAdmin = { cid, uid, makeAdmin -> viewModel.setChatMemberAdmin(cid, uid, makeAdmin) },
+                        onUpdateChatMemberAdminPermissions = { cid, uid, isAdmin, perms ->
+                            viewModel.updateChatMemberAdminPermissions(cid, uid, isAdmin, perms)
+                        },
+                        onFetchChatBannedMembers = { cid -> viewModel.fetchChatBannedMembers(cid) },
+                        onBanChatMember = { cid, uid, ban -> viewModel.banChatMember(cid, uid, ban) },
+                        onFetchChatJoinRequests = { cid -> viewModel.fetchChatJoinRequests(cid) },
+                        onHandleChatJoinRequest = { cid, uid, approve -> viewModel.handleChatJoinRequest(cid, uid, approve) },
                         onRevokeInviteLink = { cid -> viewModel.revokeChatInviteLink(cid) },
                         onShowToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
                     )
@@ -1012,13 +1106,17 @@ fun FluxRootApp(
                     when (section) {
                         SettingsSection.PROFILE -> {
                             val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
+                            val ownPhotos by viewModel.ownProfilePhotos.collectAsStateWithLifecycle()
                             ProfileEditScreen(
                                 strings = strings,
                                 user = currentUser,
+                                profilePhotos = ownPhotos,
                                 onBack = onBack,
                                 onSaveProfile = { f, l, b, u -> viewModel.updateProfile(f, l, b, u) },
                                 onSaveBirthdate = { d, m, y -> viewModel.setMyBirthdate(d, m, y) },
                                 onUpdatePhotoUri = { uri -> viewModel.updateProfilePhotoUri(uri) },
+                                onLoadProfilePhotos = { viewModel.loadOwnProfilePhotos() },
+                                onDeleteProfilePhoto = { pid, url -> viewModel.deleteOwnProfilePhoto(pid, url) },
                                 onLogOut = { viewModel.logOut() }
                             )
                         }
@@ -1033,18 +1131,46 @@ fun FluxRootApp(
                             onRemoveAccount = { accId -> viewModel.removeAccount(accId) }
                         )
 
-                        SettingsSection.SECURITY -> SecuritySettingsScreen(
-                            strings = strings,
-                            prefs = prefs,
-                            onBack = onBack,
-                            onSetPasscode = { enabled, pin -> viewModel.setPasscode(enabled, pin) },
-                            onFetchSessions = { viewModel.fetchSessions() },
-                            onTerminateSession = { sid -> viewModel.terminateSession(sid) },
-                            onTerminateAllOtherSessions = { viewModel.terminateAllOtherSessions() },
-                            isVpnActive = viewModel.isVpnActive(),
-                            networkRouteLabel = viewModel.networkRouteLabel(),
-                            onToggleVpnBypass = { viewModel.setVpnBypassEnabled(it) }
-                        )
+                        SettingsSection.SECURITY -> {
+                            val twoFa by viewModel.twoFactorStatus.collectAsStateWithLifecycle()
+                            val blockedList by viewModel.blockedUsers.collectAsStateWithLifecycle()
+                            LaunchedEffect(Unit) {
+                                viewModel.loadTwoFactorStatus()
+                                viewModel.refreshBlockedUsers()
+                            }
+                            SecuritySettingsScreen(
+                                strings = strings,
+                                prefs = prefs,
+                                twoFactorStatus = twoFa,
+                                blockedCount = blockedList.size,
+                                onBack = onBack,
+                                onSetPasscode = { enabled, pin -> viewModel.setPasscode(enabled, pin) },
+                                onSetBiometricUnlock = { viewModel.setBiometricUnlockEnabled(it) },
+                                onAutoLockMinutesChange = { mins -> viewModel.setAutoLockMinutes(mins) },
+                                onOpenTwoFactor = { navController.navigate("settings/${SettingsSection.TWO_FACTOR.name}") },
+                                onOpenBlacklist = { navController.navigate("settings/${SettingsSection.BLOCKED.name}") },
+                                onFetchSessions = { viewModel.fetchSessions() },
+                                onTerminateSession = { sid -> viewModel.terminateSession(sid) },
+                                onTerminateAllOtherSessions = { viewModel.terminateAllOtherSessions() },
+                                isVpnActive = viewModel.isVpnActive(),
+                                networkRouteLabel = viewModel.networkRouteLabel(),
+                                onToggleVpnBypass = { viewModel.setVpnBypassEnabled(it) }
+                            )
+                        }
+
+                        SettingsSection.TWO_FACTOR -> {
+                            val twoFa by viewModel.twoFactorStatus.collectAsStateWithLifecycle()
+                            TwoFactorSettingsScreen(
+                                strings = strings,
+                                status = twoFa,
+                                onBack = onBack,
+                                onRefresh = { viewModel.loadTwoFactorStatus() },
+                                onSetPassword = { p, h, e -> viewModel.setTwoFactorPassword(p, h, e) },
+                                onChangePassword = { cur, nw, h -> viewModel.changeTwoFactorPassword(cur, nw, h) },
+                                onUpdateHint = { cur, h -> viewModel.updateTwoFactorHint(cur, h) },
+                                onRemovePassword = { cur, reset -> viewModel.removeTwoFactorPassword(cur, reset) }
+                            )
+                        }
 
                         SettingsSection.APPEARANCE -> AppearanceSettingsScreen(
                             strings = strings,
@@ -1089,17 +1215,39 @@ fun FluxRootApp(
                             )
                         }
 
-                        SettingsSection.PRIVACY -> PrivacySettingsScreen(
-                            strings = strings,
-                            prefs = prefs,
-                            onBack = onBack,
-                            onFetchPrivacy = { viewModel.fetchPrivacySettings() },
-                            onUpdatePrivacy = { idx, opt -> viewModel.updatePrivacySetting(idx, opt) },
-                            onUpdatePrivacyToggle = { key, enabled -> viewModel.updatePrivacyToggle(key, enabled) },
-                            onAutoLockMinutesChange = { mins -> viewModel.setAutoLockMinutes(mins) },
-                            onFetchBlocked = { viewModel.fetchBlockedUsers() },
-                            onUnblock = { uid -> viewModel.unblockUser(uid) }
-                        )
+                        SettingsSection.PRIVACY -> {
+                            val blockedList by viewModel.blockedUsers.collectAsStateWithLifecycle()
+                            PrivacySettingsScreen(
+                                strings = strings,
+                                prefs = prefs,
+                                onBack = onBack,
+                                onFetchPrivacy = { viewModel.fetchPrivacySettings() },
+                                onUpdatePrivacy = { idx, opt -> viewModel.updatePrivacySetting(idx, opt) },
+                                onUpdatePrivacyToggle = { key, enabled -> viewModel.updatePrivacyToggle(key, enabled) },
+                                onAutoLockMinutesChange = { mins -> viewModel.setAutoLockMinutes(mins) },
+                                blockedCount = blockedList.size,
+                                onOpenBlacklist = { navController.navigate("settings/${SettingsSection.BLOCKED.name}") },
+                                onFetchBlocked = { viewModel.fetchBlockedUsers() },
+                                onUnblock = { uid -> viewModel.unblockUser(uid) }
+                            )
+                        }
+
+                        SettingsSection.BLOCKED -> {
+                            val blockedList by viewModel.blockedUsers.collectAsStateWithLifecycle()
+                            var contactsForBlock by remember { mutableStateOf<List<com.example.data.UserProfileUi>>(emptyList()) }
+                            LaunchedEffect(Unit) {
+                                contactsForBlock = viewModel.fetchContacts()
+                            }
+                            BlockedUsersScreen(
+                                strings = strings,
+                                blockedUsers = blockedList,
+                                contacts = contactsForBlock,
+                                onBack = onBack,
+                                onRefresh = { viewModel.refreshBlockedUsers() },
+                                onBlockUser = { uid -> viewModel.blockUser(uid) },
+                                onUnblockUser = { uid -> viewModel.unblockUser(uid) }
+                            )
+                        }
 
                         SettingsSection.STORAGE -> StorageCacheSettingsScreen(
                             strings = strings,
@@ -1107,6 +1255,7 @@ fun FluxRootApp(
                             onBack = onBack,
                             onMeasureCache = { viewModel.measureCacheStats() },
                             onClearCache = { onDone -> viewModel.clearAppCache(onDone) },
+                            onClearCacheCategories = { cats, onDone -> viewModel.clearAppCacheCategories(cats, onDone) },
                             onToggleAutoClean = { viewModel.setCacheAutoClean(it) },
                             onSelectMaxCacheMb = { viewModel.setCacheMaxSizeMb(it) }
                         )
@@ -1159,7 +1308,15 @@ fun FluxRootApp(
                         callHistory = callHistory,
                         onBack = { navController.popBackStack() },
                         onStartCall = { uid, isVideo -> viewModel.startCall(uid, isVideo) },
-                        onClearHistory = { viewModel.clearCallHistory() }
+                        onClearHistory = { viewModel.clearCallHistory() },
+                        onCreateCallLink = { title, isVideo ->
+                            viewModel.createCallJoinLink(title = title, isVideo = isVideo)
+                            showGroupCallSheet = true
+                        },
+                        onJoinCallByLink = { link ->
+                            viewModel.joinCallByLink(link = link, isVideo = true)
+                            showGroupCallSheet = true
+                        }
                     )
                 }
 
@@ -1325,10 +1482,28 @@ fun FluxRootApp(
                 )
             }
 
+            if (authState is AuthUiState.Ready && pendingSharedPayload != null && !isCurrentUserBanned && !isLocked) {
+                val allChatsForShare by viewModel.chats.collectAsStateWithLifecycle()
+                com.example.ui.screens.FluxShareTargetSheet(
+                    payload = pendingSharedPayload,
+                    chats = allChatsForShare,
+                    onDismiss = onConsumedSharedPayload,
+                    onShareToChat = { targetChatId, caption ->
+                        viewModel.shareIncomingPayloadToChat(targetChatId, pendingSharedPayload, caption)
+                        onConsumedSharedPayload()
+                        navController.navigate("chat/$targetChatId") {
+                            launchSingleTop = true
+                        }
+                    }
+                )
+            }
+
             if (isLocked) {
-                PasscodeLockOverlay(
+                FluxPasscodeLockScreen(
                     strings = strings,
-                    onUnlockAttempt = { viewModel.unlockWithPin(it) }
+                    biometricEnabled = prefs.biometricUnlockEnabled,
+                    onUnlockPinAttempt = { viewModel.unlockWithPin(it) },
+                    onBiometricSuccess = { viewModel.unlockWithBiometrics() }
                 )
             }
         }
@@ -1343,8 +1518,8 @@ private fun FluxCallOverlaysHost(
     showGroupCallSheet: Boolean,
     onDismissGroupCallSheet: () -> Unit
 ) {
+    val activeGroupCall by viewModel.activeGroupCall.collectAsStateWithLifecycle()
     if (showGroupCallSheet) {
-        val activeGroupCall by viewModel.activeGroupCall.collectAsStateWithLifecycle()
         val gc = activeGroupCall
         if (gc != null) {
             GroupCallBottomSheet(
@@ -1352,6 +1527,10 @@ private fun FluxCallOverlaysHost(
                 strings = strings,
                 onDismiss = onDismissGroupCallSheet,
                 onToggleMyMute = { muted -> viewModel.toggleGroupCallMyMute(gc.callId, muted) },
+                onToggleCamera = { enabled -> viewModel.toggleGroupCallCamera(enabled) },
+                onToggleScreenShare = { enabled -> viewModel.toggleGroupCallScreenShare(enabled) },
+                onToggleNoiseSuppression = { enabled -> viewModel.toggleGroupCallNoiseSuppression(enabled) },
+                onRefreshMembers = { viewModel.refreshGroupCallMembers() },
                 onLeave = {
                     viewModel.leaveGroupCall(gc.callId)
                     onDismissGroupCallSheet()
@@ -1361,8 +1540,6 @@ private fun FluxCallOverlaysHost(
                     onDismissGroupCallSheet()
                 }
             )
-        } else {
-            onDismissGroupCallSheet()
         }
     }
 
@@ -1370,18 +1547,25 @@ private fun FluxCallOverlaysHost(
     activeCall?.let { call ->
         val callMediaConnected by viewModel.callMediaConnected.collectAsStateWithLifecycle()
         val callHasRemoteVideo by viewModel.callHasRemoteVideo.collectAsStateWithLifecycle()
+        val callIsScreenSharing by viewModel.callIsScreenSharing.collectAsStateWithLifecycle()
+        val callNoiseSuppressionEnabled by viewModel.callNoiseSuppressionEnabled.collectAsStateWithLifecycle()
         val callTransportStatus by viewModel.callTransportStatus.collectAsStateWithLifecycle()
         CallOverlay(
             call = call,
             strings = strings,
             isMediaConnected = callMediaConnected,
             hasRemoteVideo = callHasRemoteVideo,
+            isScreenSharing = callIsScreenSharing,
+            isNoiseSuppressionEnabled = callNoiseSuppressionEnabled,
             transportStatus = callTransportStatus,
             eglContext = viewModel.getCallEglContext(),
             onAttachVideoSinks = { local, remote -> viewModel.attachCallVideoSinks(local, remote) },
             onToggleMicMuted = { muted -> viewModel.setCallMicMuted(muted) },
             onToggleVideo = { enabled -> viewModel.toggleCallVideo(enabled) },
             onSwitchCamera = { viewModel.switchCallCamera() },
+            onStartScreenShare = { data -> viewModel.startCallScreenShare(data) },
+            onStopScreenShare = { viewModel.stopCallScreenShare() },
+            onToggleNoiseSuppression = { enabled -> viewModel.setCallNoiseSuppression(enabled) },
             onPermissionsGranted = { viewModel.onCallPermissionsGranted() },
             onAccept = { callId -> viewModel.acceptCall(callId) },
             onHangup = { callId, dur, isVid -> viewModel.discardCall(callId, dur, isVid) },

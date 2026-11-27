@@ -1,14 +1,17 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.Intent
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
+import android.webkit.MimeTypeMap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.FluxApp
 import com.example.data.AccountSlotUi
 import com.example.data.ActiveCallUi
+import com.example.data.AdminPermissionsUi
 import com.example.data.AuthUiState
 import com.example.data.BlockedUserUi
 import com.example.data.CallRecordUi
@@ -19,11 +22,13 @@ import com.example.data.ChatItemUi
 import com.example.data.ChatKind
 import com.example.data.ChatMemberUi
 import com.example.data.ConnectionUiState
+import com.example.data.FluxCacheCategory
 import com.example.data.FluxCacheManager
 import com.example.data.FluxCacheStats
 import com.example.data.ForumTopicUi
 import com.example.data.GifItemUi
 import com.example.data.GroupCallUi
+import com.example.data.JoinRequestUi
 import com.example.data.MaxUiHelpers
 import com.example.data.MessageItemUi
 import com.example.data.MessageMediaUi
@@ -33,6 +38,7 @@ import com.example.data.SessionItemUi
 import com.example.data.SharedMediaItemUi
 import com.example.data.StickerSetUi
 import com.example.data.StoryContentUi
+import com.example.data.StoryStatsUi
 import com.example.data.StoryStatusUi
 import com.example.data.TextEntityUi
 import com.example.data.UserAppPreferences
@@ -61,6 +67,7 @@ import com.flux.shared.max.MaxResolvedLink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -175,8 +182,12 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    private val _activeGroupCall = MutableStateFlow<GroupCallUi?>(null)
-    val activeGroupCall: StateFlow<GroupCallUi?> = _activeGroupCall.asStateFlow()
+    val uploadProgressByMsgId: StateFlow<Map<Long, Float>> = max.uploadProgressByMsgId
+
+    val activeGroupCall: StateFlow<GroupCallUi?> = max.activeGroupCall
+        .map { it?.toUi() }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val callMediaConnected: StateFlow<Boolean> = callEngine.mediaState
         .map { it.isMediaConnected }
@@ -185,6 +196,14 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     val callHasRemoteVideo: StateFlow<Boolean> = callEngine.mediaState
         .map { it.hasRemoteVideo }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    val callIsScreenSharing: StateFlow<Boolean> = callEngine.mediaState
+        .map { it.isScreenSharing }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    val callNoiseSuppressionEnabled: StateFlow<Boolean> = callEngine.mediaState
+        .map { it.isNoiseSuppressionEnabled }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
     val callTransportStatus: StateFlow<String> = callEngine.mediaState
         .map { it.transportStatus }
@@ -225,6 +244,37 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     private val _toastMessage = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val toastMessage = _toastMessage.asSharedFlow()
 
+    val serverPrivacy: StateFlow<com.flux.shared.max.MaxServerPrivacy> = max.serverPrivacy
+
+    val twoFactorStatus: StateFlow<com.flux.shared.max.MaxTwoFactorStatus> = max.twoFactorStatus
+
+    val blockedUsers: StateFlow<List<BlockedUserUi>> = max.blockedUsersFlow
+        .map { list ->
+            list.map {
+                BlockedUserUi(
+                    userId = it.id,
+                    fullName = it.fullName,
+                    username = it.username,
+                    avatarPath = it.avatarUrl
+                )
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _ownProfilePhotos = MutableStateFlow<List<com.flux.shared.max.MaxProfilePhoto>>(emptyList())
+    val ownProfilePhotos: StateFlow<List<com.flux.shared.max.MaxProfilePhoto>> = _ownProfilePhotos.asStateFlow()
+
+    val scheduledMessagesByChat: StateFlow<Map<Long, List<MessageItemUi>>> = max.scheduledMessagesByChat
+        .map { map -> map.mapValues { (_, list) -> list.map { it.toUi() } } }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    val activeLiveLocations: StateFlow<Map<Long, com.flux.shared.max.MaxLiveLocationSession>> = max.activeLiveLocations
+
+    val botCommandsByChat: StateFlow<Map<Long, List<com.flux.shared.max.MaxBotCommand>>> = max.botCommandsByChat
+
+    private val liveLocationJobs = HashMap<Long, Job>()
+
     private var searchJob: Job? = null
 
     private var backgroundedAtMs: Long = 0L
@@ -261,6 +311,19 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             max.authStage.collect {
                 _authBusy.value = false
                 _authError.value = null
+            }
+        }
+        viewModelScope.launch {
+            max.serverPrivacy.collect { sp ->
+                if (sp.syncedFromServer) {
+                    prefsRepo.syncServerPrivacy(
+                        lastSeenMode = sp.lastSeenMode,
+                        phoneMode = sp.phoneMode,
+                        callsMode = sp.callsMode,
+                        groupsMode = sp.groupsMode,
+                        findByPhone = sp.findByPhone
+                    )
+                }
             }
         }
         viewModelScope.launch {
@@ -348,6 +411,10 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             false
         }
+    }
+
+    fun unlockWithBiometrics() {
+        _isPasscodeLocked.value = false
     }
 
     fun acceptTerms() {
@@ -525,12 +592,34 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sendDocumentUri(chatId: Long, uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
-            val file = MaxUiHelpers.copyUriToTempFile(app, uri, "doc") ?: return@launch
-            try {
-                max.sendAttachmentBytes(chatId, "FILE", file.name, "application/octet-stream", file.readBytes(), "")
-            } finally {
-                FluxCacheManager.deleteTempFileQuietly(file)
+            val copied = MaxUiHelpers.copyUriKeepingOriginalName(app, uri, "file")
+            if (copied == null) {
+                _toastMessage.tryEmit("Не удалось прочитать выбранный файл")
+                return@launch
             }
+            val (file, originalName) = copied
+            val bytes = runCatching { file.readBytes() }.getOrNull()
+            if (bytes == null || bytes.isEmpty()) {
+                FluxCacheManager.deleteTempFileQuietly(file)
+                _toastMessage.tryEmit("Файл пустой или недоступен")
+                return@launch
+            }
+            val ext = originalName.substringAfterLast('.', "").lowercase()
+            val detectedMime = app.contentResolver.getType(uri)?.takeIf { it.isNotBlank() }
+                ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                ?: "application/octet-stream"
+            max.sendAttachmentBytesWithDuration(
+                chatId = chatId,
+                kind = "FILE",
+                fileName = originalName,
+                mimeType = detectedMime,
+                bytes = bytes,
+                caption = "",
+                isVideoNote = false,
+                replyToMessageId = null,
+                durationSec = 0,
+                localPath = file.absolutePath
+            )
         }
     }
 
@@ -991,9 +1080,54 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         return max.chats.value.firstOrNull { it.title == title }?.id
     }
 
+    suspend fun createGroupOrChannelWizard(
+        title: String,
+        description: String,
+        isChannel: Boolean,
+        isPublic: Boolean,
+        publicLink: String,
+        memberIds: List<Long>,
+        avatarUri: Uri?
+    ): Long? {
+        val avatarPayload: Triple<String, String, ByteArray>? = avatarUri?.let { uri ->
+            withContext(Dispatchers.IO) {
+                val file = MaxUiHelpers.copyUriToTempFile(app, uri, "chat_avatar") ?: return@withContext null
+                val mime = app.contentResolver.getType(uri)?.takeIf { it.startsWith("image/") } ?: "image/jpeg"
+                Triple(file.name, mime, file.readBytes())
+            }
+        }
+        val createdId = max.createGroupOrChannelFull(
+            title = title,
+            description = description,
+            isChannel = isChannel,
+            isPublic = isPublic,
+            publicLink = publicLink,
+            memberIds = memberIds,
+            avatarFileName = avatarPayload?.first,
+            avatarMimeType = avatarPayload?.second,
+            avatarBytes = avatarPayload?.third
+        )
+        if (createdId != null) {
+            _toastMessage.tryEmit(if (isChannel) "Канал создан" else "Группа создана")
+        }
+        return createdId
+    }
+
     suspend fun loadStory(chatId: Long, storyId: Long): StoryContentUi? {
         markStoryViewed(storyId)
         return storyStatuses.value.firstOrNull { it.storyId == storyId }?.content
+    }
+
+    suspend fun fetchStoryStats(storyId: Long, ownerId: Long): StoryStatsUi {
+        val resolvedOwner = ownerId.takeIf { it > 0L } ?: (max.currentUser.value?.id ?: 0L)
+        return max.fetchStoryStats(storyId = storyId, ownerId = resolvedOwner, ownerType = 0).toUi()
+    }
+
+    suspend fun editStoryCaption(storyId: Long, newCaption: String, ownerId: Long): Boolean {
+        val resolvedOwner = ownerId.takeIf { it > 0L } ?: (max.currentUser.value?.id ?: 0L)
+        val ok = max.editStory(storyId = storyId, newCaption = newCaption, ownerId = resolvedOwner, ownerType = 0)
+        if (ok) _toastMessage.tryEmit("История обновлена")
+        return ok
     }
 
     fun deleteStory(storyId: Long) {
@@ -1008,15 +1142,39 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         max.chats.value.firstOrNull { it.id == chatId }?.toUi()
 
     suspend fun updateProfile(firstName: String, lastName: String, bio: String, username: String): Result<Unit> {
-        max.updateProfile(firstName, lastName, bio)
-        return Result.success(Unit)
+        val err = max.updateProfileFull(firstName, lastName, bio, username)
+        return if (err == null) {
+            _toastMessage.tryEmit("Профиль обновлён")
+            Result.success(Unit)
+        } else {
+            Result.failure(IllegalStateException(err))
+        }
     }
 
     fun updateProfilePhotoUri(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             val file = MaxUiHelpers.copyUriToTempFile(app, uri, "avatar") ?: return@launch
             max.updateProfilePhotoBytes(file.name, "image/jpeg", file.readBytes())
+            delay(900)
+            _ownProfilePhotos.value = max.fetchOwnProfilePhotos()
         }
+    }
+
+    fun loadOwnProfilePhotos() {
+        viewModelScope.launch {
+            _ownProfilePhotos.value = max.fetchOwnProfilePhotos()
+        }
+    }
+
+    suspend fun deleteOwnProfilePhoto(photoId: Long, url: String): String? {
+        val err = max.deleteProfilePhoto(photoId, url)
+        if (err == null) {
+            _ownProfilePhotos.value = max.fetchOwnProfilePhotos()
+            _toastMessage.tryEmit("Фотография удалена")
+        } else {
+            _toastMessage.tryEmit(err)
+        }
+        return err
     }
 
     fun logOut() {
@@ -1096,6 +1254,16 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun fetchPrivacySettings(): Triple<PrivacyOption, PrivacyOption, PrivacyOption> {
+        val sp = max.fetchServerPrivacy()
+        if (sp.syncedFromServer) {
+            prefsRepo.syncServerPrivacy(
+                lastSeenMode = sp.lastSeenMode,
+                phoneMode = sp.phoneMode,
+                callsMode = sp.callsMode,
+                groupsMode = sp.groupsMode,
+                findByPhone = sp.findByPhone
+            )
+        }
         val p = prefsRepo.preferencesFlow.first()
         val entries = PrivacyOption.entries
         return Triple(
@@ -1117,7 +1285,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                 findByPhone = p.privacyFindByPhone
             )
         }
-        _toastMessage.tryEmit("Настройки приватности сохранены")
+        _toastMessage.tryEmit("Настройки приватности синхронизированы с MAX")
     }
 
     fun updatePrivacyToggle(key: String, enabled: Boolean) {
@@ -1148,6 +1316,17 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val after = FluxCacheManager.clearAllCache(app, max)
             _toastMessage.tryEmit("Кеш приложения очищен")
+            launch(Dispatchers.Main) { onDone(after) }
+        }
+    }
+
+    fun clearAppCacheCategories(
+        categories: Set<FluxCacheCategory>,
+        onDone: (FluxCacheStats) -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val after = FluxCacheManager.clearCacheCategories(app, categories, max)
+            _toastMessage.tryEmit("Выбранный кеш очищен")
             launch(Dispatchers.Main) { onDone(after) }
         }
     }
@@ -1188,10 +1367,14 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         max.ensureConnectedNow()
         val p = preferences.value
         val mins = p.autoLockMinutes
-        if (p.passcodeEnabled && p.passcodePin.isNotBlank() && mins > 0 && backgroundedAtMs > 0L) {
-            val elapsedMs = System.currentTimeMillis() - backgroundedAtMs
-            if (elapsedMs >= mins * 60_000L) {
+        if (p.passcodeEnabled && p.passcodePin.isNotBlank() && backgroundedAtMs > 0L) {
+            if (mins == -1) {
                 _isPasscodeLocked.value = true
+            } else if (mins > 0) {
+                val elapsedMs = System.currentTimeMillis() - backgroundedAtMs
+                if (elapsedMs >= mins * 60_000L) {
+                    _isPasscodeLocked.value = true
+                }
             }
         }
         backgroundedAtMs = 0L
@@ -1204,7 +1387,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun fetchBlockedUsers(): List<BlockedUserUi> =
-        max.blockedUsers().map {
+        max.refreshBlockedUsers().map {
             BlockedUserUi(
                 userId = it.id,
                 fullName = it.fullName,
@@ -1213,8 +1396,48 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
+    fun refreshBlockedUsers() {
+        viewModelScope.launch { max.refreshBlockedUsers() }
+    }
+
+    fun blockUser(userId: Long) {
+        max.setUserBlocked(userId, true)
+        _toastMessage.tryEmit("Пользователь добавлен в чёрный список")
+    }
+
     fun unblockUser(userId: Long) {
         max.setUserBlocked(userId, false)
+        _toastMessage.tryEmit("Пользователь разблокирован")
+    }
+
+    fun loadTwoFactorStatus() {
+        viewModelScope.launch { max.fetchTwoFactorStatus() }
+    }
+
+    suspend fun setTwoFactorPassword(password: String, hint: String, email: String): String? {
+        val err = max.setTwoFactorPassword(password, hint, email)
+        if (err == null) _toastMessage.tryEmit("Облачный пароль 2FA установлен")
+        return err
+    }
+
+    suspend fun changeTwoFactorPassword(currentPassword: String, newPassword: String, hint: String): String? {
+        val err = max.changeTwoFactorPassword(currentPassword, newPassword, hint)
+        if (err == null) _toastMessage.tryEmit("Облачный пароль 2FA изменён")
+        return err
+    }
+
+    suspend fun updateTwoFactorHint(currentPassword: String, newHint: String): String? {
+        val err = max.updateTwoFactorHint(currentPassword, newHint)
+        if (err == null) _toastMessage.tryEmit("Подсказка пароля 2FA обновлена")
+        return err
+    }
+
+    suspend fun removeTwoFactorPassword(currentPassword: String, forceReset: Boolean): String? {
+        val err = max.removeTwoFactorPassword(currentPassword, forceReset)
+        if (err == null) {
+            _toastMessage.tryEmit(if (forceReset) "Запрос на сброс 2FA отправлен" else "Двухфакторная защита отключена")
+        }
+        return err
     }
 
     fun setThemeMode(mode: ThemeMode) {
@@ -1314,6 +1537,10 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setPasscode(enabled: Boolean, pin: String) {
         viewModelScope.launch { prefsRepo.setPasscode(enabled, pin) }
+    }
+
+    fun setBiometricUnlockEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setBiometricUnlockEnabled(enabled) }
     }
 
     fun saveQuickReplies(list: List<String>) {
@@ -1529,6 +1756,46 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         max.setChatMemberAdmin(chatId, userId, makeAdmin)
     }
 
+    suspend fun updateChatMemberAdminPermissions(
+        chatId: Long,
+        userId: Long,
+        isAdmin: Boolean,
+        permissions: AdminPermissionsUi
+    ): Boolean {
+        val ok = max.updateChatMemberAdminPermissions(
+            chatId = chatId,
+            userId = userId,
+            isAdmin = isAdmin,
+            permissions = permissions.toMax()
+        )
+        if (ok) {
+            _toastMessage.tryEmit(if (isAdmin) "Права администратора сохранены" else "Права администратора сняты")
+        }
+        return ok
+    }
+
+    suspend fun fetchChatBannedMembers(chatId: Long): List<ChatMemberUi> =
+        max.fetchChatBannedMembers(chatId).map { it.toUi() }
+
+    suspend fun banChatMember(chatId: Long, userId: Long, ban: Boolean): Boolean {
+        val ok = max.banChatMember(chatId, userId, ban)
+        if (ok) {
+            _toastMessage.tryEmit(if (ban) "Участник заблокирован в чате" else "Участник разблокирован")
+        }
+        return ok
+    }
+
+    suspend fun fetchChatJoinRequests(chatId: Long): List<JoinRequestUi> =
+        max.fetchChatJoinRequests(chatId).map { it.toUi() }
+
+    suspend fun handleChatJoinRequest(chatId: Long, userId: Long, approve: Boolean): Boolean {
+        val ok = max.handleChatJoinRequest(chatId, userId, approve)
+        if (ok) {
+            _toastMessage.tryEmit(if (approve) "Заявка одобрена" else "Заявка отклонена")
+        }
+        return ok
+    }
+
     fun revokeChatInviteLink(chatId: Long) {
         max.revokeChatInviteLink(chatId)
     }
@@ -1582,17 +1849,90 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     fun setCallMicMuted(muted: Boolean) = callEngine.setMicMuted(muted)
     fun switchCallCamera() = callEngine.switchCamera()
     fun toggleCallVideo(enabled: Boolean) = callEngine.setVideoEnabled(enabled)
+    fun startCallScreenShare(permissionData: Intent) = callEngine.startScreenShare(permissionData)
+    fun stopCallScreenShare() = callEngine.stopScreenShare()
+    fun setCallNoiseSuppression(enabled: Boolean) = callEngine.setNoiseSuppressionEnabled(enabled)
     fun onCallPermissionsGranted() = callEngine.onPermissionsGranted()
     fun attachCallVideoSinks(local: VideoSink?, remote: VideoSink?) = callEngine.attachVideoSinks(local, remote)
     fun getCallEglContext(): EglBase.Context? = callEngine.eglBase?.eglBaseContext
 
-    fun startOrJoinVoiceChat(chatId: Long, title: String = "") {
-        _toastMessage.tryEmit("Групповые звонки Макс запускаются из профиля чата")
+    fun startOrJoinVoiceChat(chatId: Long, title: String = "", isVideo: Boolean = true) {
+        viewModelScope.launch {
+            val chatTitle = title.ifBlank { max.chats.value.firstOrNull { it.id == chatId }?.title ?: "Видеоконференция" }
+            max.startGroupVideoCall(chatId = chatId, title = chatTitle, isVideo = isVideo)
+                .onSuccess { call ->
+                    _toastMessage.tryEmit("Конференция «${call.title}» запущена")
+                }
+                .onFailure { err ->
+                    _toastMessage.tryEmit(err.message ?: "Не удалось запустить конференцию")
+                }
+        }
     }
 
-    fun toggleGroupCallMyMute(groupCallId: Int, mute: Boolean) {}
-    fun leaveGroupCall(groupCallId: Int) { _activeGroupCall.value = null }
-    fun endGroupCall(groupCallId: Int) { _activeGroupCall.value = null }
+    fun createCallJoinLink(title: String = "", isVideo: Boolean = true, chatId: Long = 0L) {
+        viewModelScope.launch {
+            max.createCallJoinLink(
+                title = title.ifBlank { "Видеоконференция MAX" },
+                isVideo = isVideo,
+                chatId = chatId.takeIf { it != 0L }
+            )
+                .onSuccess { call ->
+                    if (call.joinLink.isNotBlank()) {
+                        _toastMessage.tryEmit("Ссылка на звонок создана")
+                    }
+                }
+                .onFailure { err ->
+                    _toastMessage.tryEmit(err.message ?: "Не удалось создать ссылку")
+                }
+        }
+    }
+
+    fun joinCallByLink(link: String, isVideo: Boolean = true) {
+        val cleaned = link.trim()
+        if (cleaned.isBlank()) return
+        viewModelScope.launch {
+            max.joinVideoCallByLink(cleaned, isVideo = isVideo)
+                .onSuccess { call ->
+                    _toastMessage.tryEmit("Вы подключились к «${call.title}»")
+                }
+                .onFailure { err ->
+                    _toastMessage.tryEmit(err.message ?: "Не удалось войти по ссылке")
+                }
+        }
+    }
+
+    fun toggleGroupCallMyMute(groupCallId: Int, mute: Boolean) {
+        max.updateGroupCallControls(isMuted = mute)
+    }
+
+    fun toggleGroupCallCamera(enabled: Boolean) {
+        max.updateGroupCallControls(isCameraEnabled = enabled)
+    }
+
+    fun toggleGroupCallScreenShare(enabled: Boolean) {
+        max.updateGroupCallControls(isScreenSharing = enabled)
+    }
+
+    fun toggleGroupCallNoiseSuppression(enabled: Boolean) {
+        max.updateGroupCallControls(isNoiseSuppressionEnabled = enabled)
+    }
+
+    fun refreshGroupCallMembers() {
+        viewModelScope.launch {
+            val callId = max.activeGroupCall.value?.callId ?: return@launch
+            if (callId.isNotBlank()) {
+                max.refreshGroupCallMembers(callId)
+            }
+        }
+    }
+
+    fun leaveGroupCall(groupCallId: Int) {
+        max.leaveGroupVideoCall(endForAll = false)
+    }
+
+    fun endGroupCall(groupCallId: Int) {
+        max.leaveGroupVideoCall(endForAll = true)
+    }
 
     fun sendFormattedMessage(
         chatId: Long,
@@ -1938,6 +2278,147 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             val next = preferences.value.accounts.firstOrNull { it.id != accountId } ?: return@launch
             if (preferences.value.activeAccountId == accountId) {
                 max.switchAccountSlot(next.id)
+            }
+        }
+    }
+
+    // =========================================================================
+    // Block 3: Sticker Catalog/Search, Scheduled Queue, Bot Commands,
+    //          Live Location GPS Loop & Incoming Share Dispatch
+    // =========================================================================
+
+    suspend fun fetchTrendingStickerSets(): List<StickerSetUi> =
+        max.fetchTrendingStickerSets().map { it.toUi() }
+
+    suspend fun searchStickerSets(query: String): List<StickerSetUi> =
+        max.searchStickerSets(query).map { it.toUi() }
+
+    fun refreshScheduledMessages(chatId: Long) {
+        if (chatId == 0L) return
+        viewModelScope.launch {
+            runCatching { max.fetchScheduledMessages(chatId) }
+        }
+    }
+
+    fun editScheduledMessage(chatId: Long, messageId: Long, newText: String, newScheduledTimeMs: Long) {
+        viewModelScope.launch {
+            val ok = max.editScheduledMessage(chatId, messageId, newText, newScheduledTimeMs)
+            if (ok) _toastMessage.tryEmit("Отложенное сообщение обновлено")
+        }
+    }
+
+    fun cancelScheduledMessage(chatId: Long, messageId: Long) {
+        viewModelScope.launch {
+            max.cancelScheduledMessage(chatId, messageId)
+            _toastMessage.tryEmit("Отложенное сообщение отменено")
+        }
+    }
+
+    fun sendScheduledMessageNow(chatId: Long, messageId: Long) {
+        viewModelScope.launch {
+            max.sendScheduledMessageNow(chatId, messageId)
+            _toastMessage.tryEmit("Отправлено сейчас")
+        }
+    }
+
+    fun fetchBotCommands(chatId: Long) {
+        if (chatId == 0L) return
+        viewModelScope.launch {
+            runCatching { max.fetchBotCommands(chatId) }
+        }
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    fun sendLiveLocation(
+        chatId: Long,
+        lat: Double,
+        lon: Double,
+        durationMinutes: Int,
+        accuracy: Double = 15.0,
+        address: String = ""
+    ) {
+        max.sendLiveLocation(
+            chatId = chatId,
+            latitude = lat,
+            longitude = lon,
+            durationMinutes = durationMinutes,
+            address = address,
+            accuracy = accuracy
+        )
+        liveLocationJobs.remove(chatId)?.cancel()
+        liveLocationJobs[chatId] = viewModelScope.launch {
+            val fused = com.google.android.gms.location.LocationServices.getFusedLocationProviderClient(app)
+            while (max.activeLiveLocations.value.containsKey(chatId)) {
+                kotlinx.coroutines.delay(25_000L)
+                if (!max.activeLiveLocations.value.containsKey(chatId)) break
+                val fineOk = androidx.core.content.ContextCompat.checkSelfPermission(
+                    app, android.Manifest.permission.ACCESS_FINE_LOCATION
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                val coarseOk = androidx.core.content.ContextCompat.checkSelfPermission(
+                    app, android.Manifest.permission.ACCESS_COARSE_LOCATION
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (!fineOk && !coarseOk) continue
+                runCatching {
+                    fused.lastLocation.addOnSuccessListener { loc ->
+                        if (loc != null && max.activeLiveLocations.value.containsKey(chatId)) {
+                            max.updateLiveLocation(chatId, loc.latitude, loc.longitude)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun stopLiveLocation(chatId: Long) {
+        liveLocationJobs.remove(chatId)?.cancel()
+        max.stopLiveLocation(chatId)
+        _toastMessage.tryEmit("Трансляция геопозиции остановлена")
+    }
+
+    fun shareIncomingPayloadToChat(
+        chatId: Long,
+        payload: com.example.ui.screens.PendingSharedPayload,
+        captionOverride: String
+    ) {
+        if (chatId == 0L) return
+        val caption = captionOverride.trim()
+        val uris = payload.uris
+        if (uris.isEmpty()) {
+            if (caption.isNotEmpty()) {
+                sendTextMessage(chatId, caption, null)
+            }
+            return
+        }
+        val mediaUris = uris.filter { uri ->
+            val mime = app.contentResolver.getType(uri).orEmpty().ifBlank { payload.mimeType }
+            mime.startsWith("image/") || mime.startsWith("video/")
+        }
+        val otherUris = uris.filterNot { it in mediaUris }
+
+        if (mediaUris.size > 1) {
+            sendMediaAlbumUris(chatId, mediaUris, caption, null)
+        } else if (mediaUris.size == 1) {
+            val single = mediaUris.first()
+            val mime = app.contentResolver.getType(single).orEmpty().ifBlank { payload.mimeType }
+            if (mime.startsWith("video/")) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    val file = MaxUiHelpers.copyUriToTempFile(app, single, "shared_vid") ?: return@launch
+                    sendEditedVideoFile(chatId, file.absolutePath, caption)
+                }
+            } else {
+                viewModelScope.launch(Dispatchers.IO) {
+                    val file = MaxUiHelpers.copyUriToTempFile(app, single, "shared_img") ?: return@launch
+                    sendEditedPhotoFile(chatId, file.absolutePath, caption)
+                }
+            }
+        }
+
+        if (otherUris.isNotEmpty()) {
+            if (mediaUris.isEmpty() && caption.isNotEmpty()) {
+                sendTextMessage(chatId, caption, null)
+            }
+            otherUris.forEach { uri ->
+                sendDocumentUri(chatId, uri)
             }
         }
     }

@@ -615,8 +615,16 @@ struct FluxGifPickerView: View {
 
 // MARK: - iOS Stories Strip, Composer & Viewer
 
+func fluxNormalizedStoryAuthorKey(_ st: FluxStoryItem) -> String {
+    if st.authorId > 0 { return "u:\(st.authorId)" }
+    if st.chatId != 0 { return "c:\(st.chatId)" }
+    let trimmed = st.authorName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if !trimmed.isEmpty { return "n:\(trimmed)" }
+    return "s:\(st.id)"
+}
+
 private struct FluxAuthorStoryGroup: Identifiable {
-    let id: Int64
+    let id: String
     let authorName: String
     let authorAvatarUrl: String?
     let stories: [FluxStoryItem]
@@ -635,10 +643,10 @@ struct FluxStoryStripView: View {
     var onRefreshStories: (() -> Void)? = nil
 
     private var groupedAuthors: [FluxAuthorStoryGroup] {
-        var order: [Int64] = []
-        var map: [Int64: [FluxStoryItem]] = [:]
+        var order: [String] = []
+        var map: [String: [FluxStoryItem]] = [:]
         for st in stories {
-            let key = st.authorId != 0 ? st.authorId : st.chatId
+            let key = fluxNormalizedStoryAuthorKey(st)
             if map[key] == nil {
                 order.append(key)
                 map[key] = [st]
@@ -647,7 +655,8 @@ struct FluxStoryStripView: View {
             }
         }
         return order.compactMap { key in
-            guard let list = map[key], !list.isEmpty else { return nil }
+            guard let rawList = map[key], !rawList.isEmpty else { return nil }
+            let list = rawList.sorted { $0.createdAtSec < $1.createdAtSec }
             let name = list.first(where: { !$0.authorName.isEmpty })?.authorName ?? meName
             let avatar = list.first(where: { !($0.authorAvatarUrl ?? "").isEmpty })?.authorAvatarUrl
                 ?? list.first(where: { !$0.isVideo && !($0.mediaUrl ?? "").isEmpty })?.mediaUrl
@@ -730,18 +739,29 @@ struct FluxStoryStripView: View {
             onSelectStory(group.firstToOpen)
         } label: {
             VStack(spacing: 4) {
-                ZStack {
-                    segmentedRing(stories: group.stories)
-                        .frame(width: 62, height: 62)
+                ZStack(alignment: .bottomTrailing) {
+                    ZStack {
+                        segmentedRing(stories: group.stories)
+                            .frame(width: 62, height: 62)
 
-                    FluxAvatarView(
-                        urlString: group.authorAvatarUrl,
-                        initials: String(group.authorName.prefix(1)).uppercased(),
-                        size: 52,
-                        palette: palette
-                    )
-                    .frame(width: 52, height: 52)
-                    .clipShape(Circle())
+                        FluxAvatarView(
+                            urlString: group.authorAvatarUrl,
+                            initials: String(group.authorName.prefix(1)).uppercased(),
+                            size: 52,
+                            palette: palette
+                        )
+                        .frame(width: 52, height: 52)
+                        .clipShape(Circle())
+                    }
+                    if group.stories.count > 1 {
+                        Text("\(group.stories.count)")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(palette.primary, in: Capsule())
+                            .overlay(Capsule().stroke(Color(.systemBackground), lineWidth: 1.5))
+                    }
                 }
                 Text(group.authorName.isEmpty ? meName : group.authorName)
                     .font(.caption2)
@@ -949,15 +969,21 @@ struct FluxStoryViewerSheet: View {
     let palette: FluxPalette
     var storyIndex: Int = 0
     var totalStories: Int = 1
+    var isOwnStory: Bool = false
     let onMarkViewed: () -> Void
     var onPrev: (() -> Void)? = nil
     var onNext: (() -> Void)? = nil
     var onDelete: (() -> Void)? = nil
     var onReact: ((String) -> Void)? = nil
+    var onLoadStats: (() async -> FluxStoryStatsItem)? = nil
+    var onEditCaption: ((String) async -> Bool)? = nil
 
     @State private var progress: CGFloat = 0.0
     @State private var videoPlayer: AVPlayer? = nil
     @State private var sentReaction: String? = nil
+    @State private var showStatsSheet: Bool = false
+    @State private var showEditSheet: Bool = false
+    @State private var liveCaption: String = ""
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -1024,6 +1050,18 @@ struct FluxStoryViewerSheet: View {
                         }
                     }
                     Spacer()
+                    if isOwnStory, onEditCaption != nil {
+                        Button {
+                            videoPlayer?.pause()
+                            showEditSheet = true
+                        } label: {
+                            Image(systemName: "pencil")
+                                .font(.subheadline)
+                                .foregroundStyle(.white)
+                                .padding(8)
+                                .background(Color.white.opacity(0.18), in: Circle())
+                        }
+                    }
                     if let onDelete {
                         Button {
                             onDelete()
@@ -1052,8 +1090,9 @@ struct FluxStoryViewerSheet: View {
 
             VStack(spacing: 12) {
                 Spacer()
-                if !story.caption.isEmpty {
-                    Text(story.caption)
+                let shownCaption = liveCaption.isEmpty ? story.caption : liveCaption
+                if !shownCaption.isEmpty {
+                    Text(shownCaption)
                         .font(.body.weight(.medium))
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
@@ -1062,7 +1101,24 @@ struct FluxStoryViewerSheet: View {
                         .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
                         .padding(.horizontal, 18)
                 }
-                if let onReact {
+                if isOwnStory, onLoadStats != nil {
+                    Button {
+                        videoPlayer?.pause()
+                        showStatsSheet = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "eye.fill")
+                            Text("Просмотры и реакции")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 11)
+                        .background(palette.primary.opacity(0.85), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.bottom, 26)
+                } else if let onReact {
                     HStack(spacing: 10) {
                         ForEach(["❤️", "🔥", "😂", "😮", "👍"], id: \.self) { emoji in
                             let chosen = sentReaction == emoji
@@ -1099,15 +1155,41 @@ struct FluxStoryViewerSheet: View {
         .id(story.id)
         .onAppear {
             sentReaction = nil
+            liveCaption = story.caption
             startStoryPlayback()
         }
         .onChange(of: story.id) { _ in
             sentReaction = nil
+            liveCaption = story.caption
             startStoryPlayback()
         }
         .onDisappear {
             videoPlayer?.pause()
             videoPlayer = nil
+        }
+        .sheet(isPresented: $showStatsSheet, onDismiss: { videoPlayer?.play() }) {
+            if let onLoadStats {
+                FluxStoryStatsSheet(
+                    storyId: story.id,
+                    palette: palette,
+                    onLoadStats: onLoadStats
+                )
+                .presentationDetents([.medium, .large])
+            }
+        }
+        .sheet(isPresented: $showEditSheet, onDismiss: { videoPlayer?.play() }) {
+            if let onEditCaption {
+                FluxEditStorySheet(
+                    initialCaption: liveCaption.isEmpty ? story.caption : liveCaption,
+                    palette: palette,
+                    onSave: { updated in
+                        let ok = await onEditCaption(updated)
+                        if ok { liveCaption = updated }
+                        return ok
+                    }
+                )
+                .presentationDetents([.medium])
+            }
         }
     }
 

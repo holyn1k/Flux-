@@ -5,12 +5,48 @@ import coil.Coil
 import com.flux.shared.max.MaxClientEngine
 import java.io.File
 
+enum class FluxCacheCategory(val label: String) {
+    PHOTOS("Фото и аватары"),
+    VIDEOS("Видео и кружки"),
+    AUDIO("Голосовые и аудио"),
+    FILES("Файлы и загрузки"),
+    STICKERS_OTHER("Стикеры и прочее")
+}
+
 data class FluxCacheStats(
     val imageCacheBytes: Long,
     val mediaTempBytes: Long,
-    val otherCacheBytes: Long
+    val otherCacheBytes: Long,
+    val photosBytes: Long = imageCacheBytes,
+    val videosBytes: Long = 0L,
+    val audioBytes: Long = 0L,
+    val filesBytes: Long = mediaTempBytes,
+    val stickersOtherBytes: Long = otherCacheBytes,
+    val photosCount: Int = 0,
+    val videosCount: Int = 0,
+    val audioCount: Int = 0,
+    val filesCount: Int = 0,
+    val stickersOtherCount: Int = 0
 ) {
-    val totalBytes: Long get() = imageCacheBytes + mediaTempBytes + otherCacheBytes
+    val totalBytes: Long
+        get() = (photosBytes + videosBytes + audioBytes + filesBytes + stickersOtherBytes)
+            .coerceAtLeast(imageCacheBytes + mediaTempBytes + otherCacheBytes)
+
+    fun bytesFor(category: FluxCacheCategory): Long = when (category) {
+        FluxCacheCategory.PHOTOS -> photosBytes
+        FluxCacheCategory.VIDEOS -> videosBytes
+        FluxCacheCategory.AUDIO -> audioBytes
+        FluxCacheCategory.FILES -> filesBytes
+        FluxCacheCategory.STICKERS_OTHER -> stickersOtherBytes
+    }
+
+    fun countFor(category: FluxCacheCategory): Int = when (category) {
+        FluxCacheCategory.PHOTOS -> photosCount
+        FluxCacheCategory.VIDEOS -> videosCount
+        FluxCacheCategory.AUDIO -> audioCount
+        FluxCacheCategory.FILES -> filesCount
+        FluxCacheCategory.STICKERS_OTHER -> stickersOtherCount
+    }
 }
 
 object FluxCacheManager {
@@ -19,12 +55,75 @@ object FluxCacheManager {
     private const val VIDEO_NOTES_DIR = "video_notes"
     private const val VOICE_NOTES_DIR = "voice_notes"
     private const val STORIES_DIR = "flux_stories"
+    private const val LOTTIE_DIR = "lottie_stickers"
+
+    private val photoExts = setOf("jpg", "jpeg", "png", "webp", "heic", "gif", "bmp")
+    private val videoExts = setOf("mp4", "mov", "mkv", "webm", "3gp", "m4v")
+    private val audioExts = setOf("mp3", "m4a", "ogg", "opus", "wav", "aac", "amr", "flac")
+    private val stickerExts = setOf("tgs", "json", "lottie")
+
+    private fun classifyFile(file: File, cacheRoot: File): FluxCacheCategory {
+        val rel = runCatching { file.relativeTo(cacheRoot).path }.getOrDefault(file.name)
+        val top = rel.substringBefore(File.separatorChar)
+        val ext = file.extension.lowercase()
+        return when {
+            top == IMAGE_CACHE_DIR -> FluxCacheCategory.PHOTOS
+            top == VIDEO_NOTES_DIR -> FluxCacheCategory.VIDEOS
+            top == VOICE_NOTES_DIR -> FluxCacheCategory.AUDIO
+            top == LOTTIE_DIR -> FluxCacheCategory.STICKERS_OTHER
+            ext in photoExts -> FluxCacheCategory.PHOTOS
+            ext in videoExts -> FluxCacheCategory.VIDEOS
+            ext in audioExts -> FluxCacheCategory.AUDIO
+            ext in stickerExts -> FluxCacheCategory.STICKERS_OTHER
+            top == UPLOADS_DIR || rel == file.name -> FluxCacheCategory.FILES
+            else -> FluxCacheCategory.STICKERS_OTHER
+        }
+    }
 
     fun measureCache(context: Context): FluxCacheStats {
         val cacheRoot = context.cacheDir
+        val allFiles = collectFilesRecursive(cacheRoot)
+            .filter { !it.absolutePath.contains("${File.separator}$STORIES_DIR${File.separator}") }
+
+        var photosBytes = 0L
+        var videosBytes = 0L
+        var audioBytes = 0L
+        var filesBytes = 0L
+        var stickersOtherBytes = 0L
+        var photosCount = 0
+        var videosCount = 0
+        var audioCount = 0
+        var filesCount = 0
+        var stickersOtherCount = 0
+
+        for (f in allFiles) {
+            val len = f.length()
+            when (classifyFile(f, cacheRoot)) {
+                FluxCacheCategory.PHOTOS -> {
+                    photosBytes += len
+                    photosCount++
+                }
+                FluxCacheCategory.VIDEOS -> {
+                    videosBytes += len
+                    videosCount++
+                }
+                FluxCacheCategory.AUDIO -> {
+                    audioBytes += len
+                    audioCount++
+                }
+                FluxCacheCategory.FILES -> {
+                    filesBytes += len
+                    filesCount++
+                }
+                FluxCacheCategory.STICKERS_OTHER -> {
+                    stickersOtherBytes += len
+                    stickersOtherCount++
+                }
+            }
+        }
+
         val imageDir = File(cacheRoot, IMAGE_CACHE_DIR)
         val imageBytes = dirSize(imageDir)
-
         val mediaDirs = listOf(
             File(cacheRoot, UPLOADS_DIR),
             File(cacheRoot, VIDEO_NOTES_DIR),
@@ -42,7 +141,17 @@ object FluxCacheManager {
         return FluxCacheStats(
             imageCacheBytes = imageBytes,
             mediaTempBytes = mediaBytes,
-            otherCacheBytes = otherBytes
+            otherCacheBytes = otherBytes,
+            photosBytes = photosBytes,
+            videosBytes = videosBytes,
+            audioBytes = audioBytes,
+            filesBytes = filesBytes,
+            stickersOtherBytes = stickersOtherBytes,
+            photosCount = photosCount,
+            videosCount = videosCount,
+            audioCount = audioCount,
+            filesCount = filesCount,
+            stickersOtherCount = stickersOtherCount
         )
     }
 
@@ -54,7 +163,6 @@ object FluxCacheManager {
         val now = System.currentTimeMillis()
         val staleCutoff = now - 24L * 60L * 60L * 1000L
 
-        // Always prune stale temp upload & recording files older than 24h
         listOf(UPLOADS_DIR, VIDEO_NOTES_DIR, VOICE_NOTES_DIR, STORIES_DIR).forEach { name ->
             val dir = File(context.cacheDir, name)
             if (dir.exists()) {
@@ -65,7 +173,6 @@ object FluxCacheManager {
                 }
             }
         }
-        // Prune loose root cache files older than 6h
         val looseCutoff = now - 6L * 60L * 60L * 1000L
         context.cacheDir.listFiles()?.forEach { f ->
             if (f.isFile && f.lastModified() < looseCutoff) {
@@ -73,7 +180,6 @@ object FluxCacheManager {
             }
         }
 
-        // If total cache exceeds user cap, trim oldest files until under 70% of cap
         val stats = measureCache(context)
         if (stats.totalBytes > maxBytes) {
             val targetBytes = (maxBytes * 7) / 10
@@ -91,6 +197,37 @@ object FluxCacheManager {
         }
     }
 
+    fun clearCacheCategories(
+        context: Context,
+        categories: Set<FluxCacheCategory>,
+        engine: MaxClientEngine? = null
+    ): FluxCacheStats {
+        if (categories.isEmpty()) return measureCache(context)
+        if (categories.containsAll(FluxCacheCategory.entries)) {
+            return clearAllCache(context, engine)
+        }
+        val cacheRoot = context.cacheDir
+        if (FluxCacheCategory.PHOTOS in categories) {
+            runCatching {
+                val loader = Coil.imageLoader(context)
+                loader.memoryCache?.clear()
+                loader.diskCache?.clear()
+            }
+        }
+        val allFiles = collectFilesRecursive(cacheRoot)
+            .filter { !it.absolutePath.contains("${File.separator}$STORIES_DIR${File.separator}") }
+        for (file in allFiles) {
+            if (classifyFile(file, cacheRoot) in categories) {
+                runCatching { file.delete() }
+            }
+        }
+        if (FluxCacheCategory.STICKERS_OTHER in categories) {
+            runCatching { File(cacheRoot, LOTTIE_DIR).deleteRecursively() }
+            engine?.trimMemoryCaches()
+        }
+        return measureCache(context)
+    }
+
     fun clearAllCache(context: Context, engine: MaxClientEngine? = null): FluxCacheStats {
         runCatching {
             val loader = Coil.imageLoader(context)
@@ -100,7 +237,6 @@ object FluxCacheManager {
         val cacheRoot = context.cacheDir
         cacheRoot.listFiles()?.forEach { entry ->
             if (entry.name == STORIES_DIR) {
-                // Keep active (<24h) user stories; only remove expired ones
                 val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
                 entry.listFiles()?.filter { it.lastModified() < cutoff }?.forEach {
                     runCatching { it.delete() }

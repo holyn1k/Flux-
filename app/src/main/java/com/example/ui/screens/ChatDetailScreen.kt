@@ -77,6 +77,7 @@ import androidx.compose.material.icons.automirrored.rounded.Forward
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -344,7 +345,20 @@ fun ChatDetailScreen(
     onSaveStickerSet: suspend (StickerSetUi) -> Boolean = { false },
     onRemoveStickerSet: suspend (Long) -> Boolean = { false },
     onSendThreadComment: suspend (Long, Long, Long, String) -> Boolean = { _, _, _, _ -> false },
-    onExportMessageFileToUri: suspend (Long, MessageItemUi, android.net.Uri) -> Boolean = { _, _, _ -> false }
+    onExportMessageFileToUri: suspend (Long, MessageItemUi, android.net.Uri) -> Boolean = { _, _, _ -> false },
+    uploadProgressByMsgId: Map<Long, Float> = emptyMap(),
+    scheduledMessages: List<MessageItemUi> = emptyList(),
+    activeLiveLocation: com.flux.shared.max.MaxLiveLocationSession? = null,
+    botCommands: List<com.flux.shared.max.MaxBotCommand> = emptyList(),
+    onFetchTrendingStickerSets: suspend () -> List<StickerSetUi> = { emptyList() },
+    onSearchStickerSets: suspend (String) -> List<StickerSetUi> = { emptyList() },
+    onRefreshScheduledMessages: (Long) -> Unit = {},
+    onEditScheduledMessage: (Long, Long, String, Long) -> Unit = { _, _, _, _ -> },
+    onCancelScheduledMessage: (Long, Long) -> Unit = { _, _ -> },
+    onSendScheduledMessageNow: (Long, Long) -> Unit = { _, _ -> },
+    onFetchBotCommands: (Long) -> Unit = {},
+    onSendLiveLocation: (Long, Double, Double, Int, Double, String) -> Unit = { _, _, _, _, _, _ -> },
+    onStopLiveLocation: (Long) -> Unit = {}
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -374,7 +388,16 @@ fun ChatDetailScreen(
         if (chat?.kind == ChatKind.GROUP || chat?.kind == ChatKind.SUPERGROUP || chat?.kind == ChatKind.CHANNEL) {
             groupMembers = runCatching { onFetchChatMembers(chatId) }.getOrDefault(emptyList())
         }
+        onRefreshScheduledMessages(chatId)
+        onFetchBotCommands(chatId)
     }
+
+    var showStickerCatalogSheet by remember { mutableStateOf(false) }
+    var showScheduledQueueSheet by remember { mutableStateOf(false) }
+    var showBotCommandsSheet by remember { mutableStateOf(false) }
+    var showInteractiveLocationPicker by remember { mutableStateOf(false) }
+    var locationPickerInitialCoords by remember { mutableStateOf(55.751244 to 37.618423) }
+    var viewingLocationOnMap by remember { mutableStateOf<MessageMediaUi.Location?>(null) }
 
     LaunchedEffect(chatId, inputField.text) {
         kotlinx.coroutines.delay(900L)
@@ -604,28 +627,35 @@ fun ChatDetailScreen(
     }
 
     @SuppressLint("MissingPermission")
-    fun fetchAndSendCurrentLocation() {
-        val fused = LocationServices.getFusedLocationProviderClient(context)
-        fused.lastLocation.addOnSuccessListener { loc ->
-            if (loc != null) {
-                onSendLocation(chatId, loc.latitude, loc.longitude, loc.accuracy.toDouble(), selectedTopicId)
-            } else {
-                val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-                val fallback = lm?.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-                    ?: lm?.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-                if (fallback != null) {
-                    onSendLocation(chatId, fallback.latitude, fallback.longitude, fallback.accuracy.toDouble(), selectedTopicId)
+    fun openInteractiveLocationPickerWithGps() {
+        val fineOk = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarseOk = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (fineOk || coarseOk) {
+            val fused = LocationServices.getFusedLocationProviderClient(context)
+            fused.lastLocation.addOnSuccessListener { loc ->
+                if (loc != null) {
+                    locationPickerInitialCoords = loc.latitude to loc.longitude
+                } else {
+                    val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+                    val fallback = lm?.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+                        ?: lm?.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                    if (fallback != null) {
+                        locationPickerInitialCoords = fallback.latitude to fallback.longitude
+                    }
                 }
+                showInteractiveLocationPicker = true
+            }.addOnFailureListener {
+                showInteractiveLocationPicker = true
             }
+        } else {
+            showInteractiveLocationPicker = true
         }
     }
 
     val locationPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { grants ->
-        val ok = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        if (ok) fetchAndSendCurrentLocation()
+    ) { _ ->
+        openInteractiveLocationPickerWithGps()
     }
 
     val startCallWithMicCheck: (Long, Boolean) -> Unit = { uid, isVideo ->
@@ -928,6 +958,20 @@ fun ChatDetailScreen(
                     )
                 }
 
+                if (botCommands.isNotEmpty() && inputField.text.trimStart().startsWith("/")) {
+                    BotCommandsAutocompleteDropdown(
+                        commands = botCommands,
+                        query = inputField.text.trimStart(),
+                        onSelectCommand = { cmd ->
+                            val textWithSpace = "${cmd.command} "
+                            inputField = TextFieldValue(
+                                text = textWithSpace,
+                                selection = TextRange(textWithSpace.length)
+                            )
+                        }
+                    )
+                }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1028,6 +1072,57 @@ fun ChatDetailScreen(
                                 contentDescription = strings.emojiTab,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+
+                        if (botCommands.isNotEmpty() || chat?.isBot == true) {
+                            IconButton(
+                                onClick = { showBotCommandsSheet = true },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("bot_commands_menu_button")
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = "/",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (scheduledMessages.isNotEmpty()) {
+                            IconButton(
+                                onClick = { showScheduledQueueSheet = true },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("scheduled_messages_queue_button")
+                            ) {
+                                Box(contentAlignment = Alignment.TopEnd) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Schedule,
+                                        contentDescription = "Отложенные сообщения",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primary
+                                    ) {
+                                        Text(
+                                            text = "${scheduledMessages.size}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontSize = 9.sp,
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.padding(horizontal = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
 
                         if (quickReplies.isNotEmpty()) {
@@ -1461,6 +1556,8 @@ fun ChatDetailScreen(
                                     saveFileAsLauncher.launch(suggestedFileNameForMessage(msg))
                                 }
                             } else null,
+                            uploadProgress = uploadProgressByMsgId[msg.id],
+                            onOpenLocationMap = { loc -> viewingLocationOnMap = loc },
                             modifier = if (!visual.lowPerformanceMode && visual.animationDurationMillis > 0) {
                                 Modifier.animateItem(
                                     fadeInSpec = tween(animMs, easing = FastOutSlowInEasing),
@@ -2088,6 +2185,29 @@ fun ChatDetailScreen(
                                         )
                                     }
                                     DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Rounded.Schedule, contentDescription = null) },
+                                        text = {
+                                            val label = if (scheduledMessages.isNotEmpty()) {
+                                                "Отложенные (${scheduledMessages.size})"
+                                            } else {
+                                                "Отложенные сообщения"
+                                            }
+                                            Text(label)
+                                        },
+                                        onClick = {
+                                            showTopMenu = false
+                                            showScheduledQueueSheet = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
+                                        text = { Text("Каталог стикеров") },
+                                        onClick = {
+                                            showTopMenu = false
+                                            showStickerCatalogSheet = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
                                         leadingIcon = { Icon(Icons.Rounded.DeleteSweep, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
                                         text = { Text(strings.clearHistory, color = MaterialTheme.colorScheme.error) },
                                         onClick = {
@@ -2135,6 +2255,12 @@ fun ChatDetailScreen(
                     onOpenSheet = onOpenGroupCallSheet,
                     onToggleMute = { onToggleGroupCallMute(activeGroupCall.callId, !activeGroupCall.isMyMuted) },
                     onLeave = { onLeaveGroupCall(activeGroupCall.callId) }
+                )
+            }
+            if (activeLiveLocation != null) {
+                ActiveLiveLocationBanner(
+                    session = activeLiveLocation,
+                    onStop = { onStopLiveLocation(chatId) }
                 )
             }
             if (playingAudio != null) {
@@ -2609,7 +2735,8 @@ fun ChatDetailScreen(
             onSelectSticker = { st ->
                 showStickersSheet = false
                 onSendSticker(chatId, st.localPath.orEmpty(), st.width, st.height, st.emoji, st.stickerId, st.remoteUrl)
-            }
+            },
+            onOpenStickerCatalog = { showStickerCatalogSheet = true }
         )
     }
 
@@ -2629,7 +2756,7 @@ fun ChatDetailScreen(
                 val fineOk = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
                 val coarseOk = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
                 if (fineOk || coarseOk) {
-                    fetchAndSendCurrentLocation()
+                    openInteractiveLocationPickerWithGps()
                 } else {
                     locationPermLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
                 }
@@ -2658,7 +2785,70 @@ fun ChatDetailScreen(
             onSelectGif = { gif ->
                 showEmojiSheet = false
                 onSendGif(chatId, gif)
+            },
+            onOpenStickerCatalog = { showStickerCatalogSheet = true }
+        )
+    }
+
+    if (showStickerCatalogSheet) {
+        StickerCatalogModalSheet(
+            onDismiss = { showStickerCatalogSheet = false },
+            onFetchTrending = onFetchTrendingStickerSets,
+            onSearchSets = onSearchStickerSets,
+            onInstallSet = onSaveStickerSet,
+            onRemoveSet = onRemoveStickerSet,
+            onSelectSticker = { st ->
+                showStickerCatalogSheet = false
+                onSendSticker(chatId, st.localPath.orEmpty(), st.width, st.height, st.emoji, st.stickerId, st.remoteUrl ?: st.lottieUrl)
             }
+        )
+    }
+
+    if (showScheduledQueueSheet) {
+        ScheduledMessagesQueueSheet(
+            scheduledMessages = scheduledMessages,
+            onDismiss = { showScheduledQueueSheet = false },
+            onRefresh = { onRefreshScheduledMessages(chatId) },
+            onSendNow = { msgId -> onSendScheduledMessageNow(chatId, msgId) },
+            onEditScheduled = { msgId, newText, newTimeMs ->
+                onEditScheduledMessage(chatId, msgId, newText, newTimeMs)
+            },
+            onCancelScheduled = { msgId -> onCancelScheduledMessage(chatId, msgId) }
+        )
+    }
+
+    if (showBotCommandsSheet) {
+        BotCommandsMenuSheet(
+            botTitle = chat?.title.orEmpty().ifBlank { "Команды бота" },
+            commands = botCommands,
+            onDismiss = { showBotCommandsSheet = false },
+            onExecuteCommand = { cmd ->
+                showBotCommandsSheet = false
+                onSendText(chatId, cmd.command, null)
+            }
+        )
+    }
+
+    if (showInteractiveLocationPicker) {
+        InteractiveLocationPickerDialog(
+            initialLat = locationPickerInitialCoords.first,
+            initialLon = locationPickerInitialCoords.second,
+            onDismiss = { showInteractiveLocationPicker = false },
+            onSendStatic = { lat, lon, acc, _ ->
+                showInteractiveLocationPicker = false
+                onSendLocation(chatId, lat, lon, acc, selectedTopicId)
+            },
+            onSendLive = { lat, lon, minutes, acc, addr ->
+                showInteractiveLocationPicker = false
+                onSendLiveLocation(chatId, lat, lon, minutes, acc, addr)
+            }
+        )
+    }
+
+    viewingLocationOnMap?.let { loc ->
+        InteractiveLocationViewerDialog(
+            location = loc,
+            onDismiss = { viewingLocationOnMap = null }
         )
     }
 
@@ -3146,6 +3336,8 @@ private fun MessageBubbleRow(
     showChannelCommentsButton: Boolean = false,
     onStickerClick: (MessageMediaUi.Sticker) -> Unit = {},
     onSaveFileAs: (() -> Unit)? = null,
+    uploadProgress: Float? = null,
+    onOpenLocationMap: (MessageMediaUi.Location) -> Unit = {},
     modifier: Modifier = Modifier,
     onPhotoClick: (String) -> Unit,
     onVideoClick: (String) -> Unit,
@@ -3717,7 +3909,11 @@ private fun MessageBubbleRow(
                         }
 
                         is MessageMediaUi.Location -> {
-                            LocationBubble(location = media, strings = strings)
+                            LocationBubble(
+                                location = media,
+                                strings = strings,
+                                onOpenInteractiveMap = { onOpenLocationMap(media) }
+                            )
                         }
 
                         is MessageMediaUi.Contact -> {
@@ -3759,7 +3955,9 @@ private fun MessageBubbleRow(
                                 downloadState = documentDownloadState,
                                 bubbleTextColor = bubbleText,
                                 strings = strings,
-                                onClick = { onDocumentClick(media) }
+                                onClick = { onDocumentClick(media) },
+                                isUploading = message.isSending || uploadProgress != null,
+                                uploadProgress = uploadProgress
                             )
                             if (message.text.isNotBlank()) Spacer(modifier = Modifier.height(6.dp))
                         }
@@ -3979,6 +4177,50 @@ private fun MessageBubbleRow(
                         }
 
                         MessageMediaUi.None -> Unit
+                    }
+
+                    if (message.media !is MessageMediaUi.Document &&
+                        message.media !is MessageMediaUi.None &&
+                        (message.isSending || uploadProgress != null)
+                    ) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        val pct = ((uploadProgress ?: 0f).coerceIn(0f, 1f) * 100f).toInt()
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = if (uploadProgress != null) "Отправка $pct%" else "Отправка…",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (message.isOutgoing) bubbleText.copy(alpha = 0.88f) else MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            if (uploadProgress != null) {
+                                LinearProgressIndicator(
+                                    progress = { uploadProgress.coerceIn(0f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(CircleShape),
+                                    color = if (message.isOutgoing) bubbleText else MaterialTheme.colorScheme.primary,
+                                    trackColor = bubbleText.copy(alpha = 0.2f)
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(CircleShape),
+                                    color = if (message.isOutgoing) bubbleText else MaterialTheme.colorScheme.primary,
+                                    trackColor = bubbleText.copy(alpha = 0.2f)
+                                )
+                            }
+                        }
                     }
 
                     if (fluxGifUrl != null) {

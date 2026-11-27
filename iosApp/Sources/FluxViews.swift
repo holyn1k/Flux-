@@ -7,6 +7,7 @@ import FluxShared
 struct FluxRootView: View {
     @EnvironmentObject private var maxClient: FluxMaxClient
     @ObservedObject private var badgeStore = FluxBadgeStore.shared
+    @ObservedObject private var appLock = FluxAppLockManager.shared
     @AppStorage("flux_language") private var langCode: String = "ru"
     @AppStorage("flux_theme_mode") private var themeMode: String = "system"
     @AppStorage("flux_palette_id") private var paletteId: String = "flux_pastel"
@@ -141,6 +142,12 @@ struct FluxRootView: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
                 .zIndex(50)
             }
+
+            if appLock.isLocked {
+                FluxPasscodeLockOverlay(palette: palette)
+                    .transition(.opacity)
+                    .zIndex(999)
+            }
         }
         .fullScreenCover(isPresented: Binding(
             get: { maxClient.activeCall != nil && !isCallMinimized },
@@ -160,6 +167,28 @@ struct FluxRootView: View {
                 .environmentObject(maxClient)
                 .interactiveDismissDisabled(true)
             }
+        }
+        .sheet(item: Binding(
+            get: { maxClient.activeGroupCall },
+            set: { if $0 == nil { maxClient.leaveGroupVideoCall(endForAll: false) } }
+        )) { groupCall in
+            FluxGroupCallRoomView(call: groupCall, palette: palette)
+                .environmentObject(maxClient)
+        }
+        .sheet(item: Binding(
+            get: { maxClient.authStage == .ready ? maxClient.pendingSharedPayload : nil },
+            set: { if $0 == nil { maxClient.pendingSharedPayload = nil } }
+        )) { payload in
+            FluxIosShareTargetSheet(
+                payload: payload,
+                palette: palette,
+                onDismiss: { maxClient.pendingSharedPayload = nil },
+                onSharedToChat: { targetChat in
+                    maxClient.pendingSharedPayload = nil
+                    maxClient.pendingDeepLinkChat = targetChat
+                }
+            )
+            .environmentObject(maxClient)
         }
         .onChange(of: maxClient.activeCall?.id) { _ in
             isCallMinimized = false
@@ -1247,55 +1276,67 @@ private struct ChatsTabView: View {
             .environmentObject(maxClient)
         }
         .fullScreenCover(item: $viewingStory) { story in
-            let authorKey = story.authorId != 0 ? story.authorId : story.chatId
-            let authorStories = maxClient.stories.filter {
-                ($0.authorId != 0 ? $0.authorId : $0.chatId) == authorKey
-            }
+            let authorKey = fluxNormalizedStoryAuthorKey(story)
+            let authorStories = maxClient.stories
+                .filter { fluxNormalizedStoryAuthorKey($0) == authorKey }
+                .sorted { $0.createdAtSec < $1.createdAtSec }
             let currentIdx = authorStories.firstIndex(where: { $0.id == story.id }) ?? 0
             let prevStory: FluxStoryItem? = currentIdx > 0 ? authorStories[currentIdx - 1] : nil
             let nextStory: FluxStoryItem? = currentIdx + 1 < authorStories.count ? authorStories[currentIdx + 1] : nil
+            let resolvedOwner = story.authorId > 0 ? story.authorId : story.chatId
+            let isOwnStory = story.chatId == 0 ||
+                (maxClient.me.id > 0 && (story.authorId == maxClient.me.id || story.chatId == maxClient.me.id))
             FluxStoryViewerSheet(
                 story: story,
                 palette: palette,
                 storyIndex: currentIdx,
                 totalStories: max(1, authorStories.count),
+                isOwnStory: isOwnStory,
                 onMarkViewed: {
                     maxClient.markStoryViewed(storyId: story.id)
                 },
                 onPrev: prevStory.map { prev in { viewingStory = prev } },
                 onNext: nextStory.map { next in { viewingStory = next } },
-                onDelete: {
+                onDelete: isOwnStory ? {
                     maxClient.deleteStory(storyId: story.id)
                     viewingStory = nil
-                },
+                } : nil,
                 onReact: { emoji in
-                    let owner = story.authorId > 0 ? story.authorId : story.chatId
                     maxClient.reactToStory(
                         storyId: story.id,
-                        ownerId: owner,
+                        ownerId: resolvedOwner,
                         ownerType: story.ownerType,
                         emoji: emoji
+                    )
+                },
+                onLoadStats: {
+                    await maxClient.fetchStoryStats(
+                        storyId: story.id,
+                        ownerId: resolvedOwner,
+                        ownerType: story.ownerType
+                    )
+                },
+                onEditCaption: { newCaption in
+                    await maxClient.editStoryCaption(
+                        storyId: story.id,
+                        newCaption: newCaption,
+                        ownerId: resolvedOwner,
+                        ownerType: story.ownerType
                     )
                 }
             )
         }
-        .alert(strings.newChat, isPresented: $showNewChatAlert) {
-            TextField("Название", text: $newGroupTitle)
-            Button(strings.newGroup) {
-                if !newGroupTitle.trimmingCharacters(in: .whitespaces).isEmpty {
-                    maxClient.createGroupOrChannel(title: newGroupTitle, isChannel: false)
-                    newGroupTitle = ""
+        .sheet(isPresented: $showNewChatAlert) {
+            FluxCreateGroupChannelWizardSheet(
+                palette: palette,
+                initialIsChannel: false,
+                onCreated: { createdId in
+                    if let chat = maxClient.chats.first(where: { $0.id == createdId }) {
+                        maxClient.pendingDeepLinkChat = chat
+                    }
                 }
-            }
-            Button(strings.newChannel) {
-                if !newGroupTitle.trimmingCharacters(in: .whitespaces).isEmpty {
-                    maxClient.createGroupOrChannel(title: newGroupTitle, isChannel: true)
-                    newGroupTitle = ""
-                }
-            }
-            Button(strings.cancel, role: .cancel) {
-                newGroupTitle = ""
-            }
+            )
+            .environmentObject(maxClient)
         }
     }
 
@@ -1463,6 +1504,13 @@ private struct CallsHistoryTabView: View {
     let strings: FluxStrings
     let palette: FluxPalette
 
+    @State private var showCreateLinkSheet = false
+    @State private var showJoinLinkSheet = false
+    @State private var callTitleInput = ""
+    @State private var callLinkInput = ""
+    @State private var isCallLinkBusy = false
+    @State private var callLinkError: String? = nil
+
     var body: some View {
         VStack(spacing: 0) {
             FluxTranslucentHeader(palette: palette) {
@@ -1478,6 +1526,70 @@ private struct CallsHistoryTabView: View {
                         .foregroundStyle(.red)
                     }
                 }
+            }
+
+            // Quick actions: Create Call Link & Join by Link
+            HStack(spacing: 10) {
+                Button {
+                    callTitleInput = ""
+                    callLinkError = nil
+                    showCreateLinkSheet = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "video.badge.plus")
+                            .font(.title3)
+                            .foregroundStyle(.white)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Создать ссылку")
+                                .font(.caption.bold())
+                                .foregroundStyle(.white)
+                            Text("Видеоконференция")
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.85))
+                        }
+                        Spacer()
+                    }
+                    .padding(12)
+                    .background(
+                        LinearGradient(colors: [palette.primary, palette.secondary], startPoint: .topLeading, endPoint: .bottomTrailing),
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    )
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    callLinkInput = ""
+                    callLinkError = nil
+                    showJoinLinkSheet = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "link.badge.plus")
+                            .font(.title3)
+                            .foregroundStyle(palette.primary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Войти по ссылке")
+                                .font(.caption.bold())
+                                .foregroundStyle(.primary)
+                            Text("max.ru/call/…")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(12)
+                    .fluxCard(cornerRadius: 16)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+
+            if let callLinkError, !callLinkError.isEmpty {
+                Text(callLinkError)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 6)
             }
 
             if maxClient.callHistory.isEmpty {
@@ -1523,6 +1635,39 @@ private struct CallsHistoryTabView: View {
             }
         }
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        .alert("Создать ссылку на звонок", isPresented: $showCreateLinkSheet) {
+            TextField("Название встречи (необязательно)", text: $callTitleInput)
+            Button("Создать") {
+                isCallLinkBusy = true
+                callLinkError = nil
+                let title = callTitleInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                Task {
+                    let (_, err) = await maxClient.createCallJoinLink(title: title, isVideo: true, chatId: 0)
+                    isCallLinkBusy = false
+                    if let err, !err.isEmpty { callLinkError = err }
+                }
+            }
+            Button(strings.cancel, role: .cancel) {}
+        } message: {
+            Text("Будет создана комната MAX и ссылка, которой можно поделиться с участниками.")
+        }
+        .alert("Войти в звонок по ссылке", isPresented: $showJoinLinkSheet) {
+            TextField("https://max.ru/call/…", text: $callLinkInput)
+            Button("Войти") {
+                let link = callLinkInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !link.isEmpty else { return }
+                isCallLinkBusy = true
+                callLinkError = nil
+                Task {
+                    let err = await maxClient.joinVideoCallByLink(joinLink: link, isVideo: true)
+                    isCallLinkBusy = false
+                    if let err, !err.isEmpty { callLinkError = err }
+                }
+            }
+            Button(strings.cancel, role: .cancel) {}
+        } message: {
+            Text("Вставьте ссылку на групповой звонок MAX.")
+        }
     }
 }
 
@@ -1852,11 +1997,16 @@ private struct SettingsScreen: View {
     var onOpenChat: (FluxChatItem) -> Void = { _ in }
 
     @State private var showProfileEdit = false
+    @State private var showProfilePhotos = false
     @State private var firstName = ""
     @State private var lastName = ""
+    @State private var username = ""
     @State private var bio = ""
+    @State private var profileSaveError: String? = nil
+    @State private var isSavingProfile = false
     @State private var cacheSizeLabel = ""
     @State private var copiedIdNotice = false
+    @State private var copiedLinkNotice = false
     @State private var avatarPickerItem: PhotosPickerItem? = nil
     @State private var isUploadingAvatar = false
 
@@ -1925,13 +2075,43 @@ private struct SettingsScreen: View {
                 // Group 2: Privacy, Security, Network, Storage
                 settingsGroup {
                     NavigationLink {
+                        FluxSecuritySettingsView(palette: palette)
+                    } label: {
+                        settingsNavRow(
+                            icon: "lock.shield.fill",
+                            colors: [Color(red: 0.24, green: 0.50, blue: 0.96), Color(red: 0.16, green: 0.34, blue: 0.88)],
+                            title: "Безопасность и 2FA",
+                            subtitle: FluxAppLockManager.shared.isPasscodeEnabled
+                                ? "Код-пароль включён • Облачный пароль 2FA"
+                                : "Код-пароль, Face ID и облачный пароль MAX"
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    Divider().padding(.leading, 56)
+
+                    NavigationLink {
                         FluxPrivacySettingsView(palette: palette)
                     } label: {
                         settingsNavRow(
                             icon: "eye.slash.fill",
                             colors: [Color(red: 0.20, green: 0.74, blue: 0.45), Color(red: 0.10, green: 0.58, blue: 0.40)],
-                            title: "Приватность и удалёнки",
-                            subtitle: maxClient.keepDeletedMessages ? "Режим удалёнок включён" : "Стандартная приватность"
+                            title: "Приватность MAX и удалёнки",
+                            subtitle: maxClient.keepDeletedMessages ? "Режим удалёнок включён" : "Номер, онлайн, звонки, группы"
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    Divider().padding(.leading, 56)
+
+                    NavigationLink {
+                        FluxBlockedUsersView(palette: palette)
+                    } label: {
+                        settingsNavRow(
+                            icon: "hand.raised.fill",
+                            colors: [Color(red: 0.92, green: 0.26, blue: 0.28), Color(red: 0.78, green: 0.16, blue: 0.22)],
+                            title: "Чёрный список",
+                            subtitle: maxClient.blockedUsers.isEmpty ? "Нет заблокированных" : "Заблокировано: \(maxClient.blockedUsers.count)"
                         )
                     }
                     .buttonStyle(.plain)
@@ -1966,31 +2146,17 @@ private struct SettingsScreen: View {
 
                     Divider().padding(.leading, 56)
 
-                    HStack(spacing: 12) {
-                        FluxSettingsIconBadge(
+                    NavigationLink {
+                        FluxCacheManagerView(palette: palette)
+                    } label: {
+                        settingsNavRow(
                             icon: "internaldrive.fill",
-                            colors: [Color(red: 0.36, green: 0.78, blue: 0.68), Color(red: 0.18, green: 0.62, blue: 0.56)]
+                            colors: [Color(red: 0.36, green: 0.78, blue: 0.68), Color(red: 0.18, green: 0.62, blue: 0.56)],
+                            title: "Память и кэш",
+                            subtitle: cacheSizeLabel.isEmpty ? "Очистка по категориям" : "Занято: \(cacheSizeLabel)"
                         )
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Данные и кеш")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                            Text(cacheSizeLabel.isEmpty ? "Подсчёт…" : "Занято: \(cacheSizeLabel)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button("Очистить") {
-                            cacheSizeLabel = maxClient.clearLocalCache()
-                        }
-                        .font(.caption.bold())
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(palette.primary.opacity(0.14), in: Capsule())
-                        .foregroundStyle(palette.primary)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 11)
+                    .buttonStyle(.plain)
                 }
 
                 // Group 3: Language & About
@@ -2099,6 +2265,10 @@ private struct SettingsScreen: View {
         .sheet(isPresented: $showProfileEdit) {
             profileEditSheet
         }
+        .sheet(isPresented: $showProfilePhotos) {
+            FluxProfilePhotosSheet(palette: palette)
+                .environmentObject(maxClient)
+        }
     }
 
     @ViewBuilder
@@ -2169,6 +2339,30 @@ private struct SettingsScreen: View {
                         .padding(.top, 2)
                 }
 
+                if !maxClient.me.username.isEmpty {
+                    let link = "https://max.ru/\(maxClient.me.username)"
+                    Button {
+                        UIPasteboard.general.string = link
+                        copiedLinkNotice = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                            copiedLinkNotice = false
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: copiedLinkNotice ? "checkmark.circle.fill" : "link")
+                                .font(.system(size: 10))
+                            Text(copiedLinkNotice ? "Ссылка скопирована!" : "max.ru/\(maxClient.me.username)")
+                                .font(.caption2.monospaced())
+                        }
+                        .foregroundStyle(copiedLinkNotice ? .green : palette.primary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(palette.primary.opacity(0.10), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 2)
+                }
+
                 if maxClient.me.id != 0 {
                     Button {
                         UIPasteboard.general.string = "\(maxClient.me.id)"
@@ -2194,14 +2388,28 @@ private struct SettingsScreen: View {
             }
 
             // Quick Actions Row
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Button {
                     firstName = maxClient.me.firstName
                     lastName = maxClient.me.lastName
+                    username = maxClient.me.username
                     bio = maxClient.me.bio
+                    profileSaveError = nil
                     showProfileEdit = true
                 } label: {
                     Label(strings.edit, systemImage: "pencil")
+                        .font(.caption.bold())
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(palette.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        .foregroundStyle(palette.primary)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    showProfilePhotos = true
+                } label: {
+                    Label("Фото", systemImage: "photo.on.rectangle.angled")
                         .font(.caption.bold())
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
@@ -2270,21 +2478,89 @@ private struct SettingsScreen: View {
                     TextField(strings.firstName, text: $firstName)
                     TextField(strings.lastName, text: $lastName)
                 }
+                Section {
+                    HStack(spacing: 4) {
+                        Text("max.ru/")
+                            .foregroundStyle(palette.primary)
+                            .font(.subheadline.monospaced())
+                        TextField("username", text: $username)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled(true)
+                    }
+                    let cleanHandle = username.trimmingCharacters(in: .whitespacesAndNewlines)
+                        .replacingOccurrences(of: "https://max.ru/", with: "")
+                        .replacingOccurrences(of: "@", with: "")
+                    if !cleanHandle.isEmpty {
+                        let publicLink = "https://max.ru/\(cleanHandle)"
+                        HStack {
+                            Button {
+                                UIPasteboard.general.string = publicLink
+                            } label: {
+                                Label("Копировать ссылку", systemImage: "doc.on.doc")
+                                    .font(.caption.bold())
+                            }
+                            Spacer()
+                            ShareLink(item: publicLink) {
+                                Label("Поделиться", systemImage: "square.and.arrow.up")
+                                    .font(.caption.bold())
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Публичная ссылка профиля")
+                } footer: {
+                    Text("Другие пользователи смогут найти ваш аккаунт MAX по короткой ссылке max.ru/username.")
+                }
                 Section("О себе") {
                     TextField("Расскажите о себе", text: $bio)
+                }
+                Section("Фотографии профиля") {
+                    Button {
+                        showProfileEdit = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            showProfilePhotos = true
+                        }
+                    } label: {
+                        Label("Просмотр и удаление фото профиля", systemImage: "photo.on.rectangle.angled")
+                    }
+                }
+                if let profileSaveError {
+                    Section {
+                        Text(profileSaveError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
                 }
             }
             .navigationTitle(strings.profile)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button(strings.cancel) { showProfileEdit = false }
+                        .disabled(isSavingProfile)
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button(strings.save) {
-                        maxClient.updateProfile(firstName: firstName, lastName: lastName, bio: bio)
-                        showProfileEdit = false
+                        isSavingProfile = true
+                        profileSaveError = nil
+                        Task {
+                            let err = await maxClient.updateProfileFull(
+                                firstName: firstName,
+                                lastName: lastName,
+                                bio: bio,
+                                username: username
+                            )
+                            await MainActor.run {
+                                isSavingProfile = false
+                                if let err {
+                                    profileSaveError = err
+                                } else {
+                                    showProfileEdit = false
+                                }
+                            }
+                        }
                     }
                     .bold()
+                    .disabled(isSavingProfile || firstName.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
         }
@@ -2687,9 +2963,90 @@ private struct FluxNotificationsSettingsView: View {
 private struct FluxPrivacySettingsView: View {
     @EnvironmentObject private var maxClient: FluxMaxClient
     let palette: FluxPalette
+    @State private var isSyncing = false
+
+    private func updatePrivacy(_ mutate: (inout FluxServerPrivacyItem) -> Void) {
+        var next = maxClient.serverPrivacy
+        mutate(&next)
+        maxClient.updateServerPrivacy(next)
+    }
 
     var body: some View {
         Form {
+            Section {
+                Picker("Статус «был(а) в сети»", selection: Binding(
+                    get: { maxClient.serverPrivacy.lastSeenMode },
+                    set: { val in updatePrivacy { $0.lastSeenMode = val } }
+                )) {
+                    Text("Все").tag(0)
+                    Text("Контакты").tag(1)
+                    Text("Никто").tag(2)
+                }
+
+                Picker("Кто видит номер телефона", selection: Binding(
+                    get: { maxClient.serverPrivacy.phoneMode },
+                    set: { val in updatePrivacy { $0.phoneMode = val } }
+                )) {
+                    Text("Все").tag(0)
+                    Text("Контакты").tag(1)
+                    Text("Никто").tag(2)
+                }
+
+                Picker("Кто может звонить", selection: Binding(
+                    get: { maxClient.serverPrivacy.callsMode },
+                    set: { val in updatePrivacy { $0.callsMode = val } }
+                )) {
+                    Text("Все").tag(0)
+                    Text("Контакты").tag(1)
+                    Text("Никто").tag(2)
+                }
+
+                Picker("Приглашения в группы/каналы", selection: Binding(
+                    get: { maxClient.serverPrivacy.groupsMode },
+                    set: { val in updatePrivacy { $0.groupsMode = val } }
+                )) {
+                    Text("Все").tag(0)
+                    Text("Контакты").tag(1)
+                    Text("Никто").tag(2)
+                }
+
+                Toggle(isOn: Binding(
+                    get: { maxClient.serverPrivacy.findByPhone },
+                    set: { val in updatePrivacy { $0.findByPhone = val } }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Поиск по номеру телефона")
+                            .font(.subheadline.weight(.medium))
+                        Text("Разрешить находить ваш профиль MAX по номеру")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(palette.primary)
+            } header: {
+                Text("Серверные настройки MAX")
+            } footer: {
+                Text(maxClient.serverPrivacy.syncedFromServer ? "Синхронизировано с сервером MAX" : "Изменения сохраняются на сервере MAX")
+            }
+
+            Section("Блокировки") {
+                NavigationLink {
+                    FluxBlockedUsersView(palette: palette)
+                } label: {
+                    HStack {
+                        Label("Чёрный список", systemImage: "hand.raised.fill")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text("\(maxClient.blockedUsers.count)")
+                            .font(.caption.bold())
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(palette.primary.opacity(0.14), in: Capsule())
+                            .foregroundStyle(palette.primary)
+                    }
+                }
+            }
+
             Section("Мод-функции приватности") {
                 Toggle(isOn: Binding(
                     get: { maxClient.keepDeletedMessages },
@@ -2750,6 +3107,30 @@ private struct FluxPrivacySettingsView: View {
         }
         .navigationTitle("Приватность")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    Task {
+                        isSyncing = true
+                        await maxClient.fetchServerPrivacy()
+                        await maxClient.refreshBlockedUsers()
+                        isSyncing = false
+                    }
+                } label: {
+                    if isSyncing {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                }
+            }
+        }
+        .onAppear {
+            Task {
+                await maxClient.fetchServerPrivacy()
+                await maxClient.refreshBlockedUsers()
+            }
+        }
     }
 }
 

@@ -53,6 +53,9 @@ class MaxBackgroundService : Service() {
     @Volatile
     private var activeCallForFgs: MaxActiveCall? = null
 
+    @Volatile
+    private var isScreenSharingForFgs: Boolean = false
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun acquireBriefWakeLock(durationMs: Long = 6_000L) {
@@ -70,18 +73,19 @@ class MaxBackgroundService : Service() {
     private fun currentFgsNotification(): Notification {
         val call = activeCallForFgs
         if (call != null && call.phase != MaxCallPhase.ENDED) {
-            val callStatus = when (call.phase) {
-                MaxCallPhase.OUTGOING_RINGING -> "Вызов…"
-                MaxCallPhase.INCOMING_RINGING -> "Входящий звонок"
-                MaxCallPhase.CONNECTING -> "Соединение…"
-                MaxCallPhase.ACTIVE -> "Идёт разговор • нажмите, чтобы вернуться"
-                MaxCallPhase.ENDED -> "Звонок завершён"
+            val callStatus = when {
+                isScreenSharingForFgs -> "Трансляция экрана активна • нажмите, чтобы вернуться"
+                call.phase == MaxCallPhase.OUTGOING_RINGING -> "Вызов…"
+                call.phase == MaxCallPhase.INCOMING_RINGING -> "Входящий звонок"
+                call.phase == MaxCallPhase.CONNECTING -> "Соединение…"
+                call.phase == MaxCallPhase.ACTIVE -> "Идёт разговор • нажмите, чтобы вернуться"
+                else -> "Звонок завершён"
             }
             return FluxNotificationHelper.buildActiveCallNotification(
                 context = this,
                 peerName = call.peerName,
                 statusText = callStatus,
-                isVideo = call.isVideo
+                isVideo = call.isVideo || isScreenSharingForFgs
             )
         }
         return FluxNotificationHelper.buildBackgroundSyncNotification(this, lastStatusText)
@@ -97,23 +101,36 @@ class MaxBackgroundService : Service() {
             this,
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
+        val wantsProjection = isScreenSharingForFgs
 
         val primaryType = when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
+                var t = ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
                 if (hasActiveCall && hasMicPerm) {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                } else {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
+                    t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                 }
+                if (wantsProjection) {
+                    t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                }
+                t
             }
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
+                var t = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
                 if (hasActiveCall && hasMicPerm) {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                    t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                }
+                if (wantsProjection) {
+                    t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                }
+                t
+            }
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+                if (wantsProjection) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
                 } else {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
                 }
             }
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             else -> 0
         }
 
@@ -164,6 +181,12 @@ class MaxBackgroundService : Service() {
                 stopSelf()
             }
             return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_SET_SCREEN_SHARING) {
+            isScreenSharingForFgs = intent.getBooleanExtra(EXTRA_SCREEN_SHARING, false)
+            _isRunning.value = true
+            promoteForeground(lastStatusText)
+            return START_STICKY
         }
         markUserStopped(applicationContext, false)
         cancelScheduledRestart(applicationContext)
@@ -348,6 +371,9 @@ class MaxBackgroundService : Service() {
                 var lastNotifiedCallId: String? = null
                 engine.activeCall.collect { call ->
                     activeCallForFgs = call
+                    if (call == null || call.phase == MaxCallPhase.ENDED) {
+                        isScreenSharingForFgs = false
+                    }
                     promoteForeground(lastStatusText)
                     if (call != null && !app.isUiInForeground && call.phase == MaxCallPhase.INCOMING_RINGING && call.callId != lastNotifiedCallId) {
                         val prefs = runCatching { app.preferencesRepository.preferencesFlow.first() }.getOrNull()
@@ -392,6 +418,8 @@ class MaxBackgroundService : Service() {
 
     companion object {
         const val ACTION_HIDE_BANNER = "ru.flux.app.ACTION_HIDE_BG_BANNER"
+        const val ACTION_SET_SCREEN_SHARING = "ru.flux.app.ACTION_SET_SCREEN_SHARING"
+        const val EXTRA_SCREEN_SHARING = "extra_screen_sharing"
         private const val BG_PREFS_NAME = "flux_bg_service_state"
         private const val KEY_USER_STOPPED = "user_stopped"
         private const val KEY_BG_SYNC_ENABLED = "bg_sync_enabled"
@@ -469,6 +497,19 @@ class MaxBackgroundService : Service() {
             runCatching {
                 val intent = Intent(appCtx, MaxBackgroundService::class.java)
                 ContextCompat.startForegroundService(appCtx, intent)
+            }
+        }
+
+        fun setScreenSharingActive(context: Context, active: Boolean) {
+            val appCtx = context.applicationContext
+            runCatching {
+                val intent = Intent(appCtx, MaxBackgroundService::class.java).apply {
+                    action = ACTION_SET_SCREEN_SHARING
+                    putExtra(EXTRA_SCREEN_SHARING, active)
+                }
+                if (active || _isRunning.value) {
+                    ContextCompat.startForegroundService(appCtx, intent)
+                }
             }
         }
 

@@ -417,7 +417,7 @@ object MaxMappers {
                     if (name.isNotBlank() && name != "file") "📎 $name" else "📎 Файл"
                 }
                 is MaxAttachment.Sticker -> "✨ Стикер ${first.emoji}".trim()
-                is MaxAttachment.Location -> "📍 Геопозиция"
+                is MaxAttachment.Location -> if (first.isLive) "🟢 Живая геопозиция" else "📍 Геопозиция"
                 is MaxAttachment.Contact -> "👤 Контакт: ${first.name}"
                 is MaxAttachment.Call -> if (first.isVideo) "📹 Видеозвонок" else "📞 Звонок"
                 is MaxAttachment.Poll -> "📊 Опрос: ${first.question}"
@@ -797,23 +797,60 @@ object MaxMappers {
                     )
                 }
                 "STICKER" -> {
+                    val lottie = obj.str("lottieUrl")
+                        ?: listOfNotNull(obj.str("url"), obj.str("baseUrl"))
+                            .firstOrNull { cand ->
+                                val low = cand.substringBefore("?").lowercase()
+                                low.endsWith(".tgs") || low.endsWith(".json") || low.endsWith(".lottie")
+                            }
+                    val staticUrl = obj.str("staticUrl")
+                        ?: obj.str("webpUrl")
+                        ?: obj.str("previewUrl")
+                        ?: obj.str("url")
+                        ?: obj.str("baseUrl")
+                        ?: lottie
+                    val animated = !lottie.isNullOrBlank() ||
+                        (obj.boolOrNull("animated") == true) ||
+                        (obj.str("stickerType")?.uppercase() in setOf("LOTTIE", "TGS", "ANIMATED", "ANIMOJI"))
                     attaches.add(
                         MaxAttachment.Sticker(
                             stickerId = obj.longOrNull("stickerId") ?: obj.longOrNull("id") ?: 0L,
-                            url = obj.str("url")
-                                ?: obj.str("baseUrl")
-                                ?: obj.str("staticUrl")
-                                ?: obj.str("previewUrl")
-                                ?: obj.str("lottieUrl"),
+                            url = staticUrl,
                             emoji = obj.str("emoji").orEmpty(),
-                            setId = obj.longOrNull("setId") ?: obj.longOrNull("stickerSetId") ?: 0L
+                            setId = obj.longOrNull("setId") ?: obj.longOrNull("stickerSetId") ?: 0L,
+                            lottieUrl = lottie,
+                            isAnimated = animated
                         )
                     )
                 }
                 "LOCATION" -> {
                     val lat = obj.doubleOrNull("latitude") ?: obj.doubleOrNull("lat") ?: 0.0
                     val lon = obj.doubleOrNull("longitude") ?: obj.doubleOrNull("lng") ?: 0.0
-                    attaches.add(MaxAttachment.Location(lat, lon))
+                    val livePeriod = obj.intOrNull("livePeriod")
+                        ?: obj.intOrNull("livePeriodSec")
+                        ?: obj.intOrNull("live_period")
+                        ?: 0
+                    val liveUntilRaw = obj.longOrNull("liveUntil")
+                        ?: obj.longOrNull("liveExpiresAt")
+                        ?: obj.longOrNull("liveExpiresAtSec")
+                        ?: 0L
+                    val liveExpiresSec = when {
+                        liveUntilRaw > 10_000_000_000L -> liveUntilRaw / 1000L
+                        liveUntilRaw > 0L -> liveUntilRaw
+                        else -> 0L
+                    }
+                    val isLive = (obj.boolOrNull("isLive") == true) || (obj.boolOrNull("live") == true) || livePeriod > 0 || liveExpiresSec > 0L
+                    val addr = obj.str("address") ?: obj.str("title") ?: ""
+                    attaches.add(
+                        MaxAttachment.Location(
+                            latitude = lat,
+                            longitude = lon,
+                            isLive = isLive,
+                            livePeriodSec = livePeriod,
+                            liveExpiresAtSec = liveExpiresSec,
+                            address = addr
+                        )
+                    )
                 }
                 "CONTACT" -> {
                     attaches.add(

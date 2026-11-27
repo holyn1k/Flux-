@@ -57,6 +57,7 @@ data class UserAppPreferences(
     val language: AppLanguage = AppLanguage.RU,
     val passcodeEnabled: Boolean = false,
     val passcodePin: String = "",
+    val biometricUnlockEnabled: Boolean = false,
     val autoLockMinutes: Int = 0,
     val quickReplies: List<String> = emptyList(),
     val activeAccountId: String = "default",
@@ -127,6 +128,7 @@ class PreferencesRepository(private val context: Context) {
         val LANGUAGE = stringPreferencesKey("language")
         val PASSCODE_ENABLED = booleanPreferencesKey("passcode_enabled")
         val PASSCODE_PIN = stringPreferencesKey("passcode_pin")
+        val BIOMETRIC_UNLOCK_ENABLED = booleanPreferencesKey("biometric_unlock_enabled")
         val AUTO_LOCK_MINUTES = intPreferencesKey("auto_lock_minutes")
         val QUICK_REPLIES = stringPreferencesKey("quick_replies")
         val ACTIVE_ACCOUNT_ID = stringPreferencesKey("active_account_id")
@@ -265,6 +267,7 @@ class PreferencesRepository(private val context: Context) {
             language = lang,
             passcodeEnabled = prefs[Keys.PASSCODE_ENABLED] ?: false,
             passcodePin = prefs[Keys.PASSCODE_PIN] ?: "",
+            biometricUnlockEnabled = prefs[Keys.BIOMETRIC_UNLOCK_ENABLED] ?: false,
             autoLockMinutes = prefs[Keys.AUTO_LOCK_MINUTES] ?: 0,
             quickReplies = quickReplies,
             activeAccountId = activeAcc,
@@ -519,7 +522,7 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun setAutoLockMinutes(minutes: Int) {
-        context.fluxDataStore.edit { it[Keys.AUTO_LOCK_MINUTES] = minutes.coerceAtLeast(0) }
+        context.fluxDataStore.edit { it[Keys.AUTO_LOCK_MINUTES] = minutes.coerceIn(-1, 60) }
     }
 
     suspend fun setChatTextSize(sizeSp: Float) {
@@ -534,6 +537,29 @@ class PreferencesRepository(private val context: Context) {
         context.fluxDataStore.edit {
             it[Keys.PASSCODE_ENABLED] = enabled
             it[Keys.PASSCODE_PIN] = pin
+            if (!enabled) {
+                it[Keys.BIOMETRIC_UNLOCK_ENABLED] = false
+            }
+        }
+    }
+
+    suspend fun setBiometricUnlockEnabled(enabled: Boolean) {
+        context.fluxDataStore.edit { it[Keys.BIOMETRIC_UNLOCK_ENABLED] = enabled }
+    }
+
+    suspend fun syncServerPrivacy(
+        lastSeenMode: Int,
+        phoneMode: Int,
+        callsMode: Int,
+        groupsMode: Int,
+        findByPhone: Boolean
+    ) {
+        context.fluxDataStore.edit {
+            it[Keys.PRIVACY_LAST_SEEN] = lastSeenMode.coerceIn(0, 2)
+            it[Keys.PRIVACY_PHONE] = phoneMode.coerceIn(0, 2)
+            it[Keys.PRIVACY_CALLS] = callsMode.coerceIn(0, 2)
+            it[Keys.PRIVACY_GROUPS] = groupsMode.coerceIn(0, 2)
+            it[Keys.PRIVACY_FIND_BY_PHONE] = findByPhone
         }
     }
 

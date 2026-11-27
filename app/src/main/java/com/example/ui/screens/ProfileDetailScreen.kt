@@ -93,10 +93,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import coil.compose.rememberAsyncImagePainter
+import com.example.data.AdminPermissionsUi
 import com.example.data.ChatFullProfileUi
 import com.example.data.ChatItemUi
 import com.example.data.ChatKind
 import com.example.data.ChatMemberUi
+import com.example.data.JoinRequestUi
 import com.example.data.MaxUiHelpers
 import com.example.data.UserFullProfileUi
 import com.example.data.UserStatusUi
@@ -134,6 +136,11 @@ fun ProfileDetailScreen(
     onAddChatMember: (Long, Long) -> Unit = { _, _ -> },
     onRemoveChatMember: (Long, Long) -> Unit = { _, _ -> },
     onSetChatMemberAdmin: (Long, Long, Boolean) -> Unit = { _, _, _ -> },
+    onUpdateChatMemberAdminPermissions: suspend (Long, Long, Boolean, AdminPermissionsUi) -> Boolean = { _, _, _, _ -> false },
+    onFetchChatBannedMembers: suspend (Long) -> List<ChatMemberUi> = { emptyList() },
+    onBanChatMember: suspend (Long, Long, Boolean) -> Boolean = { _, _, _ -> false },
+    onFetchChatJoinRequests: suspend (Long) -> List<JoinRequestUi> = { emptyList() },
+    onHandleChatJoinRequest: suspend (Long, Long, Boolean) -> Boolean = { _, _, _ -> false },
     onRevokeInviteLink: (Long) -> Unit = {},
     onShowToast: (String) -> Unit,
     initialUserId: Long = 0L
@@ -153,6 +160,9 @@ fun ProfileDetailScreen(
     var showContactDialog by remember { mutableStateOf(false) }
     var showEditGroupDialog by remember { mutableStateOf(false) }
     var showAddMemberDialog by remember { mutableStateOf(false) }
+    var editingAdminMember by remember { mutableStateOf<ChatMemberUi?>(null) }
+    var showJoinRequestsSheet by remember { mutableStateOf(false) }
+    var showBanListSheet by remember { mutableStateOf(false) }
     var availableContacts by remember { mutableStateOf<List<com.example.data.UserProfileUi>>(emptyList()) }
     var pendingCallArgs by remember { mutableStateOf<Pair<Long, Boolean>?>(null) }
 
@@ -683,6 +693,70 @@ fun ProfileDetailScreen(
                             Text(strings.leaveChatAction)
                         }
                     }
+                    if (cp.canEditInfo) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { showJoinRequestsSheet = true }
+                                    .testTag("profile_join_requests_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.PersonAdd,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Заявки",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { showBanListSheet = true }
+                                    .testTag("profile_ban_list_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Block,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Чёрный список",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -836,7 +910,20 @@ fun ProfileDetailScreen(
                                         onDismissRequest = { memberMenuExpanded = false }
                                     ) {
                                         DropdownMenuItem(
-                                            text = { Text(if (isAdminRole) "Снять права админа" else "Назначить админом") },
+                                            text = { Text("Настроить права админа") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.AdminPanelSettings,
+                                                    contentDescription = null
+                                                )
+                                            },
+                                            onClick = {
+                                                memberMenuExpanded = false
+                                                editingAdminMember = m
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(if (isAdminRole) "Снять права админа" else "Быстро назначить админом") },
                                             leadingIcon = {
                                                 Icon(
                                                     imageVector = if (isAdminRole) Icons.Rounded.RemoveModerator else Icons.Rounded.AdminPanelSettings,
@@ -851,6 +938,23 @@ fun ProfileDetailScreen(
                                                     if (it.userId == m.userId) it.copy(roleLabel = if (promote) "Админ" else "") else it
                                                 }
                                                 onShowToast(if (promote) "Назначен администратором" else "Права администратора сняты")
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Заблокировать в чате", color = MaterialTheme.colorScheme.error) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Block,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error
+                                                )
+                                            },
+                                            onClick = {
+                                                memberMenuExpanded = false
+                                                scope.launch {
+                                                    onBanChatMember(chatId, m.userId, true)
+                                                    members = members.filterNot { it.userId == m.userId }
+                                                }
                                             }
                                         )
                                         DropdownMenuItem(
@@ -877,6 +981,50 @@ fun ProfileDetailScreen(
                 }
             }
         }
+    }
+
+    editingAdminMember?.let { targetMember ->
+        AdminPermissionsEditorSheet(
+            member = targetMember,
+            isChannel = chatProfile?.kind == ChatKind.CHANNEL,
+            onDismiss = { editingAdminMember = null },
+            onSave = { isAdmin, perms ->
+                onUpdateChatMemberAdminPermissions(chatId, targetMember.userId, isAdmin, perms)
+                val bitmask = if (isAdmin) perms.toMax().toBitmask() else 0
+                val newRole = if (isAdmin) perms.customTitle.ifBlank { "Админ" } else ""
+                members = members.map {
+                    if (it.userId == targetMember.userId) {
+                        it.copy(
+                            roleLabel = newRole,
+                            permissionsBitmask = bitmask,
+                            customTitle = if (isAdmin) perms.customTitle else ""
+                        )
+                    } else it
+                }
+            }
+        )
+    }
+
+    if (showJoinRequestsSheet && chatId != 0L) {
+        ChatJoinRequestsSheet(
+            chatId = chatId,
+            onDismiss = { showJoinRequestsSheet = false },
+            onLoadRequests = onFetchChatJoinRequests,
+            onHandleRequest = { cid, uid, approve ->
+                val ok = onHandleChatJoinRequest(cid, uid, approve)
+                if (approve) scope.launch { reload() }
+                ok
+            }
+        )
+    }
+
+    if (showBanListSheet && chatId != 0L) {
+        ChatBanListSheet(
+            chatId = chatId,
+            onDismiss = { showBanListSheet = false },
+            onLoadBanned = onFetchChatBannedMembers,
+            onUnbanUser = { cid, uid -> onBanChatMember(cid, uid, false) }
+        )
     }
 
     if (showEditGroupDialog && chatProfile != null) {

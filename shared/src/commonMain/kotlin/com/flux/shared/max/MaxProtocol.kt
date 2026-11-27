@@ -263,7 +263,10 @@ object MaxOpcode {
     const val SESSIONS_INFO = 96
     const val SESSION_CLOSE = 97
     const val AUTH_2FA_DETAILS = 104
+    const val AUTH_2FA_CREATE = 105
+    const val AUTH_2FA_CHANGE = 106
     const val AUTH_VALIDATE_PASSWORD = 107
+    const val AUTH_2FA_REMOVE = 108
     const val AUTH_LOGIN_CHECK_PASSWORD = 115
 
     // Real-time server push opcodes

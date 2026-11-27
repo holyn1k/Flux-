@@ -43,10 +43,12 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -84,6 +86,7 @@ import com.example.data.AccountSlotUi
 import com.example.data.BlockedUserUi
 import com.example.data.ChatFolderUi
 import com.example.data.ChatItemUi
+import com.example.data.FluxCacheCategory
 import com.example.data.FluxCacheStats
 import com.example.data.MaxUiHelpers
 import com.example.data.PrivacyOption
@@ -126,9 +129,10 @@ import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.launch
 
 @Composable
-private fun SettingsSubScaffold(
+internal fun SettingsSubScaffold(
     title: String,
     onBack: () -> Unit,
+    actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {},
     content: @Composable () -> Unit
 ) {
     Scaffold(
@@ -157,8 +161,10 @@ private fun SettingsSubScaffold(
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
                     )
+                    actions()
                 }
             }
         }
@@ -178,12 +184,16 @@ private fun SettingsSubScaffold(
 fun ProfileEditScreen(
     strings: FluxStrings,
     user: UserProfileUi?,
+    profilePhotos: List<com.flux.shared.max.MaxProfilePhoto> = emptyList(),
     onBack: () -> Unit,
     onSaveProfile: suspend (String, String, String, String) -> Result<Unit>,
     onSaveBirthdate: suspend (Int, Int, Int) -> Result<Unit>,
     onUpdatePhotoUri: (Uri) -> Unit,
+    onLoadProfilePhotos: () -> Unit = {},
+    onDeleteProfilePhoto: suspend (Long, String) -> String? = { _, _ -> null },
     onLogOut: () -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     var firstName by remember(user) { mutableStateOf(user?.firstName.orEmpty()) }
     var lastName by remember(user) { mutableStateOf(user?.lastName.orEmpty()) }
@@ -194,6 +204,11 @@ fun ProfileEditScreen(
     var bYear by remember(user) { mutableStateOf(user?.birthdate?.year?.takeIf { it > 0 }?.toString().orEmpty()) }
     var saving by remember { mutableStateOf(false) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
+    var showPhotosManager by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        onLoadProfilePhotos()
+    }
 
     val photoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -235,6 +250,37 @@ fun ProfileEditScreen(
                             modifier = Modifier.size(16.dp)
                         )
                     }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.testTag("profile_upload_photo_btn")
+                ) {
+                    Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Новое фото", style = MaterialTheme.typography.labelLarge)
+                }
+                OutlinedButton(
+                    onClick = {
+                        onLoadProfilePhotos()
+                        showPhotosManager = true
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.testTag("profile_manage_photos_btn")
+                ) {
+                    Text(
+                        text = if (profilePhotos.isNotEmpty()) "Все фото (${profilePhotos.size})" else "Фото профиля",
+                        style = MaterialTheme.typography.labelLarge
+                    )
                 }
             }
 
@@ -315,14 +361,58 @@ fun ProfileEditScreen(
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(modifier = Modifier.height(10.dp))
+            val cleanHandle = username.trim().removePrefix("@").removePrefix("https://max.ru/").filter { it.isLetterOrDigit() || it == '_' }
+            val publicLink = if (cleanHandle.isNotBlank()) "https://max.ru/$cleanHandle" else ""
             OutlinedTextField(
                 value = username,
                 onValueChange = { username = it },
-                label = { Text("Username") },
+                label = { Text("Username / публичная ссылка MAX") },
+                prefix = { Text("max.ru/", color = MaterialTheme.colorScheme.primary) },
+                supportingText = {
+                    Text(
+                        if (publicLink.isNotBlank()) "Ваша ссылка: $publicLink"
+                        else "Задайте публичное имя, чтобы вас находили по ссылке max.ru/..."
+                    )
+                },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("profile_username_input")
             )
+            if (publicLink.isNotBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(publicLink))
+                            statusMsg = "Ссылка скопирована: $publicLink"
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).testTag("profile_copy_link_btn")
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Копировать", style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(android.content.Intent.EXTRA_TEXT, publicLink)
+                            }
+                            context.startActivity(android.content.Intent.createChooser(sendIntent, "Поделиться ссылкой профиля"))
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).testTag("profile_share_link_btn")
+                    ) {
+                        Text("Поделиться", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
             Spacer(modifier = Modifier.height(10.dp))
             OutlinedTextField(
                 value = bio,
@@ -388,8 +478,8 @@ fun ProfileEditScreen(
                         }
                         saving = false
                         statusMsg = res.fold(
-                            onSuccess = { "✓" },
-                            onFailure = { it.message ?: "Error" }
+                            onSuccess = { "Профиль сохранён ✓" },
+                            onFailure = { it.message ?: "Ошибка сохранения" }
                         )
                     }
                 },
@@ -415,14 +505,31 @@ fun ProfileEditScreen(
             }
         }
     }
+
+    if (showPhotosManager) {
+        ProfilePhotosManageDialog(
+            photos = profilePhotos,
+            onDismiss = { showPhotosManager = false },
+            onAddNewPhoto = {
+                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
+            onDeletePhoto = onDeleteProfilePhoto
+        )
+    }
 }
 
 @Composable
 fun SecuritySettingsScreen(
     strings: FluxStrings,
     prefs: UserAppPreferences,
+    twoFactorStatus: com.flux.shared.max.MaxTwoFactorStatus = com.flux.shared.max.MaxTwoFactorStatus(),
+    blockedCount: Int = 0,
     onBack: () -> Unit,
     onSetPasscode: (Boolean, String) -> Unit,
+    onSetBiometricUnlock: (Boolean) -> Unit = {},
+    onAutoLockMinutesChange: (Int) -> Unit = {},
+    onOpenTwoFactor: () -> Unit = {},
+    onOpenBlacklist: () -> Unit = {},
     onFetchSessions: suspend () -> List<SessionItemUi>,
     onTerminateSession: suspend (Long) -> Boolean,
     onTerminateAllOtherSessions: suspend () -> Boolean = { false },
@@ -430,7 +537,9 @@ fun SecuritySettingsScreen(
     networkRouteLabel: String = "",
     onToggleVpnBypass: (Boolean) -> Unit = {}
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
+    val biometricAvailable = remember(context) { BiometricAuthHelper.isBiometricAvailable(context) }
     var sessions by remember { mutableStateOf<List<SessionItemUi>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var terminatingAll by remember { mutableStateOf(false) }
@@ -457,8 +566,224 @@ fun SecuritySettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            item(key = "two_factor_card") {
+                FluxFlowEntrance(delayMs = 20, offsetYDp = 16f) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenTwoFactor)
+                            .testTag("security_open_twofa_card")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Security,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Column {
+                                    Text(
+                                        text = "Двухфакторная защита (2FA)",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = if (twoFactorStatus.isEnabled) {
+                                            if (twoFactorStatus.hint.isNotBlank()) "Включена • Подсказка: ${twoFactorStatus.hint}"
+                                            else "Облачный пароль установлен"
+                                        } else {
+                                            "Установка, смена, подсказка и сброс пароля MAX"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (twoFactorStatus.isEnabled) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                }
+                            ) {
+                                Text(
+                                    text = if (twoFactorStatus.isEnabled) "Вкл" else "Настроить",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (twoFactorStatus.isEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "passcode_card") {
+                FluxFlowEntrance(delayMs = 50, offsetYDp = 18f) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Icon(Icons.Rounded.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    Column {
+                                        Text(strings.passcodeLock, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            text = if (prefs.passcodeEnabled) "Код-пароль активен" else "Защита входа в приложение",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = prefs.passcodeEnabled,
+                                    onCheckedChange = { enable ->
+                                        if (enable) {
+                                            pinInput = ""
+                                            showPinDialog = true
+                                        } else {
+                                            onSetPasscode(false, "")
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("security_passcode_switch")
+                                )
+                            }
+
+                            if (prefs.passcodeEnabled) {
+                                OutlinedButton(
+                                    onClick = {
+                                        pinInput = ""
+                                        showPinDialog = true
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth().testTag("security_change_pin_btn")
+                                ) {
+                                    Text("Сменить 4-значный код-пароль")
+                                }
+
+                                if (biometricAvailable) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                            Text(
+                                                text = "Отпечаток пальца / Face ID",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = "Быстрая разблокировка биометрией",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Switch(
+                                            checked = prefs.biometricUnlockEnabled,
+                                            onCheckedChange = onSetBiometricUnlock,
+                                            modifier = Modifier.testTag("security_biometric_switch")
+                                        )
+                                    }
+                                }
+
+                                Text(
+                                    text = "Автоблокировка после сворачивания",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    listOf(-1 to "Сразу", 1 to "1м", 5 to "5м", 15 to "15м", 0 to "Выкл").forEach { (mins, lbl) ->
+                                        val selected = prefs.autoLockMinutes == mins
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable { onAutoLockMinutesChange(mins) }
+                                                .testTag("security_autolock_$mins")
+                                        ) {
+                                            Text(
+                                                text = lbl,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                                modifier = Modifier.padding(vertical = 8.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "blacklist_quick_card") {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenBlacklist)
+                        .testTag("security_open_blacklist_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Чёрный список", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = "Управление заблокированными пользователями MAX",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(
+                                text = "$blockedCount",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             item(key = "vpn_bypass_card") {
-                FluxFlowEntrance(delayMs = 30, offsetYDp = 18f) {
+                FluxFlowEntrance(delayMs = 80, offsetYDp = 18f) {
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
@@ -520,39 +845,6 @@ fun SecuritySettingsScreen(
                                     )
                                 }
                             }
-                        }
-                    }
-                }
-            }
-
-            item(key = "passcode_card") {
-                FluxFlowEntrance(delayMs = 80, offsetYDp = 18f) {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Icon(Icons.Rounded.Lock, contentDescription = null)
-                                Text(strings.passcodeLock, style = MaterialTheme.typography.titleMedium)
-                            }
-                            Switch(
-                                checked = prefs.passcodeEnabled,
-                                onCheckedChange = { enable ->
-                                    if (enable) {
-                                        pinInput = ""
-                                        showPinDialog = true
-                                    } else {
-                                        onSetPasscode(false, "")
-                                    }
-                                }
-                            )
                         }
                     }
                 }
@@ -1849,17 +2141,18 @@ fun PrivacySettingsScreen(
     onUpdatePrivacy: (Int, PrivacyOption) -> Unit,
     onUpdatePrivacyToggle: (String, Boolean) -> Unit = { _, _ -> },
     onAutoLockMinutesChange: (Int) -> Unit = {},
+    blockedCount: Int = 0,
+    onOpenBlacklist: () -> Unit = {},
     onFetchBlocked: suspend () -> List<BlockedUserUi>,
     onUnblock: (Long) -> Unit
 ) {
     val entries = PrivacyOption.entries
-    var lastSeen by remember { mutableStateOf(entries.getOrElse(prefs.privacyLastSeen) { PrivacyOption.EVERYBODY }) }
-    var phone by remember { mutableStateOf(entries.getOrElse(prefs.privacyPhone) { PrivacyOption.CONTACTS }) }
-    var photo by remember { mutableStateOf(entries.getOrElse(prefs.privacyPhoto) { PrivacyOption.EVERYBODY }) }
-    var calls by remember { mutableStateOf(entries.getOrElse(prefs.privacyCalls) { PrivacyOption.EVERYBODY }) }
-    var groups by remember { mutableStateOf(entries.getOrElse(prefs.privacyGroups) { PrivacyOption.CONTACTS }) }
-    var forwards by remember { mutableStateOf(entries.getOrElse(prefs.privacyForwards) { PrivacyOption.EVERYBODY }) }
-    var blocked by remember { mutableStateOf<List<BlockedUserUi>>(emptyList()) }
+    var lastSeen by remember(prefs.privacyLastSeen) { mutableStateOf(entries.getOrElse(prefs.privacyLastSeen) { PrivacyOption.EVERYBODY }) }
+    var phone by remember(prefs.privacyPhone) { mutableStateOf(entries.getOrElse(prefs.privacyPhone) { PrivacyOption.CONTACTS }) }
+    var photo by remember(prefs.privacyPhoto) { mutableStateOf(entries.getOrElse(prefs.privacyPhoto) { PrivacyOption.EVERYBODY }) }
+    var calls by remember(prefs.privacyCalls) { mutableStateOf(entries.getOrElse(prefs.privacyCalls) { PrivacyOption.EVERYBODY }) }
+    var groups by remember(prefs.privacyGroups) { mutableStateOf(entries.getOrElse(prefs.privacyGroups) { PrivacyOption.CONTACTS }) }
+    var forwards by remember(prefs.privacyForwards) { mutableStateOf(entries.getOrElse(prefs.privacyForwards) { PrivacyOption.EVERYBODY }) }
     var loading by remember { mutableStateOf(true) }
 
     LaunchedEffect(Unit) {
@@ -1867,7 +2160,7 @@ fun PrivacySettingsScreen(
         lastSeen = p.first
         phone = p.second
         photo = p.third
-        blocked = onFetchBlocked()
+        onFetchBlocked()
         loading = false
     }
 
@@ -1883,9 +2176,52 @@ fun PrivacySettingsScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                item(key = "section_blacklist_nav") {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenBlacklist)
+                            .testTag("privacy_open_blacklist_row")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = strings.blockedUsers,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Отдельный список заблокированных с разблокировкой",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                            ) {
+                                Text(
+                                    text = "$blockedCount",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 item(key = "section_visibility") {
                     Text(
-                        text = "Кто видит мои данные",
+                        text = "Серверные настройки MAX",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
@@ -1916,7 +2252,7 @@ fun PrivacySettingsScreen(
                     }
                 }
                 item(key = "priv_groups") {
-                    PrivacyOptionSelector("Кто может приглашать в группы", groups, strings) { opt ->
+                    PrivacyOptionSelector("Кто может приглашать в группы и каналы", groups, strings) { opt ->
                         groups = opt
                         onUpdatePrivacy(4, opt)
                     }
@@ -2027,8 +2363,8 @@ fun PrivacySettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Spacer(modifier = Modifier.height(10.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(0 to "Выкл", 1 to "1 мин", 5 to "5 мин", 15 to "15 мин").forEach { (mins, lbl) ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                listOf(-1 to "Сразу", 1 to "1м", 5 to "5м", 15 to "15м", 0 to "Выкл").forEach { (mins, lbl) ->
                                     val selected = prefs.autoLockMinutes == mins
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
@@ -2040,19 +2376,10 @@ fun PrivacySettingsScreen(
                                             .testTag("autolock_option_$mins")
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp),
+                                            modifier = Modifier.padding(vertical = 9.dp, horizontal = 3.dp),
                                             horizontalArrangement = Arrangement.Center,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            if (selected) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Check,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                                    modifier = Modifier.size(13.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(3.dp))
-                                            }
                                             Text(
                                                 text = lbl,
                                                 style = MaterialTheme.typography.labelMedium,
@@ -2061,48 +2388,6 @@ fun PrivacySettingsScreen(
                                             )
                                         }
                                     }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                item(key = "section_blocked") {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(strings.blockedUsers, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                }
-                if (blocked.isEmpty()) {
-                    item(key = "blocked_empty") {
-                        Text(
-                            text = "Нет заблокированных пользователей",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                } else {
-                    items(blocked, key = { it.userId }) { b ->
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    FluxAvatar(title = b.fullName, localPath = b.avatarPath, size = 38.dp)
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Text(b.fullName, style = MaterialTheme.typography.bodyLarge)
-                                }
-                                TextButton(onClick = {
-                                    onUnblock(b.userId)
-                                    blocked = blocked.filterNot { it.userId == b.userId }
-                                }) {
-                                    Text(strings.unblock)
                                 }
                             }
                         }
@@ -2259,11 +2544,27 @@ fun StorageCacheSettingsScreen(
     onBack: () -> Unit,
     onMeasureCache: () -> FluxCacheStats,
     onClearCache: ((FluxCacheStats) -> Unit) -> Unit,
+    onClearCacheCategories: (Set<FluxCacheCategory>, (FluxCacheStats) -> Unit) -> Unit = { _, cb -> onClearCache(cb) },
     onToggleAutoClean: (Boolean) -> Unit,
     onSelectMaxCacheMb: (Int) -> Unit
 ) {
     var stats by remember { mutableStateOf(onMeasureCache()) }
     var clearing by remember { mutableStateOf(false) }
+    var selectedCategories by remember { mutableStateOf(FluxCacheCategory.entries.toSet()) }
+
+    val categoryColors = remember {
+        mapOf(
+            FluxCacheCategory.PHOTOS to Color(0xFF3B82F6),
+            FluxCacheCategory.VIDEOS to Color(0xFFA855F7),
+            FluxCacheCategory.AUDIO to Color(0xFF10B981),
+            FluxCacheCategory.FILES to Color(0xFFF59E0B),
+            FluxCacheCategory.STICKERS_OTHER to Color(0xFFEC4899)
+        )
+    }
+
+    val selectedBytes = remember(stats, selectedCategories) {
+        selectedCategories.sumOf { stats.bytesFor(it) }
+    }
 
     SettingsSubScaffold(title = "Память и кеш", onBack = onBack) {
         Column(
@@ -2281,7 +2582,7 @@ fun StorageCacheSettingsScreen(
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -2306,22 +2607,110 @@ fun StorageCacheSettingsScreen(
                             )
                         }
                     }
+
+                    // 5-segment breakdown bar
+                    val totalForBar = stats.totalBytes.coerceAtLeast(1L).toFloat()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        horizontalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        FluxCacheCategory.entries.forEach { cat ->
+                            val bytes = stats.bytesFor(cat)
+                            if (bytes > 0L) {
+                                val frac = (bytes / totalForBar).coerceAtLeast(0.03f)
+                                Box(
+                                    modifier = Modifier
+                                        .weight(frac)
+                                        .fillMaxSize()
+                                        .background(categoryColors[cat] ?: MaterialTheme.colorScheme.primary)
+                                )
+                            }
+                        }
+                    }
+
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-                    CacheStatRow("Изображения и аватары", MaxUiHelpers.formatFileSize(stats.imageCacheBytes))
-                    CacheStatRow("Временные медиа и загрузки", MaxUiHelpers.formatFileSize(stats.mediaTempBytes))
-                    CacheStatRow("Прочий кеш", MaxUiHelpers.formatFileSize(stats.otherCacheBytes))
+
+                    Text(
+                        text = "Выберите категории для очистки",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    FluxCacheCategory.entries.forEach { cat ->
+                        val checked = cat in selectedCategories
+                        val catBytes = stats.bytesFor(cat)
+                        val catCount = stats.countFor(cat)
+                        val dotColor = categoryColors[cat] ?: MaterialTheme.colorScheme.primary
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    selectedCategories = if (checked) {
+                                        selectedCategories - cat
+                                    } else {
+                                        selectedCategories + cat
+                                    }
+                                }
+                                .padding(vertical = 4.dp)
+                                .testTag("cache_category_${cat.name.lowercase()}"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { isChecked ->
+                                    selectedCategories = if (isChecked) {
+                                        selectedCategories + cat
+                                    } else {
+                                        selectedCategories - cat
+                                    }
+                                }
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = cat.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                if (catCount > 0) {
+                                    Text(
+                                        text = "$catCount файл(ов)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Text(
+                                text = MaxUiHelpers.formatFileSize(catBytes),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
                 }
             }
 
             Button(
                 onClick = {
                     clearing = true
-                    onClearCache { updated ->
+                    onClearCacheCategories(selectedCategories) { updated ->
                         stats = updated
                         clearing = false
                     }
                 },
-                enabled = !clearing,
+                enabled = !clearing && selectedCategories.isNotEmpty(),
                 shape = RoundedCornerShape(18.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2339,7 +2728,12 @@ fun StorageCacheSettingsScreen(
                     Icon(Icons.Rounded.CleaningServices, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
                 }
-                Text("Очистить кеш", fontWeight = FontWeight.Bold)
+                val label = if (selectedCategories.size == FluxCacheCategory.entries.size) {
+                    "Очистить весь кеш (${MaxUiHelpers.formatFileSize(stats.totalBytes)})"
+                } else {
+                    "Очистить выбранное (${MaxUiHelpers.formatFileSize(selectedBytes)})"
+                }
+                Text(label, fontWeight = FontWeight.Bold)
             }
 
             Surface(

@@ -60,7 +60,8 @@ fun StickersPickerSheet(
     onDismiss: () -> Unit,
     onFetchStickerSets: suspend () -> List<StickerSetUi>,
     onRefreshStickerSets: (suspend () -> List<StickerSetUi>)? = null,
-    onSelectSticker: (StickerItemUi) -> Unit
+    onSelectSticker: (StickerItemUi) -> Unit,
+    onOpenStickerCatalog: (() -> Unit)? = null
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -93,17 +94,29 @@ fun StickersPickerSheet(
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
-                TextButton(
-                    onClick = {
-                        scope.launch {
-                            loading = true
-                            sets = (onRefreshStickerSets ?: onFetchStickerSets).invoke()
-                            selectedSetIndex = 0
-                            loading = false
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (onOpenStickerCatalog != null) {
+                        TextButton(
+                            onClick = {
+                                onDismiss()
+                                onOpenStickerCatalog()
+                            }
+                        ) {
+                            Text("Каталог")
                         }
                     }
-                ) {
-                    Text("Обновить")
+                    TextButton(
+                        onClick = {
+                            scope.launch {
+                                loading = true
+                                sets = (onRefreshStickerSets ?: onFetchStickerSets).invoke()
+                                selectedSetIndex = 0
+                                loading = false
+                            }
+                        }
+                    ) {
+                        Text("Обновить")
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(8.dp))
@@ -166,41 +179,28 @@ fun StickersPickerSheet(
                                 modifier = Modifier
                                     .size(76.dp)
                                     .clickable {
-                                        if (st.stickerId > 0L || imgModel != null || st.emoji.isNotBlank()) {
+                                        if (st.stickerId > 0L || imgModel != null || !st.lottieUrl.isNullOrBlank() || st.emoji.isNotBlank()) {
                                             onSelectSticker(st)
                                         }
                                     }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    if (!st.localPath.isNullOrBlank() && File(st.localPath).exists()) {
-                                        com.example.ui.components.StickerBubbleView(
-                                            sticker = com.example.data.MessageMediaUi.Sticker(
-                                                fileId = st.fileId,
-                                                localPath = st.localPath,
-                                                remoteUrl = st.remoteUrl,
-                                                emoji = st.emoji,
-                                                format = st.format
-                                            ),
-                                            size = 62.dp,
-                                            onDownloadFile = {}
-                                        )
-                                    } else if (imgModel != null) {
-                                        val req = remember(imgModel) {
-                                            coil.request.ImageRequest.Builder(context)
-                                                .data(imgModel)
-                                                .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
-                                                .diskCachePolicy(coil.request.CachePolicy.ENABLED)
-                                                .crossfade(false)
-                                                .build()
-                                        }
-                                        Image(
-                                            painter = rememberAsyncImagePainter(model = req),
-                                            contentDescription = st.emoji.ifBlank { "Sticker" },
-                                            modifier = Modifier.size(62.dp)
-                                        )
-                                    } else {
-                                        Text(st.emoji.ifBlank { "🙂" }, fontSize = 30.sp)
-                                    }
+                                    com.example.ui.components.StickerBubbleView(
+                                        sticker = com.example.data.MessageMediaUi.Sticker(
+                                            fileId = st.fileId,
+                                            localPath = st.localPath,
+                                            remoteUrl = st.remoteUrl ?: st.thumbPath,
+                                            emoji = st.emoji,
+                                            format = st.format,
+                                            stickerId = st.stickerId,
+                                            setId = currentSet.id,
+                                            lottieUrl = st.lottieUrl,
+                                            isAnimated = st.isAnimated
+                                        ),
+                                        size = 62.dp,
+                                        onDownloadFile = {},
+                                        onClick = { onSelectSticker(st) }
+                                    )
                                 }
                             }
                         }

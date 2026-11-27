@@ -21,14 +21,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.CallMade
 import androidx.compose.material.icons.automirrored.rounded.CallMissed
 import androidx.compose.material.icons.automirrored.rounded.CallReceived
+import androidx.compose.material.icons.rounded.AddLink
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PhoneInTalk
+import androidx.compose.material.icons.rounded.VideoCall
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -36,6 +40,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -65,9 +70,15 @@ fun CallsHistoryScreen(
     callHistory: List<CallRecordUi>,
     onBack: () -> Unit,
     onStartCall: (Long, Boolean) -> Unit,
-    onClearHistory: () -> Unit
+    onClearHistory: () -> Unit,
+    onCreateCallLink: (title: String, isVideo: Boolean) -> Unit = { _, _ -> },
+    onJoinCallByLink: (link: String) -> Unit = {}
 ) {
     var confirmClear by remember { mutableStateOf(false) }
+    var showCreateLinkDialog by remember { mutableStateOf(false) }
+    var showJoinLinkDialog by remember { mutableStateOf(false) }
+    var conferenceTitleInput by remember { mutableStateOf("") }
+    var joinLinkInput by remember { mutableStateOf("") }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -126,43 +137,142 @@ fun CallsHistoryScreen(
         ) {
             FluxWallpaperBackground()
 
-            if (callHistory.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(32.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                        modifier = Modifier.size(72.dp)
+            LazyColumn(
+                contentPadding = PaddingValues(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("calls_history_list")
+            ) {
+                item(key = "call_conference_actions") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.PhoneInTalk,
-                                contentDescription = strings.callsHistoryTitle,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(34.dp)
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    conferenceTitleInput = ""
+                                    showCreateLinkDialog = true
+                                }
+                                .testTag("create_call_link_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.VideoCall,
+                                            contentDescription = "Создать ссылку",
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(21.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "Создать ссылку",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = "Групповой видеозвонок MAX",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                                    maxLines = 2
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    joinLinkInput = ""
+                                    showJoinLinkDialog = true
+                                }
+                                .testTag("join_call_link_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Link,
+                                            contentDescription = "Войти по ссылке",
+                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.size(21.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "Войти по ссылке",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Вставьте max.ru/call/…",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (callHistory.isEmpty()) {
+                    item(key = "empty_calls") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 56.dp, horizontal = 24.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                                modifier = Modifier.size(72.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PhoneInTalk,
+                                        contentDescription = strings.callsHistoryTitle,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Text(
+                                text = strings.noCallsYet,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Text(
-                        text = strings.noCallsYet,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("calls_history_list")
-                ) {
+                } else {
                     items(callHistory, key = { it.id }) { item ->
                         Surface(
                             shape = RoundedCornerShape(18.dp),
@@ -254,6 +364,80 @@ fun CallsHistoryScreen(
                 }
             }
         }
+    }
+
+    if (showCreateLinkDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreateLinkDialog = false },
+            title = { Text("Создать видеоконференцию", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Будет создана ссылка MAX, по которой смогут присоединиться другие участники.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = conferenceTitleInput,
+                        onValueChange = { conferenceTitleInput = it },
+                        label = { Text("Название (необязательно)") },
+                        placeholder = { Text("Видеоконференция MAX") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val t = conferenceTitleInput.trim()
+                    showCreateLinkDialog = false
+                    onCreateCallLink(t, true)
+                }) {
+                    Text("Создать")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateLinkDialog = false }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
+    }
+
+    if (showJoinLinkDialog) {
+        AlertDialog(
+            onDismissRequest = { showJoinLinkDialog = false },
+            title = { Text("Войти в звонок по ссылке", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = joinLinkInput,
+                        onValueChange = { joinLinkInput = it },
+                        label = { Text("Ссылка на конференцию") },
+                        placeholder = { Text("https://max.ru/call/…") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val l = joinLinkInput.trim()
+                        showJoinLinkDialog = false
+                        onJoinCallByLink(l)
+                    },
+                    enabled = joinLinkInput.isNotBlank()
+                ) {
+                    Text("Войти")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showJoinLinkDialog = false }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
     }
 
     if (confirmClear) {

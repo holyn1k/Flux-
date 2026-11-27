@@ -247,7 +247,8 @@ fun EmojiStickersGifSheet(
     onSelectSticker: (StickerItemUi) -> Unit,
     onFetchSavedGifs: suspend () -> List<GifItemUi>,
     onSearchGifs: suspend (String) -> List<GifItemUi>,
-    onSelectGif: (GifItemUi) -> Unit
+    onSelectGif: (GifItemUi) -> Unit,
+    onOpenStickerCatalog: (() -> Unit)? = null
 ) {
     var tab by remember { mutableIntStateOf(0) }
     var stickerSets by remember { mutableStateOf<List<StickerSetUi>>(emptyList()) }
@@ -355,19 +356,32 @@ fun EmojiStickersGifSheet(
                                 textAlign = TextAlign.Center
                             )
                             Spacer(modifier = Modifier.height(10.dp))
-                            TextButton(
-                                onClick = {
-                                    sheetScope.launch {
-                                        stickersLoaded = false
-                                        stickerSets = (onRefreshStickerSets ?: onFetchStickerSets).invoke()
-                                        stickersLoaded = true
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(
+                                    onClick = {
+                                        sheetScope.launch {
+                                            stickersLoaded = false
+                                            stickerSets = (onRefreshStickerSets ?: onFetchStickerSets).invoke()
+                                            stickersLoaded = true
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("sync_stickers_button")
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Синхронизировать")
+                                }
+                                if (onOpenStickerCatalog != null) {
+                                    TextButton(
+                                        onClick = {
+                                            onDismiss()
+                                            onOpenStickerCatalog()
+                                        },
+                                        modifier = Modifier.testTag("open_sticker_catalog_empty_button")
+                                    ) {
+                                        Text("Каталог стикеров")
                                     }
-                                },
-                                modifier = Modifier.testTag("sync_stickers_button")
-                            ) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Синхронизировать стикеры")
+                                }
                             }
                         }
                     } else {
@@ -407,6 +421,18 @@ fun EmojiStickersGifSheet(
                                         }
                                     }
                                 }
+                                if (onOpenStickerCatalog != null) {
+                                    TextButton(
+                                        onClick = {
+                                            onDismiss()
+                                            onOpenStickerCatalog()
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.testTag("open_sticker_catalog_button")
+                                    ) {
+                                        Text("Каталог", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                    }
+                                }
                                 IconButton(
                                     onClick = {
                                         sheetScope.launch {
@@ -433,17 +459,6 @@ fun EmojiStickersGifSheet(
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 items(activePack.stickers, key = { "${activePack.id}_${it.stickerId}_${it.fileId}" }) { st ->
-                                    val safeRemote = st.remoteUrl?.takeIf { u ->
-                                        val low = u.substringBefore("?").lowercase()
-                                        u.isNotBlank() && !low.endsWith(".json") && !low.endsWith(".tgs") && !low.endsWith(".lottie")
-                                    }
-                                    val imgModel: Any? = when {
-                                        safeRemote != null -> safeRemote
-                                        !st.localPath.isNullOrBlank() && File(st.localPath).exists() -> File(st.localPath)
-                                        !st.thumbPath.isNullOrBlank() && st.thumbPath.startsWith("http") -> st.thumbPath
-                                        !st.thumbPath.isNullOrBlank() && File(st.thumbPath).exists() -> File(st.thumbPath)
-                                        else -> null
-                                    }
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
                                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -452,16 +467,22 @@ fun EmojiStickersGifSheet(
                                             .clickable { onSelectSticker(st) }
                                     ) {
                                         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(4.dp)) {
-                                            if (imgModel != null) {
-                                                Image(
-                                                    painter = rememberAsyncImagePainter(model = imgModel),
-                                                    contentDescription = st.emoji.ifBlank { "Sticker" },
-                                                    contentScale = ContentScale.Fit,
-                                                    modifier = Modifier.fillMaxSize()
-                                                )
-                                            } else {
-                                                Text(st.emoji.ifBlank { "✨" }, fontSize = 28.sp)
-                                            }
+                                            com.example.ui.components.StickerBubbleView(
+                                                sticker = com.example.data.MessageMediaUi.Sticker(
+                                                    fileId = st.fileId,
+                                                    localPath = st.localPath,
+                                                    remoteUrl = st.remoteUrl ?: st.thumbPath,
+                                                    emoji = st.emoji,
+                                                    format = st.format,
+                                                    stickerId = st.stickerId,
+                                                    setId = activePack.id,
+                                                    lottieUrl = st.lottieUrl,
+                                                    isAnimated = st.isAnimated
+                                                ),
+                                                size = 62.dp,
+                                                onDownloadFile = {},
+                                                onClick = { onSelectSticker(st) }
+                                            )
                                         }
                                     }
                                 }

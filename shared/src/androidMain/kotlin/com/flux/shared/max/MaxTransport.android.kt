@@ -871,33 +871,109 @@ private fun isUploadBodyValid(body: String?, expectPhotoToken: Boolean): Boolean
     return true
 }
 
+private fun asciiSafeHeaderFileName(raw: String): String {
+    val cleaned = raw
+        .replace("\"", "")
+        .replace("\r", "")
+        .replace("\n", "")
+        .trim()
+        .ifBlank { "file.bin" }
+    val dotIdx = cleaned.lastIndexOf('.')
+    val ext = if (dotIdx in 1 until cleaned.length - 1) {
+        cleaned.substring(dotIdx).filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '.' }.take(12)
+    } else ""
+    val stem = (if (dotIdx > 0) cleaned.substring(0, dotIdx) else cleaned)
+        .map { ch ->
+            if (ch.code in 0x20..0x7E && ch != '\\' && ch != '/' && ch != ';') ch else '_'
+        }
+        .joinToString("")
+        .replace(Regex("_+"), "_")
+        .trim('_')
+        .ifBlank { "file" }
+        .take(64)
+    return "$stem$ext"
+}
+
+private fun rfc5987Encode(raw: String): String {
+    val bytes = raw.encodeToByteArray()
+    val sb = StringBuilder(bytes.size * 2)
+    val hex = "0123456789ABCDEF"
+    for (b in bytes) {
+        val u = b.toInt() and 0xFF
+        val isUnreserved = (u in 'a'.code..'z'.code) ||
+            (u in 'A'.code..'Z'.code) ||
+            (u in '0'.code..'9'.code) ||
+            u == '-'.code || u == '.'.code || u == '_'.code || u == '~'.code
+        if (isUnreserved) {
+            sb.append(u.toChar())
+        } else {
+            sb.append('%')
+            sb.append(hex[(u ushr 4) and 0x0F])
+            sb.append(hex[u and 0x0F])
+        }
+    }
+    return sb.toString()
+}
+
+private class ProgressBytesRequestBody(
+    private val bytes: ByteArray,
+    private val mediaType: okhttp3.MediaType?,
+    private val onProgress: (Float) -> Unit
+) : okhttp3.RequestBody() {
+    override fun contentType(): okhttp3.MediaType? = mediaType
+    override fun contentLength(): Long = bytes.size.toLong()
+    override fun writeTo(sink: okio.BufferedSink) {
+        val total = bytes.size.coerceAtLeast(1)
+        val chunkSize = 16 * 1024
+        var offset = 0
+        var lastReported = -1f
+        while (offset < bytes.size) {
+            val len = minOf(chunkSize, bytes.size - offset)
+            sink.write(bytes, offset, len)
+            offset += len
+            val frac = (offset.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+            if (frac - lastReported >= 0.02f || offset >= bytes.size) {
+                lastReported = frac
+                onProgress(frac)
+            }
+        }
+        sink.flush()
+    }
+}
+
 actual suspend fun platformHttpUpload(
     uploadUrl: String,
     fieldName: String,
     fileName: String,
     mimeType: String,
-    bytes: ByteArray
+    bytes: ByteArray,
+    onProgress: (Float) -> Unit
 ): String? = withContext(Dispatchers.IO) {
     runCatching {
         val clients = SharedOkHttp.httpClientsForCurrentRoute()
         val mediaType = mimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaTypeOrNull()
-        val safeName = fileName.replace("\"", "").ifBlank { "media.bin" }
+        val originalClean = fileName.replace("\"", "").replace("\r", "").replace("\n", "").trim().ifBlank { "file.bin" }
+        val asciiName = asciiSafeHeaderFileName(originalClean)
+        val encodedUtf8Name = rfc5987Encode(originalClean)
+        val contentDispositionHeader = "attachment; filename=\"$asciiName\"; filename*=UTF-8''$encodedUtf8Name"
         val urlLower = uploadUrl.lowercase()
+        val isFileEndpoint = urlLower.contains("fu.") || urlLower.contains("uploadfile")
         val isAudioEndpoint = urlLower.contains("uploadaudio") ||
             urlLower.contains("au.") ||
             mimeType.startsWith("audio/", ignoreCase = true)
         val isImage = mimeType.startsWith("image/", ignoreCase = true) &&
             !urlLower.contains("vu.") &&
-            !urlLower.contains("fu.") &&
+            !isFileEndpoint &&
             !isAudioEndpoint
 
         fun tryMultipart(client: OkHttpClient, formField: String): String? {
+            onProgress(0.02f)
             val multipartBody = MultipartBody.Builder()
                 .setType(MultipartBody.FORM)
                 .addFormDataPart(
                     formField,
-                    safeName,
-                    bytes.toRequestBody(mediaType)
+                    asciiName,
+                    ProgressBytesRequestBody(bytes, mediaType, onProgress)
                 )
                 .build()
             val multipartReq = Request.Builder()
@@ -909,28 +985,35 @@ actual suspend fun platformHttpUpload(
                 .build()
             return runCatching {
                 client.newCall(multipartReq).execute().use { resp ->
-                    if (resp.isSuccessful) resp.body?.string().orEmpty() else null
+                    if (resp.isSuccessful) {
+                        onProgress(1f)
+                        resp.body?.string().orEmpty()
+                    } else null
                 }
             }.getOrNull()
         }
 
         fun tryRawBinary(client: OkHttpClient, contentTypeOverride: String? = null, includeContentRange: Boolean = true): String? {
+            onProgress(0.02f)
             val endByte = (bytes.size - 1).coerceAtLeast(0)
             val ct = (contentTypeOverride ?: "application/octet-stream").toMediaTypeOrNull()
             val builder = Request.Builder()
                 .url(uploadUrl)
                 .header("Origin", MaxEndpoints.ORIGIN)
                 .header("User-Agent", MaxEndpoints.DEFAULT_MOBILE_USER_AGENT)
-                .header("Content-Disposition", "attachment; filename=\"$safeName\"")
-                .header("X-File-Name", safeName)
+                .header("Content-Disposition", contentDispositionHeader)
+                .header("X-File-Name", asciiName)
                 .header("Connection", "close")
             if (includeContentRange) {
                 builder.header("Content-Range", "bytes 0-$endByte/${bytes.size}")
             }
-            val rawReq = builder.post(bytes.toRequestBody(ct)).build()
+            val rawReq = builder.post(ProgressBytesRequestBody(bytes, ct, onProgress)).build()
             return runCatching {
                 client.newCall(rawReq).execute().use { resp ->
-                    if (resp.isSuccessful) resp.body?.string().orEmpty() else null
+                    if (resp.isSuccessful) {
+                        onProgress(1f)
+                        resp.body?.string().orEmpty()
+                    } else null
                 }
             }.getOrNull()
         }
@@ -954,6 +1037,25 @@ actual suspend fun platformHttpUpload(
                     return@runCatching raw
                 }
                 if (bestFallback == null) bestFallback = mp1 ?: mp2 ?: raw
+            } else if (isFileEndpoint) {
+                // fu.mycdn.me / fu.oneme.ru stores raw HTTP body bytes verbatim!
+                // NEVER wrap files/archives in multipart/form-data or the boundary headers corrupt the archive!
+                val raw = tryRawBinary(client, contentTypeOverride = "application/octet-stream", includeContentRange = true)
+                if (isUploadBodyValid(raw, expectPhotoToken = false)) {
+                    if (boundNet != null) MaxNetworkRouter.markWorkingDirectNetwork(boundNet)
+                    return@runCatching raw
+                }
+                val rawNoRange = tryRawBinary(client, contentTypeOverride = "application/octet-stream", includeContentRange = false)
+                if (isUploadBodyValid(rawNoRange, expectPhotoToken = false)) {
+                    if (boundNet != null) MaxNetworkRouter.markWorkingDirectNetwork(boundNet)
+                    return@runCatching rawNoRange
+                }
+                val rawMime = tryRawBinary(client, contentTypeOverride = mimeType, includeContentRange = true)
+                if (isUploadBodyValid(rawMime, expectPhotoToken = false)) {
+                    if (boundNet != null) MaxNetworkRouter.markWorkingDirectNetwork(boundNet)
+                    return@runCatching rawMime
+                }
+                if (bestFallback == null) bestFallback = raw ?: rawNoRange ?: rawMime
             } else if (isAudioEndpoint && urlLower.contains("uploadaudio")) {
                 // au.oneme.ru/uploadAudio accepts multipart ("file"/"data") or raw binary with Content-Range
                 val mp1 = tryMultipart(client, fieldName)
@@ -978,7 +1080,7 @@ actual suspend fun platformHttpUpload(
                 }
                 if (bestFallback == null) bestFallback = mp1 ?: raw ?: rawMime ?: mp2
             } else {
-                // vu.mycdn.me / vu.okcdn.ru / fu.mycdn.me (voice, video notes, videos, files):
+                // vu.mycdn.me / vu.okcdn.ru (voice, video notes, videos):
                 // raw binary with Content-Range FIRST (matching Komet/kolibri), then raw with mimeType, then multipart
                 val raw = tryRawBinary(client, contentTypeOverride = "application/octet-stream", includeContentRange = true)
                 if (isUploadBodyValid(raw, expectPhotoToken = false)) {

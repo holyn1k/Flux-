@@ -24,23 +24,33 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import android.content.Intent
+import android.widget.Toast
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.FormatBold
 import androidx.compose.material.icons.rounded.FormatItalic
 import androidx.compose.material.icons.rounded.FormatStrikethrough
 import androidx.compose.material.icons.rounded.FormatUnderlined
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HideSource
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.ScreenShare
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.StopScreenShare
 import androidx.compose.material.icons.rounded.Topic
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -70,7 +80,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -588,9 +601,16 @@ fun GroupCallBottomSheet(
     strings: FluxStrings,
     onDismiss: () -> Unit,
     onToggleMyMute: (Boolean) -> Unit,
+    onToggleCamera: (Boolean) -> Unit = {},
+    onToggleScreenShare: (Boolean) -> Unit = {},
+    onToggleNoiseSuppression: (Boolean) -> Unit = {},
+    onRefreshMembers: () -> Unit = {},
     onLeave: () -> Unit,
     onEndCall: () -> Unit
 ) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+
     ModalBottomSheet(onDismissRequest = onDismiss, contentWindowInsets = { WindowInsets(0) }) {
         Column(
             modifier = Modifier
@@ -608,79 +628,265 @@ fun GroupCallBottomSheet(
                     Text(
                         text = groupCall.title.ifBlank { strings.voiceChatLabel },
                         style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${groupCall.participantCount} ${strings.members}",
+                        text = buildString {
+                            append("${groupCall.participantCount} ${strings.members}")
+                            if (groupCall.statusText.isNotBlank()) {
+                                append(" • ${groupCall.statusText}")
+                            }
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                IconButton(onClick = onRefreshMembers) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Обновить участников",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
 
-            LazyColumn(
-                modifier = Modifier.heightIn(max = 260.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(groupCall.participants) { p ->
+            if (groupCall.joinLink.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 4.dp),
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            FluxAvatar(
-                                title = p.displayName,
-                                localPath = null,
-                                size = 40.dp,
-                                isOnline = p.isSpeaking
+                        Icon(
+                            imageVector = Icons.Rounded.Link,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Ссылка на звонок",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Column {
-                                Text(p.displayName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                                if (p.isSpeaking) {
-                                    Text("говорит…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                text = groupCall.joinLink,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(groupCall.joinLink))
+                                Toast.makeText(context, "Ссылка скопирована", Toast.LENGTH_SHORT).show()
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = "Скопировать ссылку",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                runCatching {
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, "Присоединяйтесь к звонку в MAX: ${groupCall.joinLink}")
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, "Поделиться ссылкой"))
                                 }
                             }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = "Поделиться ссылкой",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(19.dp)
+                            )
                         }
-                        Icon(
-                            imageVector = if (p.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                            contentDescription = null,
-                            tint = if (p.isMuted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary
-                        )
+                    }
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier.heightIn(max = 240.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(groupCall.participants, key = { it.userId }) { p ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                FluxAvatar(
+                                    title = p.displayName,
+                                    localPath = p.avatarUrl,
+                                    size = 40.dp,
+                                    isOnline = p.isSpeaking
+                                )
+                                Column {
+                                    Text(
+                                        text = if (p.isHost) "${p.displayName} • Организатор" else p.displayName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val subtitle = when {
+                                        p.isScreenSharing -> "Показывает экран"
+                                        p.isSpeaking -> "говорит…"
+                                        p.isVideoEnabled -> "камера включена"
+                                        else -> if (p.isMuted) "микрофон выключен" else "в звонке"
+                                    }
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (p.isSpeaking || p.isScreenSharing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (p.isScreenSharing) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ScreenShare,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                if (p.isVideoEnabled) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Videocam,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Icon(
+                                    imageVector = if (p.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                                    contentDescription = null,
+                                    tint = if (p.isMuted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = !groupCall.isMyMuted,
+                    onClick = { onToggleMyMute(!groupCall.isMyMuted) },
+                    label = { Text(if (groupCall.isMyMuted) "Микр. выкл" else "Микрофон", maxLines = 1) },
+                    leadingIcon = {
+                        Icon(
+                            if (groupCall.isMyMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                FilterChip(
+                    selected = groupCall.isCameraEnabled,
+                    onClick = { onToggleCamera(!groupCall.isCameraEnabled) },
+                    label = { Text(if (groupCall.isCameraEnabled) "Камера вкл" else "Камера", maxLines = 1) },
+                    leadingIcon = {
+                        Icon(
+                            if (groupCall.isCameraEnabled) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = groupCall.isScreenSharing,
+                    onClick = { onToggleScreenShare(!groupCall.isScreenSharing) },
+                    label = { Text(if (groupCall.isScreenSharing) "Стоп экран" else "Экран", maxLines = 1) },
+                    leadingIcon = {
+                        Icon(
+                            if (groupCall.isScreenSharing) Icons.Rounded.StopScreenShare else Icons.Rounded.ScreenShare,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                FilterChip(
+                    selected = groupCall.isNoiseSuppressionEnabled,
+                    onClick = { onToggleNoiseSuppression(!groupCall.isNoiseSuppressionEnabled) },
+                    label = { Text(if (groupCall.isNoiseSuppressionEnabled) "Шумодав вкл" else "Шумодав", maxLines = 1) },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Button(
-                    onClick = { onToggleMyMute(!groupCall.isMyMuted) },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(if (groupCall.isMyMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (groupCall.isMyMuted) strings.unmute else strings.mute)
-                }
                 OutlinedButton(
                     onClick = onLeave,
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(strings.leaveVoiceChat)
                 }
-            }
-            OutlinedButton(
-                onClick = onEndCall,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Rounded.Stop, contentDescription = null)
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(strings.endCall)
+                if (groupCall.canEndCall) {
+                    Button(
+                        onClick = onEndCall,
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(strings.endCall)
+                    }
+                }
             }
             Spacer(modifier = Modifier.height(8.dp))
         }

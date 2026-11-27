@@ -295,25 +295,122 @@ private suspend fun executeIosHttpRequest(request: NSURLRequest): String? = susp
     dataTask.resume()
 }
 
+private fun iosAsciiSafeFileName(raw: String): String {
+    val cleaned = raw
+        .replace("\"", "")
+        .replace("\r", "")
+        .replace("\n", "")
+        .trim()
+        .ifBlank { "file.bin" }
+    val dotIdx = cleaned.lastIndexOf('.')
+    val ext = if (dotIdx in 1 until cleaned.length - 1) {
+        cleaned.substring(dotIdx).filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '.' }.take(12)
+    } else ""
+    val stem = (if (dotIdx > 0) cleaned.substring(0, dotIdx) else cleaned)
+        .map { ch ->
+            if (ch.code in 0x20..0x7E && ch != '\\' && ch != '/' && ch != ';') ch else '_'
+        }
+        .joinToString("")
+        .replace(Regex("_+"), "_")
+        .trim('_')
+        .ifBlank { "file" }
+        .take(64)
+    return "$stem$ext"
+}
+
+private fun iosRfc5987Encode(raw: String): String {
+    val bytes = raw.encodeToByteArray()
+    val sb = StringBuilder(bytes.size * 2)
+    val hex = "0123456789ABCDEF"
+    for (b in bytes) {
+        val u = b.toInt() and 0xFF
+        val isUnreserved = (u in 'a'.code..'z'.code) ||
+            (u in 'A'.code..'Z'.code) ||
+            (u in '0'.code..'9'.code) ||
+            u == '-'.code || u == '.'.code || u == '_'.code || u == '~'.code
+        if (isUnreserved) {
+            sb.append(u.toChar())
+        } else {
+            sb.append('%')
+            sb.append(hex[(u ushr 4) and 0x0F])
+            sb.append(hex[u and 0x0F])
+        }
+    }
+    return sb.toString()
+}
+
+@OptIn(BetaInteropApi::class)
+private suspend fun executeIosUploadRequest(
+    request: NSMutableURLRequest,
+    bodyData: NSData,
+    onProgress: (Float) -> Unit
+): String? = suspendCancellableCoroutine { cont ->
+    onProgress(0.02f)
+    val delegate = object : NSObject(), NSURLSessionTaskDelegateProtocol {
+        override fun URLSession(
+            session: NSURLSession,
+            task: NSURLSessionTask,
+            didSendBodyData: Long,
+            totalBytesSent: Long,
+            totalBytesExpectedToSend: Long
+        ) {
+            val expected = if (totalBytesExpectedToSend > 0L) totalBytesExpectedToSend else bodyData.length.toLong().coerceAtLeast(1L)
+            val frac = (totalBytesSent.toFloat() / expected.toFloat()).coerceIn(0f, 1f)
+            onProgress(frac)
+        }
+    }
+    val session = NSURLSession.sessionWithConfiguration(
+        configuration = makeIosSessionConfig(),
+        delegate = delegate,
+        delegateQueue = null
+    )
+    val uploadTask = session.uploadTaskWithRequest(request, fromData = bodyData) { data: NSData?, resp: NSURLResponse?, error: NSError? ->
+        val statusCode = (resp as? NSHTTPURLResponse)?.statusCode ?: 200L
+        if (error != null || statusCode !in 200L..299L) {
+            if (cont.isActive) cont.resume(null)
+        } else {
+            onProgress(1f)
+            val text = if (data != null && data.length.toInt() > 0) {
+                NSString.create(data = data, encoding = NSUTF8StringEncoding)?.toString() ?: ""
+            } else {
+                ""
+            }
+            if (cont.isActive) cont.resume(text)
+        }
+        session.finishTasksAndInvalidate()
+    }
+    cont.invokeOnCancellation {
+        uploadTask.cancel()
+        session.invalidateAndCancel()
+    }
+    uploadTask.resume()
+}
+
 @OptIn(BetaInteropApi::class)
 actual suspend fun platformHttpUpload(
     uploadUrl: String,
     fieldName: String,
     fileName: String,
     mimeType: String,
-    bytes: ByteArray
+    bytes: ByteArray,
+    onProgress: (Float) -> Unit
 ): String? {
     val url = NSURL.URLWithString(uploadUrl) ?: return null
-    val safeName = fileName.replace("\"", "").ifBlank { "media.bin" }
+    val originalClean = fileName.replace("\"", "").replace("\r", "").replace("\n", "").trim().ifBlank { "file.bin" }
+    val asciiName = iosAsciiSafeFileName(originalClean)
+    val encodedUtf8Name = iosRfc5987Encode(originalClean)
+    val contentDispositionHeader = "attachment; filename=\"$asciiName\"; filename*=UTF-8''$encodedUtf8Name"
+    val urlLower = uploadUrl.lowercase()
+    val isFileEndpoint = urlLower.contains("fu.") || urlLower.contains("uploadfile")
     val isImage = mimeType.startsWith("image/", ignoreCase = true) &&
-        !uploadUrl.contains("vu.", ignoreCase = true) &&
-        !uploadUrl.contains("fu.", ignoreCase = true)
+        !urlLower.contains("vu.") &&
+        !isFileEndpoint
 
     suspend fun tryMultipart(): String? {
         val boundary = "FluxBoundary${NSUUID().UUIDString}"
         val body = NSMutableData()
         val headerPart = "--$boundary\r\n" +
-            "Content-Disposition: form-data; name=\"$fieldName\"; filename=\"$safeName\"\r\n" +
+            "Content-Disposition: form-data; name=\"$fieldName\"; filename=\"$asciiName\"\r\n" +
             "Content-Type: $mimeType\r\n\r\n"
         val footerPart = "\r\n--$boundary--\r\n"
         body.appendData(headerPart.encodeToByteArray().toNSData())
@@ -327,39 +424,49 @@ actual suspend fun platformHttpUpload(
         request.setValue(MaxEndpoints.ORIGIN, forHTTPHeaderField = "Origin")
         request.setValue(MaxEndpoints.DEFAULT_MOBILE_USER_AGENT, forHTTPHeaderField = "User-Agent")
         request.setValue("close", forHTTPHeaderField = "Connection")
-        request.setHTTPBody(body)
-        return executeIosHttpRequest(request)
+        return executeIosUploadRequest(request, body, onProgress)
     }
 
-    suspend fun tryRawBinary(): String? {
+    suspend fun tryRawBinary(includeContentRange: Boolean = true): String? {
         val endByte = (bytes.size - 1).coerceAtLeast(0)
         val request = NSMutableURLRequest.requestWithURL(url)
         request.setHTTPMethod("POST")
         request.setTimeoutInterval(90.0)
         request.setValue("application/octet-stream", forHTTPHeaderField = "Content-Type")
-        request.setValue("attachment; filename=\"$safeName\"", forHTTPHeaderField = "Content-Disposition")
-        request.setValue("bytes 0-$endByte/${bytes.size}", forHTTPHeaderField = "Content-Range")
-        request.setValue(safeName, forHTTPHeaderField = "X-File-Name")
+        request.setValue(contentDispositionHeader, forHTTPHeaderField = "Content-Disposition")
+        if (includeContentRange) {
+            request.setValue("bytes 0-$endByte/${bytes.size}", forHTTPHeaderField = "Content-Range")
+        }
+        request.setValue(asciiName, forHTTPHeaderField = "X-File-Name")
         request.setValue(MaxEndpoints.ORIGIN, forHTTPHeaderField = "Origin")
         request.setValue(MaxEndpoints.DEFAULT_MOBILE_USER_AGENT, forHTTPHeaderField = "User-Agent")
         request.setValue("close", forHTTPHeaderField = "Connection")
-        request.setHTTPBody(bytes.toNSData())
-        return executeIosHttpRequest(request)
+        return executeIosUploadRequest(request, bytes.toNSData(), onProgress)
     }
 
-    return if (isImage) {
-        val mp = tryMultipart()
-        if (isIosUploadBodyValid(mp, expectPhotoToken = true)) return mp
-        val raw = tryRawBinary()
-        if (isIosUploadBodyValid(raw, expectPhotoToken = false)) return raw
-        mp ?: raw
-    } else {
-        // Komet / kolibri protocol: raw binary POST FIRST for voice, video notes, videos, and files
-        val raw = tryRawBinary()
-        if (isIosUploadBodyValid(raw, expectPhotoToken = false)) return raw
-        val mp = tryMultipart()
-        if (isIosUploadBodyValid(mp, expectPhotoToken = false)) return mp
-        raw ?: mp
+    return when {
+        isImage -> {
+            val mp = tryMultipart()
+            if (isIosUploadBodyValid(mp, expectPhotoToken = true)) return mp
+            val raw = tryRawBinary(includeContentRange = true)
+            if (isIosUploadBodyValid(raw, expectPhotoToken = false)) return raw
+            mp ?: raw
+        }
+        isFileEndpoint -> {
+            // Never wrap archives/documents in multipart framing on raw-binary fu. endpoints
+            val raw = tryRawBinary(includeContentRange = true)
+            if (isIosUploadBodyValid(raw, expectPhotoToken = false)) return raw
+            val rawNoRange = tryRawBinary(includeContentRange = false)
+            if (isIosUploadBodyValid(rawNoRange, expectPhotoToken = false)) return rawNoRange
+            raw ?: rawNoRange
+        }
+        else -> {
+            val raw = tryRawBinary(includeContentRange = true)
+            if (isIosUploadBodyValid(raw, expectPhotoToken = false)) return raw
+            val mp = tryMultipart()
+            if (isIosUploadBodyValid(mp, expectPhotoToken = false)) return mp
+            raw ?: mp
+        }
     }
 }
 

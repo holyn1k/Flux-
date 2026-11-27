@@ -213,13 +213,19 @@ sealed interface MaxAttachment {
         val stickerId: Long = 0L,
         val url: String? = null,
         val emoji: String = "",
-        val setId: Long = 0L
+        val setId: Long = 0L,
+        val lottieUrl: String? = null,
+        val isAnimated: Boolean = false
     ) : MaxAttachment
 
     @Serializable
     data class Location(
         val latitude: Double,
-        val longitude: Double
+        val longitude: Double,
+        val isLive: Boolean = false,
+        val livePeriodSec: Int = 0,
+        val liveExpiresAtSec: Long = 0L,
+        val address: String = ""
     ) : MaxAttachment
 
     @Serializable
@@ -263,14 +269,18 @@ data class MaxSticker(
     val emoji: String = "",
     val url: String? = null,
     val width: Int = 512,
-    val height: Int = 512
+    val height: Int = 512,
+    val lottieUrl: String? = null,
+    val isAnimated: Boolean = false
 )
 
 @Serializable
 data class MaxStickerSet(
     val id: Long,
     val title: String,
-    val stickers: List<MaxSticker> = emptyList()
+    val stickers: List<MaxSticker> = emptyList(),
+    val isAnimated: Boolean = false,
+    val isInstalled: Boolean = true
 )
 
 @Serializable
@@ -443,7 +453,10 @@ data class MaxCallRecord(
 data class MaxChatMember(
     val user: MaxUser,
     val role: String = "MEMBER",
-    val isAdmin: Boolean = false
+    val isAdmin: Boolean = false,
+    val permissionsBitmask: Int = 0,
+    val customTitle: String = "",
+    val isBanned: Boolean = false
 )
 
 @Serializable
@@ -468,4 +481,158 @@ data class MaxMessageReadStatus(
     val readBy: List<MaxUser> = emptyList(),
     val unreadBy: List<MaxUser> = emptyList()
 )
+
+@Serializable
+data class MaxGroupCallParticipant(
+    val userId: Long,
+    val displayName: String,
+    val avatarUrl: String? = null,
+    val isMuted: Boolean = false,
+    val isSpeaking: Boolean = false,
+    val isVideoEnabled: Boolean = false,
+    val isScreenSharing: Boolean = false,
+    val isHost: Boolean = false
+)
+
+@Serializable
+data class MaxGroupCall(
+    val callId: String,
+    val chatId: Long = 0L,
+    val title: String,
+    val joinLink: String = "",
+    val endpointUrl: String = "",
+    val isVideo: Boolean = true,
+    val isMuted: Boolean = false,
+    val isCameraEnabled: Boolean = true,
+    val isScreenSharing: Boolean = false,
+    val isNoiseSuppressionEnabled: Boolean = true,
+    val isHost: Boolean = false,
+    val connectedAtMillis: Long = 0L,
+    val statusText: String = "Подключение…",
+    val iceServers: List<MaxIceServerConfig> = emptyList(),
+    val participants: List<MaxGroupCallParticipant> = emptyList()
+)
+
+@Serializable
+data class MaxServerPrivacy(
+    val lastSeenMode: Int = 0, // 0=ALL, 1=CONTACTS, 2=NOBODY
+    val phoneMode: Int = 1,    // 0=ALL, 1=CONTACTS, 2=NOBODY
+    val callsMode: Int = 0,    // 0=ALL, 1=CONTACTS, 2=NOBODY
+    val groupsMode: Int = 1,   // 0=ALL, 1=CONTACTS, 2=NOBODY
+    val findByPhone: Boolean = true,
+    val syncedFromServer: Boolean = false
+)
+
+@Serializable
+data class MaxTwoFactorStatus(
+    val isEnabled: Boolean = false,
+    val hint: String = "",
+    val email: String = "",
+    val trackId: String = "",
+    val minPasswordLength: Int = 6,
+    val isLoaded: Boolean = false
+)
+
+@Serializable
+data class MaxProfilePhoto(
+    val photoId: Long,
+    val url: String,
+    val isCurrent: Boolean = false
+)
+
+@Serializable
+data class MaxBotCommand(
+    val command: String,
+    val description: String = ""
+) {
+    val descriptionText: String get() = description
+}
+
+@Serializable
+data class MaxLiveLocationSession(
+    val chatId: Long,
+    val messageId: Long,
+    val latitude: Double,
+    val longitude: Double,
+    val startedAtSec: Long,
+    val expiresAtSec: Long,
+    val durationMinutes: Int
+)
+
+@Serializable
+data class MaxStoryViewer(
+    val userId: Long,
+    val displayName: String,
+    val avatarUrl: String? = null,
+    val viewedAtSec: Long = 0L,
+    val reactionEmoji: String = ""
+)
+
+@Serializable
+data class MaxStoryStats(
+    val storyId: Long,
+    val viewsCount: Int = 0,
+    val reactionsCount: Int = 0,
+    val viewers: List<MaxStoryViewer> = emptyList()
+)
+
+@Serializable
+data class MaxAdminPermissions(
+    val canPostMessages: Boolean = true,
+    val canDeleteMessages: Boolean = true,
+    val canBanUsers: Boolean = true,
+    val canPinMessages: Boolean = true,
+    val canInviteUsers: Boolean = true,
+    val canAddAdmins: Boolean = false,
+    val canChangeInfo: Boolean = true,
+    val customTitle: String = ""
+) {
+    fun toBitmask(): Int {
+        var mask = 0
+        if (canPostMessages) mask = mask or BIT_POST
+        if (canDeleteMessages) mask = mask or BIT_DELETE
+        if (canBanUsers) mask = mask or BIT_BAN
+        if (canPinMessages) mask = mask or BIT_PIN
+        if (canInviteUsers) mask = mask or BIT_INVITE
+        if (canAddAdmins) mask = mask or BIT_ADD_ADMINS
+        if (canChangeInfo) mask = mask or BIT_CHANGE_INFO
+        return mask
+    }
+
+    companion object {
+        const val BIT_POST = 1 shl 0
+        const val BIT_DELETE = 1 shl 1
+        const val BIT_BAN = 1 shl 2
+        const val BIT_PIN = 1 shl 3
+        const val BIT_INVITE = 1 shl 4
+        const val BIT_ADD_ADMINS = 1 shl 5
+        const val BIT_CHANGE_INFO = 1 shl 6
+
+        fun fromBitmask(mask: Int, customTitle: String = ""): MaxAdminPermissions {
+            if (mask <= 0) {
+                return MaxAdminPermissions(customTitle = customTitle)
+            }
+            return MaxAdminPermissions(
+                canPostMessages = (mask and BIT_POST) != 0,
+                canDeleteMessages = (mask and BIT_DELETE) != 0,
+                canBanUsers = (mask and BIT_BAN) != 0,
+                canPinMessages = (mask and BIT_PIN) != 0,
+                canInviteUsers = (mask and BIT_INVITE) != 0,
+                canAddAdmins = (mask and BIT_ADD_ADMINS) != 0,
+                canChangeInfo = (mask and BIT_CHANGE_INFO) != 0,
+                customTitle = customTitle
+            )
+        }
+    }
+}
+
+@Serializable
+data class MaxJoinRequest(
+    val user: MaxUser,
+    val requestedAtSec: Long = 0L,
+    val note: String = ""
+)
+
+
+
 

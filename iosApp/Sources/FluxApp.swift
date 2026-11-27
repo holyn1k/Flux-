@@ -14,6 +14,25 @@ final class FluxIosAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
     ) -> Bool {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
+        let replyAction = UNTextInputNotificationAction(
+            identifier: "FLUX_REPLY_ACTION",
+            title: "Ответить",
+            options: [],
+            textInputButtonTitle: "Отправить",
+            textInputPlaceholder: "Сообщение…"
+        )
+        let markReadAction = UNNotificationAction(
+            identifier: "FLUX_MARK_READ_ACTION",
+            title: "Прочитано",
+            options: []
+        )
+        let messageCategory = UNNotificationCategory(
+            identifier: "FLUX_MESSAGE_CATEGORY",
+            actions: [replyAction, markReadAction],
+            intentIdentifiers: [],
+            options: []
+        )
+        center.setNotificationCategories([messageCategory])
         center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
 
         BGTaskScheduler.shared.register(forTaskWithIdentifier: fluxBgRefreshTaskId, using: nil) { [weak self] task in
@@ -54,6 +73,37 @@ final class FluxIosAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
     ) {
         completionHandler([.banner, .sound, .list])
     }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let userInfo = response.notification.request.content.userInfo
+        let chatId: Int64 = (userInfo["chatId"] as? Int64)
+            ?? (userInfo["chatId"] as? NSNumber)?.int64Value
+            ?? (userInfo["chatId"] as? Int).map { Int64($0) }
+            ?? 0
+
+        if response.actionIdentifier == "FLUX_REPLY_ACTION",
+           let textResponse = response as? UNTextInputNotificationResponse {
+            let replyText = textResponse.userText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if chatId != 0 && !replyText.isEmpty {
+                Task { @MainActor in
+                    _ = await self.maxClient?.sendQuickReplyFromNotification(chatId: chatId, text: replyText)
+                    completionHandler()
+                }
+                return
+            }
+        } else if response.actionIdentifier == "FLUX_MARK_READ_ACTION", chatId != 0 {
+            Task { @MainActor in
+                self.maxClient?.markChatRead(chatId: chatId)
+                completionHandler()
+            }
+            return
+        }
+        completionHandler()
+    }
 }
 
 @main
@@ -68,10 +118,15 @@ struct FluxApp: App {
                 .environmentObject(maxClient)
                 .onAppear {
                     appDelegate.maxClient = maxClient
+                    maxClient.consumePendingSharePasteboardIfAny()
                 }
                 .onOpenURL { url in
-                    Task {
-                        await maxClient.handleDeepLink(url: url.absoluteString)
+                    if url.scheme?.lowercased() == "flux", url.host?.lowercased() == "share" {
+                        maxClient.consumePendingShareURL(url)
+                    } else {
+                        Task {
+                            await maxClient.handleDeepLink(url: url.absoluteString)
+                        }
                     }
                 }
         }
@@ -80,9 +135,12 @@ struct FluxApp: App {
             case .active:
                 FluxIosBackgroundKeepAlive.shared.refreshStatus()
                 maxClient.onAppBecameActive()
+                FluxAppLockManager.shared.onAppBecameActive()
+                maxClient.consumePendingSharePasteboardIfAny()
             case .background:
                 FluxIosBackgroundKeepAlive.shared.ensureRunningInBackground()
                 maxClient.onAppEnteredBackground()
+                FluxAppLockManager.shared.onAppEnteredBackground()
                 appDelegate.scheduleBackgroundRefresh()
             default:
                 break

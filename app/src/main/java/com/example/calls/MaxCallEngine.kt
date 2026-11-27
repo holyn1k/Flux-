@@ -2,8 +2,11 @@ package com.example.calls
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjection
 import androidx.core.content.ContextCompat
+import com.example.notifications.MaxBackgroundService
 import com.flux.shared.max.MaxActiveCall
 import com.flux.shared.max.MaxCallPhase
 import com.flux.shared.max.MaxCallSignal
@@ -35,6 +38,7 @@ import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
+import org.webrtc.ScreenCapturerAndroid
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
@@ -48,6 +52,8 @@ data class MaxMediaState(
     val isMediaConnected: Boolean = false,
     val hasLocalVideo: Boolean = false,
     val hasRemoteVideo: Boolean = false,
+    val isScreenSharing: Boolean = false,
+    val isNoiseSuppressionEnabled: Boolean = true,
     val transportStatus: String = ""
 )
 
@@ -85,6 +91,11 @@ class MaxCallEngine(
     private var remoteVideoTrack: VideoTrack? = null
     private var videoCapturer: CameraVideoCapturer? = null
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
+    private var screenCapturer: ScreenCapturerAndroid? = null
+    private var screenTextureHelper: SurfaceTextureHelper? = null
+    private var screenVideoSource: VideoSource? = null
+    private var screenVideoTrack: VideoTrack? = null
+    private var resumeCameraAfterScreenShare: Boolean = false
     private var localSink: VideoSink? = null
     private var remoteSink: VideoSink? = null
 
@@ -93,6 +104,7 @@ class MaxCallEngine(
     private var activeIsVideo: Boolean = false
     private var activeIsOutgoing: Boolean = false
     private var micMutedState: Boolean = false
+    private var noiseSuppressionState: Boolean = true
     private var remoteVideoExplicitlyOff: Boolean = false
     @Volatile
     private var lastRemoteFrameAtMs: Long = 0L
@@ -469,21 +481,58 @@ class MaxCallEngine(
         }.getOrNull().also { factory = it }
     }
 
+    private fun createAudioConstraints(noiseSuppression: Boolean): MediaConstraints {
+        val flag = if (noiseSuppression) "true" else "false"
+        return MediaConstraints().apply {
+            mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", flag))
+            mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", flag))
+            mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression2", flag))
+            mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", flag))
+            mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", flag))
+        }
+    }
+
     private fun attachLocalAudioTrack(pc: PeerConnection) {
         if (audioTrack != null) return
         val pcf = factory ?: return
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             return
         }
-        val audioConstraints = MediaConstraints().apply {
-            mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
-        }
-        audioSource = pcf.createAudioSource(audioConstraints)
+        audioSource = pcf.createAudioSource(createAudioConstraints(noiseSuppressionState))
         audioTrack = pcf.createAudioTrack("ARDAMSa0", audioSource)
-        audioTrack?.setEnabled(true)
+        audioTrack?.setEnabled(!micMutedState)
         pc.addTrack(audioTrack, listOf("ARDAMS"))
+    }
+
+    fun setNoiseSuppressionEnabled(enabled: Boolean) {
+        scope.launch {
+            noiseSuppressionState = enabled
+            _mediaState.update { it.copy(isNoiseSuppressionEnabled = enabled) }
+            val pc = peerConnection ?: return@launch
+            val pcf = factory ?: return@launch
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                return@launch
+            }
+            runCatching {
+                val oldTrack = audioTrack
+                val oldSource = audioSource
+                val newSource = pcf.createAudioSource(createAudioConstraints(enabled))
+                val newTrack = pcf.createAudioTrack("ARDAMSa_${System.currentTimeMillis()}", newSource)
+                newTrack.setEnabled(!micMutedState)
+                val audioTransceiver = pc.transceivers.firstOrNull {
+                    it.mediaType == org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO
+                }
+                if (audioTransceiver != null) {
+                    audioTransceiver.sender.setTrack(newTrack, false)
+                } else {
+                    pc.addTrack(newTrack, listOf("ARDAMS"))
+                }
+                audioSource = newSource
+                audioTrack = newTrack
+                runCatching { oldTrack?.dispose() }
+                runCatching { oldSource?.dispose() }
+            }
+        }
     }
 
     private fun buildIceServers(call: MaxActiveCall): List<PeerConnection.IceServer> {
@@ -758,12 +807,18 @@ class MaxCallEngine(
 
     fun attachVideoSinks(local: VideoSink?, remote: VideoSink?) {
         scope.launch {
-            localSink?.let { prev -> if (prev !== local) runCatching { videoTrack?.removeSink(prev) } }
+            val activeLocalTrack = screenVideoTrack ?: videoTrack
+            localSink?.let { prev ->
+                if (prev !== local) {
+                    runCatching { videoTrack?.removeSink(prev) }
+                    runCatching { screenVideoTrack?.removeSink(prev) }
+                }
+            }
             localSink = local
             remoteSink = remote
             local?.let { sink ->
-                runCatching { videoTrack?.removeSink(sink) }
-                runCatching { videoTrack?.addSink(sink) }
+                runCatching { activeLocalTrack?.removeSink(sink) }
+                runCatching { activeLocalTrack?.addSink(sink) }
             }
             remoteVideoTrack?.let { rTrack ->
                 runCatching { rTrack.removeSink(remoteFrameProbeSink) }
@@ -831,8 +886,146 @@ class MaxCallEngine(
 
     fun switchCamera() {
         scope.launch {
+            if (_mediaState.value.isScreenSharing) return@launch
             runCatching { videoCapturer?.switchCamera(null) }
         }
+    }
+
+    fun startScreenShare(permissionResultData: Intent) {
+        scope.launch {
+            val pcf = factory ?: ensureFactory() ?: return@launch
+            val eglCtx = eglBase?.eglBaseContext ?: return@launch
+            MaxBackgroundService.setScreenSharingActive(context, true)
+            delay(180L)
+            stopScreenShareInternal(restoreCamera = false, notifySignal = false)
+
+            resumeCameraAfterScreenShare = _mediaState.value.hasLocalVideo && videoTrack != null
+            if (resumeCameraAfterScreenShare) {
+                localSink?.let { sink -> runCatching { videoTrack?.removeSink(sink) } }
+                runCatching { videoTrack?.setEnabled(false) }
+                runCatching { videoCapturer?.stopCapture() }
+            }
+
+            val started = runCatching {
+                val capturer = ScreenCapturerAndroid(
+                    permissionResultData,
+                    object : MediaProjection.Callback() {
+                        override fun onStop() {
+                            scope.launch {
+                                stopScreenShareInternal(restoreCamera = resumeCameraAfterScreenShare, notifySignal = true)
+                            }
+                        }
+                    }
+                )
+                val helper = SurfaceTextureHelper.create("MaxScreenCapture", eglCtx)
+                val sSource = pcf.createVideoSource(true)
+                capturer.initialize(helper, context.applicationContext, sSource.capturerObserver)
+                capturer.startCapture(720, 1280, 15)
+
+                val sTrack = pcf.createVideoTrack("ARDAMSscreen0", sSource)
+                sTrack.setEnabled(true)
+                localSink?.let { sink ->
+                    runCatching { sTrack.removeSink(sink) }
+                    runCatching { sTrack.addSink(sink) }
+                }
+                bindVideoTrackToPeerConnection(sTrack)
+
+                screenCapturer = capturer
+                screenTextureHelper = helper
+                screenVideoSource = sSource
+                screenVideoTrack = sTrack
+                activeIsVideo = true
+                true
+            }.getOrDefault(false)
+
+            if (!started) {
+                MaxBackgroundService.setScreenSharingActive(context, false)
+                _mediaState.update { it.copy(isScreenSharing = false, transportStatus = "Не удалось запустить показ экрана") }
+                return@launch
+            }
+
+            _mediaState.update {
+                it.copy(
+                    isScreenSharing = true,
+                    hasLocalVideo = true,
+                    transportStatus = "Демонстрация экрана"
+                )
+            }
+            maxEngine.sendCallMediaSettings(isVideoEnabled = true, isAudioEnabled = !micMutedState)
+            val pc = peerConnection
+            val curCall = maxEngine.activeCall.value
+            if (pc != null && curCall != null && localDescriptionSet) {
+                createAndSendOffer(pc, curCall.copy(isVideo = true), iceRestart = false)
+            }
+        }
+    }
+
+    fun stopScreenShare() {
+        scope.launch {
+            stopScreenShareInternal(restoreCamera = resumeCameraAfterScreenShare, notifySignal = true)
+        }
+    }
+
+    private fun stopScreenShareInternal(restoreCamera: Boolean, notifySignal: Boolean) {
+        val hadScreen = screenCapturer != null || screenVideoTrack != null || _mediaState.value.isScreenSharing
+        localSink?.let { sink -> runCatching { screenVideoTrack?.removeSink(sink) } }
+        runCatching { screenCapturer?.stopCapture() }
+        runCatching { screenCapturer?.dispose() }
+        screenCapturer = null
+        runCatching { screenVideoTrack?.dispose() }
+        screenVideoTrack = null
+        runCatching { screenVideoSource?.dispose() }
+        screenVideoSource = null
+        runCatching { screenTextureHelper?.dispose() }
+        screenTextureHelper = null
+        MaxBackgroundService.setScreenSharingActive(context, false)
+
+        if (!hadScreen) return
+
+        if (restoreCamera && videoTrack != null) {
+            runCatching { videoCapturer?.startCapture(640, 480, 24) }
+            runCatching { videoTrack?.setEnabled(true) }
+            videoTrack?.let { vTrack ->
+                bindVideoTrackToPeerConnection(vTrack)
+                localSink?.let { sink ->
+                    runCatching { vTrack.removeSink(sink) }
+                    runCatching { vTrack.addSink(sink) }
+                }
+            }
+            _mediaState.update {
+                it.copy(
+                    isScreenSharing = false,
+                    hasLocalVideo = true,
+                    transportStatus = if (it.isMediaConnected) "MAX Video HD" else it.transportStatus
+                )
+            }
+            if (notifySignal) {
+                maxEngine.sendCallMediaSettings(isVideoEnabled = true, isAudioEnabled = !micMutedState)
+            }
+        } else {
+            runCatching {
+                peerConnection?.transceivers
+                    ?.firstOrNull { it.mediaType == org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }
+                    ?.let { t ->
+                        if (t.direction == RtpTransceiver.RtpTransceiverDirection.SEND_RECV) {
+                            t.direction = RtpTransceiver.RtpTransceiverDirection.RECV_ONLY
+                        } else if (t.direction == RtpTransceiver.RtpTransceiverDirection.SEND_ONLY) {
+                            t.direction = RtpTransceiver.RtpTransceiverDirection.INACTIVE
+                        }
+                    }
+            }
+            _mediaState.update {
+                it.copy(
+                    isScreenSharing = false,
+                    hasLocalVideo = false,
+                    transportStatus = if (it.isMediaConnected) "MAX Voice HD" else it.transportStatus
+                )
+            }
+            if (notifySignal) {
+                maxEngine.sendCallMediaSettings(isVideoEnabled = false, isAudioEnabled = !micMutedState)
+            }
+        }
+        resumeCameraAfterScreenShare = false
     }
 
     private fun bindVideoTrackToPeerConnection(vTrack: VideoTrack) {
@@ -903,6 +1096,17 @@ class MaxCallEngine(
         remoteDescriptionSet = false
         answeredIncomingOffer = false
         iceRestartAttempted = false
+        runCatching { screenCapturer?.stopCapture() }
+        runCatching { screenCapturer?.dispose() }
+        screenCapturer = null
+        runCatching { screenVideoTrack?.dispose() }
+        screenVideoTrack = null
+        runCatching { screenVideoSource?.dispose() }
+        screenVideoSource = null
+        runCatching { screenTextureHelper?.dispose() }
+        screenTextureHelper = null
+        resumeCameraAfterScreenShare = false
+        MaxBackgroundService.setScreenSharingActive(context, false)
         runCatching { videoCapturer?.stopCapture() }
         runCatching { videoCapturer?.dispose() }
         videoCapturer = null
@@ -921,6 +1125,7 @@ class MaxCallEngine(
         runCatching { peerConnection?.close() }
         runCatching { peerConnection?.dispose() }
         peerConnection = null
+        noiseSuppressionState = true
         _mediaState.value = MaxMediaState()
     }
 

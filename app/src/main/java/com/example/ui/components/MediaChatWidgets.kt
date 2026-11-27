@@ -65,6 +65,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -295,6 +296,11 @@ fun StickerBubbleView(
     val context = LocalContext.current
     val localPath = sticker.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
     val remoteUrl = sticker.remoteUrl?.takeIf { it.isNotBlank() }
+    val lottieRemoteUrl = sticker.lottieUrl?.takeIf { it.isNotBlank() }
+        ?: remoteUrl?.takeIf { u ->
+            val low = u.substringBefore("?").lowercase()
+            low.endsWith(".json") || low.endsWith(".tgs") || low.endsWith(".lottie")
+        }
 
     val isRasterRemote = remoteUrl != null && run {
         val low = remoteUrl.substringBefore("?").lowercase()
@@ -302,6 +308,75 @@ fun StickerBubbleView(
     }
 
     val clickMod = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
+
+    // 1. Remote Lottie / TGS animated sticker (download + gunzip + disk cache)
+    if (localPath == null && lottieRemoteUrl != null) {
+        var loadedJson by remember(lottieRemoteUrl) { mutableStateOf<String?>(null) }
+        LaunchedEffect(lottieRemoteUrl) {
+            loadedJson = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val cacheDir = File(context.cacheDir, "lottie_stickers").apply { mkdirs() }
+                    val cacheFile = File(cacheDir, "${lottieRemoteUrl.hashCode().toUInt()}.json")
+                    if (cacheFile.exists() && cacheFile.length() > 16L) {
+                        return@runCatching cacheFile.readText()
+                    }
+                    val conn = (java.net.URL(lottieRemoteUrl).openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 8_000
+                        readTimeout = 10_000
+                        instanceFollowRedirects = true
+                    }
+                    val rawBytes = conn.inputStream.use { it.readBytes() }
+                    conn.disconnect()
+                    if (rawBytes.isEmpty()) return@runCatching null
+                    val isGzip = rawBytes.size >= 2 && rawBytes[0] == 0x1f.toByte() && rawBytes[1] == 0x8b.toByte()
+                    val jsonStr = if (isGzip) {
+                        GZIPInputStream(java.io.ByteArrayInputStream(rawBytes)).bufferedReader().use { it.readText() }
+                    } else {
+                        rawBytes.decodeToString()
+                    }
+                    if (jsonStr.trimStart().startsWith("{")) {
+                        runCatching { cacheFile.writeText(jsonStr) }
+                        jsonStr
+                    } else null
+                }.getOrNull()
+            }
+        }
+        if (!loadedJson.isNullOrBlank()) {
+            val composition by rememberLottieComposition(LottieCompositionSpec.JsonString(loadedJson!!))
+            if (composition != null) {
+                LottieAnimation(
+                    composition = composition,
+                    iterations = LottieConstants.IterateForever,
+                    modifier = Modifier
+                        .size(size)
+                        .clip(RoundedCornerShape(12.dp))
+                        .then(clickMod)
+                )
+                return
+            }
+        }
+        // While Lottie loads or if fallback needed, render static raster preview if available
+        if (isRasterRemote && remoteUrl != null) {
+            val req = remember(remoteUrl) {
+                coil.request.ImageRequest.Builder(context)
+                    .data(remoteUrl)
+                    .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
+                    .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+                    .crossfade(false)
+                    .build()
+            }
+            Image(
+                painter = rememberAsyncImagePainter(model = req),
+                contentDescription = sticker.emoji.ifBlank { "Sticker" },
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .size(size)
+                    .clip(RoundedCornerShape(12.dp))
+                    .then(clickMod)
+            )
+            return
+        }
+    }
 
     if (localPath == null && isRasterRemote && remoteUrl != null) {
         val req = remember(remoteUrl) {
@@ -340,7 +415,12 @@ fun StickerBubbleView(
         StickerFormatKind.TGS -> {
             val lottieJson = remember(localPath) {
                 runCatching {
-                    GZIPInputStream(FileInputStream(localPath)).bufferedReader().use { it.readText() }
+                    val bytes = File(localPath).readBytes()
+                    if (bytes.size >= 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()) {
+                        GZIPInputStream(java.io.ByteArrayInputStream(bytes)).bufferedReader().use { it.readText() }
+                    } else {
+                        bytes.decodeToString()
+                    }
                 }.getOrNull()
             }
             if (!lottieJson.isNullOrBlank()) {
@@ -348,7 +428,7 @@ fun StickerBubbleView(
                 LottieAnimation(
                     composition = composition,
                     iterations = LottieConstants.IterateForever,
-                    modifier = Modifier.size(size)
+                    modifier = Modifier.size(size).then(clickMod)
                 )
             } else {
                 Text(text = sticker.emoji.ifBlank { "✨" }, fontSize = 52.sp)
@@ -361,13 +441,14 @@ fun StickerBubbleView(
                 modifier = Modifier
                     .size(size)
                     .clip(RoundedCornerShape(14.dp))
+                    .then(clickMod)
             )
         }
         StickerFormatKind.WEBP -> {
             Image(
                 painter = rememberAsyncImagePainter(File(localPath)),
                 contentDescription = sticker.emoji,
-                modifier = Modifier.size(size)
+                modifier = Modifier.size(size).then(clickMod)
             )
         }
     }
@@ -1109,28 +1190,41 @@ fun DocumentMessageBubble(
     downloadState: FileDownloadStateUi?,
     bubbleTextColor: Color,
     strings: FluxStrings,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    isUploading: Boolean = false,
+    uploadProgress: Float? = null
 ) {
-    val isDownloading = downloadState?.isDownloading == true
-    val localReady = !isDownloading && (
+    val uploadingNow = isUploading || uploadProgress != null
+    val isDownloading = !uploadingNow && downloadState?.isDownloading == true
+    val localReady = !uploadingNow && !isDownloading && (
         downloadState?.localPath?.takeIf { File(it).exists() } != null ||
             media.localPath?.takeIf { it.isNotBlank() && File(it).exists() } != null
         )
     val effectiveTotal = maxOf(downloadState?.totalBytes ?: 0L, media.sizeBytes)
     val downloaded = downloadState?.downloadedBytes ?: 0L
-    val rawProgress = if (effectiveTotal > 0L) {
-        (downloaded.toFloat() / effectiveTotal.toFloat()).coerceIn(0f, 1f)
-    } else {
-        -1f
+    val uploadClamped = (uploadProgress ?: 0.04f).coerceIn(0f, 1f)
+    val rawProgress = when {
+        uploadingNow -> uploadClamped
+        effectiveTotal > 0L -> (downloaded.toFloat() / effectiveTotal.toFloat()).coerceIn(0f, 1f)
+        else -> -1f
     }
     val animatedProgress by animateFloatAsState(
         targetValue = rawProgress.coerceAtLeast(0f),
         animationSpec = tween(durationMillis = 120),
-        label = "doc_download_ring"
+        label = "doc_transfer_ring"
     )
     val primaryColor = MaterialTheme.colorScheme.primary
 
     val subtitleText = when {
+        uploadingNow -> {
+            val pct = (uploadClamped * 100f).toInt().coerceIn(0, 100)
+            if (effectiveTotal > 0L) {
+                val sentBytes = (effectiveTotal * uploadClamped).toLong()
+                "Отправка $pct% • ${MaxUiHelpers.formatFileSize(sentBytes)} / ${MaxUiHelpers.formatFileSize(effectiveTotal)}"
+            } else {
+                "Отправка файла • $pct%"
+            }
+        }
         isDownloading && effectiveTotal > 0L -> {
             val pct = ((downloaded.toFloat() / effectiveTotal.toFloat()) * 100f).toInt().coerceIn(0, 100)
             "${MaxUiHelpers.formatFileSize(downloaded)} / ${MaxUiHelpers.formatFileSize(effectiveTotal)} • $pct%"
@@ -1146,81 +1240,94 @@ fun DocumentMessageBubble(
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.62f),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable(enabled = !uploadingNow, onClick = onClick)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Box(
-                modifier = Modifier.size(44.dp),
-                contentAlignment = Alignment.Center
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (isDownloading) {
-                    Surface(
-                        shape = CircleShape,
-                        color = primaryColor.copy(alpha = 0.14f),
-                        modifier = Modifier.fillMaxSize()
-                    ) {}
-                    if (rawProgress >= 0f) {
-                        CircularProgressIndicator(
-                            progress = { animatedProgress.coerceAtLeast(0.03f) },
-                            color = primaryColor,
-                            trackColor = primaryColor.copy(alpha = 0.22f),
-                            strokeWidth = 3.dp,
-                            strokeCap = StrokeCap.Round,
-                            modifier = Modifier.size(42.dp)
+                Box(
+                    modifier = Modifier.size(44.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (uploadingNow || isDownloading) {
+                        Surface(
+                            shape = CircleShape,
+                            color = primaryColor.copy(alpha = 0.14f),
+                            modifier = Modifier.fillMaxSize()
+                        ) {}
+                        if (rawProgress >= 0f) {
+                            CircularProgressIndicator(
+                                progress = { animatedProgress.coerceAtLeast(0.03f) },
+                                color = primaryColor,
+                                trackColor = primaryColor.copy(alpha = 0.22f),
+                                strokeWidth = 3.dp,
+                                strokeCap = StrokeCap.Round,
+                                modifier = Modifier.size(42.dp)
+                            )
+                        } else {
+                            CircularProgressIndicator(
+                                color = primaryColor,
+                                trackColor = primaryColor.copy(alpha = 0.22f),
+                                strokeWidth = 3.dp,
+                                strokeCap = StrokeCap.Round,
+                                modifier = Modifier.size(42.dp)
+                            )
+                        }
+                        Icon(
+                            imageVector = if (uploadingNow) Icons.Rounded.Upload else Icons.Rounded.Close,
+                            contentDescription = if (uploadingNow) "Отправка" else strings.cancel,
+                            tint = primaryColor,
+                            modifier = Modifier.size(20.dp)
                         )
                     } else {
-                        CircularProgressIndicator(
+                        Surface(
+                            shape = CircleShape,
                             color = primaryColor,
-                            trackColor = primaryColor.copy(alpha = 0.22f),
-                            strokeWidth = 3.dp,
-                            strokeCap = StrokeCap.Round,
                             modifier = Modifier.size(42.dp)
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = strings.cancel,
-                        tint = primaryColor,
-                        modifier = Modifier.size(20.dp)
-                    )
-                } else {
-                    Surface(
-                        shape = CircleShape,
-                        color = primaryColor,
-                        modifier = Modifier.size(42.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (localReady) Icons.Rounded.Description else Icons.Rounded.Download,
-                                contentDescription = media.fileName.ifBlank { strings.documentLabel },
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(22.dp)
-                            )
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (localReady) Icons.Rounded.Description else Icons.Rounded.Download,
+                                    contentDescription = media.fileName.ifBlank { strings.documentLabel },
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = media.fileName.ifBlank { strings.documentLabel },
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = bubbleTextColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = subtitleText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isDownloading) primaryColor else bubbleTextColor.copy(alpha = 0.72f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = media.fileName.ifBlank { strings.documentLabel },
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = bubbleTextColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = subtitleText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (uploadingNow || isDownloading) primaryColor else bubbleTextColor.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (uploadingNow) {
+                Spacer(modifier = Modifier.height(6.dp))
+                LinearProgressIndicator(
+                    progress = { animatedProgress.coerceAtLeast(0.03f) },
+                    color = primaryColor,
+                    trackColor = primaryColor.copy(alpha = 0.20f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(CircleShape)
                 )
             }
         }
@@ -1230,19 +1337,35 @@ fun DocumentMessageBubble(
 @Composable
 fun LocationBubble(
     location: MessageMediaUi.Location,
-    strings: FluxStrings
+    strings: FluxStrings,
+    onOpenInteractiveMap: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val nowSec = System.currentTimeMillis() / 1000L
+    val isLiveActive = location.isLive && (location.liveExpiresAtSec == 0L || location.liveExpiresAtSec > nowSec)
+    val remainingMin = if (location.liveExpiresAtSec > nowSec) {
+        ((location.liveExpiresAtSec - nowSec) / 60L).coerceAtLeast(1L)
+    } else {
+        (location.livePeriodSec / 60).coerceAtLeast(0).toLong()
+    }
+    val liveGreen = Color(0xFF10B981)
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+        color = if (isLiveActive) liveGreen.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+        border = BorderStroke(
+            1.dp,
+            if (isLiveActive) liveGreen.copy(alpha = 0.45f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .clickable {
-                runCatching {
-                    val uri = Uri.parse("geo:${location.latitude},${location.longitude}?q=${location.latitude},${location.longitude}")
-                    context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                if (onOpenInteractiveMap != null) {
+                    onOpenInteractiveMap()
+                } else {
+                    runCatching {
+                        val uri = Uri.parse("geo:${location.latitude},${location.longitude}?q=${location.latitude},${location.longitude}")
+                        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    }
                 }
             }
     ) {
@@ -1253,19 +1376,59 @@ fun LocationBubble(
         ) {
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.size(38.dp)
+                color = if (isLiveActive) liveGreen.copy(alpha = 0.22f) else MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.size(40.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.LocationOn, contentDescription = strings.locationLabel, tint = MaterialTheme.colorScheme.primary)
+                    Icon(
+                        Icons.Rounded.LocationOn,
+                        contentDescription = strings.locationLabel,
+                        tint = if (isLiveActive) liveGreen else MaterialTheme.colorScheme.primary
+                    )
                 }
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(strings.locationLabel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = if (isLiveActive) "Живая геопозиция" else strings.locationLabel,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (isLiveActive) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = liveGreen
+                        ) {
+                            Text(
+                                text = if (remainingMin > 0L) "LIVE • $remainingMin мин" else "LIVE",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+                if (location.address.isNotBlank()) {
+                    Text(
+                        text = location.address,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Text(
-                    text = String.format(java.util.Locale.US, "%.5f, %.5f", location.latitude, location.longitude),
+                    text = String.format(java.util.Locale.US, "%.5f, %.5f • Открыть карту", location.latitude, location.longitude),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

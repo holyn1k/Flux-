@@ -188,7 +188,7 @@ struct FluxArchivedChatsView: View {
 
 // MARK: - Interactive Location Picker Sheet (MapKit + CLLocationManager)
 
-private final class FluxOneShotLocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
+final class FluxOneShotLocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     @Published var coordinate = CLLocationCoordinate2D(latitude: 55.751244, longitude: 37.618423)
     @Published var hasFix = false
@@ -201,6 +201,9 @@ private final class FluxOneShotLocationManager: NSObject, ObservableObject, CLLo
     }
 
     func request() {
+        DispatchQueue.main.async {
+            self.hasFix = false
+        }
         if manager.authorizationStatus == .notDetermined {
             manager.requestWhenInUseAuthorization()
         }
@@ -224,11 +227,22 @@ struct FluxLocationPickerSheet: View {
     @StateObject private var locator = FluxOneShotLocationManager()
     let palette: FluxPalette
     let onSend: (Double, Double, Double) -> Void
+    var onSendLive: ((Double, Double, Int, Double, String) -> Void)? = nil
 
+    @State private var mode = 0 // 0 = static point, 1 = live location
+    @State private var liveMinutes = 60
+    @State private var resolvedAddress = ""
+    @State private var geocodeTask: Task<Void, Never>? = nil
     @State private var region = MKCoordinateRegion(
         center: CLLocationCoordinate2D(latitude: 55.751244, longitude: 37.618423),
         span: MKCoordinateSpan(latitudeDelta: 0.012, longitudeDelta: 0.012)
     )
+
+    private let liveOptions: [(Int, String)] = [
+        (15, "15 мин"),
+        (60, "1 час"),
+        (480, "8 часов")
+    ]
 
     var body: some View {
         NavigationStack {
@@ -239,10 +253,15 @@ struct FluxLocationPickerSheet: View {
 
                     // Center pin crosshair (Telegram iOS style)
                     VStack(spacing: 0) {
-                        Image(systemName: "mappin.circle.fill")
-                            .font(.system(size: 36))
-                            .foregroundStyle(palette.primary)
-                            .background(Circle().fill(Color.white).frame(width: 24, height: 24))
+                        Image(systemName: mode == 1 ? "dot.radiowaves.left.and.right" : "mappin.circle.fill")
+                            .font(.system(size: mode == 1 ? 26 : 36))
+                            .foregroundStyle(mode == 1 ? .white : palette.primary)
+                            .frame(width: mode == 1 ? 42 : nil, height: mode == 1 ? 42 : nil)
+                            .background(
+                                Circle()
+                                    .fill(mode == 1 ? Color.green : Color.white)
+                                    .frame(width: mode == 1 ? 42 : 24, height: mode == 1 ? 42 : 24)
+                            )
                             .shadow(color: .black.opacity(0.25), radius: 5, y: 3)
                         Circle()
                             .fill(Color.black.opacity(0.28))
@@ -271,17 +290,47 @@ struct FluxLocationPickerSheet: View {
                 .frame(maxHeight: .infinity)
 
                 VStack(spacing: 12) {
+                    if onSendLive != nil {
+                        Picker("Режим", selection: $mode) {
+                            Text("Точка на карте").tag(0)
+                            Text("Живая геолокация").tag(1)
+                        }
+                        .pickerStyle(.segmented)
+                    }
+
+                    if mode == 1 {
+                        HStack(spacing: 8) {
+                            ForEach(liveOptions, id: \.0) { mins, title in
+                                Button {
+                                    liveMinutes = mins
+                                } label: {
+                                    Text(title)
+                                        .font(.caption.bold())
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                        .background(
+                                            liveMinutes == mins ? Color.green : Color(.secondarySystemBackground),
+                                            in: Capsule()
+                                        )
+                                        .foregroundStyle(liveMinutes == mins ? Color.white : Color.primary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
                     HStack(spacing: 10) {
                         ZStack {
                             Circle()
-                                .fill(palette.primary.opacity(0.15))
+                                .fill((mode == 1 ? Color.green : palette.primary).opacity(0.15))
                                 .frame(width: 40, height: 40)
-                            Image(systemName: "mappin.and.ellipse")
-                                .foregroundStyle(palette.primary)
+                            Image(systemName: mode == 1 ? "dot.radiowaves.left.and.right" : "mappin.and.ellipse")
+                                .foregroundStyle(mode == 1 ? Color.green : palette.primary)
                         }
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Выбранная точка")
+                            Text(resolvedAddress.isEmpty ? (mode == 1 ? "Трансляция местоположения" : "Выбранная точка") : resolvedAddress)
                                 .font(.subheadline.bold())
+                                .lineLimit(2)
                             Text(String(format: "%.5f, %.5f", region.center.latitude, region.center.longitude))
                                 .font(.caption.monospaced())
                                 .foregroundStyle(.secondary)
@@ -290,15 +339,28 @@ struct FluxLocationPickerSheet: View {
                     }
 
                     Button {
-                        onSend(region.center.latitude, region.center.longitude, locator.accuracy)
+                        if mode == 1, let onSendLive {
+                            onSendLive(
+                                region.center.latitude,
+                                region.center.longitude,
+                                liveMinutes,
+                                locator.accuracy,
+                                resolvedAddress
+                            )
+                        } else {
+                            onSend(region.center.latitude, region.center.longitude, locator.accuracy)
+                        }
                         dismiss()
                     } label: {
-                        Label("Отправить эту геопозицию", systemImage: "paperplane.fill")
-                            .font(.subheadline.bold())
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                            .background(palette.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            .foregroundStyle(.white)
+                        Label(
+                            mode == 1 ? "Делиться геопозицией (\(liveOptions.first(where: { $0.0 == liveMinutes })?.1 ?? "\(liveMinutes) мин"))" : "Отправить эту геопозицию",
+                            systemImage: mode == 1 ? "dot.radiowaves.left.and.right" : "paperplane.fill"
+                        )
+                        .font(.subheadline.bold())
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(mode == 1 ? Color.green : palette.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .foregroundStyle(.white)
                     }
                 }
                 .padding(16)
@@ -313,11 +375,41 @@ struct FluxLocationPickerSheet: View {
             }
             .onAppear {
                 locator.request()
+                scheduleReverseGeocode(lat: region.center.latitude, lon: region.center.longitude)
             }
             .onChange(of: locator.hasFix) { fixed in
                 if fixed {
                     withAnimation {
                         region.center = locator.coordinate
+                    }
+                    scheduleReverseGeocode(lat: locator.coordinate.latitude, lon: locator.coordinate.longitude)
+                }
+            }
+            .onChange(of: region.center.latitude) { _ in
+                scheduleReverseGeocode(lat: region.center.latitude, lon: region.center.longitude)
+            }
+            .onChange(of: region.center.longitude) { _ in
+                scheduleReverseGeocode(lat: region.center.latitude, lon: region.center.longitude)
+            }
+        }
+    }
+
+    private func scheduleReverseGeocode(lat: Double, lon: Double) {
+        geocodeTask?.cancel()
+        geocodeTask = Task {
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled else { return }
+            let loc = CLLocation(latitude: lat, longitude: lon)
+            if let placemark = try? await CLGeocoder().reverseGeocodeLocation(loc).first {
+                let parts = [
+                    placemark.thoroughfare,
+                    placemark.subThoroughfare,
+                    placemark.locality
+                ].compactMap { $0 }.filter { !$0.isEmpty }
+                let text = parts.joined(separator: ", ")
+                if !Task.isCancelled && !text.isEmpty {
+                    await MainActor.run {
+                        resolvedAddress = text
                     }
                 }
             }
@@ -881,34 +973,79 @@ struct FluxLocationMessageCard: View {
     let lon: Double
     let isOutgoing: Bool
     let palette: FluxPalette
+    var isLive: Bool = false
+    var liveExpiresAtSec: Int64 = 0
+    var address: String = ""
+    var onOpenMap: (() -> Void)? = nil
     @Environment(\.openURL) private var openURL
+
+    private var isLiveActive: Bool {
+        guard isLive else { return false }
+        let now = Int64(Date().timeIntervalSince1970)
+        return liveExpiresAtSec == 0 || liveExpiresAtSec > now
+    }
+
+    private var liveBadgeText: String {
+        let now = Int64(Date().timeIntervalSince1970)
+        let remMin = max(1, (liveExpiresAtSec - now) / 60)
+        return liveExpiresAtSec > now ? "LIVE • \(remMin) мин" : "LIVE"
+    }
 
     var body: some View {
         Button {
-            if let url = URL(string: "http://maps.apple.com/?ll=\(lat),\(lon)&q=MAX%20Location") {
+            if let onOpenMap {
+                onOpenMap()
+            } else if let url = URL(string: "http://maps.apple.com/?ll=\(lat),\(lon)&q=MAX%20Location") {
                 openURL(url)
             }
         } label: {
             VStack(alignment: .leading, spacing: 6) {
-                ZStack {
-                    LinearGradient(
-                        colors: isOutgoing
-                            ? [Color.white.opacity(0.22), Color.white.opacity(0.10)]
-                            : [palette.primary.opacity(0.18), palette.secondary.opacity(0.12)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                    .frame(width: 220, height: 108)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                ZStack(alignment: .topLeading) {
+                    ZStack {
+                        LinearGradient(
+                            colors: isLiveActive
+                                ? [Color.green.opacity(isOutgoing ? 0.36 : 0.22), Color.teal.opacity(isOutgoing ? 0.24 : 0.14)]
+                                : (isOutgoing
+                                    ? [Color.white.opacity(0.22), Color.white.opacity(0.10)]
+                                    : [palette.primary.opacity(0.18), palette.secondary.opacity(0.12)]),
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        .frame(width: 224, height: 112)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-                    VStack(spacing: 4) {
-                        Image(systemName: "mappin.circle.fill")
-                            .font(.system(size: 32))
-                            .foregroundStyle(isOutgoing ? .white : palette.primary)
-                        Text("Открыть на карте")
-                            .font(.caption.bold())
-                            .foregroundStyle(isOutgoing ? .white : .primary)
+                        VStack(spacing: 4) {
+                            Image(systemName: isLiveActive ? "dot.radiowaves.left.and.right" : "mappin.circle.fill")
+                                .font(.system(size: isLiveActive ? 28 : 32))
+                                .foregroundStyle(isLiveActive ? Color.green : (isOutgoing ? .white : palette.primary))
+                            Text(isLiveActive ? "Живая геопозиция" : "Открыть на карте")
+                                .font(.caption.bold())
+                                .foregroundStyle(isOutgoing ? .white : .primary)
+                        }
                     }
+
+                    if isLiveActive {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(Color.white)
+                                .frame(width: 6, height: 6)
+                            Text(liveBadgeText)
+                                .font(.caption2.bold())
+                                .foregroundStyle(.white)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.green, in: Capsule())
+                        .padding(8)
+                    }
+                }
+
+                if !address.isEmpty {
+                    Text(address)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(isOutgoing ? Color.white.opacity(0.95) : .primary)
+                        .lineLimit(2)
+                        .frame(maxWidth: 224, alignment: .leading)
                 }
 
                 Text(String(format: "📍 %.5f, %.5f", lat, lon))

@@ -123,6 +123,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Contrast
+import androidx.media3.effect.Presentation
 import androidx.media3.effect.RgbAdjustment
 import androidx.media3.effect.RgbFilter
 import androidx.media3.effect.ScaleAndRotateTransformation
@@ -813,6 +814,7 @@ private fun InAppVideoPlayerEditor(
     var trimEndSec by remember(videoPath) { mutableFloatStateOf((totalDurationMs / 1000f).coerceAtLeast(1f)) }
     var rotationDegrees by remember(videoPath) { mutableIntStateOf(0) }
     var filterPreset by remember(videoPath) { mutableStateOf(MediaFilterPreset.ORIGINAL) }
+    var qualityPreset by remember(videoPath) { mutableStateOf(VideoQualityPreset.HD_720) }
     var muteAudio by remember(videoPath) { mutableStateOf(false) }
     var hasSpoiler by remember(videoPath) { mutableStateOf(false) }
     var caption by remember(videoPath) { mutableStateOf("") }
@@ -1008,6 +1010,17 @@ private fun InAppVideoPlayerEditor(
                 )
 
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(VideoQualityPreset.entries) { q ->
+                        FilterChip(
+                            selected = qualityPreset == q,
+                            onClick = { qualityPreset = q },
+                            label = { Text("Качество: ${q.label}") },
+                            modifier = Modifier.testTag("video_quality_${q.name.lowercase()}")
+                        )
+                    }
+                }
+
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(MediaFilterPreset.entries) { preset ->
                         FilterChip(
                             selected = filterPreset == preset,
@@ -1055,6 +1068,7 @@ private fun InAppVideoPlayerEditor(
                             trimEndSec >= (totalDurationMs / 1000f) - 0.2f &&
                             rotationDegrees == 0 &&
                             filterPreset == MediaFilterPreset.ORIGINAL &&
+                            qualityPreset == VideoQualityPreset.ORIGINAL &&
                             !muteAudio
                         val outPath = if (isUnmodified) {
                             videoPath
@@ -1066,7 +1080,8 @@ private fun InAppVideoPlayerEditor(
                                 endMs = (trimEndSec * 1000f).toLong(),
                                 rotationDegrees = rotationDegrees,
                                 filter = filterPreset,
-                                muteAudio = muteAudio
+                                muteAudio = muteAudio,
+                                maxHeight = qualityPreset.maxHeight
                             ) ?: videoPath
                         }
                         val dur = (trimEndSec - trimStartSec).toDouble().coerceAtLeast(1.0)
@@ -1089,7 +1104,8 @@ private fun InAppVideoPlayerEditor(
                             endMs = ((trimStartSec + (trimEndSec - trimStartSec).coerceAtMost(59f)) * 1000f).toLong(),
                             rotationDegrees = rotationDegrees,
                             filter = filterPreset,
-                            muteAudio = muteAudio
+                            muteAudio = muteAudio,
+                            maxHeight = 480
                         ) ?: videoPath
                         val dur = (trimEndSec - trimStartSec).toInt().coerceIn(1, 59)
                         exporting = false
@@ -1108,6 +1124,7 @@ private fun InAppVideoPlayerEditor(
                             trimEndSec >= (totalDurationMs / 1000f) - 0.2f &&
                             rotationDegrees == 0 &&
                             filterPreset == MediaFilterPreset.ORIGINAL &&
+                            qualityPreset == VideoQualityPreset.ORIGINAL &&
                             !muteAudio
                         val outPath = if (isUnmodified) {
                             videoPath
@@ -1119,7 +1136,8 @@ private fun InAppVideoPlayerEditor(
                                 endMs = (trimEndSec * 1000f).toLong(),
                                 rotationDegrees = rotationDegrees,
                                 filter = filterPreset,
-                                muteAudio = muteAudio
+                                muteAudio = muteAudio,
+                                maxHeight = qualityPreset.maxHeight
                             ) ?: videoPath
                         }
                         val dur = (trimEndSec - trimStartSec).toInt().coerceAtLeast(1)
@@ -1301,6 +1319,12 @@ private suspend fun renderEditedPhoto(
     }.getOrNull()
 }
 
+private enum class VideoQualityPreset(val label: String, val maxHeight: Int?) {
+    ORIGINAL("Оригинал", null),
+    HD_720("720p (Сжатие)", 720),
+    SD_480("480p (Эконом)", 480)
+}
+
 @OptIn(UnstableApi::class)
 private suspend fun transformVideoWithMedia3(
     context: Context,
@@ -1309,56 +1333,120 @@ private suspend fun transformVideoWithMedia3(
     endMs: Long,
     rotationDegrees: Int,
     filter: MediaFilterPreset,
-    muteAudio: Boolean
-): String? = suspendCancellableCoroutine { cont ->
-    val outFile = File(context.cacheDir, "edited_vid_${System.currentTimeMillis()}.mp4")
-    val clipConfig = MediaItem.ClippingConfiguration.Builder()
-        .setStartPositionMs(startMs.coerceAtLeast(0L))
-        .setEndPositionMs(endMs.coerceAtLeast(startMs + 500L))
-        .build()
-    val mediaItem = MediaItem.Builder()
-        .setUri(Uri.fromFile(File(srcPath)))
-        .setClippingConfiguration(clipConfig)
-        .build()
-
-    val videoEffects = buildList<Effect> {
-        if (rotationDegrees != 0) {
-            add(ScaleAndRotateTransformation.Builder().setRotationDegrees(rotationDegrees.toFloat()).build())
-        }
-        when (filter) {
-            MediaFilterPreset.MONO -> add(RgbFilter.createGrayscaleFilter())
-            MediaFilterPreset.VIVID -> add(Contrast(0.25f))
-            MediaFilterPreset.WARM -> add(
-                RgbAdjustment.Builder().setRedScale(1.15f).setBlueScale(0.85f).build()
-            )
-            MediaFilterPreset.COOL -> add(
-                RgbAdjustment.Builder().setRedScale(0.85f).setBlueScale(1.15f).build()
-            )
-            MediaFilterPreset.ORIGINAL -> Unit
-        }
-    }
-
-    val editedItem = EditedMediaItem.Builder(mediaItem)
-        .setRemoveAudio(muteAudio)
-        .setEffects(Effects(emptyList(), videoEffects))
-        .build()
-
-    Handler(Looper.getMainLooper()).post {
-        val transformer = Transformer.Builder(context)
-            .addListener(object : Transformer.Listener {
-                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                    if (cont.isActive) cont.resume(outFile.absolutePath)
-                }
-
-                override fun onError(
-                    composition: Composition,
-                    exportResult: ExportResult,
-                    exportException: ExportException
-                ) {
-                    if (cont.isActive) cont.resume(null)
-                }
-            })
+    muteAudio: Boolean,
+    maxHeight: Int? = null
+): String? {
+    val transformed = suspendCancellableCoroutine<String?> { cont ->
+        val outFile = File(context.cacheDir, "edited_vid_${System.currentTimeMillis()}.mp4")
+        val clipConfig = MediaItem.ClippingConfiguration.Builder()
+            .setStartPositionMs(startMs.coerceAtLeast(0L))
+            .setEndPositionMs(endMs.coerceAtLeast(startMs + 500L))
             .build()
-        transformer.start(editedItem, outFile.absolutePath)
+        val mediaItem = MediaItem.Builder()
+            .setUri(Uri.fromFile(File(srcPath)))
+            .setClippingConfiguration(clipConfig)
+            .build()
+
+        val videoEffects = buildList<Effect> {
+            if (maxHeight != null) {
+                add(Presentation.createForHeight(maxHeight))
+            }
+            if (rotationDegrees != 0) {
+                add(ScaleAndRotateTransformation.Builder().setRotationDegrees(rotationDegrees.toFloat()).build())
+            }
+            when (filter) {
+                MediaFilterPreset.MONO -> add(RgbFilter.createGrayscaleFilter())
+                MediaFilterPreset.VIVID -> add(Contrast(0.25f))
+                MediaFilterPreset.WARM -> add(
+                    RgbAdjustment.Builder().setRedScale(1.15f).setBlueScale(0.85f).build()
+                )
+                MediaFilterPreset.COOL -> add(
+                    RgbAdjustment.Builder().setRedScale(0.85f).setBlueScale(1.15f).build()
+                )
+                MediaFilterPreset.ORIGINAL -> Unit
+            }
+        }
+
+        val editedItem = EditedMediaItem.Builder(mediaItem)
+            .setRemoveAudio(muteAudio)
+            .setEffects(Effects(emptyList(), videoEffects))
+            .build()
+
+        Handler(Looper.getMainLooper()).post {
+            val transformer = Transformer.Builder(context)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        if (cont.isActive) cont.resume(outFile.absolutePath)
+                    }
+
+                    override fun onError(
+                        composition: Composition,
+                        exportResult: ExportResult,
+                        exportException: ExportException
+                    ) {
+                        runCatching { outFile.delete() }
+                        if (cont.isActive) cont.resume(null)
+                    }
+                })
+                .build()
+            transformer.start(editedItem, outFile.absolutePath)
+        }
     }
+    if (transformed != null) return transformed
+    return trimVideoWithMuxerFallback(context, srcPath, startMs, endMs, muteAudio)
+}
+
+private suspend fun trimVideoWithMuxerFallback(
+    context: Context,
+    srcPath: String,
+    startMs: Long,
+    endMs: Long,
+    muteAudio: Boolean
+): String? = withContext(Dispatchers.IO) {
+    runCatching {
+        val outFile = File(context.cacheDir, "trimmed_vid_${System.currentTimeMillis()}.mp4")
+        val extractor = android.media.MediaExtractor()
+        extractor.setDataSource(srcPath)
+        val muxer = android.media.MediaMuxer(outFile.absolutePath, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        val trackIndexMap = HashMap<Int, Int>()
+        for (i in 0 until extractor.trackCount) {
+            val format = extractor.getTrackFormat(i)
+            val mime = format.getString(android.media.MediaFormat.KEY_MIME).orEmpty()
+            if (mime.startsWith("video/") || (!muteAudio && mime.startsWith("audio/"))) {
+                extractor.selectTrack(i)
+                trackIndexMap[i] = muxer.addTrack(format)
+            }
+        }
+        if (trackIndexMap.isEmpty()) {
+            extractor.release()
+            muxer.release()
+            return@withContext null
+        }
+        muxer.start()
+        val startUs = startMs.coerceAtLeast(0L) * 1000L
+        val endUs = endMs.coerceAtLeast(startMs + 500L) * 1000L
+        extractor.seekTo(startUs, android.media.MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+        val buffer = java.nio.ByteBuffer.allocate(512 * 1024)
+        val bufferInfo = android.media.MediaCodec.BufferInfo()
+        while (true) {
+            bufferInfo.offset = 0
+            bufferInfo.size = extractor.readSampleData(buffer, 0)
+            if (bufferInfo.size < 0) break
+            val sampleTime = extractor.sampleTime
+            if (sampleTime > endUs) break
+            if (sampleTime >= startUs) {
+                bufferInfo.presentationTimeUs = (sampleTime - startUs).coerceAtLeast(0L)
+                bufferInfo.flags = extractor.sampleFlags
+                val dstTrack = trackIndexMap[extractor.sampleTrackIndex]
+                if (dstTrack != null) {
+                    muxer.writeSampleData(dstTrack, buffer, bufferInfo)
+                }
+            }
+            extractor.advance()
+        }
+        muxer.stop()
+        muxer.release()
+        extractor.release()
+        if (outFile.exists() && outFile.length() > 0L) outFile.absolutePath else null
+    }.getOrNull()
 }

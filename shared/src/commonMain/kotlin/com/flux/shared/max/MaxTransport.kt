@@ -37,7 +37,8 @@ expect suspend fun platformHttpUpload(
     fieldName: String,
     fileName: String,
     mimeType: String,
-    bytes: ByteArray
+    bytes: ByteArray,
+    onProgress: (Float) -> Unit = {}
 ): String?
 
 expect suspend fun platformHttpDownload(url: String): ByteArray?

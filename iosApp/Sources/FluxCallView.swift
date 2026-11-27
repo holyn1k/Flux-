@@ -2,8 +2,131 @@ import SwiftUI
 import Combine
 import AVFoundation
 import AudioToolbox
+import CallKit
 import WebKit
 import FluxShared
+
+// MARK: - Native iOS CallKit Integration (CXProvider + CXCallController)
+
+final class FluxIosCallKitManager: NSObject, CXProviderDelegate {
+    static let shared = FluxIosCallKitManager()
+
+    private let provider: CXProvider
+    private let callController = CXCallController()
+    private var currentCallUUID: UUID?
+    private var currentCallId: String?
+    private var currentPhase: MaxCallPhase?
+    private weak var boundClient: FluxMaxClient?
+
+    private override init() {
+        let config = CXProviderConfiguration()
+        config.supportsVideo = true
+        config.maximumCallsPerCallGroup = 1
+        config.maximumCallGroups = 1
+        config.includesCallsInRecents = true
+        config.supportedHandleTypes = [.generic]
+        self.provider = CXProvider(configuration: config)
+        super.init()
+        self.provider.setDelegate(self, queue: nil)
+    }
+
+    func sync(call: FluxActiveCall?, client: FluxMaxClient) {
+        self.boundClient = client
+        guard let call, call.phase != .ended else {
+            if let uuid = currentCallUUID {
+                provider.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded)
+            }
+            currentCallUUID = nil
+            currentCallId = nil
+            currentPhase = nil
+            return
+        }
+
+        if currentCallId != call.id {
+            if let oldUuid = currentCallUUID {
+                provider.reportCall(with: oldUuid, endedAt: Date(), reason: .remoteEnded)
+            }
+            let uuid = UUID()
+            currentCallUUID = uuid
+            currentCallId = call.id
+            currentPhase = call.phase
+
+            let handle = CXHandle(type: .generic, value: call.peerName.isEmpty ? "MAX" : call.peerName)
+            if call.phase == .incomingRinging && !call.isOutgoing {
+                let update = CXCallUpdate()
+                update.remoteHandle = handle
+                update.localizedCallerName = call.peerName.isEmpty ? "Входящий звонок MAX" : call.peerName
+                update.hasVideo = call.isVideo
+                update.supportsHolding = false
+                update.supportsGrouping = false
+                update.supportsUngrouping = false
+                update.supportsDTMF = false
+                provider.reportNewIncomingCall(with: uuid, update: update) { _ in }
+            } else if call.isOutgoing {
+                let startAction = CXStartCallAction(call: uuid, handle: handle)
+                startAction.isVideo = call.isVideo
+                startAction.contactIdentifier = call.peerName
+                callController.request(CXTransaction(action: startAction)) { _ in }
+            }
+            return
+        }
+
+        if currentPhase != call.phase, let uuid = currentCallUUID {
+            currentPhase = call.phase
+            if call.phase == .connecting && call.isOutgoing {
+                provider.reportOutgoingCall(with: uuid, startedConnectingAt: Date())
+            } else if call.phase == .active && call.isOutgoing {
+                provider.reportOutgoingCall(with: uuid, connectedAt: call.connectedAt ?? Date())
+            }
+        }
+    }
+
+    func reportMuted(_ muted: Bool) {
+        guard let uuid = currentCallUUID else { return }
+        let action = CXSetMutedCallAction(call: uuid, muted: muted)
+        callController.request(CXTransaction(action: action)) { _ in }
+    }
+
+    func providerDidReset(_ provider: CXProvider) {
+        currentCallUUID = nil
+        currentCallId = nil
+        currentPhase = nil
+        Task { @MainActor in
+            FluxIosWebRtcSession.shared.teardown()
+            await self.boundClient?.endCall()
+        }
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
+        action.fulfill()
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
+        Task { @MainActor in
+            await self.boundClient?.acceptCall()
+        }
+        action.fulfill()
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
+        currentCallUUID = nil
+        currentCallId = nil
+        currentPhase = nil
+        Task { @MainActor in
+            FluxIosWebRtcSession.shared.teardown()
+            await self.boundClient?.endCall()
+        }
+        action.fulfill()
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
+        let muted = action.isMuted
+        Task { @MainActor in
+            FluxIosWebRtcSession.shared.setMuted(muted, notifyCallKit: false)
+        }
+        action.fulfill()
+    }
+}
 
 // MARK: - Persistent iOS WebRTC Call Engine (WKWebView-backed RTCPeerConnection)
 
@@ -16,6 +139,8 @@ final class FluxIosWebRtcSession: NSObject, ObservableObject, WKUIDelegate, WKSc
     @Published var isMuted: Bool = false
     @Published var isSpeaker: Bool = false
     @Published var isCameraEnabled: Bool = false
+    @Published var isScreenSharing: Bool = false
+    @Published var isNoiseSuppressionEnabled: Bool = true
     @Published var connectionHint: String = ""
 
     private(set) var webView: WKWebView?
@@ -50,6 +175,8 @@ final class FluxIosWebRtcSession: NSObject, ObservableObject, WKUIDelegate, WKSc
             isCameraEnabled = call.isVideo
             isSpeaker = call.isVideo
             isMuted = false
+            isScreenSharing = false
+            isNoiseSuppressionEnabled = true
             remoteVideoActive = false
             localVideoActive = call.isVideo
             connectionHint = ""
@@ -88,13 +215,21 @@ final class FluxIosWebRtcSession: NSObject, ObservableObject, WKUIDelegate, WKSc
         pendingJsQueue.removeAll()
         remoteVideoActive = false
         localVideoActive = false
+        isScreenSharing = false
         connectionHint = ""
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
-    func toggleMute() {
-        isMuted.toggle()
+    func setMuted(_ muted: Bool, notifyCallKit: Bool = true) {
+        isMuted = muted
         runJs("window.__fluxSetMuted && window.__fluxSetMuted(\(isMuted ? "true" : "false"));")
+        if notifyCallKit {
+            FluxIosCallKitManager.shared.reportMuted(muted)
+        }
+    }
+
+    func toggleMute() {
+        setMuted(!isMuted, notifyCallKit: true)
     }
 
     func toggleSpeaker() {
@@ -105,7 +240,20 @@ final class FluxIosWebRtcSession: NSObject, ObservableObject, WKUIDelegate, WKSc
     func toggleCamera() {
         isCameraEnabled.toggle()
         localVideoActive = isCameraEnabled
+        if isCameraEnabled && isScreenSharing {
+            isScreenSharing = false
+        }
         runJs("window.__fluxSetVideoEnabled && window.__fluxSetVideoEnabled(\(isCameraEnabled ? "true" : "false"));")
+    }
+
+    func toggleNoiseSuppression() {
+        isNoiseSuppressionEnabled.toggle()
+        runJs("window.__fluxSetNoiseSuppression && window.__fluxSetNoiseSuppression(\(isNoiseSuppressionEnabled ? "true" : "false"));")
+    }
+
+    func toggleScreenShare() {
+        let next = !isScreenSharing
+        runJs("window.__fluxSetScreenShare && window.__fluxSetScreenShare(\(next ? "true" : "false"));")
     }
 
     func switchCamera() {
@@ -431,11 +579,75 @@ final class FluxIosWebRtcSession: NSObject, ObservableObject, WKUIDelegate, WKSc
               } catch(e) {}
             };
 
+            window.__fluxSetNoiseSuppression = async (enabled) => {
+              if (!localStream) return;
+              const tracks = localStream.getAudioTracks();
+              for (const t of tracks) {
+                try {
+                  if (t.applyConstraints) {
+                    await t.applyConstraints({
+                      noiseSuppression: !!enabled,
+                      echoCancellation: !!enabled,
+                      autoGainControl: !!enabled
+                    });
+                  }
+                } catch(e) {}
+              }
+              post('noiseSuppression', { enabled: !!enabled });
+            };
+
+            let screenStream = null;
+            window.__fluxSetScreenShare = async (enabled) => {
+              if (!pc) return;
+              if (!enabled) {
+                try { if (screenStream) screenStream.getTracks().forEach(t => t.stop()); } catch(e) {}
+                screenStream = null;
+                lv.style.transform = 'scaleX(-1)';
+                if (localStream) {
+                  const camTrack = localStream.getVideoTracks()[0];
+                  const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
+                  if (sender && camTrack) {
+                    try { await sender.replaceTrack(camTrack); } catch(e) {}
+                    lv.srcObject = localStream;
+                  }
+                }
+                post('screenShare', { active: false });
+                return;
+              }
+              if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+                post('screenShare', { active: false, message: 'Демонстрация экрана ограничена WebKit на этом iOS' });
+                return;
+              }
+              try {
+                screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+                const track = screenStream.getVideoTracks()[0];
+                if (!track) {
+                  post('screenShare', { active: false });
+                  return;
+                }
+                const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
+                if (sender) {
+                  await sender.replaceTrack(track);
+                } else {
+                  pc.addTrack(track, screenStream);
+                }
+                lv.srcObject = screenStream;
+                lv.style.transform = 'none';
+                lv.classList.add('visible');
+                track.onended = () => { window.__fluxSetScreenShare(false); };
+                post('screenShare', { active: true });
+              } catch(e) {
+                post('screenShare', { active: false, message: 'Не удалось запустить демонстрацию экрана' });
+              }
+            };
+
             window.__fluxHangup = () => {
+              try { if (screenStream) screenStream.getTracks().forEach(t => t.stop()); } catch(e) {}
               try { if (localStream) localStream.getTracks().forEach(t => t.stop()); } catch(e) {}
               try { if (pc) pc.close(); } catch(e) {}
               pc = null;
               localStream = null;
+              screenStream = null;
             };
 
             post('ready', {});
@@ -532,6 +744,19 @@ final class FluxIosWebRtcSession: NSObject, ObservableObject, WKUIDelegate, WKSc
                 self.remoteVideoActive = (data["active"] as? Bool) ?? false
             case "localVideo":
                 self.localVideoActive = (data["active"] as? Bool) ?? false
+            case "noiseSuppression":
+                if let enabled = data["enabled"] as? Bool {
+                    self.isNoiseSuppressionEnabled = enabled
+                }
+            case "screenShare":
+                self.isScreenSharing = (data["active"] as? Bool) ?? false
+                if let msg = data["message"] as? String, !msg.isEmpty {
+                    self.connectionHint = msg
+                } else if self.isScreenSharing {
+                    self.connectionHint = "Демонстрация экрана активна"
+                } else {
+                    self.connectionHint = ""
+                }
             case "state":
                 if let st = data["state"] as? String {
                     if st == "failed" || st == "disconnected" {
@@ -784,6 +1009,49 @@ struct FluxCallOverlayView: View {
 
                 Spacer()
 
+                if call.phase != .incomingRinging {
+                    HStack(spacing: 10) {
+                        Button {
+                            rtc.toggleNoiseSuppression()
+                        } label: {
+                            Label(
+                                rtc.isNoiseSuppressionEnabled ? "Шумоподавление: вкл" : "Шумоподавление: выкл",
+                                systemImage: rtc.isNoiseSuppressionEnabled ? "waveform.badge.mic" : "waveform"
+                            )
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(rtc.isNoiseSuppressionEnabled ? Color.white : Color.white.opacity(0.75))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(
+                                rtc.isNoiseSuppressionEnabled ? palette.primary.opacity(0.65) : Color.black.opacity(0.42),
+                                in: Capsule()
+                            )
+                        }
+                        .buttonStyle(.plain)
+
+                        if call.isVideo {
+                            Button {
+                                rtc.toggleScreenShare()
+                            } label: {
+                                Label(
+                                    rtc.isScreenSharing ? "Стоп экран" : "Экран",
+                                    systemImage: rtc.isScreenSharing ? "rectangle.inset.filled.on.rectangle" : "rectangle.on.rectangle"
+                                )
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(
+                                    rtc.isScreenSharing ? Color.green.opacity(0.75) : Color.black.opacity(0.42),
+                                    in: Capsule()
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.bottom, 12)
+                }
+
                 HStack(spacing: call.isVideo ? 16 : 24) {
                     if call.phase == .incomingRinging {
                         callControlButton(
@@ -884,5 +1152,260 @@ struct FluxCallOverlayView: View {
                 .foregroundStyle(.white.opacity(0.90))
                 .lineLimit(1)
         }
+    }
+}
+
+// MARK: - Group Video Conference & Join Link Room
+
+struct FluxGroupCallRoomView: View {
+    @EnvironmentObject private var maxClient: FluxMaxClient
+    let call: FluxGroupCallItem
+    let palette: FluxPalette
+
+    @State private var copiedBanner = false
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color(.systemGroupedBackground).ignoresSafeArea()
+
+                ScrollView {
+                    VStack(spacing: 16) {
+                        // Status header card
+                        VStack(spacing: 8) {
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(Color.green)
+                                    .frame(width: 9, height: 9)
+                                Text(call.statusText.isEmpty ? "Подключено" : call.statusText)
+                                    .font(.caption.bold())
+                                    .foregroundStyle(palette.primary)
+                                Spacer()
+                                Button {
+                                    maxClient.refreshGroupCallMembers()
+                                } label: {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(palette.primary)
+                                }
+                            }
+                            Text(call.title.isEmpty ? "Видеоконференция MAX" : call.title)
+                                .font(.title3.bold())
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(16)
+                        .fluxCard(cornerRadius: 20)
+
+                        // Copyable / Shareable Join Link Card
+                        if !call.joinLink.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Label("Ссылка на конференцию", systemImage: "link")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(palette.primary)
+
+                                Text(call.joinLink)
+                                    .font(.footnote.monospaced())
+                                    .foregroundStyle(.primary)
+                                    .textSelection(.enabled)
+                                    .lineLimit(2)
+
+                                HStack(spacing: 10) {
+                                    Button {
+                                        UIPasteboard.general.string = call.joinLink
+                                        copiedBanner = true
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                                            copiedBanner = false
+                                        }
+                                    } label: {
+                                        Label(copiedBanner ? "Скопировано" : "Копировать", systemImage: copiedBanner ? "checkmark" : "doc.on.doc")
+                                            .font(.caption.bold())
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 9)
+                                            .background(palette.primary.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+                                            .foregroundStyle(palette.primary)
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    if let shareUrl = URL(string: call.joinLink) {
+                                        ShareLink(item: shareUrl) {
+                                            Label("Поделиться", systemImage: "square.and.arrow.up")
+                                                .font(.caption.bold())
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 9)
+                                                .background(palette.primary, in: RoundedRectangle(cornerRadius: 12))
+                                                .foregroundStyle(.white)
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(16)
+                            .fluxCard(cornerRadius: 20)
+                        }
+
+                        // Participants
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Участники (\(max(1, call.participants.count)))")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.secondary)
+
+                            if call.participants.isEmpty {
+                                HStack(spacing: 10) {
+                                    FluxAvatarView(
+                                        urlString: maxClient.me.avatarUrl,
+                                        initials: String(maxClient.me.fullName.prefix(1)).uppercased(),
+                                        size: 40,
+                                        palette: palette,
+                                        isOnline: true
+                                    )
+                                    Text(maxClient.me.fullName.isEmpty ? "Вы" : maxClient.me.fullName)
+                                        .font(.subheadline.weight(.semibold))
+                                    Spacer()
+                                    if call.isHost {
+                                        Text("Организатор")
+                                            .font(.caption2.bold())
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(palette.primary.opacity(0.15), in: Capsule())
+                                            .foregroundStyle(palette.primary)
+                                    }
+                                }
+                            } else {
+                                ForEach(call.participants) { p in
+                                    HStack(spacing: 12) {
+                                        FluxAvatarView(
+                                            urlString: p.avatarUrl,
+                                            initials: String(p.displayName.prefix(1)).uppercased(),
+                                            size: 40,
+                                            palette: palette,
+                                            isOnline: p.isSpeaking
+                                        )
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(spacing: 6) {
+                                                Text(p.displayName.isEmpty ? "Участник" : p.displayName)
+                                                    .font(.subheadline.weight(.semibold))
+                                                if p.isHost {
+                                                    Text("Хост")
+                                                        .font(.system(size: 10, weight: .bold))
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background(palette.primary.opacity(0.16), in: Capsule())
+                                                        .foregroundStyle(palette.primary)
+                                                }
+                                            }
+                                            Text(p.isScreenSharing ? "Показывает экран" : (p.isSpeaking ? "Говорит…" : "В комнате"))
+                                                .font(.caption2)
+                                                .foregroundStyle(p.isScreenSharing || p.isSpeaking ? palette.primary : .secondary)
+                                        }
+                                        Spacer()
+                                        HStack(spacing: 8) {
+                                            if p.isScreenSharing {
+                                                Image(systemName: "rectangle.inset.filled.on.rectangle")
+                                                    .foregroundStyle(.green)
+                                            }
+                                            if p.isVideoEnabled {
+                                                Image(systemName: "video.fill")
+                                                    .foregroundStyle(palette.primary)
+                                            }
+                                            Image(systemName: p.isMuted ? "mic.slash.fill" : "mic.fill")
+                                                .foregroundStyle(p.isMuted ? .red : .green)
+                                        }
+                                        .font(.caption)
+                                    }
+                                    .padding(.vertical, 4)
+                                }
+                            }
+                        }
+                        .padding(16)
+                        .fluxCard(cornerRadius: 20)
+
+                        // Controls Grid
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                            groupToggleTile(
+                                title: call.isMuted ? "Микрофон выкл" : "Микрофон вкл",
+                                icon: call.isMuted ? "mic.slash.fill" : "mic.fill",
+                                active: !call.isMuted
+                            ) {
+                                maxClient.updateGroupCallControls(isMuted: !call.isMuted)
+                            }
+                            groupToggleTile(
+                                title: call.isCameraEnabled ? "Камера вкл" : "Камера выкл",
+                                icon: call.isCameraEnabled ? "video.fill" : "video.slash.fill",
+                                active: call.isCameraEnabled
+                            ) {
+                                maxClient.updateGroupCallControls(isCameraEnabled: !call.isCameraEnabled)
+                            }
+                            groupToggleTile(
+                                title: call.isScreenSharing ? "Экран: вкл" : "Демонстр. экрана",
+                                icon: "rectangle.on.rectangle",
+                                active: call.isScreenSharing
+                            ) {
+                                maxClient.updateGroupCallControls(isScreenSharing: !call.isScreenSharing)
+                            }
+                            groupToggleTile(
+                                title: call.isNoiseSuppressionEnabled ? "Шумоподавл.: вкл" : "Шумоподавл.: выкл",
+                                icon: "waveform.badge.mic",
+                                active: call.isNoiseSuppressionEnabled
+                            ) {
+                                maxClient.updateGroupCallControls(isNoiseSuppressionEnabled: !call.isNoiseSuppressionEnabled)
+                            }
+                        }
+
+                        // Leave / End
+                        HStack(spacing: 12) {
+                            Button {
+                                maxClient.leaveGroupVideoCall(endForAll: false)
+                            } label: {
+                                Label("Выйти", systemImage: "phone.down.fill")
+                                    .font(.subheadline.bold())
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 14)
+                                    .background(Color.red.opacity(0.15), in: RoundedRectangle(cornerRadius: 16))
+                                    .foregroundStyle(.red)
+                            }
+                            .buttonStyle(.plain)
+
+                            if call.isHost {
+                                Button {
+                                    maxClient.leaveGroupVideoCall(endForAll: true)
+                                } label: {
+                                    Label("Завершить всем", systemImage: "xmark.circle.fill")
+                                        .font(.subheadline.bold())
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 14)
+                                        .background(Color.red, in: RoundedRectangle(cornerRadius: 16))
+                                        .foregroundStyle(.white)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(16)
+                }
+            }
+            .navigationTitle("Групповой звонок")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    private func groupToggleTile(title: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.subheadline.bold())
+                    .foregroundStyle(active ? .white : palette.primary)
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(active ? .white : .primary)
+                    .lineLimit(1)
+                Spacer()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 12)
+            .background(
+                active ? AnyShapeStyle(palette.primary) : AnyShapeStyle(Color(.secondarySystemBackground)),
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            )
+        }
+        .buttonStyle(.plain)
     }
 }

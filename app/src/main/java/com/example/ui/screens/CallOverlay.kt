@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
@@ -9,6 +11,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.RingtoneManager
 import android.media.ToneGenerator
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -51,13 +54,16 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PhoneInTalk
+import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.rounded.StopScreenShare
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.AlertDialog
@@ -119,12 +125,17 @@ fun CallOverlay(
     strings: FluxStrings,
     isMediaConnected: Boolean = false,
     hasRemoteVideo: Boolean = false,
+    isScreenSharing: Boolean = false,
+    isNoiseSuppressionEnabled: Boolean = true,
     transportStatus: String = "",
     eglContext: EglBase.Context? = null,
     onAttachVideoSinks: (local: VideoSink?, remote: VideoSink?) -> Unit = { _, _ -> },
     onToggleMicMuted: (Boolean) -> Unit = {},
     onToggleVideo: (Boolean) -> Unit = {},
     onSwitchCamera: () -> Unit = {},
+    onStartScreenShare: (Intent) -> Unit = {},
+    onStopScreenShare: () -> Unit = {},
+    onToggleNoiseSuppression: (Boolean) -> Unit = {},
     onAccept: (Int) -> Unit,
     onHangup: (Int, Int, Boolean) -> Unit,
     onRateCall: (Int, Int, String) -> Unit,
@@ -169,6 +180,15 @@ fun CallOverlay(
         } else if (!camOk && latestVideoEnabled) {
             videoEnabled = false
             permissionWarning = strings.cameraPermissionNeeded
+        }
+    }
+
+    val screenShareLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            onStartScreenShare(data)
         }
     }
 
@@ -513,10 +533,11 @@ fun CallOverlay(
     }
 
     // Always attach remoteRenderer immediately (even in audio calls so peer camera shows instantly)
-    // and attach localRenderer whenever local camera is enabled.
-    LaunchedEffect(remoteRenderer, localRenderer, videoEnabled, call.isVideo) {
+    // and attach localRenderer whenever local camera or screen sharing is enabled.
+    LaunchedEffect(remoteRenderer, localRenderer, videoEnabled, isScreenSharing, call.isVideo) {
+        runCatching { localRenderer?.setMirror(!isScreenSharing) }
         onAttachVideoSinks(
-            if (videoEnabled || call.isVideo) localRenderer else null,
+            if (videoEnabled || isScreenSharing || call.isVideo) localRenderer else null,
             remoteRenderer
         )
     }
@@ -824,12 +845,15 @@ fun CallOverlay(
                     }
                 }
 
-                // Floating rounded local camera PiP (larger preview when remote video not active; tap to flip camera)
-                if (videoEnabled && localRenderer != null) {
+                // Floating rounded local camera / screen share PiP
+                if ((videoEnabled || isScreenSharing) && localRenderer != null) {
                     Surface(
                         shape = RoundedCornerShape(20.dp),
                         shadowElevation = 14.dp,
-                        border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.65f)),
+                        border = BorderStroke(
+                            1.5.dp,
+                            if (isScreenSharing) Color(0xFF4ADE80) else Color.White.copy(alpha = 0.65f)
+                        ),
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(top = 14.dp)
@@ -837,12 +861,108 @@ fun CallOverlay(
                                 width = if (hasRemoteVideo) 108.dp else 132.dp,
                                 height = if (hasRemoteVideo) 156.dp else 188.dp
                             )
-                            .clickable(onClick = onSwitchCamera)
+                            .clickable(enabled = !isScreenSharing, onClick = onSwitchCamera)
                     ) {
-                        AndroidView(
-                            factory = { localRenderer },
-                            modifier = Modifier.fillMaxSize()
-                        )
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            AndroidView(
+                                factory = { localRenderer },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            if (isScreenSharing) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color(0xCC16A34A),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(6.dp)
+                                ) {
+                                    Text(
+                                        text = "Экран",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (call.phase != CallUiPhase.INCOMING_RINGING) {
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = 460.dp)
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = if (isScreenSharing) Color(0xFF22C55E) else Color.White.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(22.dp))
+                            .clickable {
+                                if (isScreenSharing) {
+                                    onStopScreenShare()
+                                } else {
+                                    val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                                    if (mpm != null) {
+                                        screenShareLauncher.launch(mpm.createScreenCaptureIntent())
+                                    }
+                                }
+                            }
+                            .testTag("call_screen_share_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isScreenSharing) Icons.Rounded.StopScreenShare else Icons.Rounded.ScreenShare,
+                                contentDescription = "Демонстрация экрана",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (isScreenSharing) "Стоп экран" else "Экран",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = if (isNoiseSuppressionEnabled) primaryColor.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(22.dp))
+                            .clickable { onToggleNoiseSuppression(!isNoiseSuppressionEnabled) }
+                            .testTag("call_noise_suppression_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = "Шумоподавление",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (isNoiseSuppressionEnabled) "Шумодав: Вкл" else "Шумодав: Выкл",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
+                            )
+                        }
                     }
                 }
             }

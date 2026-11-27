@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
@@ -18,6 +19,9 @@ import com.example.R
 object FluxNotificationHelper {
 
     const val EXTRA_OPEN_CHAT_ID = "extra_open_chat_id"
+    const val ACTION_DIRECT_REPLY = "ru.flux.app.ACTION_DIRECT_REPLY"
+    const val ACTION_MARK_READ = "ru.flux.app.ACTION_MARK_READ"
+    const val KEY_TEXT_REPLY = "key_flux_text_reply"
     const val BG_SYNC_NOTIFICATION_ID = 4001
     private const val CHANNEL_MESSAGES = "flux_messages_channel"
     private const val CHANNEL_MESSAGES_VIBRATE = "flux_messages_vibrate_channel"
@@ -221,6 +225,52 @@ object FluxNotificationHelper {
             .setSilent(!playSound && !vibrate)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
+
+        val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val replyIntent = Intent(context, FluxNotificationActionReceiver::class.java).apply {
+            action = ACTION_DIRECT_REPLY
+            putExtra(EXTRA_OPEN_CHAT_ID, chatId)
+        }
+        val replyPi = PendingIntent.getBroadcast(
+            context,
+            requestCode + 100_000,
+            replyIntent,
+            replyFlags
+        )
+        val remoteInput = RemoteInput.Builder(KEY_TEXT_REPLY)
+            .setLabel("Ответить…")
+            .build()
+        val replyAction = NotificationCompat.Action.Builder(
+            R.drawable.ic_stat_flux,
+            "Ответить",
+            replyPi
+        ).addRemoteInput(remoteInput)
+            .setAllowGeneratedReplies(true)
+            .build()
+
+        val markReadIntent = Intent(context, FluxNotificationActionReceiver::class.java).apply {
+            action = ACTION_MARK_READ
+            putExtra(EXTRA_OPEN_CHAT_ID, chatId)
+        }
+        val markReadPi = PendingIntent.getBroadcast(
+            context,
+            requestCode + 200_000,
+            markReadIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val markReadAction = NotificationCompat.Action.Builder(
+            0,
+            "Прочитано",
+            markReadPi
+        ).build()
+
+        builder
+            .addAction(replyAction)
+            .addAction(markReadAction)
 
         if (!showBadge) {
             builder.setNumber(0)
