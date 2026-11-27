@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -37,6 +38,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -413,6 +415,7 @@ fun FluxRootApp(
         prefs.customWallpaperBottomHex,
         prefs.chatDesignStyle,
         prefs.glassInterfaceEnabled,
+        prefs.ultraOptimizationEnabled,
         viewModel.isLowEndDevice
     ) {
         FluxVisualConfig(
@@ -429,17 +432,18 @@ fun FluxRootApp(
             customIncomingBubbleHex = prefs.customIncomingBubbleHex,
             customWallpaperTopHex = prefs.customWallpaperTopHex,
             customWallpaperBottomHex = prefs.customWallpaperBottomHex,
-            lowPerformanceMode = viewModel.isLowEndDevice,
+            lowPerformanceMode = viewModel.isLowEndDevice || prefs.ultraOptimizationEnabled,
+            ultraOptimizationEnabled = prefs.ultraOptimizationEnabled,
             chatDesignStyle = prefs.chatDesignStyle,
             glassInterfaceEnabled = prefs.glassInterfaceEnabled
         )
     }
-    val navAnimMs = if (visualConfig.lowPerformanceMode) {
-        visualConfig.animationDurationMillis.coerceAtMost(180)
-    } else {
-        visualConfig.animationDurationMillis
+    val navAnimMs = when {
+        visualConfig.isUltraLite -> 0
+        visualConfig.lowPerformanceMode -> visualConfig.animationDurationMillis.coerceAtMost(180)
+        else -> visualConfig.animationDurationMillis
     }
-    val navExitMs = (navAnimMs * 0.85f).toInt()
+    val navExitMs = if (visualConfig.isUltraLite) 0 else (navAnimMs * 0.85f).toInt()
 
     CompositionLocalProvider(LocalFluxBadgesSnapshot provides badgesSnapshot) {
     FluxTheme(
@@ -452,18 +456,26 @@ fun FluxRootApp(
                 navController = navController,
                 startDestination = ROUTE_LOADING,
                 enterTransition = {
-                    fadeIn(animationSpec = tween(navAnimMs, easing = FastOutSlowInEasing)) +
-                        scaleIn(
-                            initialScale = 0.96f,
-                            animationSpec = tween(navAnimMs, easing = FastOutSlowInEasing)
-                        )
+                    if (visualConfig.isUltraLite || navAnimMs <= 0) {
+                        androidx.compose.animation.EnterTransition.None
+                    } else {
+                        fadeIn(animationSpec = tween(navAnimMs, easing = FastOutSlowInEasing)) +
+                            scaleIn(
+                                initialScale = 0.96f,
+                                animationSpec = tween(navAnimMs, easing = FastOutSlowInEasing)
+                            )
+                    }
                 },
                 exitTransition = {
-                    fadeOut(animationSpec = tween(navExitMs, easing = FastOutSlowInEasing)) +
-                        scaleOut(
-                            targetScale = 1.02f,
-                            animationSpec = tween(navExitMs, easing = FastOutSlowInEasing)
-                        )
+                    if (visualConfig.isUltraLite || navExitMs <= 0) {
+                        androidx.compose.animation.ExitTransition.None
+                    } else {
+                        fadeOut(animationSpec = tween(navExitMs, easing = FastOutSlowInEasing)) +
+                            scaleOut(
+                                targetScale = 1.02f,
+                                animationSpec = tween(navExitMs, easing = FastOutSlowInEasing)
+                            )
+                    }
                 }
             ) {
                 composable(ROUTE_LOADING) {
@@ -558,7 +570,7 @@ fun FluxRootApp(
                 composable(route = ROUTE_CHATS) {
                     val useBottomBar = prefs.navigationBarStyle == NavigationBarStyle.BOTTOM_BAR
                     val railPagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
-                    var bottomTab by remember { mutableIntStateOf(0) }
+                    val bottomPagerState = rememberPagerState(initialPage = 0, pageCount = { 3 })
                     val chats by viewModel.chats.collectAsStateWithLifecycle()
                     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
                     val storyStatuses by viewModel.storyStatuses.collectAsStateWithLifecycle()
@@ -574,21 +586,24 @@ fun FluxRootApp(
                     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
                     val totalUnread = remember(chats) { chats.sumOf { if (it.isMuted) 0 else it.unreadCount } }
 
-                    // Warm contacts cache in background once so switching to Contacts tab is instant
+                    // Warm contacts cache in background once so smooth pager sliding through Contacts stays 60fps
                     LaunchedEffect(useBottomBar) {
                         if (useBottomBar) {
                             viewModel.ensureContactsLoaded()
                         }
                     }
 
-                    BackHandler(enabled = if (useBottomBar) bottomTab != 0 else railPagerState.currentPage != 0) {
-                        if (useBottomBar) {
-                            bottomTab = 0
-                        } else {
-                            scope.launch {
+                    BackHandler(enabled = if (useBottomBar) bottomPagerState.currentPage != 0 else railPagerState.currentPage != 0) {
+                        scope.launch {
+                            if (useBottomBar) {
+                                bottomPagerState.animateScrollToPage(
+                                    0,
+                                    animationSpec = tween(navAnimMs.coerceIn(180, 280), easing = FastOutSlowInEasing)
+                                )
+                            } else {
                                 railPagerState.animateScrollToPage(
                                     0,
-                                    animationSpec = tween(navAnimMs.coerceIn(1, 220), easing = FastOutSlowInEasing)
+                                    animationSpec = tween(navAnimMs.coerceIn(180, 260), easing = FastOutSlowInEasing)
                                 )
                             }
                         }
@@ -648,13 +663,16 @@ fun FluxRootApp(
                                 navController.navigate("chat/$cid?jumpMsgId=$mid")
                             },
                             onOpenSettings = {
-                                if (useBottomBar) {
-                                    bottomTab = 2
-                                } else {
-                                    scope.launch {
+                                scope.launch {
+                                    if (useBottomBar) {
+                                        bottomPagerState.animateScrollToPage(
+                                            2,
+                                            animationSpec = tween(navAnimMs.coerceIn(180, 280), easing = FastOutSlowInEasing)
+                                        )
+                                    } else {
                                         railPagerState.animateScrollToPage(
                                             1,
-                                            animationSpec = tween(navAnimMs.coerceIn(1, 220), easing = FastOutSlowInEasing)
+                                            animationSpec = tween(navAnimMs.coerceIn(180, 260), easing = FastOutSlowInEasing)
                                         )
                                     }
                                 }
@@ -695,13 +713,16 @@ fun FluxRootApp(
                             showEdgeRail = !useBottomBar,
                             onSwitchAccount = { accId -> viewModel.switchAccount(accId) },
                             onBackToChats = {
-                                if (useBottomBar) {
-                                    bottomTab = 0
-                                } else {
-                                    scope.launch {
+                                scope.launch {
+                                    if (useBottomBar) {
+                                        bottomPagerState.animateScrollToPage(
+                                            0,
+                                            animationSpec = tween(navAnimMs.coerceIn(180, 280), easing = FastOutSlowInEasing)
+                                        )
+                                    } else {
                                         railPagerState.animateScrollToPage(
                                             0,
-                                            animationSpec = tween(navAnimMs.coerceIn(1, 220), easing = FastOutSlowInEasing)
+                                            animationSpec = tween(navAnimMs.coerceIn(180, 260), easing = FastOutSlowInEasing)
                                         )
                                     }
                                 }
@@ -714,42 +735,60 @@ fun FluxRootApp(
 
                     Box(modifier = Modifier.fillMaxSize()) {
                         if (useBottomBar) {
-                            // Direct instant tab switching — eliminates scrolling across Contacts when opening Settings
-                            when (bottomTab) {
-                                0 -> openChatsContent()
-                                1 -> FluxContactsTabScreen(
-                                    contacts = contacts,
-                                    onEnsureContactsLoaded = { viewModel.ensureContactsLoaded() },
-                                    onFindUserById = { q -> viewModel.findUserByIdQuery(q) },
-                                    onOpenUserChat = { uid ->
-                                        val cid = viewModel.openPrivateChat(uid)
-                                        if (cid != null) {
-                                            navController.navigate("chat/$cid")
-                                        } else {
-                                            navController.navigate("user_profile/$uid")
+                            // Smooth horizontal sliding pager (0 offscreen pages in Ultra Optimization mode)
+                            HorizontalPager(
+                                state = bottomPagerState,
+                                beyondViewportPageCount = if (visualConfig.isUltraLite) 0 else 1,
+                                userScrollEnabled = true,
+                                modifier = Modifier.fillMaxSize()
+                            ) { page ->
+                                when (page) {
+                                    0 -> openChatsContent()
+                                    1 -> FluxContactsTabScreen(
+                                        contacts = contacts,
+                                        onEnsureContactsLoaded = { viewModel.ensureContactsLoaded() },
+                                        onFindUserById = { q -> viewModel.findUserByIdQuery(q) },
+                                        onOpenUserChat = { uid ->
+                                            val cid = viewModel.openPrivateChat(uid)
+                                            if (cid != null) {
+                                                navController.navigate("chat/$cid")
+                                            } else {
+                                                navController.navigate("user_profile/$uid")
+                                            }
+                                        },
+                                        onOpenUserProfile = { uid ->
+                                            navController.navigate("user_profile/$uid") {
+                                                launchSingleTop = true
+                                            }
                                         }
-                                    },
-                                    onOpenUserProfile = { uid ->
-                                        navController.navigate("user_profile/$uid") {
-                                            launchSingleTop = true
-                                        }
-                                    }
-                                )
-                                else -> openSettingsContent()
+                                    )
+                                    else -> openSettingsContent()
+                                }
                             }
 
                             FluxBottomNavigationPill(
-                                selectedPage = bottomTab.coerceIn(0, 2),
+                                selectedPage = bottomPagerState.currentPage.coerceIn(0, 2),
+                                pageOffsetFraction = bottomPagerState.currentPageOffsetFraction,
                                 unreadCount = totalUnread,
                                 onSelectPage = { targetPage ->
-                                    bottomTab = targetPage.coerceIn(0, 2)
+                                    val clamped = targetPage.coerceIn(0, 2)
+                                    scope.launch {
+                                        if (visualConfig.isUltraLite) {
+                                            bottomPagerState.scrollToPage(clamped)
+                                        } else {
+                                            bottomPagerState.animateScrollToPage(
+                                                clamped,
+                                                animationSpec = tween(navAnimMs.coerceIn(180, 280), easing = FastOutSlowInEasing)
+                                            )
+                                        }
+                                    }
                                 },
                                 modifier = Modifier.align(Alignment.BottomCenter)
                             )
                         } else {
                             HorizontalPager(
                                 state = railPagerState,
-                                beyondViewportPageCount = 0,
+                                beyondViewportPageCount = if (visualConfig.isUltraLite) 0 else 1,
                                 userScrollEnabled = true,
                                 modifier = Modifier.fillMaxSize()
                             ) { page ->
@@ -963,6 +1002,12 @@ fun FluxRootApp(
                         },
                         onExportMessageFileToUri = { cid, msg, destUri ->
                             viewModel.exportMessageToUri(cid, msg, destUri)
+                        },
+                        onSaveMessageToDownloads = { cid, msg ->
+                            viewModel.saveMessageFileToDownloads(cid, msg)
+                        },
+                        onSaveUrlMedia = { url, isVideo ->
+                            viewModel.saveUrlToGalleryOrDownloads(url, isVideo)
                         },
                         uploadProgressByMsgId = uploadProgressByMsgId,
                         scheduledMessages = scheduledMessagesByChat[chatId].orEmpty(),
@@ -1213,7 +1258,8 @@ fun FluxRootApp(
                             onResetCustomColors = { viewModel.resetCustomColors() },
                             onChatDesignChange = { viewModel.setChatDesignStyle(it) },
                             onGlassInterfaceChange = { viewModel.setGlassInterfaceEnabled(it) },
-                            onNavStyleChange = { viewModel.setNavigationBarStyle(it) }
+                            onNavStyleChange = { viewModel.setNavigationBarStyle(it) },
+                            onUltraOptimizationChange = { viewModel.setUltraOptimizationEnabled(it) }
                         )
 
                         SettingsSection.NOTIFICATIONS -> {
@@ -1239,8 +1285,33 @@ fun FluxRootApp(
 
                         SettingsSection.DIGITAL_ID -> {
                             val me by viewModel.currentUser.collectAsStateWithLifecycle()
+                            val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.45f
                             DigitalIdScreen(
                                 currentUser = me,
+                                strings = strings,
+                                isDark = isDarkTheme,
+                                onResolveOfficialDigitalId = { viewModel.resolveOfficialDigitalIdMiniAppUrl() },
+                                onBuildMiniAppBridgeConfig = { botId, cid, url, dark ->
+                                    viewModel.buildMiniAppBridgeConfig(
+                                        botUserId = botId,
+                                        chatId = cid,
+                                        url = url,
+                                        isDark = dark,
+                                        primaryHex = if (dark) "#60A5FA" else "#2563EB",
+                                        bgHex = if (dark) "#0F172A" else "#FFFFFF",
+                                        secondaryBgHex = if (dark) "#1E293B" else "#F1F5F9",
+                                        textHex = if (dark) "#F8FAFC" else "#0F172A"
+                                    )
+                                },
+                                onOpenInAppLink = { link ->
+                                    scope.launch {
+                                        val resolved = viewModel.handleIncomingDeepLink(link)
+                                        when {
+                                            resolved?.chatId != null && resolved.chatId != 0L -> navController.navigate("chat/${resolved.chatId}")
+                                            resolved?.userId != null && resolved.userId != 0L -> navController.navigate("user_profile/${resolved.userId}")
+                                        }
+                                    }
+                                },
                                 onBack = onBack,
                                 onFindUserById = { q -> viewModel.findUserByIdQuery(q) },
                                 onOpenUserChat = { uid ->

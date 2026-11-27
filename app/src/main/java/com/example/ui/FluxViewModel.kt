@@ -740,32 +740,46 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         // Triggered as fallback when no media metadata is provided
     }
 
-    suspend fun resolveMediaUrl(chatId: Long, messageId: Long, media: MessageMediaUi): String? {
+    suspend fun resolveMediaUrl(
+        chatId: Long,
+        messageId: Long,
+        media: MessageMediaUi,
+        forceRefresh: Boolean = false
+    ): String? {
         return when (media) {
-            is MessageMediaUi.Video -> {
-                media.localPath?.takeIf { File(it).exists() }
+            is MessageMediaUi.Photo -> {
+                media.localPath?.takeIf { !forceRefresh && File(it).exists() }
                     ?: media.remoteUrl?.takeIf { it.isNotBlank() }
+            }
+            is MessageMediaUi.Video -> {
+                media.localPath?.takeIf { !forceRefresh && File(it).exists() }
+                    ?: media.remoteUrl?.takeIf { !forceRefresh && it.isNotBlank() }
                     ?: max.resolveVideoPlayUrl(chatId, messageId, media.remoteId, media.token)
+                    ?: media.remoteUrl?.takeIf { it.isNotBlank() }
             }
             is MessageMediaUi.VideoNote -> {
-                media.localPath?.takeIf { File(it).exists() }
-                    ?: media.remoteUrl?.takeIf { it.isNotBlank() }
+                media.localPath?.takeIf { !forceRefresh && File(it).exists() }
+                    ?: media.remoteUrl?.takeIf { !forceRefresh && it.isNotBlank() }
                     ?: max.resolveVideoPlayUrl(chatId, messageId, media.remoteId, media.token)
+                    ?: media.remoteUrl?.takeIf { it.isNotBlank() }
             }
             is MessageMediaUi.VoiceNote -> {
-                media.localPath?.takeIf { File(it).exists() }
-                    ?: media.remoteUrl?.takeIf { it.isNotBlank() }
+                media.localPath?.takeIf { !forceRefresh && File(it).exists() }
+                    ?: media.remoteUrl?.takeIf { !forceRefresh && it.isNotBlank() }
                     ?: max.resolveFileOrAudioUrl(chatId, messageId, media.remoteId, media.token, isAudio = true)
+                    ?: media.remoteUrl?.takeIf { it.isNotBlank() }
             }
             is MessageMediaUi.Audio -> {
-                media.localPath?.takeIf { File(it).exists() }
-                    ?: media.remoteUrl?.takeIf { it.isNotBlank() }
+                media.localPath?.takeIf { !forceRefresh && File(it).exists() }
+                    ?: media.remoteUrl?.takeIf { !forceRefresh && it.isNotBlank() }
                     ?: max.resolveFileOrAudioUrl(chatId, messageId, media.remoteId, media.token, isAudio = true)
+                    ?: media.remoteUrl?.takeIf { it.isNotBlank() }
             }
             is MessageMediaUi.Document -> {
-                media.localPath?.takeIf { File(it).exists() }
-                    ?: media.remoteUrl?.takeIf { it.isNotBlank() }
+                media.localPath?.takeIf { !forceRefresh && File(it).exists() }
+                    ?: media.remoteUrl?.takeIf { !forceRefresh && it.isNotBlank() }
                     ?: max.resolveFileOrAudioUrl(chatId, messageId, media.remoteId, media.token, isAudio = false)
+                    ?: media.remoteUrl?.takeIf { it.isNotBlank() }
             }
             else -> null
         }
@@ -1073,6 +1087,9 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         val uid = max.parseSearchUserId(rawQuery) ?: return null
         return max.findUserById(uid)?.toUi()
     }
+
+    suspend fun resolveOfficialDigitalIdMiniAppUrl(): com.flux.shared.max.MaxResolvedLink =
+        max.resolveOfficialDigitalIdMiniAppUrl(platform = "android")
 
     suspend fun approveQrLogin(linkOrToken: String): String? =
         max.approveQrLogin(linkOrToken)
@@ -1608,65 +1625,267 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         return ok
     }
 
+    private fun suggestedExportMeta(message: MessageItemUi): Pair<String, String> {
+        fun cleanName(raw: String, fallback: String): String =
+            raw.replace(Regex("""[/\\:*?"<>|\r\n]"""), "_").trim().ifBlank { fallback }
+        return when (val m = message.media) {
+            is MessageMediaUi.Document -> {
+                val name = cleanName(m.fileName, "file_${message.id}.bin")
+                val ext = name.substringAfterLast('.', "").lowercase()
+                val mime = if (ext.isNotEmpty()) {
+                    android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                        ?: "application/octet-stream"
+                } else {
+                    "application/octet-stream"
+                }
+                name to mime
+            }
+            is MessageMediaUi.Photo -> "flux_photo_${message.id}.jpg" to "image/jpeg"
+            is MessageMediaUi.Video -> "flux_video_${message.id}.mp4" to "video/mp4"
+            is MessageMediaUi.VideoNote -> "flux_videonote_${message.id}.mp4" to "video/mp4"
+            is MessageMediaUi.VoiceNote -> "flux_voice_${message.id}.m4a" to "audio/mp4"
+            is MessageMediaUi.Audio -> {
+                val base = cleanName(m.title, "flux_audio_${message.id}")
+                val name = if (base.contains('.')) base else "$base.mp3"
+                name to "audio/mpeg"
+            }
+            else -> "flux_file_${message.id}.bin" to "application/octet-stream"
+        }
+    }
+
+    private suspend fun ensureMessageMediaLocalFile(chatId: Long, message: MessageItemUi): File? {
+        val media = message.media
+        val existingLocal: File? = when (media) {
+            is MessageMediaUi.Document -> {
+                media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let(::File)
+                    ?: _fileDownloads.value[message.id]?.localPath?.takeIf { File(it).exists() }?.let(::File)
+                    ?: cachedDownloadFile(message.id, media.fileName).takeIf { it.exists() && it.length() > 0L }
+            }
+            is MessageMediaUi.Photo -> media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let(::File)
+            is MessageMediaUi.Video -> media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let(::File)
+            is MessageMediaUi.VideoNote -> media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let(::File)
+            is MessageMediaUi.VoiceNote -> media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let(::File)
+            is MessageMediaUi.Audio -> media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let(::File)
+            else -> null
+        }
+        if (existingLocal != null && existingLocal.exists() && existingLocal.length() > 0L) {
+            return existingLocal
+        }
+
+        val (suggestedName, _) = suggestedExportMeta(message)
+        val cached = cachedDownloadFile(message.id, suggestedName)
+        if (cached.exists() && cached.length() > 0L) {
+            return cached
+        }
+
+        val client = com.flux.shared.max.platformMaxOkHttpClient()
+        for (attempt in 0..1) {
+            val forceRefresh = attempt == 1
+            val resolvedUrl = resolveMediaUrl(chatId, message.id, media, forceRefresh = forceRefresh)
+                ?: continue
+            if (!resolvedUrl.startsWith("http", ignoreCase = true)) {
+                val f = File(resolvedUrl)
+                if (f.exists() && f.length() > 0L) return f
+                continue
+            }
+            val req = okhttp3.Request.Builder()
+                .url(resolvedUrl)
+                .header("User-Agent", com.flux.shared.max.MaxEndpoints.DEFAULT_MOBILE_USER_AGENT)
+                .get()
+                .build()
+            val partFile = File(cached.absolutePath + ".part")
+            val downloadedOk = runCatching {
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        if (resp.code in listOf(401, 403, 404, 410) && attempt == 0) {
+                            return@use false
+                        }
+                        throw IllegalStateException("HTTP ${resp.code}")
+                    }
+                    val body = resp.body ?: return@use false
+                    partFile.outputStream().use { out ->
+                        body.byteStream().use { input -> input.copyTo(out) }
+                    }
+                    partFile.exists() && partFile.length() > 0L
+                }
+            }.getOrElse { err ->
+                runCatching { partFile.delete() }
+                if (attempt == 1) throw err
+                false
+            }
+            if (downloadedOk) {
+                if (cached.exists()) cached.delete()
+                if (!partFile.renameTo(cached)) {
+                    partFile.copyTo(cached, overwrite = true)
+                    partFile.delete()
+                }
+                return cached
+            }
+            runCatching { partFile.delete() }
+        }
+        return null
+    }
+
     suspend fun exportMessageToUri(chatId: Long, message: MessageItemUi, destUri: Uri): Boolean =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
             try {
-                val media = message.media
-                val existingLocal: File? = when (media) {
-                    is MessageMediaUi.Document -> {
-                        media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let(::File)
-                            ?: _fileDownloads.value[message.id]?.localPath?.takeIf { File(it).exists() }?.let(::File)
-                            ?: cachedDownloadFile(message.id, media.fileName).takeIf { it.exists() && it.length() > 0L }
-                    }
-                    is MessageMediaUi.Photo -> media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let(::File)
-                    is MessageMediaUi.Video -> media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let(::File)
-                    is MessageMediaUi.VideoNote -> media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let(::File)
-                    is MessageMediaUi.VoiceNote -> media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let(::File)
-                    is MessageMediaUi.Audio -> media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let(::File)
-                    else -> null
-                }
-
-                if (existingLocal != null && existingLocal.exists() && existingLocal.length() > 0L) {
-                    app.contentResolver.openOutputStream(destUri)?.use { out ->
-                        existingLocal.inputStream().use { input -> input.copyTo(out) }
-                    } ?: return@withContext false
-                    _toastMessage.tryEmit("Файл сохранён")
-                    return@withContext true
-                }
-
-                val resolvedUrl = resolveMediaUrl(chatId, message.id, media)
-                if (resolvedUrl.isNullOrBlank()) {
+                val localFile = ensureMessageMediaLocalFile(chatId, message)
+                if (localFile == null || !localFile.exists() || localFile.length() == 0L) {
                     _toastMessage.tryEmit("Не удалось получить ссылку для сохранения файла")
                     return@withContext false
                 }
-                if (!resolvedUrl.startsWith("http", ignoreCase = true) && File(resolvedUrl).exists()) {
-                    app.contentResolver.openOutputStream(destUri)?.use { out ->
-                        File(resolvedUrl).inputStream().use { input -> input.copyTo(out) }
-                    } ?: return@withContext false
-                    _toastMessage.tryEmit("Файл сохранён")
-                    return@withContext true
-                }
-
-                val client = com.flux.shared.max.platformMaxOkHttpClient()
-                val req = okhttp3.Request.Builder()
-                    .url(resolvedUrl)
-                    .header("User-Agent", com.flux.shared.max.MaxEndpoints.DEFAULT_MOBILE_USER_AGENT)
-                    .get()
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        _toastMessage.tryEmit("Ошибка загрузки файла: HTTP ${resp.code}")
-                        return@withContext false
-                    }
-                    val body = resp.body ?: return@withContext false
-                    app.contentResolver.openOutputStream(destUri)?.use { out ->
-                        body.byteStream().use { input -> input.copyTo(out) }
-                    } ?: return@withContext false
-                }
+                app.contentResolver.openOutputStream(destUri)?.use { out ->
+                    localFile.inputStream().use { input -> input.copyTo(out) }
+                } ?: return@withContext false
                 _toastMessage.tryEmit("Файл сохранён")
                 true
             } catch (e: Throwable) {
                 _toastMessage.tryEmit("Не удалось сохранить файл: ${e.message ?: "ошибка"}")
+                false
+            }
+        }
+
+    private fun writeFileToScopedPublicStorage(
+        sourceFile: File,
+        displayName: String,
+        mimeType: String,
+        isImage: Boolean,
+        isVideo: Boolean
+    ): Boolean {
+        val resolver = app.contentResolver
+        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            val collection = when {
+                isImage -> android.provider.MediaStore.Images.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                isVideo -> android.provider.MediaStore.Video.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                else -> android.provider.MediaStore.Downloads.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            }
+            val relPath = when {
+                isImage -> "${android.os.Environment.DIRECTORY_PICTURES}/Flux"
+                isVideo -> "${android.os.Environment.DIRECTORY_MOVIES}/Flux"
+                else -> "${android.os.Environment.DIRECTORY_DOWNLOADS}/Flux"
+            }
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(collection, values) ?: return false
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    sourceFile.inputStream().use { input -> input.copyTo(out) }
+                } ?: run {
+                    resolver.delete(uri, null, null)
+                    return false
+                }
+                val done = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                resolver.update(uri, done, null, null)
+                true
+            } catch (e: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
+            }
+        } else {
+            val targetDir = app.getExternalFilesDir(
+                when {
+                    isImage -> android.os.Environment.DIRECTORY_PICTURES
+                    isVideo -> android.os.Environment.DIRECTORY_MOVIES
+                    else -> android.os.Environment.DIRECTORY_DOWNLOADS
+                }
+            ) ?: File(app.filesDir, "downloads").apply { mkdirs() }
+            if (!targetDir.exists()) targetDir.mkdirs()
+            val outFile = File(targetDir, displayName)
+            sourceFile.copyTo(outFile, overwrite = true)
+            outFile.exists() && outFile.length() > 0L
+        }
+    }
+
+    suspend fun saveMessageFileToDownloads(chatId: Long, message: MessageItemUi): Boolean =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            try {
+                _toastMessage.tryEmit("Сохранение файла…")
+                val localFile = ensureMessageMediaLocalFile(chatId, message)
+                if (localFile == null || !localFile.exists() || localFile.length() == 0L) {
+                    _toastMessage.tryEmit("Не удалось загрузить файл для сохранения")
+                    return@withContext false
+                }
+                val (displayName, mimeType) = suggestedExportMeta(message)
+                val isImage = message.media is MessageMediaUi.Photo
+                val isVideo = message.media is MessageMediaUi.Video || message.media is MessageMediaUi.VideoNote
+                val ok = writeFileToScopedPublicStorage(
+                    sourceFile = localFile,
+                    displayName = displayName,
+                    mimeType = mimeType,
+                    isImage = isImage,
+                    isVideo = isVideo
+                )
+                if (ok) {
+                    val destLabel = when {
+                        isImage || isVideo -> "Галерею (Flux)"
+                        else -> "Загрузки/Flux"
+                    }
+                    _toastMessage.tryEmit("Сохранено в $destLabel: $displayName")
+                } else {
+                    _toastMessage.tryEmit("Не удалось сохранить файл")
+                }
+                ok
+            } catch (e: Throwable) {
+                _toastMessage.tryEmit("Ошибка сохранения: ${e.message ?: "неизвестно"}")
+                false
+            }
+        }
+
+    suspend fun saveUrlToGalleryOrDownloads(sourceUrl: String, isVideo: Boolean): Boolean =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            try {
+                _toastMessage.tryEmit("Сохранение…")
+                val srcFile: File = if (sourceUrl.startsWith("http", ignoreCase = true)) {
+                    val tmp = File(
+                        File(app.cacheDir, "flux_downloads").apply { mkdirs() },
+                        "media_${System.currentTimeMillis()}.${if (isVideo) "mp4" else "jpg"}"
+                    )
+                    val client = com.flux.shared.max.platformMaxOkHttpClient()
+                    val req = okhttp3.Request.Builder()
+                        .url(sourceUrl)
+                        .header("User-Agent", com.flux.shared.max.MaxEndpoints.DEFAULT_MOBILE_USER_AGENT)
+                        .get()
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            _toastMessage.tryEmit("Ошибка загрузки: HTTP ${resp.code}")
+                            return@withContext false
+                        }
+                        val body = resp.body ?: return@withContext false
+                        tmp.outputStream().use { out -> body.byteStream().use { it.copyTo(out) } }
+                    }
+                    tmp
+                } else {
+                    File(sourceUrl)
+                }
+                if (!srcFile.exists() || srcFile.length() == 0L) {
+                    _toastMessage.tryEmit("Файл не найден")
+                    return@withContext false
+                }
+                val ts = System.currentTimeMillis()
+                val name = if (isVideo) "flux_video_$ts.mp4" else "flux_photo_$ts.jpg"
+                val mime = if (isVideo) "video/mp4" else "image/jpeg"
+                val ok = writeFileToScopedPublicStorage(
+                    sourceFile = srcFile,
+                    displayName = name,
+                    mimeType = mime,
+                    isImage = !isVideo,
+                    isVideo = isVideo
+                )
+                if (ok) {
+                    _toastMessage.tryEmit("Сохранено в Галерею (Flux)")
+                } else {
+                    _toastMessage.tryEmit("Не удалось сохранить")
+                }
+                ok
+            } catch (e: Throwable) {
+                _toastMessage.tryEmit("Ошибка сохранения: ${e.message ?: "ошибка"}")
                 false
             }
         }
@@ -1744,6 +1963,18 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setNavigationBarStyle(style: NavigationBarStyle) {
         viewModelScope.launch { prefsRepo.setNavigationBarStyle(style) }
+    }
+
+    fun setUltraOptimizationEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setUltraOptimizationEnabled(enabled)
+            if (enabled) {
+                runCatching { coil.Coil.imageLoader(app).memoryCache?.clear() }
+                _toastMessage.tryEmit("Ультра-оптимизация включена")
+            } else {
+                _toastMessage.tryEmit("Ультра-оптимизация выключена")
+            }
+        }
     }
 
     fun completePostLoginSetup() {
@@ -2104,7 +2335,11 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     fun postPhotoStoryFile(path: String, caption: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val f = File(path)
-            if (!f.exists()) return@launch
+            if (!f.exists()) {
+                _toastMessage.tryEmit("Файл фото для истории не найден")
+                return@launch
+            }
+            _toastMessage.tryEmit("Публикация истории…")
             val savedCopy = FluxCacheManager.persistStoryCopy(app, f)
             // Normalize huge / HEIC / PNG photos to standard JPEG (<= 1920px) so MAX photo upload always succeeds fast
             val normalizedBytes: ByteArray = runCatching {
@@ -2149,7 +2384,11 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     fun postVideoStoryFile(path: String, durationSec: Double, caption: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val f = File(path)
-            if (!f.exists()) return@launch
+            if (!f.exists()) {
+                _toastMessage.tryEmit("Файл видео для истории не найден")
+                return@launch
+            }
+            _toastMessage.tryEmit("Публикация видеоистории…")
             val savedCopy = FluxCacheManager.persistStoryCopy(app, f)
             val bytes = f.readBytes()
             val posted = max.postStoryBytes(

@@ -119,6 +119,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Undo
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.Widgets
@@ -173,7 +174,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -231,6 +234,7 @@ import com.example.ui.components.FluxWallpaperBackground
 import com.example.ui.components.GifPickerBottomSheet
 import com.example.ui.components.GlobalAudioMiniPlayerBar
 import com.example.ui.components.InlineKeyboardMarkupView
+import com.example.ui.components.FluxFullscreenVideoPlayerDialog
 import com.example.ui.components.InlineLoopingVideoBox
 import com.example.ui.components.LocationBubble
 import com.example.ui.components.MiniAppWebViewDialog
@@ -346,6 +350,8 @@ fun ChatDetailScreen(
     onRemoveStickerSet: suspend (Long) -> Boolean = { false },
     onSendThreadComment: suspend (Long, Long, Long, String) -> Boolean = { _, _, _, _ -> false },
     onExportMessageFileToUri: suspend (Long, MessageItemUi, android.net.Uri) -> Boolean = { _, _, _ -> false },
+    onSaveMessageToDownloads: suspend (Long, MessageItemUi) -> Boolean = { _, _ -> false },
+    onSaveUrlMedia: suspend (String, Boolean) -> Boolean = { _, _ -> false },
     uploadProgressByMsgId: Map<Long, Float> = emptyMap(),
     scheduledMessages: List<MessageItemUi> = emptyList(),
     activeLiveLocation: com.flux.shared.max.MaxLiveLocationSession? = null,
@@ -457,14 +463,17 @@ fun ChatDetailScreen(
         is MessageMediaUi.Audio -> true
         else -> false
     }
-    fun suggestedFileNameForMessage(msg: MessageItemUi): String = when (val m = msg.media) {
-        is MessageMediaUi.Document -> m.fileName.ifBlank { "file_${msg.id}.bin" }
-        is MessageMediaUi.Photo -> "photo_${msg.id}.jpg"
-        is MessageMediaUi.Video -> "video_${msg.id}.mp4"
-        is MessageMediaUi.VideoNote -> "videonote_${msg.id}.mp4"
-        is MessageMediaUi.VoiceNote -> "voice_${msg.id}.m4a"
-        is MessageMediaUi.Audio -> "${m.title.ifBlank { "audio_${msg.id}" }}.mp3"
-        else -> "file_${msg.id}.bin"
+    fun suggestedFileNameForMessage(msg: MessageItemUi): String {
+        val raw = when (val m = msg.media) {
+            is MessageMediaUi.Document -> m.fileName.ifBlank { "file_${msg.id}.bin" }
+            is MessageMediaUi.Photo -> "photo_${msg.id}.jpg"
+            is MessageMediaUi.Video -> "video_${msg.id}.mp4"
+            is MessageMediaUi.VideoNote -> "videonote_${msg.id}.mp4"
+            is MessageMediaUi.VoiceNote -> "voice_${msg.id}.m4a"
+            is MessageMediaUi.Audio -> "${m.title.ifBlank { "audio_${msg.id}" }}.mp3"
+            else -> "file_${msg.id}.bin"
+        }
+        return raw.replace(Regex("""[/\\:*?"<>|\r\n]"""), "_").trim().ifBlank { "file_${msg.id}.bin" }
     }
     var miniAppState by remember { mutableStateOf<Pair<String, String>?>(null) }
     var showInChatSearch by remember { mutableStateOf(false) }
@@ -793,7 +802,87 @@ fun ChatDetailScreen(
     var topOverlayHeightPx by remember { mutableIntStateOf(0) }
     val topOverlayHeightDp = with(LocalDensity.current) { topOverlayHeightPx.toDp() }
 
+    // Swipe left-to-right anywhere in chat (except own outgoing message bubbles) to exit chat
+    val swipeBackDensity = LocalDensity.current
+    val swipeBackThresholdPx = remember(swipeBackDensity) { with(swipeBackDensity) { 92.dp.toPx() } }
+    val swipeBackMaxPx = remember(swipeBackDensity) { with(swipeBackDensity) { 260.dp.toPx() } }
+    val exitSwipeOffset = remember(chatId) { Animatable(0f) }
+    var exitSwipeHapticFired by remember(chatId) { mutableStateOf(false) }
+    val swipeBackHaptic = LocalHapticFeedback.current
+    val canSwipeBack = !isSupportOnlyBannedMode && selectedMessageIds.isEmpty() && !isRecording
+
+    val handleSwipeBackDrag: (Float) -> Unit = { delta ->
+        if (canSwipeBack) {
+            val next = (exitSwipeOffset.value + delta).coerceIn(0f, swipeBackMaxPx)
+            if (next >= swipeBackThresholdPx && !exitSwipeHapticFired) {
+                exitSwipeHapticFired = true
+                swipeBackHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            }
+            scope.launch { exitSwipeOffset.snapTo(next) }
+        }
+    }
+    val handleSwipeBackEnd: () -> Unit = {
+        val shouldExit = exitSwipeOffset.value >= swipeBackThresholdPx && canSwipeBack
+        exitSwipeHapticFired = false
+        if (shouldExit) {
+            scope.launch {
+                if (!visual.isUltraLite) {
+                    exitSwipeOffset.animateTo(
+                        targetValue = swipeBackMaxPx,
+                        animationSpec = tween(130, easing = FastOutSlowInEasing)
+                    )
+                }
+                onBack()
+            }
+        } else {
+            scope.launch {
+                if (visual.isUltraLite) {
+                    exitSwipeOffset.snapTo(0f)
+                } else {
+                    exitSwipeOffset.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium))
+                }
+            }
+        }
+    }
+    val handleSwipeBackCancel: () -> Unit = {
+        exitSwipeHapticFired = false
+        scope.launch {
+            if (visual.isUltraLite) exitSwipeOffset.snapTo(0f) else exitSwipeOffset.animateTo(0f)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .pointerInput(chatId, canSwipeBack) {
+                if (!canSwipeBack) return@pointerInput
+                var draggingRight = false
+                detectHorizontalDragGestures(
+                    onDragStart = { draggingRight = false },
+                    onDragEnd = {
+                        if (draggingRight) handleSwipeBackEnd()
+                        draggingRight = false
+                    },
+                    onDragCancel = {
+                        if (draggingRight) handleSwipeBackCancel()
+                        draggingRight = false
+                    },
+                    onHorizontalDrag = { _, dragAmount ->
+                        if (!draggingRight && dragAmount > 2f) {
+                            draggingRight = true
+                        }
+                        if (draggingRight) {
+                            handleSwipeBackDrag(dragAmount)
+                        }
+                    }
+                )
+            }
+    ) {
     Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer { translationX = exitSwipeOffset.value },
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0),
         bottomBar = {
@@ -1550,15 +1639,23 @@ fun ChatDetailScreen(
                             showChannelCommentsButton = chat?.kind == ChatKind.CHANNEL &&
                                 (chat.commentsEnabled || chat.linkedChatId != null),
                             onStickerClick = { st -> previewStickerForPack = st },
+                            onSaveToDownloads = if (isExportableFileMessage(msg)) {
+                                {
+                                    scope.launch { onSaveMessageToDownloads(chatId, msg) }
+                                }
+                            } else null,
                             onSaveFileAs = if (isExportableFileMessage(msg)) {
                                 {
                                     pendingSaveFileMessage = msg
                                     saveFileAsLauncher.launch(suggestedFileNameForMessage(msg))
                                 }
                             } else null,
+                            onSwipeBackDrag = handleSwipeBackDrag,
+                            onSwipeBackEnd = handleSwipeBackEnd,
+                            onSwipeBackCancel = handleSwipeBackCancel,
                             uploadProgress = uploadProgressByMsgId[msg.id],
                             onOpenLocationMap = { loc -> viewingLocationOnMap = loc },
-                            modifier = if (!visual.lowPerformanceMode && visual.animationDurationMillis > 0) {
+                            modifier = if (!visual.lowPerformanceMode && !visual.isUltraLite && visual.animationDurationMillis > 0) {
                                 Modifier.animateItem(
                                     fadeInSpec = tween(animMs, easing = FastOutSlowInEasing),
                                     fadeOutSpec = tween((animMs * 0.7f).toInt().coerceAtLeast(1), easing = FastOutSlowInEasing),
@@ -1900,9 +1997,8 @@ fun ChatDetailScreen(
                         if (exportableSelected != null) {
                             IconButton(
                                 onClick = {
-                                    pendingSaveFileMessage = exportableSelected
                                     selectedMessageIds = emptySet()
-                                    saveFileAsLauncher.launch(suggestedFileNameForMessage(exportableSelected))
+                                    scope.launch { onSaveMessageToDownloads(chatId, exportableSelected) }
                                 },
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
@@ -1910,7 +2006,7 @@ fun ChatDetailScreen(
                             ) {
                                 Icon(
                                     Icons.Rounded.Download,
-                                    contentDescription = "Сохранить как файл",
+                                    contentDescription = "Сохранить в Загрузки",
                                     tint = MaterialTheme.colorScheme.primary
                                 )
                             }
@@ -2400,6 +2496,33 @@ fun ChatDetailScreen(
             }
         }
     }
+        if (exitSwipeOffset.value > 14f) {
+            val progress = (exitSwipeOffset.value / swipeBackThresholdPx).coerceIn(0f, 1f)
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+                shadowElevation = if (visual.isUltraLite) 0.dp else 4.dp,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 12.dp)
+                    .size(40.dp)
+                    .graphicsLayer {
+                        alpha = progress
+                        scaleX = 0.72f + 0.28f * progress
+                        scaleY = 0.72f + 0.28f * progress
+                    }
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+        }
+    }
 
     if (pendingAlbumUris.isNotEmpty()) {
         AlertDialog(
@@ -2870,46 +2993,40 @@ fun ChatDetailScreen(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize().padding(16.dp)
                 )
-                IconButton(
-                    onClick = { previewRemotePhotoUrl = null },
+                Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .statusBarsPadding()
-                        .padding(12.dp)
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(Icons.Rounded.Close, contentDescription = strings.close, tint = Color.White)
+                    IconButton(
+                        onClick = {
+                            scope.launch { onSaveUrlMedia(photoUrl, false) }
+                        },
+                        modifier = Modifier.testTag("photo_preview_save_button")
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = "Сохранить фото", tint = Color.White)
+                    }
+                    IconButton(
+                        onClick = { previewRemotePhotoUrl = null }
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = strings.close, tint = Color.White)
+                    }
                 }
             }
         }
     }
 
     previewRemoteVideoUrl?.let { videoUrl ->
-        androidx.compose.ui.window.Dialog(
-            onDismissRequest = { previewRemoteVideoUrl = null },
-            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black),
-                contentAlignment = Alignment.Center
-            ) {
-                InlineLoopingVideoBox(
-                    path = videoUrl,
-                    muted = false,
-                    modifier = Modifier.fillMaxSize()
-                )
-                IconButton(
-                    onClick = { previewRemoteVideoUrl = null },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .statusBarsPadding()
-                        .padding(12.dp)
-                ) {
-                    Icon(Icons.Rounded.Close, contentDescription = strings.close, tint = Color.White)
-                }
+        FluxFullscreenVideoPlayerDialog(
+            videoSource = videoUrl,
+            strings = strings,
+            onDismiss = { previewRemoteVideoUrl = null },
+            onSaveVideo = {
+                scope.launch { onSaveUrlMedia(videoUrl, true) }
             }
-        }
+        )
     }
 
     if (showAutoDeleteDialog) {
@@ -3335,7 +3452,11 @@ private fun MessageBubbleRow(
     onShowEditHistory: () -> Unit = {},
     showChannelCommentsButton: Boolean = false,
     onStickerClick: (MessageMediaUi.Sticker) -> Unit = {},
+    onSaveToDownloads: (() -> Unit)? = null,
     onSaveFileAs: (() -> Unit)? = null,
+    onSwipeBackDrag: (Float) -> Unit = {},
+    onSwipeBackEnd: () -> Unit = {},
+    onSwipeBackCancel: () -> Unit = {},
     uploadProgress: Float? = null,
     onOpenLocationMap: (MessageMediaUi.Location) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -3404,32 +3525,82 @@ private fun MessageBubbleRow(
         else -> Color.Transparent
     }
 
+    // Track exact own-bubble horizontal bounds so swipe left-to-right works everywhere EXCEPT on own message bubbles
+    var rowLeftInRoot by remember(message.id) { mutableStateOf(0f) }
+    var ownBubbleLeftInRoot by remember(message.id) { mutableStateOf(Float.MAX_VALUE) }
+    var ownBubbleRightInRoot by remember(message.id) { mutableStateOf(0f) }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .onGloballyPositioned { coords ->
+                rowLeftInRoot = coords.positionInRoot().x
+            }
             .clip(RoundedCornerShape(14.dp))
             .background(highlightBg)
-            .pointerInput(message.id) {
+            .pointerInput(message.id, message.isOutgoing) {
+                // 0 = undecided, -1 = reply (right-to-left), 1 = chat exit (left-to-right)
+                var dragMode = 0
+                var startedOnOwnBubble = false
                 detectHorizontalDragGestures(
-                    onDragStart = { triggeredHaptic = false },
+                    onDragStart = { startOffset ->
+                        triggeredHaptic = false
+                        dragMode = 0
+                        val touchRootX = rowLeftInRoot + startOffset.x
+                        startedOnOwnBubble = message.isOutgoing && (
+                            if (ownBubbleRightInRoot > ownBubbleLeftInRoot) {
+                                touchRootX in (ownBubbleLeftInRoot - 12f)..(ownBubbleRightInRoot + 12f)
+                            } else {
+                                true
+                            }
+                        )
+                    },
                     onDragEnd = {
-                        if (swipeOffset.value <= -maxSwipePx * 0.72f) {
-                            onReply()
+                        when (dragMode) {
+                            1 -> onSwipeBackEnd()
+                            -1 -> {
+                                if (swipeOffset.value <= -maxSwipePx * 0.72f) {
+                                    onReply()
+                                }
+                                scope.launch {
+                                    if (visual.isUltraLite) {
+                                        swipeOffset.snapTo(0f)
+                                    } else {
+                                        swipeOffset.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium))
+                                    }
+                                }
+                            }
                         }
-                        scope.launch {
-                            swipeOffset.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium))
-                        }
+                        dragMode = 0
                     },
                     onDragCancel = {
-                        scope.launch { swipeOffset.animateTo(0f) }
+                        when (dragMode) {
+                            1 -> onSwipeBackCancel()
+                            -1 -> scope.launch { swipeOffset.animateTo(0f) }
+                        }
+                        dragMode = 0
                     },
                     onHorizontalDrag = { _, dragAmount ->
-                        val next = (swipeOffset.value + dragAmount).coerceIn(-maxSwipePx, 0f)
-                        if (next <= -maxSwipePx * 0.72f && !triggeredHaptic) {
-                            triggeredHaptic = true
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (dragMode == 0) {
+                            if (dragAmount < -1.5f) {
+                                dragMode = -1
+                            } else if (dragAmount > 1.5f) {
+                                // Left-to-right swipe: allow chat exit EVERYWHERE except on own outgoing message bubble
+                                dragMode = if (startedOnOwnBubble) 2 else 1
+                            }
                         }
-                        scope.launch { swipeOffset.snapTo(next) }
+                        when (dragMode) {
+                            1 -> onSwipeBackDrag(dragAmount)
+                            -1 -> {
+                                val next = (swipeOffset.value + dragAmount).coerceIn(-maxSwipePx, 0f)
+                                if (next <= -maxSwipePx * 0.72f && !triggeredHaptic) {
+                                    triggeredHaptic = true
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                                scope.launch { swipeOffset.snapTo(next) }
+                            }
+                            else -> Unit
+                        }
                     }
                 )
             }
@@ -3511,7 +3682,15 @@ private fun MessageBubbleRow(
                     )
                 }
             }
-            Box {
+            Box(
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    if (message.isOutgoing) {
+                        val pos = coords.positionInRoot()
+                        ownBubbleLeftInRoot = pos.x
+                        ownBubbleRightInRoot = pos.x + coords.size.width
+                    }
+                }
+            ) {
                 val isFramelessMedia = (message.media is MessageMediaUi.Sticker || message.media is MessageMediaUi.VideoNote) &&
                     message.text.isBlank() &&
                     message.replyTo == null &&
@@ -3868,6 +4047,7 @@ private fun MessageBubbleRow(
                                 InlineLoopingVideoBox(
                                     path = media.localPath!!,
                                     muted = true,
+                                    fillCrop = false,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(180.dp)
@@ -4479,10 +4659,26 @@ private fun MessageBubbleRow(
                         onClick = { showMenu = false; onEdit() }
                     )
                 }
-                if (onSaveFileAs != null) {
+                if (onSaveToDownloads != null) {
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
-                        text = { Text("Сохранить как файл") },
+                        text = {
+                            Text(
+                                when (message.media) {
+                                    is MessageMediaUi.Photo,
+                                    is MessageMediaUi.Video,
+                                    is MessageMediaUi.VideoNote -> "Сохранить в Галерею"
+                                    else -> "Сохранить в Загрузки"
+                                }
+                            )
+                        },
+                        onClick = { showMenu = false; onSaveToDownloads() }
+                    )
+                }
+                if (onSaveFileAs != null) {
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.FolderOpen, contentDescription = null) },
+                        text = { Text("Сохранить как…") },
                         onClick = { showMenu = false; onSaveFileAs() }
                     )
                 }

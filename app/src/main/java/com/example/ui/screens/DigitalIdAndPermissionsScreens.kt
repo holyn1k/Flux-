@@ -1,20 +1,17 @@
 package com.example.ui.screens
 
 import android.Manifest
-import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -34,7 +31,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Badge
-import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Contacts
@@ -44,10 +40,9 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -60,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -71,7 +67,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -86,35 +81,22 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.UserProfileUi
+import com.example.localization.FluxStrings
 import com.example.ui.components.FluxAvatar
 import com.example.ui.components.FluxBadge
 import com.example.ui.components.FluxVerifiedBadge
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.EncodeHintType
-import com.google.zxing.qrcode.QRCodeWriter
+import com.example.ui.components.MiniAppWebViewDialog
+import com.flux.shared.max.MaxResolvedLink
 import kotlinx.coroutines.launch
-
-private fun generateDigitalIdQrBitmap(content: String, sizePx: Int = 512): Bitmap? = runCatching {
-    val hints = mapOf(
-        EncodeHintType.MARGIN to 1,
-        EncodeHintType.CHARACTER_SET to "UTF-8"
-    )
-    val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
-    val pixels = IntArray(sizePx * sizePx)
-    for (y in 0 until sizePx) {
-        val offset = y * sizePx
-        for (x in 0 until sizePx) {
-            pixels[offset + x] = if (matrix.get(x, y)) android.graphics.Color.BLACK else android.graphics.Color.WHITE
-        }
-    }
-    Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888).apply {
-        setPixels(pixels, 0, sizePx, 0, 0, sizePx, sizePx)
-    }
-}.getOrNull()
 
 @Composable
 fun DigitalIdScreen(
     currentUser: UserProfileUi?,
+    strings: FluxStrings,
+    isDark: Boolean,
+    onResolveOfficialDigitalId: suspend () -> MaxResolvedLink,
+    onBuildMiniAppBridgeConfig: (botUserId: Long, chatId: Long, url: String, isDark: Boolean) -> String,
+    onOpenInAppLink: (String) -> Unit,
     onBack: () -> Unit,
     onFindUserById: suspend (String) -> UserProfileUi?,
     onOpenUserChat: suspend (Long) -> Unit,
@@ -129,39 +111,56 @@ fun DigitalIdScreen(
         currentUser?.lastName?.takeIf { it.isNotBlank() }
     ).joinToString(" ").ifBlank { "Пользователь MAX" }
     val idText = if (userId > 0L) userId.toString() else "—"
-    val digitalIdLink = if (userId > 0L) "flux://id/$userId" else "flux://id"
 
-    var boostBrightness by remember { mutableStateOf(false) }
+    var resolvingService by remember { mutableStateOf(false) }
+    var activeMiniApp by remember { mutableStateOf<MaxResolvedLink?>(null) }
+    var autoLaunchedOnce by remember { mutableStateOf(false) }
     var lookupInput by remember { mutableStateOf("") }
     var lookupBusy by remember { mutableStateOf(false) }
     var lookupResult by remember { mutableStateOf<UserProfileUi?>(null) }
     var lookupError by remember { mutableStateOf<String?>(null) }
 
-    val qrBitmap = remember(digitalIdLink) {
-        if (userId > 0L) generateDigitalIdQrBitmap(digitalIdLink, 520) else null
+    fun launchOfficialDigitalId() {
+        if (resolvingService) return
+        resolvingService = true
+        scope.launch {
+            val resolved = runCatching { onResolveOfficialDigitalId() }.getOrElse {
+                MaxResolvedLink(
+                    kind = "DIGITAL_ID_WEB",
+                    url = "https://max.ru/digitalid",
+                    title = "Цифровой ID MAX"
+                )
+            }
+            resolvingService = false
+            activeMiniApp = resolved
+        }
     }
 
-    // Safely boost screen brightness when user taps brightness mode, and restore on exit
-    DisposableEffect(boostBrightness) {
-        val activity = context as? Activity
-        val window = activity?.window
-        val prevBrightness = window?.attributes?.screenBrightness ?: -1f
-        if (boostBrightness && window != null) {
-            runCatching {
-                val attrs = window.attributes
-                attrs.screenBrightness = 0.95f
-                window.attributes = attrs
-            }
+    // Automatically open the official MAX «Цифровой ID» service page on first entry
+    LaunchedEffect(Unit) {
+        if (!autoLaunchedOnce) {
+            autoLaunchedOnce = true
+            launchOfficialDigitalId()
         }
-        onDispose {
-            if (boostBrightness && window != null) {
-                runCatching {
-                    val attrs = window.attributes
-                    attrs.screenBrightness = prevBrightness
-                    window.attributes = attrs
-                }
-            }
+    }
+
+    activeMiniApp?.let { app ->
+        val bridgeConfig = remember(app, isDark) {
+            onBuildMiniAppBridgeConfig(
+                app.userId ?: 0L,
+                app.chatId ?: 0L,
+                app.url,
+                isDark
+            )
         }
+        MiniAppWebViewDialog(
+            title = app.title.ifBlank { "Цифровой ID" },
+            url = app.url,
+            strings = strings,
+            bridgeConfigJson = bridgeConfig,
+            onOpenInAppLink = onOpenInAppLink,
+            onDismiss = { activeMiniApp = null }
+        )
     }
 
     SettingsSubScaffold(title = "Цифровой ID", onBack = onBack) {
@@ -173,11 +172,11 @@ fun DigitalIdScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Digital ID Pass Card
+            // Official MAX Digital ID Service Card (Gosuslugi / Age Verification / Passport — NO brightness button)
             Surface(
-                shape = RoundedCornerShape(26.dp),
+                shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)),
+                border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -195,66 +194,34 @@ fun DigitalIdScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Badge,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = "FLUX DIGITAL ID",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-
-                        Surface(
-                            shape = CircleShape,
-                            color = if (boostBrightness) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier
-                                .clickable { boostBrightness = !boostBrightness }
-                                .testTag("digital_id_brightness_toggle")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.BrightnessHigh,
-                                    contentDescription = "Максимальная яркость QR",
-                                    tint = if (boostBrightness) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = if (boostBrightness) "Яркость макс." else "Яркость",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (boostBrightness) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.VerifiedUser,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "ОФИЦИАЛЬНЫЙ СЕРВИС MAX • ГОСУСЛУГИ",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         }
                     }
 
                     FluxAvatar(
                         title = displayName,
                         localPath = currentUser?.avatarLocalPath,
-                        size = 76.dp
+                        size = 72.dp
                     )
 
                     Row(
@@ -274,79 +241,34 @@ fun DigitalIdScreen(
                         FluxBadge(userId = userId, displayName = displayName, size = 19.dp)
                     }
 
-                    val meta = buildString {
-                        currentUser?.username?.takeIf { it.isNotBlank() }?.let { append("@$it") }
-                        currentUser?.phoneNumber?.takeIf { it.isNotBlank() }?.let {
-                            if (isNotEmpty()) append(" • ")
-                            append(it)
-                        }
-                    }
-                    if (meta.isNotEmpty()) {
-                        Text(
-                            text = meta,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text(
+                        text = "Оригинальный сервис «Цифровой ID» в MAX: подтверждение возраста 18+ на кассе, паспорт, СНИЛС, полис ОМС и льготы через ЕСИА (Госуслуги).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
 
-                    // Prominent numeric ID pill
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                    Button(
+                        onClick = { launchOfficialDigitalId() },
+                        enabled = !resolvingService,
                         modifier = Modifier
-                            .clickable {
-                                if (userId > 0L) {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("Digital ID", idText))
-                                    onNotify("ID $idText скопирован")
-                                }
-                            }
-                            .testTag("digital_id_number_pill")
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("digital_id_open_official_service")
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "ID: $idText",
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                        if (resolvingService) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
                             )
-                            Icon(
-                                imageVector = Icons.Rounded.ContentCopy,
-                                contentDescription = "Скопировать ID",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Подключение к сервису MAX…")
+                        } else {
+                            Icon(Icons.Rounded.Badge, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Открыть Цифровой ID MAX", fontWeight = FontWeight.SemiBold)
                         }
-                    }
-
-                    // QR Code Container
-                    if (qrBitmap != null) {
-                        Surface(
-                            shape = RoundedCornerShape(22.dp),
-                            color = Color.White,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)),
-                            modifier = Modifier.padding(top = 4.dp)
-                        ) {
-                            Image(
-                                bitmap = qrBitmap.asImageBitmap(),
-                                contentDescription = "QR-код цифрового ID",
-                                modifier = Modifier
-                                    .size(210.dp)
-                                    .padding(14.dp)
-                            )
-                        }
-                        Text(
-                            text = "Покажите QR-код или отправьте ваш цифровой ID, чтобы вас нашли в Flux и MAX без номера телефона",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 8.dp)
-                        )
                     }
 
                     Row(
@@ -357,35 +279,34 @@ fun DigitalIdScreen(
                             onClick = {
                                 if (userId > 0L) {
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("Digital ID", idText))
-                                    onNotify("Цифровой ID $idText скопирован")
+                                    cm.setPrimaryClip(ClipData.newPlainText("MAX ID", idText))
+                                    onNotify("ID $idText скопирован")
                                 }
                             },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("digital_id_copy_button")
                         ) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Копировать ID", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("ID: $idText", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
 
-                        Button(
+                        OutlinedButton(
                             onClick = {
-                                val text = "Мой цифровой ID в Flux / MAX: $idText\n$digitalIdLink"
-                                val share = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, text)
-                                }
-                                context.startActivity(Intent.createChooser(share, "Поделиться цифровым ID"))
+                                activeMiniApp = MaxResolvedLink(
+                                    kind = "DIGITAL_ID_WEB",
+                                    url = "https://www.gosuslugi.ru/",
+                                    title = "Госуслуги"
+                                )
                             },
                             modifier = Modifier
                                 .weight(1f)
-                                .testTag("digital_id_share_button")
+                                .testTag("digital_id_open_gosuslugi")
                         ) {
-                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Поделиться", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Госуслуги", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -458,7 +379,7 @@ fun DigitalIdScreen(
                                 color = MaterialTheme.colorScheme.onPrimary
                             )
                         } else {
-                            Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Найти по ID")
                         }

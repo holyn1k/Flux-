@@ -6,7 +6,12 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.drawable.Animatable
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.DrawableWrapper
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.HapticFeedbackConstants
@@ -14,6 +19,7 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.JsResult
+import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -54,8 +60,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.GifBox
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
@@ -65,7 +77,11 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -78,7 +94,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -115,10 +134,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImagePainter
 import coil.compose.rememberAsyncImagePainter
 import com.airbnb.lottie.compose.LottieAnimation
 import com.airbnb.lottie.compose.LottieCompositionSpec
@@ -286,6 +307,91 @@ fun RichFormattedMessageText(
     )
 }
 
+private fun startAnimatedStickerDrawable(drawable: Drawable?) {
+    var cur: Drawable? = drawable
+    var depth = 0
+    while (cur != null && depth < 5) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && cur is AnimatedImageDrawable) {
+            runCatching {
+                cur.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+                cur.setVisible(true, true)
+                cur.stop()
+                cur.start()
+            }
+            return
+        }
+        if (cur is Animatable) {
+            runCatching {
+                cur.setVisible(true, true)
+                cur.stop()
+                cur.start()
+            }
+            return
+        }
+        cur = when {
+            cur is coil.drawable.ScaleDrawable -> cur.child
+            cur is DrawableWrapper -> cur.drawable
+            else -> null
+        }
+        depth++
+    }
+}
+
+@Composable
+private fun AnimatedStickerImage(
+    data: Any,
+    contentDescription: String,
+    size: Dp,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val isUltraLite = com.example.ui.theme.LocalFluxVisualConfig.current.isUltraLite
+    // Unique mount key ensures fresh animated drawable every time a chat is closed & reopened
+    val mountNonce = remember { System.nanoTime() }
+    val req = remember(data, mountNonce, isUltraLite) {
+        coil.request.ImageRequest.Builder(context)
+            .data(data)
+            .apply {
+                if (isUltraLite) {
+                    size(192, 192)
+                    memoryCachePolicy(coil.request.CachePolicy.ENABLED)
+                    allowRgb565(true)
+                    setParameter("coil#repeat_count", 0)
+                } else {
+                    memoryCachePolicy(coil.request.CachePolicy.DISABLED)
+                    allowHardware(false)
+                    allowRgb565(false)
+                    setParameter("coil#repeat_count", -1)
+                }
+            }
+            .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+            .crossfade(false)
+            .build()
+    }
+    val painter = rememberAsyncImagePainter(model = req)
+    val painterState = painter.state
+    LaunchedEffect(painterState, mountNonce, isUltraLite) {
+        if (!isUltraLite && painterState is AsyncImagePainter.State.Success) {
+            startAnimatedStickerDrawable(painterState.result.drawable)
+        }
+    }
+    DisposableEffect(painterState, isUltraLite) {
+        if (!isUltraLite && painterState is AsyncImagePainter.State.Success) {
+            startAnimatedStickerDrawable(painterState.result.drawable)
+        }
+        onDispose { }
+    }
+    Image(
+        painter = painter,
+        contentDescription = contentDescription,
+        contentScale = ContentScale.Fit,
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(12.dp))
+            .then(modifier)
+    )
+}
+
 @Composable
 fun StickerBubbleView(
     sticker: MessageMediaUi.Sticker,
@@ -301,15 +407,19 @@ fun StickerBubbleView(
             val low = u.substringBefore("?").lowercase()
             low.endsWith(".json") || low.endsWith(".tgs") || low.endsWith(".lottie")
         }
+    val videoRemoteUrl = remoteUrl?.takeIf { u ->
+        val low = u.substringBefore("?").lowercase()
+        low.endsWith(".mp4") || low.endsWith(".webm")
+    }
 
-    val isRasterRemote = remoteUrl != null && run {
+    val isRasterRemote = remoteUrl != null && videoRemoteUrl == null && run {
         val low = remoteUrl.substringBefore("?").lowercase()
         !low.endsWith(".json") && !low.endsWith(".tgs") && !low.endsWith(".lottie")
     }
 
     val clickMod = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
 
-    // 1. Remote Lottie / TGS animated sticker (download + gunzip + disk cache)
+    // 1. Remote Lottie / TGS animated sticker (downloaded via MAX OkHttp client + disk cache + fresh playback on every mount)
     if (localPath == null && lottieRemoteUrl != null) {
         var loadedJson by remember(lottieRemoteUrl) { mutableStateOf<String?>(null) }
         LaunchedEffect(lottieRemoteUrl) {
@@ -318,15 +428,15 @@ fun StickerBubbleView(
                     val cacheDir = File(context.cacheDir, "lottie_stickers").apply { mkdirs() }
                     val cacheFile = File(cacheDir, "${lottieRemoteUrl.hashCode().toUInt()}.json")
                     if (cacheFile.exists() && cacheFile.length() > 16L) {
-                        return@runCatching cacheFile.readText()
+                        val cached = cacheFile.readText()
+                        if (cached.trimStart().startsWith("{")) return@runCatching cached
                     }
-                    val conn = (java.net.URL(lottieRemoteUrl).openConnection() as java.net.HttpURLConnection).apply {
-                        connectTimeout = 8_000
-                        readTimeout = 10_000
-                        instanceFollowRedirects = true
-                    }
-                    val rawBytes = conn.inputStream.use { it.readBytes() }
-                    conn.disconnect()
+                    val req = okhttp3.Request.Builder().url(lottieRemoteUrl).get().build()
+                    val rawBytes = com.flux.shared.max.platformMaxOkHttpClient()
+                        .newCall(req)
+                        .execute()
+                        .use { resp -> if (resp.isSuccessful) resp.body?.bytes() else null }
+                        ?: return@runCatching null
                     if (rawBytes.isEmpty()) return@runCatching null
                     val isGzip = rawBytes.size >= 2 && rawBytes[0] == 0x1f.toByte() && rawBytes[1] == 0x8b.toByte()
                     val jsonStr = if (isGzip) {
@@ -342,20 +452,21 @@ fun StickerBubbleView(
             }
         }
         if (!loadedJson.isNullOrBlank()) {
+            val isUltraLite = com.example.ui.theme.LocalFluxVisualConfig.current.isUltraLite
             val composition by rememberLottieComposition(
                 spec = LottieCompositionSpec.JsonString(loadedJson!!),
-                cacheKey = lottieRemoteUrl
+                cacheKey = null
             )
             if (composition != null) {
                 val progress by com.airbnb.lottie.compose.animateLottieCompositionAsState(
                     composition = composition,
-                    isPlaying = true,
-                    restartOnPlay = true,
-                    iterations = LottieConstants.IterateForever
+                    isPlaying = !isUltraLite,
+                    restartOnPlay = !isUltraLite,
+                    iterations = if (isUltraLite) 1 else LottieConstants.IterateForever
                 )
                 LottieAnimation(
                     composition = composition,
-                    progress = { progress },
+                    progress = { if (isUltraLite) 0f else progress },
                     modifier = Modifier
                         .size(size)
                         .clip(RoundedCornerShape(12.dp))
@@ -364,68 +475,36 @@ fun StickerBubbleView(
                 return
             }
         }
-        // While Lottie loads or if fallback needed, render static/animated raster preview if available
         if (isRasterRemote && remoteUrl != null) {
-            val req = remember(remoteUrl) {
-                coil.request.ImageRequest.Builder(context)
-                    .data(remoteUrl)
-                    // Disable RAM cache for stickers so AnimatedImageDrawable always starts fresh on chat reopen
-                    .memoryCachePolicy(coil.request.CachePolicy.DISABLED)
-                    .diskCachePolicy(coil.request.CachePolicy.ENABLED)
-                    .setParameter("coil#repeat_count", -1)
-                    .crossfade(false)
-                    .build()
-            }
-            val painter = rememberAsyncImagePainter(
-                model = req,
-                onSuccess = { state ->
-                    val d = state.result.drawable
-                    if (d is android.graphics.drawable.Animatable && !d.isRunning) {
-                        runCatching { d.start() }
-                    }
-                }
-            )
-            Image(
-                painter = painter,
+            AnimatedStickerImage(
+                data = remoteUrl,
                 contentDescription = sticker.emoji.ifBlank { "Sticker" },
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .size(size)
-                    .clip(RoundedCornerShape(12.dp))
-                    .then(clickMod)
+                size = size,
+                modifier = clickMod
             )
             return
         }
     }
 
-    if (localPath == null && isRasterRemote && remoteUrl != null) {
-        val req = remember(remoteUrl) {
-            coil.request.ImageRequest.Builder(context)
-                .data(remoteUrl)
-                // Disable RAM cache for stickers so AnimatedImageDrawable/GifDrawable always replays after reopening chat
-                .memoryCachePolicy(coil.request.CachePolicy.DISABLED)
-                .diskCachePolicy(coil.request.CachePolicy.ENABLED)
-                .setParameter("coil#repeat_count", -1)
-                .crossfade(false)
-                .build()
-        }
-        val painter = rememberAsyncImagePainter(
-            model = req,
-            onSuccess = { state ->
-                val d = state.result.drawable
-                if (d is android.graphics.drawable.Animatable && !d.isRunning) {
-                    runCatching { d.start() }
-                }
-            }
-        )
-        Image(
-            painter = painter,
-            contentDescription = sticker.emoji.ifBlank { "Sticker" },
-            contentScale = ContentScale.Fit,
+    if (localPath == null && videoRemoteUrl != null) {
+        InlineLoopingVideoBox(
+            path = videoRemoteUrl,
+            muted = true,
+            fillCrop = false,
             modifier = Modifier
                 .size(size)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .then(clickMod)
+        )
+        return
+    }
+
+    if (localPath == null && isRasterRemote && remoteUrl != null) {
+        AnimatedStickerImage(
+            data = remoteUrl,
+            contentDescription = sticker.emoji.ifBlank { "Sticker" },
+            size = size,
+            modifier = clickMod
         )
         return
     }
@@ -455,19 +534,20 @@ fun StickerBubbleView(
                 }.getOrNull()
             }
             if (!lottieJson.isNullOrBlank()) {
+                val isUltraLite = com.example.ui.theme.LocalFluxVisualConfig.current.isUltraLite
                 val composition by rememberLottieComposition(
                     spec = LottieCompositionSpec.JsonString(lottieJson),
-                    cacheKey = localPath
+                    cacheKey = null
                 )
                 val progress by com.airbnb.lottie.compose.animateLottieCompositionAsState(
                     composition = composition,
-                    isPlaying = true,
-                    restartOnPlay = true,
-                    iterations = LottieConstants.IterateForever
+                    isPlaying = !isUltraLite,
+                    restartOnPlay = !isUltraLite,
+                    iterations = if (isUltraLite) 1 else LottieConstants.IterateForever
                 )
                 LottieAnimation(
                     composition = composition,
-                    progress = { progress },
+                    progress = { if (isUltraLite) 0f else progress },
                     modifier = Modifier.size(size).then(clickMod)
                 )
             } else {
@@ -478,6 +558,7 @@ fun StickerBubbleView(
             InlineLoopingVideoBox(
                 path = localPath,
                 muted = true,
+                fillCrop = false,
                 modifier = Modifier
                     .size(size)
                     .clip(RoundedCornerShape(14.dp))
@@ -485,27 +566,11 @@ fun StickerBubbleView(
             )
         }
         StickerFormatKind.WEBP -> {
-            val localReq = remember(localPath) {
-                coil.request.ImageRequest.Builder(context)
-                    .data(File(localPath))
-                    .memoryCachePolicy(coil.request.CachePolicy.DISABLED)
-                    .setParameter("coil#repeat_count", -1)
-                    .crossfade(false)
-                    .build()
-            }
-            val painter = rememberAsyncImagePainter(
-                model = localReq,
-                onSuccess = { state ->
-                    val d = state.result.drawable
-                    if (d is android.graphics.drawable.Animatable && !d.isRunning) {
-                        runCatching { d.start() }
-                    }
-                }
-            )
-            Image(
-                painter = painter,
-                contentDescription = sticker.emoji,
-                modifier = Modifier.size(size).then(clickMod)
+            AnimatedStickerImage(
+                data = File(localPath),
+                contentDescription = sticker.emoji.ifBlank { "Sticker" },
+                size = size,
+                modifier = clickMod
             )
         }
     }
@@ -741,15 +806,35 @@ fun VideoNoteBubble(
     }
 }
 
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun InlineLoopingVideoBox(
     path: String,
     muted: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    fillCrop: Boolean = true
 ) {
     val context = LocalContext.current
+    val isUltraLite = com.example.ui.theme.LocalFluxVisualConfig.current.isUltraLite
+    var userActivated by remember(path) { mutableStateOf(false) }
+    if (isUltraLite && !userActivated) {
+        Box(
+            modifier = modifier
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .clickable { userActivated = true },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = "Воспроизвести",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(32.dp)
+            )
+        }
+        return
+    }
     val player = remember(path) {
-        val uri = if (path.startsWith("http", ignoreCase = true)) {
+        val uri = if (path.startsWith("http", ignoreCase = true) || path.startsWith("content://", ignoreCase = true)) {
             Uri.parse(path)
         } else {
             Uri.fromFile(File(path))
@@ -770,14 +855,420 @@ fun InlineLoopingVideoBox(
             PlayerView(ctx).apply {
                 this.player = player
                 useController = false
+                resizeMode = if (fillCrop) {
+                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                } else {
+                    AspectRatioFrameLayout.RESIZE_MODE_FIT
+                }
                 layoutParams = FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
             }
         },
+        update = { pv ->
+            pv.resizeMode = if (fillCrop) {
+                AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            } else {
+                AspectRatioFrameLayout.RESIZE_MODE_FIT
+            }
+        },
         modifier = modifier
     )
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+fun FluxFullscreenVideoPlayerDialog(
+    videoSource: String,
+    strings: FluxStrings,
+    onDismiss: () -> Unit,
+    onSaveVideo: (() -> Unit)? = null
+) {
+    val context = LocalContext.current
+    val speeds = remember { listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
+
+    var isPlaying by remember { mutableStateOf(true) }
+    var isMuted by remember { mutableStateOf(false) }
+    var isLooping by remember { mutableStateOf(true) }
+    var zoomFill by remember { mutableStateOf(false) }
+    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var positionMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var isSeeking by remember { mutableStateOf(false) }
+    var showControls by remember { mutableStateOf(true) }
+    var isBuffering by remember { mutableStateOf(true) }
+    var videoAspectRatio by remember { mutableFloatStateOf(0f) }
+
+    val player = remember(videoSource) {
+        val uri = if (
+            videoSource.startsWith("http://", ignoreCase = true) ||
+            videoSource.startsWith("https://", ignoreCase = true) ||
+            videoSource.startsWith("content://", ignoreCase = true)
+        ) {
+            Uri.parse(videoSource)
+        } else {
+            Uri.fromFile(File(videoSource))
+        }
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(uri))
+            repeatMode = Player.REPEAT_MODE_ALL
+            prepare()
+            playWhenReady = true
+        }
+    }
+
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
+                val dur = player.duration
+                if (dur > 0L) durationMs = dur
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    val rotated = videoSize.unappliedRotationDegrees == 90 || videoSize.unappliedRotationDegrees == 270
+                    val w = if (rotated) videoSize.height.toFloat() else videoSize.width.toFloat()
+                    val h = if (rotated) videoSize.width.toFloat() else videoSize.height.toFloat()
+                    val ratio = (w * videoSize.pixelWidthHeightRatio) / h
+                    if (ratio.isFinite() && ratio > 0.15f && ratio < 6f) {
+                        videoAspectRatio = ratio
+                    }
+                }
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+        }
+    }
+
+    LaunchedEffect(player) {
+        while (true) {
+            if (!isSeeking) {
+                positionMs = player.currentPosition.coerceAtLeast(0L)
+                val dur = player.duration
+                if (dur > 0L) durationMs = dur
+            }
+            kotlinx.coroutines.delay(200L)
+        }
+    }
+
+    fun formatMs(ms: Long): String {
+        val totalSec = (ms / 1000L).coerceAtLeast(0L)
+        val mins = totalSec / 60L
+        val secs = totalSec % 60L
+        return "%d:%02d".format(mins, secs)
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null
+                ) { showControls = !showControls },
+            contentAlignment = Alignment.Center
+        ) {
+            val playerModifier = if (!zoomFill && videoAspectRatio > 0.15f) {
+                Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(videoAspectRatio, matchHeightConstraintsFirst = videoAspectRatio < 1f)
+            } else {
+                Modifier.fillMaxSize()
+            }
+
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        this.player = player
+                        useController = false
+                        setKeepContentOnPlayerReset(true)
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    }
+                },
+                update = { pv ->
+                    pv.resizeMode = if (zoomFill) {
+                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    } else {
+                        AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
+                },
+                modifier = playerModifier
+            )
+
+            if (isBuffering) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 3.dp,
+                    modifier = Modifier.size(44.dp)
+                )
+            }
+
+            // Top bar
+            AnimatedVisibility(
+                visible = showControls,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.52f))
+                        .statusBarsPadding()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("video_player_close")
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = strings.close, tint = Color.White)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        IconButton(
+                            onClick = {
+                                isMuted = !isMuted
+                                player.volume = if (isMuted) 0f else 1f
+                            },
+                            modifier = Modifier.testTag("video_player_mute")
+                        ) {
+                            Icon(
+                                imageVector = if (isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                                contentDescription = if (isMuted) "Включить звук" else "Выключить звук",
+                                tint = Color.White
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                isLooping = !isLooping
+                                player.repeatMode = if (isLooping) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
+                            },
+                            modifier = Modifier.testTag("video_player_loop")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Repeat,
+                                contentDescription = "Повтор",
+                                tint = if (isLooping) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.6f)
+                            )
+                        }
+                        if (onSaveVideo != null) {
+                            IconButton(
+                                onClick = onSaveVideo,
+                                modifier = Modifier.testTag("video_player_save")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = "Сохранить видео",
+                                    tint = Color.White
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { zoomFill = !zoomFill },
+                            modifier = Modifier.testTag("video_player_aspect")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AspectRatio,
+                                contentDescription = if (zoomFill) "Вписать" else "Заполнить",
+                                tint = if (zoomFill) MaterialTheme.colorScheme.primary else Color.White
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Center transport controls (-10s, Play/Pause, +10s)
+            AnimatedVisibility(
+                visible = showControls && !isBuffering,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(26.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.56f),
+                        modifier = Modifier.size(52.dp)
+                    ) {
+                        IconButton(
+                            onClick = {
+                                val next = (player.currentPosition - 10_000L).coerceAtLeast(0L)
+                                player.seekTo(next)
+                                positionMs = next
+                            },
+                            modifier = Modifier.testTag("video_player_rewind_10")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Replay10,
+                                contentDescription = "-10 сек",
+                                tint = Color.White,
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.65f),
+                        modifier = Modifier.size(68.dp)
+                    ) {
+                        IconButton(
+                            onClick = {
+                                if (player.isPlaying) {
+                                    player.pause()
+                                } else {
+                                    if (player.playbackState == Player.STATE_ENDED) {
+                                        player.seekTo(0L)
+                                    }
+                                    player.play()
+                                }
+                            },
+                            modifier = Modifier.testTag("video_player_play_pause")
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPlaying) "Пауза" else "Воспроизвести",
+                                tint = Color.White,
+                                modifier = Modifier.size(38.dp)
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.56f),
+                        modifier = Modifier.size(52.dp)
+                    ) {
+                        IconButton(
+                            onClick = {
+                                val maxPos = durationMs.coerceAtLeast(player.currentPosition + 10_000L)
+                                val next = (player.currentPosition + 10_000L).coerceAtMost(maxPos)
+                                player.seekTo(next)
+                                positionMs = next
+                            },
+                            modifier = Modifier.testTag("video_player_forward_10")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Forward10,
+                                contentDescription = "+10 сек",
+                                tint = Color.White,
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Bottom seek bar + speed selector pills
+            AnimatedVisibility(
+                visible = showControls,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.62f))
+                        .navigationBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val safeDuration = durationMs.coerceAtLeast(1L)
+                    Slider(
+                        value = (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f),
+                        onValueChange = { frac ->
+                            isSeeking = true
+                            positionMs = (frac * safeDuration).toLong()
+                        },
+                        onValueChangeFinished = {
+                            player.seekTo(positionMs)
+                            isSeeking = false
+                        },
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = MaterialTheme.colorScheme.primary,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.30f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("video_player_slider")
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${formatMs(positionMs)} / ${formatMs(durationMs)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White
+                        )
+                        Text(
+                            text = if (zoomFill) "Заполнение" else "По размеру",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.72f)
+                        )
+                    }
+
+                    // Playback speed chips (0.5x .. 2x)
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(speeds) { spd ->
+                            val selected = kotlin.math.abs(playbackSpeed - spd) < 0.01f
+                            val label = if (spd == 1.0f) "1x" else if (spd == 2.0f) "2x" else "${spd}x"
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.16f),
+                                modifier = Modifier
+                                    .clickable {
+                                        playbackSpeed = spd
+                                        player.setPlaybackSpeed(spd)
+                                    }
+                                    .testTag("video_player_speed_$label")
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -2007,7 +2498,7 @@ fun MiniAppWebViewDialog(
                                                 view?.loadUrl(upgraded)
                                                 true
                                             }
-                                            "mailto", "tel" -> {
+                                            "mailto", "tel", "gosuslugi", "esia", "max", "oneme" -> {
                                                 runCatching {
                                                     context.startActivity(Intent(Intent.ACTION_VIEW, targetUri))
                                                 }
@@ -2033,6 +2524,12 @@ fun MiniAppWebViewDialog(
                                 }
 
                                 webChromeClient = object : WebChromeClient() {
+                                    override fun onPermissionRequest(request: PermissionRequest?) {
+                                        if (request != null) {
+                                            runCatching { request.grant(request.resources) }
+                                        }
+                                    }
+
                                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                         loadProgress = newProgress
                                     }

@@ -5,6 +5,7 @@ import CoreLocation
 import AVFoundation
 import AVKit
 import Compression
+import ImageIO
 
 // =============================================================================
 // 1. Animated Lottie / TGS Sticker Player (Zero-Dependency Native SwiftUI)
@@ -35,7 +36,7 @@ private final class FluxLottieCache {
         }
         guard let url = URL(string: urlString) else { return nil }
         do {
-            let (rawData, _) = try await URLSession.shared.data(from: url)
+            let (rawData, _) = try await FluxMediaSession.shared.session.data(from: url)
             guard !rawData.isEmpty else { return nil }
             let jsonData: Data
             if rawData.count >= 2 && rawData[0] == 0x1F && rawData[1] == 0x8B {
@@ -284,6 +285,96 @@ private final class FluxParsedLottie: NSObject {
     }
 }
 
+private final class FluxDecodedAnimatedRaster: NSObject {
+    let frames: [UIImage]
+    let cumulativeTimes: [Double]
+    let totalDuration: Double
+
+    init(frames: [UIImage], durations: [Double]) {
+        self.frames = frames
+        var acc: [Double] = []
+        var total = 0.0
+        for d in durations {
+            total += max(0.03, d)
+            acc.append(total)
+        }
+        self.cumulativeTimes = acc
+        self.totalDuration = max(0.1, total)
+    }
+
+    func frame(at elapsed: Double) -> UIImage {
+        guard frames.count > 1 else { return frames.first ?? UIImage() }
+        let t = elapsed.truncatingRemainder(dividingBy: totalDuration)
+        for (idx, end) in cumulativeTimes.enumerated() where t <= end {
+            return frames[idx]
+        }
+        return frames.last ?? UIImage()
+    }
+}
+
+private final class FluxAnimatedRasterCache {
+    static let shared = FluxAnimatedRasterCache()
+    private let memory = NSCache<NSString, FluxDecodedAnimatedRaster>()
+
+    init() {
+        memory.countLimit = 48
+    }
+
+    func load(urlString: String) async -> FluxDecodedAnimatedRaster? {
+        if let hit = memory.object(forKey: urlString as NSString) {
+            return hit
+        }
+        guard let url = URL(string: urlString) else { return nil }
+        do {
+            let (data, _) = try await FluxMediaSession.shared.session.data(from: url)
+            guard !data.isEmpty,
+                  let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+            let count = CGImageSourceGetCount(source)
+            guard count > 1 else { return nil }
+            let maxFrames = min(count, 90)
+            var images: [UIImage] = []
+            var durations: [Double] = []
+            images.reserveCapacity(maxFrames)
+            durations.reserveCapacity(maxFrames)
+
+            let thumbOpts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: 320,
+                kCGImageSourceCreateThumbnailWithTransform: true
+            ]
+
+            for i in 0..<maxFrames {
+                let cgImg = CGImageSourceCreateThumbnailAtIndex(source, i, thumbOpts as CFDictionary)
+                    ?? CGImageSourceCreateImageAtIndex(source, i, nil)
+                guard let cgImg else { continue }
+                images.append(UIImage(cgImage: cgImg))
+                durations.append(Self.frameDelay(source: source, index: i))
+            }
+            guard images.count > 1 else { return nil }
+            let decoded = FluxDecodedAnimatedRaster(frames: images, durations: durations)
+            memory.setObject(decoded, forKey: urlString as NSString)
+            return decoded
+        } catch {
+            return nil
+        }
+    }
+
+    private static func frameDelay(source: CGImageSource, index: Int) -> Double {
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] else {
+            return 0.08
+        }
+        if let webp = props[kCGImagePropertyWebPDictionary] as? [CFString: Any] {
+            if let d = webp[kCGImagePropertyWebPUnclampedDelayTime] as? Double, d > 0.01 { return d }
+            if let d = webp[kCGImagePropertyWebPDelayTime] as? Double, d > 0.01 { return d }
+        }
+        if let gif = props[kCGImagePropertyGIFDictionary] as? [CFString: Any] {
+            if let d = gif[kCGImagePropertyGIFUnclampedDelayTime] as? Double, d > 0.01 { return d }
+            if let d = gif[kCGImagePropertyGIFDelayTime] as? Double, d > 0.01 { return d }
+        }
+        return 0.08
+    }
+}
+
 struct FluxLottieTgsStickerView: View {
     let lottieUrl: String?
     let fallbackImageUrl: String?
@@ -291,11 +382,19 @@ struct FluxLottieTgsStickerView: View {
     let size: CGFloat
 
     @State private var parsed: FluxParsedLottie? = nil
+    @State private var animatedRaster: FluxDecodedAnimatedRaster? = nil
     @State private var appearNonce: Int = 0
+    @State private var startDate: Date = Date()
     @State private var isPlaying: Bool = true
+    @AppStorage("flux_ultra_optimization") private var ultraOptimization: Bool = false
 
     private var candidateLottieUrl: String? {
-        if let l = lottieUrl, !l.isEmpty { return l }
+        if let l = lottieUrl, !l.isEmpty {
+            let low = l.lowercased()
+            if low.hasSuffix(".tgs") || low.hasSuffix(".json") || low.contains("lottie") {
+                return l
+            }
+        }
         if let u = fallbackImageUrl {
             let low = u.lowercased()
             if low.hasSuffix(".tgs") || low.hasSuffix(".json") || low.contains("lottie") {
@@ -305,13 +404,30 @@ struct FluxLottieTgsStickerView: View {
         return nil
     }
 
+    private var candidateRasterUrl: String? {
+        if let u = fallbackImageUrl, u.hasPrefix("http") {
+            let low = u.lowercased()
+            if !low.hasSuffix(".tgs") && !low.hasSuffix(".json") {
+                return u
+            }
+        }
+        if let l = lottieUrl, l.hasPrefix("http") {
+            let low = l.lowercased()
+            if !low.hasSuffix(".tgs") && !low.hasSuffix(".json") && !low.contains("lottie") {
+                return l
+            }
+        }
+        return nil
+    }
+
     var body: some View {
         ZStack {
             if let doc = parsed {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying)) { timeline in
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying || ultraOptimization)) { timeline in
                     Canvas { ctx, canvasSize in
                         let duration = max(0.2, (doc.op - doc.ip) / doc.fr)
-                        let elapsed = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: duration)
+                        let rawElapsed = ultraOptimization ? 0 : max(0, timeline.date.timeIntervalSince(startDate))
+                        let elapsed = rawElapsed.truncatingRemainder(dividingBy: duration)
                         let frame = doc.ip + (elapsed / duration) * (doc.op - doc.ip)
                         let scaleX = canvasSize.width / max(1, doc.width)
                         let scaleY = canvasSize.height / max(1, doc.height)
@@ -351,10 +467,16 @@ struct FluxLottieTgsStickerView: View {
                 }
                 .id("lottie_\(candidateLottieUrl ?? "")_\(appearNonce)")
                 .frame(width: size, height: size)
-            } else if let img = fallbackImageUrl,
-                      img.hasPrefix("http"),
-                      !img.lowercased().hasSuffix(".tgs"),
-                      !img.lowercased().hasSuffix(".json") {
+            } else if let anim = animatedRaster {
+                TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !isPlaying || ultraOptimization)) { timeline in
+                    let elapsed = ultraOptimization ? 0 : max(0, timeline.date.timeIntervalSince(startDate))
+                    Image(uiImage: anim.frame(at: elapsed))
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: size, height: size)
+                }
+                .id("raster_\(candidateRasterUrl ?? "")_\(appearNonce)")
+            } else if let img = candidateRasterUrl {
                 FluxRemoteImageView(urlString: img, contentMode: .fit, placeholderColor: .clear)
                     .frame(width: size, height: size)
             } else {
@@ -364,18 +486,27 @@ struct FluxLottieTgsStickerView: View {
             }
         }
         .onAppear {
+            startDate = Date()
             isPlaying = true
             appearNonce &+= 1
         }
         .onDisappear {
             isPlaying = false
         }
-        .task(id: "\(candidateLottieUrl ?? "")|\(appearNonce)") {
-            guard let url = candidateLottieUrl else { return }
-            if parsed == nil {
-                let loaded = await FluxLottieCache.shared.load(urlString: url)
+        .task(id: "\(candidateLottieUrl ?? "")|\(candidateRasterUrl ?? "")|\(appearNonce)") {
+            if let lUrl = candidateLottieUrl, parsed == nil {
+                let loaded = await FluxLottieCache.shared.load(urlString: lUrl)
                 if !Task.isCancelled, let loaded {
                     parsed = loaded
+                    startDate = Date()
+                    return
+                }
+            }
+            if parsed == nil, let rUrl = candidateRasterUrl, animatedRaster == nil {
+                let loadedRaster = await FluxAnimatedRasterCache.shared.load(urlString: rUrl)
+                if !Task.isCancelled, let loadedRaster {
+                    animatedRaster = loadedRaster
+                    startDate = Date()
                 }
             }
         }

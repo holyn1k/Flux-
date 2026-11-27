@@ -2632,6 +2632,7 @@ private struct FluxAppearanceSettingsView: View {
     @AppStorage("flux_custom_incoming_hex") private var customIncomingHex: String = "#FFFFFF"
     @AppStorage("flux_custom_wall_top_hex") private var customWallTopHex: String = "#F4F8FF"
     @AppStorage("flux_custom_wall_bottom_hex") private var customWallBottomHex: String = "#E4EEFF"
+    @AppStorage("flux_ultra_optimization") private var ultraOptimization: Bool = false
 
     let strings: FluxStrings
     let palette: FluxPalette
@@ -2646,7 +2647,26 @@ private struct FluxAppearanceSettingsView: View {
     var body: some View {
         Form {
             Section {
-                let isGlassPreview = glassInterfaceEnabled || chatDesignStyle == "glass"
+                Toggle(isOn: $ultraOptimization) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(langCode == "ru" ? "Ультра-оптимизация (слабые устройства)" : "Ultra Optimization (Low-End Devices)")
+                            .font(.subheadline.bold())
+                        Text(
+                            langCode == "ru"
+                                ? "Отключает стекло, градиенты, тени, анимации и авто-воспроизведение стикеров для максимальной скорости"
+                                : "Disables glass, gradients, shadows, animations and sticker auto-play for maximum speed"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(palette.primary)
+            } header: {
+                Text(langCode == "ru" ? "Производительность" : "Performance")
+            }
+
+            Section {
+                let isGlassPreview = !ultraOptimization && (glassInterfaceEnabled || chatDesignStyle == "glass")
                 let previewRadius: CGFloat = bubbleRadius
                 VStack(spacing: 8) {
                     HStack {

@@ -96,7 +96,8 @@ data class UserAppPreferences(
     val privacyBlockScreenshots: Boolean = false,
     val privacyLockScreenHidePreview: Boolean = false,
     val cacheAutoCleanEnabled: Boolean = true,
-    val cacheMaxSizeMb: Int = 100
+    val cacheMaxSizeMb: Int = 100,
+    val ultraOptimizationEnabled: Boolean = false
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -168,6 +169,7 @@ class PreferencesRepository(private val context: Context) {
         val PRIVACY_LOCK_HIDE_PREVIEW = booleanPreferencesKey("privacy_lock_hide_preview")
         val CACHE_AUTO_CLEAN = booleanPreferencesKey("cache_auto_clean")
         val CACHE_MAX_SIZE_MB = intPreferencesKey("cache_max_size_mb")
+        val ULTRA_OPTIMIZATION = booleanPreferencesKey("ultra_optimization_enabled")
     }
 
     private fun parseAccounts(raw: String?): List<AccountSlotUi> {
@@ -306,7 +308,8 @@ class PreferencesRepository(private val context: Context) {
             privacyBlockScreenshots = prefs[Keys.PRIVACY_BLOCK_SCREENSHOTS] ?: false,
             privacyLockScreenHidePreview = prefs[Keys.PRIVACY_LOCK_HIDE_PREVIEW] ?: false,
             cacheAutoCleanEnabled = prefs[Keys.CACHE_AUTO_CLEAN] ?: true,
-            cacheMaxSizeMb = prefs[Keys.CACHE_MAX_SIZE_MB] ?: 100
+            cacheMaxSizeMb = prefs[Keys.CACHE_MAX_SIZE_MB] ?: 100,
+            ultraOptimizationEnabled = prefs[Keys.ULTRA_OPTIMIZATION] ?: false
         )
     }
 
@@ -591,5 +594,9 @@ class PreferencesRepository(private val context: Context) {
                 prefs[Keys.ACTIVE_ACCOUNT_ID] = safe.first().id
             }
         }
+    }
+
+    suspend fun setUltraOptimizationEnabled(enabled: Boolean) {
+        context.fluxDataStore.edit { it[Keys.ULTRA_OPTIMIZATION] = enabled }
     }
 }

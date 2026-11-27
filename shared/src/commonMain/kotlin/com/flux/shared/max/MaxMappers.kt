@@ -11,6 +11,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
 object MaxMappers {
+    val knownVideoNoteIds: MutableSet<Long> = mutableSetOf()
+
     fun normalizeTimestampSec(raw: Long): Long =
         if (raw > 10_000_000_000L) raw / 1000L else raw
 
@@ -737,15 +739,33 @@ object MaxMappers {
                         )
                     )
                 }
-                "VIDEO" -> {
-                    val vType = obj.str("videoType")?.uppercase().orEmpty()
-                    val vTypeInt = obj.intOrNull("videoType") ?: obj.intOrNull("type") ?: 0
-                    val isCircle = vTypeInt == 1 ||
-                        vType == "VIDEO_NOTE" ||
-                        vType == "VIDEO_MESSAGE" ||
-                        vType == "CIRCLE" ||
-                        (obj.boolOrNull("asCircle") ?: false) ||
-                        (obj.boolOrNull("isCircle") ?: false)
+                "VIDEO", "VIDEO_NOTE", "VIDEO_MESSAGE", "ROUND_VIDEO", "PTV" -> {
+                    val vType = (obj.str("videoType") ?: obj.str("video_type"))?.uppercase().orEmpty()
+                    val vTypeInt = obj.intOrNull("videoType")
+                        ?: obj.intOrNull("video_type")
+                        ?: obj.intOrNull("type")
+                        ?: 0
+                    val vidId = obj.longOrNull("videoId") ?: obj.longOrNull("id") ?: 0L
+                    val width = obj.intOrNull("width") ?: 0
+                    val height = obj.intOrNull("height") ?: 0
+                    val durationSec = normalizeDurationSec(obj.longOrNull("duration"))
+                    val isSquareLegacyCircle = width in 160..720 &&
+                        height in 160..720 &&
+                        kotlin.math.abs(width - height) <= 24 &&
+                        durationSec in 1..65
+                    val isCircle = type in setOf("VIDEO_NOTE", "VIDEO_MESSAGE", "ROUND_VIDEO", "PTV") ||
+                        vTypeInt == 1 ||
+                        vTypeInt == 2 ||
+                        vType in setOf("VIDEO_NOTE", "VIDEO_MESSAGE", "CIRCLE", "ROUND", "ROUND_VIDEO", "PTV") ||
+                        (obj.boolOrNull("asCircle") == true) ||
+                        (obj.boolOrNull("isCircle") == true) ||
+                        (obj.boolOrNull("videoMessage") == true) ||
+                        (obj.boolOrNull("isVideoMessage") == true) ||
+                        (obj.boolOrNull("round") == true) ||
+                        (obj.boolOrNull("isRound") == true) ||
+                        (obj.boolOrNull("circle") == true) ||
+                        (vidId > 0L && vidId in knownVideoNoteIds) ||
+                        isSquareLegacyCircle
                     val embeddedUrl = obj.str("url")
                         ?: obj.str("mp4Url")
                         ?: obj.str("mp4_720")
@@ -760,12 +780,12 @@ object MaxMappers {
                         }
                     attaches.add(
                         MaxAttachment.Video(
-                            videoId = obj.longOrNull("videoId") ?: obj.longOrNull("id") ?: 0L,
+                            videoId = vidId,
                             url = embeddedUrl,
                             thumbUrl = obj.str("thumbnail") ?: obj.str("previewUrl") ?: obj.str("baseThumbUrl"),
-                            durationSec = normalizeDurationSec(obj.longOrNull("duration")),
-                            width = obj.intOrNull("width") ?: 0,
-                            height = obj.intOrNull("height") ?: 0,
+                            durationSec = durationSec,
+                            width = width,
+                            height = height,
                             isVideoNote = isCircle,
                             hasSpoiler = obj.boolOrNull("spoiler") ?: false,
                             token = obj.str("token").orEmpty()
@@ -801,28 +821,37 @@ object MaxMappers {
                         ?: obj.str("animationUrl")
                         ?: obj.str("tgsUrl")
                         ?: obj.str("animUrl")
-                        ?: listOfNotNull(obj.str("url"), obj.str("baseUrl"))
+                        ?: listOfNotNull(obj.str("url"), obj.str("baseUrl"), obj.str("mp4Url"), obj.str("webmUrl"))
                             .firstOrNull { cand ->
                                 val low = cand.substringBefore("?").lowercase()
                                 low.endsWith(".tgs") || low.endsWith(".json") || low.endsWith(".lottie") || low.contains("lottie")
                             }
-                    val staticUrl = obj.str("staticUrl")
-                        ?: obj.str("webpUrl")
-                        ?: obj.str("previewUrl")
+                    val videoStickerUrl = obj.str("mp4Url")
+                        ?: obj.str("webmUrl")
+                        ?: obj.str("videoUrl")
+                    val staticUrl = obj.str("webpUrl")
                         ?: obj.str("url")
                         ?: obj.str("baseUrl")
+                        ?: obj.str("imageUrl")
+                        ?: obj.str("staticUrl")
+                        ?: obj.str("previewUrl")
+                        ?: obj.str("thumbnailUrl")
+                        ?: videoStickerUrl
                         ?: lottie
                     val lowStatic = staticUrl?.substringBefore("?")?.lowercase().orEmpty()
                     val animated = !lottie.isNullOrBlank() ||
+                        !videoStickerUrl.isNullOrBlank() ||
                         (obj.boolOrNull("animated") == true) ||
                         (obj.boolOrNull("isAnimated") == true) ||
-                        (obj.str("stickerType")?.uppercase() in setOf("LOTTIE", "TGS", "ANIMATED", "ANIMOJI", "GIF")) ||
+                        (obj.str("stickerType")?.uppercase() in setOf("LOTTIE", "TGS", "ANIMATED", "ANIMOJI", "GIF", "VIDEO")) ||
                         lowStatic.endsWith(".gif") ||
-                        lowStatic.endsWith(".webp")
+                        lowStatic.endsWith(".webp") ||
+                        lowStatic.endsWith(".mp4") ||
+                        lowStatic.endsWith(".webm")
                     attaches.add(
                         MaxAttachment.Sticker(
                             stickerId = obj.longOrNull("stickerId") ?: obj.longOrNull("id") ?: 0L,
-                            url = staticUrl,
+                            url = staticUrl ?: videoStickerUrl,
                             emoji = obj.str("emoji").orEmpty(),
                             setId = obj.longOrNull("setId") ?: obj.longOrNull("stickerSetId") ?: 0L,
                             lottieUrl = lottie,

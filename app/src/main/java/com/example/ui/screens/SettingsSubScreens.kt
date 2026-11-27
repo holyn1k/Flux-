@@ -1065,7 +1065,8 @@ fun AppearanceSettingsScreen(
     onMaterial3ExpressiveChange: (Boolean) -> Unit = {},
     onCustomColorsEnabledChange: (Boolean) -> Unit = {},
     onCustomColorHexChange: (String, Long) -> Unit = { _, _ -> },
-    onResetCustomColors: () -> Unit = {}
+    onResetCustomColors: () -> Unit = {},
+    onUltraOptimizationChange: (Boolean) -> Unit = {}
 ) {
     val isDark = when (prefs.themeMode) {
         ThemeMode.DARK -> true
@@ -1133,6 +1134,80 @@ fun AppearanceSettingsScreen(
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            // Ultra Optimization mode for weak / low-end devices
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = if (prefs.ultraOptimizationEnabled) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                } else {
+                    MaterialTheme.colorScheme.surface
+                },
+                border = BorderStroke(
+                    width = if (prefs.ultraOptimizationEnabled) 1.5.dp else 1.dp,
+                    color = if (prefs.ultraOptimizationEnabled) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                    } else {
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                    }
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("ultra_optimization_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onUltraOptimizationChange(!prefs.ultraOptimizationEnabled) }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Speed,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = if (prefs.language == AppLanguage.RU) {
+                                "Ультра-оптимизация (слабые устройства)"
+                            } else {
+                                "Ultra Optimization (Low-End Devices)"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (prefs.language == AppLanguage.RU) {
+                                "Отключает стекло, градиенты, анимации, авто-воспроизведение стикеров и видео, снижает расход ОЗУ"
+                            } else {
+                                "Disables glass, gradients, animations, sticker/video auto-play and reduces RAM usage"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = prefs.ultraOptimizationEnabled,
+                        onCheckedChange = onUltraOptimizationChange,
+                        modifier = Modifier.testTag("ultra_optimization_switch")
+                    )
+                }
+            }
+
             // v1.3 Chat Design Style (Обычный / Стеклянный) + Glass + Navigation Bar
             FluxFlowEntrance(delayMs = 10, offsetYDp = 16f) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

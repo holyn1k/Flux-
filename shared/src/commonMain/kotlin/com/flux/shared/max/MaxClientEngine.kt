@@ -50,6 +50,8 @@ class MaxClientEngine {
         private const val KEY_STICKER_SETS = "cached_sticker_sets_v1"
         private const val KEY_MUTED_CHATS = "muted_chats_v1"
         private const val KEY_SCHEDULED_MESSAGES = "scheduled_messages_v1"
+        private const val KEY_VIDEO_NOTE_IDS = "known_video_note_ids_v1"
+        private const val KEY_PENDING_READ_MARKS = "pending_read_marks_v1"
         private const val FLUX_CALL_SIGNAL_PREFIX = "\u2063FLUX_CALL:"
         private const val CALLS_API_URL = "https://calls.okcdn.ru/fb.do"
         private const val DEFAULT_CALLS_APP_KEY = "CBAFJIICABABABABA"
@@ -151,6 +153,8 @@ class MaxClientEngine {
     private val chatParticipantReadMarks = LinkedHashMap<Long, LinkedHashMap<Long, Long>>()
     private val chatPeerReadMarks = LinkedHashMap<Long, Long>()
     private val localReadMarkByChat = LinkedHashMap<Long, Long>()
+    private val pendingServerReadMarks = LinkedHashMap<Long, Pair<Long, Long>>() // chatId -> (markMs, messageId)
+    private val lastServerReadResyncMs = LinkedHashMap<Long, Long>()
     private val localMutedOverrideByChat = LinkedHashMap<Long, Boolean>()
     private val deletedMessagesByChat = LinkedHashMap<Long, LinkedHashMap<Long, MaxMessage>>()
     private val editHistoryByChat = LinkedHashMap<Long, LinkedHashMap<Long, MutableList<MaxMessageEditVersion>>>()
@@ -213,6 +217,61 @@ class MaxClientEngine {
     private var isAppInForeground: Boolean = true
     private var serverStoriesApiUrl: String? = null
     private var storiesFeedUnsupported: Boolean = false
+    private var lastStoriesRefreshMs: Long = 0L
+    private var storiesRefreshInFlight: Boolean = false
+    private var lastLoginSuccessAtMs: Long = 0L
+    private var rapidDisconnectStreak: Int = 0
+
+    private fun restoreKnownVideoNoteIds() {
+        val raw = storage.getString(slotKey(KEY_VIDEO_NOTE_IDS)) ?: return
+        raw.split(',').forEach { token ->
+            token.trim().toLongOrNull()?.takeIf { it > 0L }?.let { MaxMappers.knownVideoNoteIds.add(it) }
+        }
+    }
+
+    private fun rememberKnownVideoNoteId(videoId: Long) {
+        if (videoId <= 0L) return
+        if (MaxMappers.knownVideoNoteIds.add(videoId)) {
+            val serialized = MaxMappers.knownVideoNoteIds.toList().takeLast(400).joinToString(",")
+            storage.putString(slotKey(KEY_VIDEO_NOTE_IDS), serialized)
+        }
+    }
+
+    private fun restorePendingReadMarks() {
+        val raw = storage.getString(slotKey(KEY_PENDING_READ_MARKS)) ?: return
+        raw.split(';').forEach { entry ->
+            val parts = entry.split(':')
+            if (parts.size >= 3) {
+                val cid = parts[0].toLongOrNull() ?: return@forEach
+                val markMs = parts[1].toLongOrNull() ?: 0L
+                val msgId = parts[2].toLongOrNull() ?: 0L
+                if (markMs > 0L) {
+                    pendingServerReadMarks[cid] = markMs to msgId
+                    val prev = localReadMarkByChat[cid] ?: 0L
+                    if (markMs > prev) localReadMarkByChat[cid] = markMs
+                }
+            }
+        }
+    }
+
+    private fun savePendingReadMarks() {
+        val serialized = pendingServerReadMarks.entries.take(120)
+            .joinToString(";") { (cid, pair) -> "$cid:${pair.first}:${pair.second}" }
+        storage.putString(slotKey(KEY_PENDING_READ_MARKS), serialized)
+    }
+
+    private fun flushPendingServerReadMarks() {
+        if (privacyGhostRead || pendingServerReadMarks.isEmpty()) return
+        val snapshot = pendingServerReadMarks.entries.toList()
+        scope.launch {
+            if (!waitUntilConnected(4_500L)) return@launch
+            for ((cid, pair) in snapshot) {
+                if (!isSocketOpen || !handshakeCompleted) break
+                sendServerChatMarkRead(cid, pair.first, pair.second)
+                delay(120L)
+            }
+        }
+    }
 
     fun setAppInForeground(inForeground: Boolean) {
         val wasForeground = isAppInForeground
@@ -533,6 +592,8 @@ class MaxClientEngine {
         started = true
         strategyIndex = preferredInitialStrategyIndex()
         activeProfileOverride = null
+        restoreKnownVideoNoteIds()
+        restorePendingReadMarks()
         restoreCachedSnapshot()
         connectSocket()
     }
@@ -936,10 +997,13 @@ class MaxClientEngine {
         isSocketOpen = false
         isConnecting = true
         handshakeCompleted = false
-        _connectionStatus.value = if (reconnectAttempt == 0) {
-            MaxConnectionStatus.CONNECTING
-        } else {
-            MaxConnectionStatus.RECONNECTING
+        val hasCachedReadyUi = _authStage.value == MaxAuthStage.Ready && _chats.value.isNotEmpty()
+        if (!hasCachedReadyUi || reconnectAttempt >= 2) {
+            _connectionStatus.value = if (reconnectAttempt == 0) {
+                MaxConnectionStatus.CONNECTING
+            } else {
+                MaxConnectionStatus.RECONNECTING
+            }
         }
 
         when (transportMode) {
@@ -1063,6 +1127,12 @@ class MaxClientEngine {
             if (transient) "Соединение с MAX переподключается"
             else "Соединение разорвано: $reason"
         )
+        val nowMs = platformEpochMillis()
+        if (wasAuthenticated && lastLoginSuccessAtMs > 0L && (nowMs - lastLoginSuccessAtMs) < 15_000L) {
+            rapidDisconnectStreak++
+        } else {
+            rapidDisconnectStreak = 0
+        }
         if (!wasHandshaked) {
             consecutiveHandshakeFailures++
             if (!pendingQrAuthOnOpen) {
@@ -1075,14 +1145,11 @@ class MaxClientEngine {
                 consecutiveHandshakeFailures = 0
             }
         } else {
-            // Keep the proven working transport/host on first drop,
-            // but ALWAYS rotate strategy if reconnect fails 2+ times (even when authenticated!)
-            // so a blocked/dead host or transport after ~5 minutes fails over automatically.
             consecutiveHandshakeFailures = 0
-            if (!pendingQrAuthOnOpen && reconnectAttempt >= 2) {
+            if (!pendingQrAuthOnOpen && (reconnectAttempt >= 2 || rapidDisconnectStreak >= 2)) {
                 advanceConnectionStrategy()
             }
-            if (reconnectAttempt >= 3) {
+            if (reconnectAttempt >= 3 || rapidDisconnectStreak >= 3) {
                 storage.remove(slotKey(KEY_CONFIG_HASH))
             }
         }
@@ -1092,22 +1159,27 @@ class MaxClientEngine {
         ) {
             _authStage.value = MaxAuthStage.WaitPhoneNumber
         }
-        _connectionStatus.value = MaxConnectionStatus.RECONNECTING
-        scheduleReconnect(fastRetry = !wasHandshaked && strategyIndex != 0)
+        val hasCachedReadyUi = wasAuthenticated && _chats.value.isNotEmpty()
+        if (!hasCachedReadyUi || reconnectAttempt >= 2 || rapidDisconnectStreak >= 2) {
+            _connectionStatus.value = MaxConnectionStatus.RECONNECTING
+        }
+        scheduleReconnect(fastRetry = !wasHandshaked && strategyIndex != 0 && rapidDisconnectStreak == 0)
     }
 
     private fun scheduleReconnect(fastRetry: Boolean = false) {
         if (!started) return
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
+            val effectiveStep = maxOf(reconnectAttempt, rapidDisconnectStreak)
             val delayMs = if (fastRetry) {
-                250L
+                350L
             } else {
-                when (reconnectAttempt) {
-                    0 -> 1500L
-                    1 -> 3000L
-                    2 -> 5000L
-                    else -> 8000L
+                when (effectiveStep) {
+                    0 -> 1800L
+                    1 -> 3500L
+                    2 -> 6000L
+                    3 -> 10000L
+                    else -> 15000L
                 }
             }
             reconnectAttempt++
@@ -1181,7 +1253,6 @@ class MaxClientEngine {
             }
             callsSeed = helloRes.getOrNull()?.longOrNull("callsSeed")
             handshakeCompleted = true
-            reconnectAttempt = 0
             consecutiveHandshakeFailures = 0
             lastFrameReceivedMs = platformEpochMillis()
             lastConnectionError = null
@@ -1195,7 +1266,9 @@ class MaxClientEngine {
 
             val savedToken = storage.getString(slotKey(KEY_AUTH_TOKEN))
             if (!savedToken.isNullOrBlank()) {
-                _connectionStatus.value = MaxConnectionStatus.SYNCING
+                if (_authStage.value !is MaxAuthStage.Ready || _chats.value.isEmpty()) {
+                    _connectionStatus.value = MaxConnectionStatus.SYNCING
+                }
                 val loginRes = performTokenLogin(savedToken)
                 if (expectedGen != connectionGeneration) return
                 if (loginRes.isFailure) {
@@ -1313,7 +1386,6 @@ class MaxClientEngine {
                 }
             }
         }
-        startRealtimeSyncLoop()
     }
 
     private suspend fun refreshSingleChatReadMarks(chatId: Long) {
@@ -1838,7 +1910,10 @@ class MaxClientEngine {
                 }
             }
             MaxOpcode.NOTIF_ASSETS_UPDATE -> {
-                scope.launch { runCatching { fetchStickerSets() } }
+                val now = platformEpochMillis()
+                if (!stickerFetchInFlight && (now - lastStickerSyncMs) > 5 * 60_000L) {
+                    scope.launch { runCatching { fetchStickerSets() } }
+                }
             }
             MaxOpcode.NOTIF_TRANSCRIPTION_RESULT -> {
                 val source = payload.obj("message") ?: payload
@@ -2589,49 +2664,76 @@ class MaxClientEngine {
             }
             applyLoginOrSyncPayload(payload)
 
+            val nowMs = platformEpochMillis()
+            if (lastLoginSuccessAtMs == 0L || (nowMs - lastLoginSuccessAtMs) > 20_000L) {
+                reconnectAttempt = 0
+                rapidDisconnectStreak = 0
+            }
+            lastLoginSuccessAtMs = nowMs
+            consecutiveLoginFailures = 0
+            _authStage.value = MaxAuthStage.Ready
+            _connectionStatus.value = MaxConnectionStatus.READY
+            startRealtimeSyncLoop()
+
+            // Run secondary LOGIN2 sync asynchronously so UI never stalls in "Синхронизация…"
             val login2Flags = payload.obj("login2Flags")
             if (login2Flags != null) {
                 val needProfile = login2Flags.boolOrNull("profileEnabled") ?: false
                 val contactEnabled = login2Flags.boolOrNull("contactEnabled") ?: false
                 val configEnabled = login2Flags.boolOrNull("configEnabled") ?: false
                 if (needProfile || contactEnabled || configEnabled) {
-                    val savedHash = storage.getString(slotKey(KEY_CONFIG_HASH)) ?: MaxEndpoints.DEFAULT_CONFIG_HASH
-                    runCatching {
-                        sendRequest(
-                            MaxOpcode.LOGIN2,
-                            buildJsonObject {
-                                put("needProfile", JsonPrimitive(needProfile))
-                                put("contactsSync", JsonPrimitive(if (contactEnabled) 0 else -1))
-                                put("configHash", JsonPrimitive(savedHash))
+                    scope.launch {
+                        val savedHash = storage.getString(slotKey(KEY_CONFIG_HASH)) ?: MaxEndpoints.DEFAULT_CONFIG_HASH
+                        runCatching {
+                            sendRequest(
+                                MaxOpcode.LOGIN2,
+                                buildJsonObject {
+                                    put("needProfile", JsonPrimitive(needProfile))
+                                    put("contactsSync", JsonPrimitive(if (contactEnabled) 0 else -1))
+                                    put("configHash", JsonPrimitive(savedHash))
+                                }
+                            ).onSuccess { l2 ->
+                                l2.obj("config")?.str("hash")?.takeIf { it.isNotBlank() }?.let {
+                                    storage.putString(slotKey(KEY_CONFIG_HASH), it)
+                                }
+                                applyLoginOrSyncPayload(l2)
                             }
-                        ).onSuccess { l2 ->
-                            l2.obj("config")?.str("hash")?.takeIf { it.isNotBlank() }?.let {
-                                storage.putString(slotKey(KEY_CONFIG_HASH), it)
-                            }
-                            applyLoginOrSyncPayload(l2)
                         }
                     }
                 }
             }
 
-            consecutiveLoginFailures = 0
-            _authStage.value = MaxAuthStage.Ready
-            _connectionStatus.value = MaxConnectionStatus.READY
-            startRealtimeSyncLoop()
-            fetchStories()
             scope.launch {
                 hydrateMissingChatPeers()
             }
-            // Only warm stickers in background if cache is empty or stale (>15 min) — avoids flooding MAX on every reconnect
-            val nowMs = platformEpochMillis()
+            // Stagger non-critical background syncs so reconnects NEVER flood MAX or drop the socket
+            if ((nowMs - lastStoriesRefreshMs) > 90_000L) {
+                scope.launch {
+                    delay(4_500L)
+                    if (isSocketOpen && handshakeCompleted && _authStage.value == MaxAuthStage.Ready) {
+                        fetchStories()
+                    }
+                }
+            }
             if (_stickerSets.value.isEmpty() || (nowMs - lastStickerSyncMs) > 15 * 60_000L) {
                 scope.launch {
-                    delay(3_000L)
-                    runCatching { fetchStickerSets(forceRefresh = _stickerSets.value.isEmpty()) }
+                    delay(6_500L)
+                    if (isSocketOpen && handshakeCompleted && _authStage.value == MaxAuthStage.Ready) {
+                        runCatching { fetchStickerSets(forceRefresh = _stickerSets.value.isEmpty()) }
+                    }
                 }
             }
             if (_folders.value.isEmpty()) {
-                fetchFolders()
+                scope.launch {
+                    delay(1_800L)
+                    if (isSocketOpen && handshakeCompleted) fetchFolders()
+                }
+            }
+            if (pendingServerReadMarks.isNotEmpty()) {
+                scope.launch {
+                    delay(900L)
+                    flushPendingServerReadMarks()
+                }
             }
         }
     }
@@ -2927,12 +3029,27 @@ class MaxClientEngine {
     private fun adjustChatUnreadForLocalReadState(chat: MaxChat): MaxChat {
         if (privacyGhostRead) return chat
         if (chat.id == openChatId) {
+            if (chat.unreadCount > 0) {
+                val now = platformEpochMillis()
+                val lastTry = lastServerReadResyncMs[chat.id] ?: 0L
+                if (now - lastTry > 8_000L) {
+                    lastServerReadResyncMs[chat.id] = now
+                    markChatRead(chat.id)
+                }
+            }
             return chat.copy(unreadCount = 0)
         }
         val localMark = localReadMarkByChat[chat.id] ?: 0L
         val lastMsgMs = chat.lastMessageTimestampMs.takeIf { it > 0L }
             ?: (chat.lastMessageTimestampSec * 1000L)
         return if (localMark > 0L && lastMsgMs > 0L && lastMsgMs <= localMark + 999L && chat.unreadCount > 0) {
+            // Server still considers this chat unread — actively re-commit CHAT_MARK_READ so it persists after reinstall!
+            val now = platformEpochMillis()
+            val lastTry = lastServerReadResyncMs[chat.id] ?: 0L
+            if (now - lastTry > 12_000L) {
+                lastServerReadResyncMs[chat.id] = now
+                markChatRead(chat.id)
+            }
             chat.copy(unreadCount = 0)
         } else {
             chat
@@ -3074,6 +3191,11 @@ class MaxClientEngine {
                             att is MaxAttachment.Photo && prevAtt is MaxAttachment.Photo -> att.copy(
                                 url = att.url ?: prevAtt.url,
                                 localPath = att.localPath ?: prevAtt.localPath
+                            )
+                            att is MaxAttachment.Sticker && prevAtt is MaxAttachment.Sticker -> att.copy(
+                                url = att.url ?: prevAtt.url,
+                                lottieUrl = att.lottieUrl ?: prevAtt.lottieUrl,
+                                isAnimated = att.isAnimated || prevAtt.isAnimated
                             )
                             else -> att
                         }
@@ -3679,10 +3801,12 @@ class MaxClientEngine {
                             ?: parsedUpload?.obj("videos")?.values?.firstOrNull()?.asObjOrNull()?.str("token")
                             ?: ""
                         if (plan.attachMode == "VIDEO_NOTE") {
+                            if (vidId > 0L) rememberKnownVideoNoteId(vidId)
                             candidateAttaches.add(
                                 buildJsonObject {
                                     put("_type", JsonPrimitive("VIDEO"))
                                     put("videoType", JsonPrimitive(1))
+                                    put("asCircle", JsonPrimitive(true))
                                     if (vidId > 0L) put("videoId", JsonPrimitive(vidId))
                                     if (token.isNotBlank()) put("token", JsonPrimitive(token))
                                     put("duration", JsonPrimitive(durMs))
@@ -3794,11 +3918,15 @@ class MaxClientEngine {
                 if (parsed != null) {
                     val patchedAttaches = parsed.attachments.map { att ->
                         when {
-                            kind == "VIDEO" && att is MaxAttachment.Video -> att.copy(
-                                isVideoNote = isVideoNote || att.isVideoNote,
-                                durationSec = if (att.durationSec > 0) att.durationSec else durationSec,
-                                localPath = localPath ?: att.localPath
-                            )
+                            kind == "VIDEO" && att is MaxAttachment.Video -> {
+                                val circleFlag = isVideoNote || att.isVideoNote
+                                if (circleFlag && att.videoId > 0L) rememberKnownVideoNoteId(att.videoId)
+                                att.copy(
+                                    isVideoNote = circleFlag,
+                                    durationSec = if (att.durationSec > 0) att.durationSec else durationSec,
+                                    localPath = localPath ?: att.localPath
+                                )
+                            }
                             kind == "AUDIO" && att is MaxAttachment.Audio -> att.copy(
                                 durationSec = if (att.durationSec > 0) att.durationSec else durationSec,
                                 localPath = localPath ?: att.localPath
@@ -4079,7 +4207,29 @@ class MaxClientEngine {
         token: String = "",
         isAudio: Boolean = false
     ): String? {
-        if ((mediaId <= 0L && token.isBlank()) || !isSocketOpen || !handshakeCompleted) return null
+        if (mediaId <= 0L && token.isBlank()) return null
+        if (!isSocketOpen || !handshakeCompleted) {
+            waitUntilConnected(3_500L)
+        }
+        if (!isSocketOpen || !handshakeCompleted) return null
+
+        fun extractAnyHttpUrl(obj: JsonObject?): String? {
+            if (obj == null) return null
+            val direct = obj.str("url")
+                ?: obj.str("downloadUrl")
+                ?: obj.str("fileUrl")
+                ?: obj.str("audioUrl")
+                ?: obj.str("mp3Url")
+                ?: obj.str("baseUrl")
+                ?: obj.str("link")
+                ?: obj.obj("file")?.let { it.str("url") ?: it.str("downloadUrl") ?: it.str("fileUrl") }
+            if (!direct.isNullOrBlank() && direct.startsWith("http", ignoreCase = true)) return direct
+            return obj.values.firstNotNullOfOrNull { el ->
+                runCatching { el.jsonPrimitive.contentOrNull }.getOrNull()
+                    ?.takeIf { it.startsWith("http", ignoreCase = true) }
+            }
+        }
+
         var resolved: String? = null
         if (isAudio) {
             val audioPlayRes = sendRequest(
@@ -4091,25 +4241,43 @@ class MaxClientEngine {
                     if (token.isNotBlank()) put("token", JsonPrimitive(token))
                 }
             ).getOrNull()
-            resolved = audioPlayRes?.str("url")
-                ?: audioPlayRes?.str("audioUrl")
-                ?: audioPlayRes?.str("mp3Url")
-                ?: audioPlayRes?.str("downloadUrl")
-                ?: audioPlayRes?.values?.firstOrNull { el ->
-                    runCatching { el.jsonPrimitive.contentOrNull }.getOrNull()?.startsWith("http") == true
-                }?.let { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }
+            resolved = extractAnyHttpUrl(audioPlayRes)
         }
-        if (resolved.isNullOrBlank() && mediaId > 0L) {
-            val fileRes = sendRequest(
-                MaxOpcode.FILE_DOWNLOAD_URL,
-                buildJsonObject {
-                    put("fileId", JsonPrimitive(mediaId))
-                    put("chatId", JsonPrimitive(chatId))
-                    put("messageId", JsonPrimitive(messageId))
-                    if (token.isNotBlank()) put("token", JsonPrimitive(token))
+        if (resolved.isNullOrBlank() && (mediaId > 0L || token.isNotBlank())) {
+            val filePayloads = buildList {
+                add(
+                    buildJsonObject {
+                        if (mediaId > 0L) put("fileId", JsonPrimitive(mediaId))
+                        if (chatId != 0L) put("chatId", JsonPrimitive(chatId))
+                        if (messageId != 0L) put("messageId", JsonPrimitive(messageId))
+                        if (token.isNotBlank()) put("token", JsonPrimitive(token))
+                    }
+                )
+                if (messageId > 0L) {
+                    add(
+                        buildJsonObject {
+                            if (mediaId > 0L) put("fileId", JsonPrimitive(mediaId))
+                            if (chatId != 0L) put("chatId", JsonPrimitive(chatId))
+                            put("messageId", JsonPrimitive(messageId.toString()))
+                            if (token.isNotBlank()) put("token", JsonPrimitive(token))
+                        }
+                    )
                 }
-            ).getOrNull()
-            resolved = fileRes?.str("url") ?: fileRes?.str("downloadUrl")
+                if (mediaId > 0L) {
+                    add(
+                        buildJsonObject {
+                            put("fileId", JsonPrimitive(mediaId))
+                            if (chatId != 0L) put("chatId", JsonPrimitive(chatId))
+                            if (messageId != 0L) put("messageId", JsonPrimitive(messageId))
+                        }
+                    )
+                }
+            }
+            for (payload in filePayloads) {
+                val fileRes = sendRequest(MaxOpcode.FILE_DOWNLOAD_URL, payload).getOrNull()
+                resolved = extractAnyHttpUrl(fileRes)
+                if (!resolved.isNullOrBlank()) break
+            }
         }
         if (resolved.isNullOrBlank() && isAudio && mediaId > 0L) {
             resolved = resolveVideoPlayUrl(chatId, messageId, mediaId, token)
@@ -4142,6 +4310,19 @@ class MaxClientEngine {
     ) {
         scope.launch {
             val u = runCatching { resolveFileOrAudioUrl(chatId, messageId, audioId, token, isAudio = true) }.getOrNull()
+            onComplete(u)
+        }
+    }
+
+    fun resolveFileDownloadUrlAsync(
+        chatId: Long,
+        messageId: Long,
+        fileId: Long,
+        token: String,
+        onComplete: (String?) -> Unit
+    ) {
+        scope.launch {
+            val u = runCatching { resolveFileOrAudioUrl(chatId, messageId, fileId, token, isAudio = false) }.getOrNull()
             onComplete(u)
         }
     }
@@ -5050,6 +5231,93 @@ class MaxClientEngine {
         }
     }
 
+    private suspend fun sendServerChatMarkRead(chatId: Long, readMarkMs: Long, lastId: Long): Boolean {
+        if (!isSocketOpen || !handshakeCompleted) {
+            if (!waitUntilConnected(4_500L)) return false
+        }
+        if (!isSocketOpen || !handshakeCompleted) return false
+
+        val nowMs = platformEpochMillis()
+        val safeCatchUpMs = maxOf(readMarkMs, nowMs)
+        val payloads = buildList {
+            // 1. Official MAX Web/Mobile CHAT_MARK (50) with READ_MESSAGE + setAsUnread=false + string messageId
+            add(
+                buildJsonObject {
+                    put("type", JsonPrimitive("READ_MESSAGE"))
+                    put("chatId", JsonPrimitive(chatId))
+                    put("mark", JsonPrimitive(readMarkMs))
+                    put("setAsUnread", JsonPrimitive(false))
+                    if (lastId > 0L) put("messageId", JsonPrimitive(lastId.toString()))
+                }
+            )
+            // 2. Numeric messageId + setAsUnread=false + fresh catch-up mark (handles PyMax/TCP & mobile builds)
+            if (lastId > 0L) {
+                add(
+                    buildJsonObject {
+                        put("chatId", JsonPrimitive(chatId))
+                        put("mark", JsonPrimitive(safeCatchUpMs))
+                        put("messageId", JsonPrimitive(lastId))
+                        put("setAsUnread", JsonPrimitive(false))
+                    }
+                )
+                add(
+                    buildJsonObject {
+                        put("type", JsonPrimitive("READ_MESSAGE"))
+                        put("chatId", JsonPrimitive(chatId))
+                        put("mark", JsonPrimitive(readMarkMs + 1_000L))
+                        put("messageId", JsonPrimitive(lastId))
+                    }
+                )
+            }
+            // 3. Pure timestamp catch-up (guarantees all older unread messages up to now are cleared on server)
+            add(
+                buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
+                    put("mark", JsonPrimitive(maxOf(readMarkMs + 2_000L, nowMs + 1_000L)))
+                    put("setAsUnread", JsonPrimitive(false))
+                }
+            )
+        }
+
+        var confirmedZero = false
+        var bestServerMark = readMarkMs
+        var lastServerUnread: Int? = null
+
+        for (payload in payloads) {
+            if (!isSocketOpen) break
+            val res = sendRequest(MaxOpcode.CHAT_MARK_READ, payload)
+            val p = res.getOrNull() ?: continue
+            val srvMark = p.longOrNull("mark")?.let { if (it in 1L..9_999_999_999L) it * 1000L else it } ?: readMarkMs
+            if (srvMark > bestServerMark) bestServerMark = srvMark
+            val srvUnread = p.intOrNull("unread")
+            lastServerUnread = srvUnread
+            if (srvUnread == null || srvUnread <= 0) {
+                confirmedZero = true
+                break
+            }
+        }
+
+        if (confirmedZero) {
+            pendingServerReadMarks.remove(chatId)
+            savePendingReadMarks()
+            val curLocal = localReadMarkByChat[chatId] ?: 0L
+            if (bestServerMark > curLocal) localReadMarkByChat[chatId] = bestServerMark
+            _chats.value = _chats.value.map {
+                if (it.id == chatId) it.copy(unreadCount = 0) else it
+            }
+            return true
+        }
+        // Even if server still reported unread > 0, keep it in pendingServerReadMarks so next reconnect retries cleanly
+        if (lastServerUnread != null && lastServerUnread > 0) {
+            _chats.value = _chats.value.map {
+                if (it.id == chatId) {
+                    it.copy(unreadCount = if (chatId == openChatId) 0 else lastServerUnread)
+                } else it
+            }
+        }
+        return false
+    }
+
     fun markChatRead(chatId: Long) {
         if (privacyGhostRead) {
             _chats.value = _chats.value.map {
@@ -5059,74 +5327,34 @@ class MaxClientEngine {
         }
         val chatObj = _chats.value.firstOrNull { it.id == chatId }
         val messages = _messagesByChat.value[chatId].orEmpty()
-        val lastServerMsg = messages.lastOrNull { it.id > 0L && !it.isDeletedByPeer }
-            ?: messages.lastOrNull { it.id > 0L }
+        val lastServerMsg = messages
+            .filter { it.id > 0L && !it.isDeletedByPeer }
+            .maxWithOrNull(compareBy<MaxMessage>({ it.timestampMs.takeIf { ms -> ms > 0L } ?: (it.timestampSec * 1000L) }, { it.id }))
+            ?: messages.filter { it.id > 0L }
+                .maxWithOrNull(compareBy<MaxMessage>({ it.timestampMs.takeIf { ms -> ms > 0L } ?: (it.timestampSec * 1000L) }, { it.id }))
             ?: messages.lastOrNull()
-        val lastId = lastServerMsg?.id?.takeIf { it > 0L }
-            ?: chatObj?.lastMessageId?.takeIf { it > 0L }
-            ?: 0L
+        val lastId = maxOf(
+            lastServerMsg?.id?.takeIf { it > 0L } ?: 0L,
+            chatObj?.lastMessageId?.takeIf { it > 0L } ?: 0L
+        )
         val chatLastMs = chatObj?.lastMessageTimestampMs?.takeIf { it > 0L }
             ?: chatObj?.lastMessageTimestampSec?.takeIf { it > 0L }?.let { (it + 1L) * 1000L - 1L }
             ?: 0L
         val lastMsgMs = lastServerMsg?.let { m ->
             m.timestampMs.takeIf { it > 0L } ?: ((m.timestampSec + 1L) * 1000L - 1L)
         } ?: 0L
-        // Use the EXACT server message millisecond timestamp (never truncated seconds which fall behind the message!)
-        val readMarkMs = when {
-            lastMsgMs > 0L && chatLastMs > 0L -> maxOf(lastMsgMs, chatLastMs)
-            lastMsgMs > 0L -> lastMsgMs
-            chatLastMs > 0L -> chatLastMs
-            else -> platformEpochMillis()
-        }
+        val readMarkMs = maxOf(lastMsgMs, chatLastMs).takeIf { it > 0L } ?: platformEpochMillis()
+
         val prevLocal = localReadMarkByChat[chatId] ?: 0L
         if (readMarkMs > prevLocal) localReadMarkByChat[chatId] = readMarkMs
+        pendingServerReadMarks[chatId] = readMarkMs to lastId
+        savePendingReadMarks()
 
         _chats.value = _chats.value.map {
             if (it.id == chatId) it.copy(unreadCount = 0) else it
         }
         scope.launch {
-            if (!waitUntilConnected(4_500L)) return@launch
-            val payload = buildJsonObject {
-                put("type", JsonPrimitive("READ_MESSAGE"))
-                put("chatId", JsonPrimitive(chatId))
-                put("mark", JsonPrimitive(readMarkMs))
-                if (lastId > 0L) put("messageId", JsonPrimitive(lastId.toString()))
-            }
-            var res = sendRequest(MaxOpcode.CHAT_MARK_READ, payload)
-            if (res.isFailure && isSocketOpen && lastId > 0L) {
-                // Retry with numeric messageId (used by some MAX mobile gateway builds)
-                res = sendRequest(
-                    MaxOpcode.CHAT_MARK_READ,
-                    buildJsonObject {
-                        put("type", JsonPrimitive("READ_MESSAGE"))
-                        put("chatId", JsonPrimitive(chatId))
-                        put("mark", JsonPrimitive(readMarkMs))
-                        put("messageId", JsonPrimitive(lastId))
-                    }
-                )
-            }
-            if (res.isFailure && isSocketOpen) {
-                // Retry with chatId + mark only
-                res = sendRequest(
-                    MaxOpcode.CHAT_MARK_READ,
-                    buildJsonObject {
-                        put("type", JsonPrimitive("READ_MESSAGE"))
-                        put("chatId", JsonPrimitive(chatId))
-                        put("mark", JsonPrimitive(readMarkMs))
-                    }
-                )
-            }
-            res.onSuccess { p ->
-                val serverMark = p.longOrNull("mark") ?: readMarkMs
-                val curLocal = localReadMarkByChat[chatId] ?: 0L
-                if (serverMark > curLocal) localReadMarkByChat[chatId] = serverMark
-                val serverUnread = p.intOrNull("unread")
-                _chats.value = _chats.value.map {
-                    if (it.id == chatId) {
-                        it.copy(unreadCount = if (chatId == openChatId) 0 else (serverUnread ?: 0).coerceAtLeast(0))
-                    } else it
-                }
-            }
+            sendServerChatMarkRead(chatId, readMarkMs, lastId)
         }
     }
 
@@ -5742,17 +5970,17 @@ class MaxClientEngine {
         }
     }
 
-    fun fetchStories() {
+    fun fetchStories(force: Boolean = false) {
         restoreLocalStories()
         scope.launch {
-            refreshStoriesFromServer()
+            refreshStoriesFromServer(force = force)
         }
     }
 
     fun refreshStoriesAsync(onDone: (() -> Unit)? = null) {
         scope.launch {
             restoreLocalStories()
-            refreshStoriesFromServer()
+            refreshStoriesFromServer(force = true)
             onDone?.invoke()
         }
     }
@@ -5761,27 +5989,26 @@ class MaxClientEngine {
         val uniqueOwners = owners
             .filter { it.first > 0L }
             .distinct()
+            .take(20)
         if (uniqueOwners.isEmpty() || !isSocketOpen || !handshakeCompleted) return
         val harvestedAll = mutableListOf<MaxStory>()
-        for (chunk in uniqueOwners.chunked(30)) {
-            runCatching {
-                val res = sendRequest(
-                    MaxOpcode.STORIES_GET_BY_OWNER,
-                    buildJsonObject {
-                        put("owners", buildJsonArray {
-                            chunk.forEach { (ownerId, ownerType) ->
-                                add(
-                                    buildJsonObject {
-                                        put("ownerId", JsonPrimitive(ownerId))
-                                        put("type", JsonPrimitive(ownerType))
-                                    }
-                                )
-                            }
-                        })
-                    }
-                ).getOrNull() ?: return@runCatching
-                harvestedAll.addAll(MaxMappers.extractStoriesFromContainer(res, usersById))
-            }
+        runCatching {
+            val res = sendRequest(
+                MaxOpcode.STORIES_GET_BY_OWNER,
+                buildJsonObject {
+                    put("owners", buildJsonArray {
+                        uniqueOwners.forEach { (ownerId, ownerType) ->
+                            add(
+                                buildJsonObject {
+                                    put("ownerId", JsonPrimitive(ownerId))
+                                    put("type", JsonPrimitive(ownerType))
+                                }
+                            )
+                        }
+                    })
+                }
+            ).getOrNull() ?: return@runCatching
+            harvestedAll.addAll(MaxMappers.extractStoriesFromContainer(res, usersById))
         }
         if (harvestedAll.isNotEmpty()) {
             val missingUserIds = harvestedAll
@@ -5804,105 +6031,82 @@ class MaxClientEngine {
         }
     }
 
-    private suspend fun refreshStoriesFromServer() {
+    private suspend fun refreshStoriesFromServer(force: Boolean = false) {
+        val nowMs = platformEpochMillis()
+        if (storiesRefreshInFlight) return
+        if (!force && lastStoriesRefreshMs > 0L && (nowMs - lastStoriesRefreshMs) < 90_000L) return
         if (!isSocketOpen || !handshakeCompleted) {
-            if (!waitUntilConnected(4_500L)) return
+            if (!force || !waitUntilConnected(4_500L)) return
         }
         if (!isSocketOpen || !handshakeCompleted) return
 
-        val ownersToFetch = LinkedHashSet<Pair<Long, Int>>()
-        val readProgressByOwner = LinkedHashMap<Long, Pair<Int, Int>>()
+        storiesRefreshInFlight = true
+        lastStoriesRefreshMs = nowMs
+        try {
+            val ownersToFetch = LinkedHashSet<Pair<Long, Int>>()
+            val readProgressByOwner = LinkedHashMap<Long, Pair<Int, Int>>()
 
-        // 1. Official MAX STORIES_LIST (opcode 208) — try clean { count } first (empty cursor causes proto.payload on many nodes)
-        if (!storiesFeedUnsupported) {
-            runCatching {
-                var feedRes = sendRequest(
-                    MaxOpcode.STORIES_LIST,
-                    buildJsonObject { put("count", JsonPrimitive(50)) }
-                )
-                if (feedRes.isFailure) {
-                    feedRes = sendRequest(
+            // 1. Single clean STORIES_LIST (opcode 208) request — never send empty cursor fallback which triggers server disconnects
+            if (!storiesFeedUnsupported) {
+                runCatching {
+                    val feedRes = sendRequest(
                         MaxOpcode.STORIES_LIST,
-                        buildJsonObject {
-                            put("cursor", JsonPrimitive(""))
-                            put("count", JsonPrimitive(50))
-                        }
+                        buildJsonObject { put("count", JsonPrimitive(50)) }
                     )
-                }
-                feedRes.onSuccess { res ->
-                    res.arr("storiesPreviews")?.forEach { el ->
-                        val prev = el.asObjOrNull() ?: return@forEach
-                        val ownerObj = prev.obj("owner")
-                        val ownerId = ownerObj?.longOrNull("ownerId") ?: prev.longOrNull("ownerId") ?: 0L
-                        val ownerType = ownerObj?.intOrNull("type") ?: 0
-                        val totalCount = prev.intOrNull("totalCount") ?: 1
-                        val readCount = prev.intOrNull("readCount") ?: 0
-                        if (ownerId > 0L && totalCount > 0) {
-                            ownersToFetch.add(ownerId to ownerType)
-                            readProgressByOwner[ownerId] = readCount to totalCount
+                    feedRes.onSuccess { res ->
+                        res.arr("storiesPreviews")?.forEach { el ->
+                            val prev = el.asObjOrNull() ?: return@forEach
+                            val ownerObj = prev.obj("owner")
+                            val ownerId = ownerObj?.longOrNull("ownerId") ?: prev.longOrNull("ownerId") ?: 0L
+                            val ownerType = ownerObj?.intOrNull("type") ?: 0
+                            val totalCount = prev.intOrNull("totalCount") ?: 1
+                            val readCount = prev.intOrNull("readCount") ?: 0
+                            if (ownerId > 0L && totalCount > 0) {
+                                ownersToFetch.add(ownerId to ownerType)
+                                readProgressByOwner[ownerId] = readCount to totalCount
+                            }
+                        }
+                        val directStories = MaxMappers.extractStoriesFromContainer(res, usersById)
+                        if (directStories.isNotEmpty()) {
+                            mergeStories(directStories)
+                            saveLocalStories(_stories.value)
+                        }
+                    }.onFailure { err ->
+                        val msg = err.message.orEmpty().lowercase()
+                        if (msg.contains("unsupported") || msg.contains("feature.disabled") || msg.contains("method.not.found")) {
+                            storiesFeedUnsupported = true
                         }
                     }
-                    val directStories = MaxMappers.extractStoriesFromContainer(res, usersById)
-                    if (directStories.isNotEmpty()) {
-                        mergeStories(directStories)
-                        saveLocalStories(_stories.value)
-                    }
-                }.onFailure { err ->
-                    val msg = err.message.orEmpty().lowercase()
-                    if (msg.contains("unsupported") || msg.contains("feature.disabled")) {
-                        storiesFeedUnsupported = true
-                    }
                 }
             }
-        }
 
-        // 2. Always include self + top active dialog peers + channels so own & recent friends' stories always sync
-        _currentUser.value?.id?.takeIf { it > 0L }?.let { ownersToFetch.add(it to 0) }
-        _chats.value
-            .mapNotNull { it.peerUserId }
-            .filter { it > 0L }
-            .distinct()
-            .take(40)
-            .forEach { ownersToFetch.add(it to 0) }
+            // 2. Include self + returned preview owners (or max 12 recent peers if feed returned no previews)
+            _currentUser.value?.id?.takeIf { it > 0L }?.let { ownersToFetch.add(it to 0) }
+            if (ownersToFetch.size <= 1) {
+                _chats.value
+                    .mapNotNull { it.peerUserId }
+                    .filter { it > 0L }
+                    .distinct()
+                    .take(12)
+                    .forEach { ownersToFetch.add(it to 0) }
+            }
 
-        // 3. Official MAX STORIES_GET_BY_OWNER (opcode 210) — fetches full photo/video story payloads
-        val beforeCount = _stories.value.size
-        if (ownersToFetch.isNotEmpty()) {
-            fetchStoriesForOwners(ownersToFetch.toList())
-        }
-        // 4. Fallback via STORIES_LIST_BY_OWNER (209) for own stories if STORIES_GET_BY_OWNER returned nothing new
-        val myIdForList = _currentUser.value?.id ?: 0L
-        if (myIdForList > 0L && _stories.value.size == beforeCount) {
-            runCatching {
-                val ownRes = sendRequest(
-                    MaxOpcode.STORIES_LIST_BY_OWNER,
-                    buildJsonObject {
-                        put("owner", buildJsonObject {
-                            put("ownerId", JsonPrimitive(myIdForList))
-                            put("type", JsonPrimitive(0))
-                        })
-                        put("count", JsonPrimitive(30))
-                    }
-                ).getOrNull()
-                if (ownRes != null) {
-                    val ownStories = MaxMappers.extractStoriesFromContainer(ownRes, usersById)
-                    if (ownStories.isNotEmpty()) {
-                        mergeStories(ownStories)
-                        saveLocalStories(_stories.value)
-                    }
+            // 3. Single batched STORIES_GET_BY_OWNER (opcode 210)
+            if (ownersToFetch.isNotEmpty() && isSocketOpen && handshakeCompleted) {
+                fetchStoriesForOwners(ownersToFetch.toList())
+            }
+
+            if (readProgressByOwner.isNotEmpty()) {
+                _stories.value = _stories.value.map { st ->
+                    val prog = readProgressByOwner[st.authorId]
+                    if (prog != null && prog.second > 0 && prog.first >= prog.second && !st.isViewed) {
+                        st.copy(isViewed = true)
+                    } else st
                 }
+                saveLocalStories(_stories.value)
             }
-        }
-
-        // Apply read-ring status from storiesPreviews
-        if (readProgressByOwner.isNotEmpty()) {
-            _stories.value = _stories.value.map { st ->
-                val prog = readProgressByOwner[st.authorId]
-                if (prog != null && prog.second > 0 && prog.first >= prog.second && !st.isViewed) {
-                    st.copy(isViewed = true)
-                } else st
-            }
-            saveLocalStories(_stories.value)
+        } finally {
+            storiesRefreshInFlight = false
         }
     }
 
@@ -5984,20 +6188,20 @@ class MaxClientEngine {
         val uploadPlans = if (isVideo) {
             listOf(
                 StoryUploadPlan(
+                    "video_komet_mobile",
+                    MaxOpcode.VIDEO_UPLOAD,
+                    buildJsonObject {
+                        put("uploaderType", JsonPrimitive(0))
+                        put("type", JsonPrimitive(0))
+                        put("count", JsonPrimitive(1))
+                    }
+                ),
+                StoryUploadPlan(
                     "video_story_flag",
                     MaxOpcode.VIDEO_UPLOAD,
                     buildJsonObject {
                         put("count", JsonPrimitive(1))
                         put("story", JsonPrimitive(true))
-                    }
-                ),
-                StoryUploadPlan(
-                    "video_story_0",
-                    MaxOpcode.VIDEO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("uploaderType", JsonPrimitive(0))
-                        put("type", JsonPrimitive(0))
                     }
                 ),
                 StoryUploadPlan(
@@ -6009,24 +6213,16 @@ class MaxClientEngine {
         } else {
             listOf(
                 StoryUploadPlan(
-                    "photo_story_flag",
-                    MaxOpcode.PHOTO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("story", JsonPrimitive(true))
-                    }
-                ),
-                StoryUploadPlan(
                     "photo_plain",
                     MaxOpcode.PHOTO_UPLOAD,
                     buildJsonObject { put("count", JsonPrimitive(1)) }
                 ),
                 StoryUploadPlan(
-                    "photo_profile_false",
+                    "photo_story_flag",
                     MaxOpcode.PHOTO_UPLOAD,
                     buildJsonObject {
                         put("count", JsonPrimitive(1))
-                        put("profile", JsonPrimitive(false))
+                        put("story", JsonPrimitive(true))
                     }
                 )
             )
@@ -6081,26 +6277,10 @@ class MaxClientEngine {
                 videoToken = infoObj?.str("token")
                     ?: initPayload.str("token")
                     ?: parsed?.str("videoToken")
-                    ?: parsed?.str("token").orEmpty()
+                    ?: parsed?.str("token")
+                    ?: parsed?.obj("videos")?.values?.firstOrNull()?.asObjOrNull()?.str("token")
+                    ?: ""
                 uploadedUrl = parsed?.str("mp4Url") ?: parsed?.str("url")
-                if (uploadedUrl.isNullOrBlank() && videoId > 0L) {
-                    runCatching {
-                        val playRes = sendRequest(
-                            MaxOpcode.VIDEO_PLAY_URL,
-                            buildJsonObject {
-                                put("videoId", JsonPrimitive(videoId))
-                                if (videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
-                            }
-                        ).getOrNull()
-                        uploadedUrl = playRes?.str("MP4_1080")
-                            ?: playRes?.str("MP4_720")
-                            ?: playRes?.str("MP4_480")
-                            ?: playRes?.str("MP4_360")
-                            ?: playRes?.str("mp4Url")
-                            ?: playRes?.str("url")
-                            ?: playRes?.str("HLS")
-                    }
-                }
                 return videoId > 0L || videoToken.isNotBlank()
             } else {
                 val photosMap = parsed?.obj("photos")
@@ -6125,28 +6305,27 @@ class MaxClientEngine {
             }
         }
 
-        fun buildMediaPayload(
-            videoTypeValue: Int = 0,
-            includeTypeField: Boolean = false,
-            includePhotoId: Boolean = false,
-            useGenericTokenKey: Boolean = false
-        ): JsonObject = if (isVideo) {
+        fun buildMediaPayload(includeAltFields: Boolean = false): JsonObject = if (isVideo) {
             buildJsonObject {
                 put("_type", JsonPrimitive("VIDEO"))
-                if (includeTypeField) put("type", JsonPrimitive("VIDEO"))
-                put("videoType", JsonPrimitive(videoTypeValue))
-                if (videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
+                if (includeAltFields) put("type", JsonPrimitive("VIDEO"))
+                put("videoType", JsonPrimitive(0))
+                if (videoToken.isNotBlank()) {
+                    put("token", JsonPrimitive(videoToken))
+                    if (includeAltFields) put("videoToken", JsonPrimitive(videoToken))
+                }
                 if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
                 if (durationSec > 0) put("duration", JsonPrimitive(durationSec * 1000L))
             }
         } else {
             buildJsonObject {
                 put("_type", JsonPrimitive("PHOTO"))
-                if (includeTypeField) put("type", JsonPrimitive("PHOTO"))
+                if (includeAltFields) put("type", JsonPrimitive("PHOTO"))
                 if (photoToken.isNotBlank()) {
-                    put(if (useGenericTokenKey) "token" else "photoToken", JsonPrimitive(photoToken))
+                    put("photoToken", JsonPrimitive(photoToken))
+                    if (includeAltFields) put("token", JsonPrimitive(photoToken))
                 }
-                if (includePhotoId && photoId > 0L) put("photoId", JsonPrimitive(photoId))
+                if (includeAltFields && photoId > 0L) put("photoId", JsonPrimitive(photoId))
             }
         }
 
@@ -6158,205 +6337,103 @@ class MaxClientEngine {
         val cid = platformEpochMillis()
         var postRes: Result<JsonObject> = Result.failure(IllegalStateException("Не удалось опубликовать историю"))
 
-        for ((planIdx, plan) in uploadPlans.withIndex()) {
-            val uploaded = runCatching { uploadWithPlan(plan) }.getOrDefault(false)
-            if (!uploaded) continue
-            if (isVideo) delay(500L)
+        var uploadedOk = false
+        for (plan in uploadPlans) {
+            if (runCatching { uploadWithPlan(plan) }.getOrDefault(false)) {
+                uploadedOk = true
+                break
+            }
+        }
 
-            val mediaClean = buildMediaPayload(0, includeTypeField = false, includePhotoId = false)
-            val mediaWithType = buildMediaPayload(0, includeTypeField = true, includePhotoId = false)
-            val mediaWithGenericToken = buildMediaPayload(0, includeTypeField = false, includePhotoId = false, useGenericTokenKey = true)
-            val storyPayloads = mutableListOf<JsonObject>()
-            val baseCid = cid + planIdx * 30L
+        if (uploadedOk) {
+            // Give MAX CDN time to index the uploaded media before STORIES_SEND
+            delay(if (isVideo) 1_400L else 650L)
+            val mediaClean = buildMediaPayload(includeAltFields = false)
+            val mediaFull = buildMediaPayload(includeAltFields = true)
             val trimmedCaption = caption.trim()
-
-            // Variant 1: Official MAX/OneMe STORIES_SEND (215) — stories array with clean photoToken-only media + elements + privacy
-            storyPayloads.add(
+            val storyPayloads = listOf(
+                // 1. Official OneMe/MAX STORIES_SEND (215): owner + stories array
                 buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
                     put("stories", buildJsonArray {
                         add(
                             buildJsonObject {
-                                put("cid", JsonPrimitive(baseCid))
+                                put("cid", JsonPrimitive(cid))
                                 put("media", mediaClean)
                                 put("elements", JsonArray(emptyList()))
                                 if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
                             }
                         )
                     })
-                }
-            )
-            // Variant 2: Flat story object (cid + owner + media + elements) — OneMe direct send format
-            storyPayloads.add(
-                buildJsonObject {
-                    put("cid", JsonPrimitive(baseCid + 1L))
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", mediaClean)
-                    put("elements", JsonArray(emptyList()))
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                }
-            )
-            // Variant 3: Official MAX stories array with owner + media + settings object + expiration
-            storyPayloads.add(
-                buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("stories", buildJsonArray {
-                        add(
-                            buildJsonObject {
-                                put("cid", JsonPrimitive(baseCid + 2L))
-                                if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                                put("media", mediaClean)
-                                put("settings", buildJsonObject { put("type", JsonPrimitive("ALL")) })
-                                if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                                put("expiration", JsonPrimitive(86_400_000L))
-                            }
-                        )
-                    })
-                }
-            )
-            // Variant 4: Singular "story" wrapper with owner + media + elements
-            storyPayloads.add(
+                },
+                // 2. Singular `story` wrapper with `media` (matches MSG_SEND message wrapper pattern)
                 buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
                     put("story", buildJsonObject {
-                        put("cid", JsonPrimitive(baseCid + 3L))
-                        put("media", mediaClean)
+                        put("cid", JsonPrimitive(cid + 1L))
+                        put("media", mediaFull)
                         put("elements", JsonArray(emptyList()))
                         if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
                     })
-                }
-            )
-            // Variant 5: Stories array with "attaches" list (OneMe message-style)
-            storyPayloads.add(
+                },
+                // 3. `stories` array with `attaches` + `privacy` (OneMe mobile gateway schema)
                 buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("privacy", buildJsonObject { put("type", JsonPrimitive("ALL")) })
                     put("stories", buildJsonArray {
                         add(
                             buildJsonObject {
-                                put("cid", JsonPrimitive(baseCid + 4L))
+                                put("cid", JsonPrimitive(cid + 2L))
                                 put("attaches", buildJsonArray { add(mediaClean) })
-                                put("elements", JsonArray(emptyList()))
                                 if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
                             }
                         )
                     })
-                }
-            )
-            // Variant 6: Stories array with "attach" key
-            storyPayloads.add(
+                },
+                // 4. Singular `story` wrapper with `attaches`
                 buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("stories", buildJsonArray {
-                        add(
-                            buildJsonObject {
-                                put("cid", JsonPrimitive(baseCid + 5L))
-                                put("attach", mediaClean)
-                                if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                            }
-                        )
+                    put("story", buildJsonObject {
+                        put("cid", JsonPrimitive(cid + 3L))
+                        put("attaches", buildJsonArray { add(mediaClean) })
+                        if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
                     })
-                }
-            )
-            // Variant 7: Stories array with media using "type" + "token" key
-            storyPayloads.add(
+                },
+                // 5. Flat story payload with both `media` and `attaches`
                 buildJsonObject {
+                    put("cid", JsonPrimitive(cid + 4L))
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("stories", buildJsonArray {
-                        add(
-                            buildJsonObject {
-                                put("cid", JsonPrimitive(baseCid + 6L))
-                                put("media", mediaWithGenericToken)
-                                if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                            }
-                        )
-                    })
-                }
-            )
-            // Variant 8: Flat photoToken / videoId + duration + text + owner (compact OneMe schema)
-            storyPayloads.add(
+                    put("media", mediaFull)
+                    put("attaches", buildJsonArray { add(mediaClean) })
+                    put("elements", JsonArray(emptyList()))
+                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
+                },
+                // 6. Minimal flat token payload (direct photoToken / videoId)
                 buildJsonObject {
-                    put("cid", JsonPrimitive(baseCid + 7L))
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    if (isVideo) {
-                        if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
-                        if (videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
-                        if (durationSec > 0) put("duration", JsonPrimitive(durationSec * 1000L))
-                    } else {
-                        if (photoToken.isNotBlank()) put("photoToken", JsonPrimitive(photoToken))
-                    }
+                    put("cid", JsonPrimitive(cid + 5L))
+                    if (!isVideo && photoToken.isNotBlank()) put("photoToken", JsonPrimitive(photoToken))
+                    if (!isVideo && photoId > 0L) put("photoId", JsonPrimitive(photoId))
+                    if (isVideo && videoId > 0L) put("videoId", JsonPrimitive(videoId))
+                    if (isVideo && videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
                     if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
                 }
             )
-            // Variant 9: Stories array with integer settings + type field on media
-            storyPayloads.add(
-                buildJsonObject {
-                    put("stories", buildJsonArray {
-                        add(
-                            buildJsonObject {
-                                put("cid", JsonPrimitive(baseCid + 8L))
-                                put("settings", JsonPrimitive(1))
-                                put("media", mediaWithType)
-                                if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                            }
-                        )
-                    })
-                }
-            )
-            if (isVideo) {
-                val media2 = buildMediaPayload(2, includeTypeField = true)
-                storyPayloads.add(
-                    buildJsonObject {
-                        if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                        put("stories", buildJsonArray {
-                            add(
-                                buildJsonObject {
-                                    put("cid", JsonPrimitive(baseCid + 9L))
-                                    put("media", media2)
-                                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                                }
-                            )
-                        })
-                    }
-                )
-            }
 
-            // Variant 10: Minimal official OneMe stories array (no owner, no empty elements)
-            storyPayloads.add(
-                buildJsonObject {
-                    put("stories", buildJsonArray {
-                        add(
-                            buildJsonObject {
-                                put("cid", JsonPrimitive(baseCid + 10L))
-                                put("media", mediaClean)
-                                if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                            }
-                        )
-                    })
+            for (payload in storyPayloads) {
+                if (!isSocketOpen || !handshakeCompleted) {
+                    waitUntilConnected(4_500L)
                 }
-            )
-            // Variant 11: Flat story with privacy object
-            storyPayloads.add(
-                buildJsonObject {
-                    put("cid", JsonPrimitive(baseCid + 11L))
-                    put("media", mediaClean)
-                    put("privacy", buildJsonObject { put("type", JsonPrimitive("ALL")) })
-                    if (trimmedCaption.isNotEmpty()) put("caption", JsonPrimitive(trimmedCaption))
-                }
-            )
-
-            for ((idx, payload) in storyPayloads.withIndex()) {
                 postRes = sendRequestWithNotReadyRetry(
                     opcode = MaxOpcode.STORIES_SEND,
                     payload = payload,
-                    maxAttempts = if (idx == 0) 4 else 2,
-                    retryDelayMs = 600L
+                    maxAttempts = 4,
+                    retryDelayMs = 900L
                 )
                 if (postRes.isSuccess) break
-            }
-            if (postRes.isSuccess) break
-            val errLow = postRes.exceptionOrNull()?.message.orEmpty().lowercase()
-            if (errLow.contains("disabled") || errLow.contains("forbidden") || errLow.contains("denied")) {
-                break
+                val errLow = postRes.exceptionOrNull()?.message.orEmpty().lowercase()
+                if (errLow.contains("disabled") || errLow.contains("forbidden") || errLow.contains("denied") || errLow.contains("method.not.found")) {
+                    break
+                }
             }
         }
 
@@ -7709,6 +7786,169 @@ class MaxClientEngine {
                     platform = platform
                 )
             }.getOrDefault("")
+            onComplete(res)
+        }
+    }
+
+    /**
+     * Resolves the real official MAX «Цифровой ID» service Mini App (backed by Госуслуги / ЕСИА)
+     * using official MAX LINK_INFO (89), PUBLIC_SEARCH (60), and WEB_APP_INFO (160) to obtain a
+     * signed Mini App launch URL (#WebAppData=...) so users can verify age in stores and access
+     * digital documents directly inside Flux.
+     */
+    suspend fun resolveOfficialDigitalIdMiniAppUrl(platform: String = "android"): MaxResolvedLink {
+        if (!isSocketOpen || !handshakeCompleted) {
+            waitUntilConnected(4_500L)
+        }
+
+        var botUserId = 0L
+        var botChatId = 0L
+        var rawWebAppUrl = ""
+        var title = "Цифровой ID"
+
+        // 1. Check already known chats/users for official MAX Digital ID bot (@digitalid_bot / Цифровой ID)
+        val knownMatchUser = usersById.values.firstOrNull { u ->
+            val un = u.username.lowercase()
+            val fn = u.fullName.lowercase()
+            un == "digitalid_bot" || un == "digital_id_bot" || un == "digitalid" ||
+                (u.isBot && (fn.contains("цифровой id") || fn.contains("цифровой айди")))
+        }
+        if (knownMatchUser != null) {
+            botUserId = knownMatchUser.id
+            rawWebAppUrl = knownMatchUser.webAppUrl.orEmpty()
+            if (knownMatchUser.fullName.isNotBlank()) title = knownMatchUser.fullName
+        }
+        val knownMatchChat = _chats.value.firstOrNull { c ->
+            val low = c.title.lowercase()
+            (botUserId > 0L && c.peerUserId == botUserId) ||
+                low.contains("цифровой id") ||
+                low.contains("digital id") ||
+                c.inviteLink.lowercase().contains("digitalid") ||
+                c.webAppUrl.orEmpty().lowercase().contains("digitalid")
+        }
+        if (knownMatchChat != null) {
+            botChatId = knownMatchChat.id
+            if (botUserId <= 0L && (knownMatchChat.peerUserId ?: 0L) > 0L) {
+                botUserId = knownMatchChat.peerUserId ?: 0L
+            }
+            if (rawWebAppUrl.isBlank()) rawWebAppUrl = knownMatchChat.webAppUrl.orEmpty()
+            if (knownMatchChat.title.isNotBlank()) title = knownMatchChat.title
+        }
+
+        // 2. Resolve official @digitalid_bot link via LINK_INFO (89) if not already found
+        if (botUserId <= 0L && isSocketOpen && handshakeCompleted) {
+            val linkCandidates = listOf(
+                "https://max.ru/digitalid_bot",
+                "https://max.ru/digital_id_bot",
+                "https://max.ru/digitalid"
+            )
+            for (cand in linkCandidates) {
+                val res = sendRequest(
+                    MaxOpcode.LINK_INFO,
+                    buildJsonObject { put("link", JsonPrimitive(cand)) }
+                ).getOrNull() ?: continue
+                val cObj = res.obj("contact") ?: res.obj("user")
+                val chatObj = res.obj("chat")
+                val resolvedUid = cObj?.longOrNull("id")
+                    ?: res.longOrNull("contactId")
+                    ?: res.longOrNull("userId")
+                    ?: chatObj?.longOrNull("peerUserId")
+                    ?: 0L
+                val resolvedCid = chatObj?.longOrNull("id") ?: res.longOrNull("chatId") ?: 0L
+                val resolvedAppUrl = res.str("webAppUrl")
+                    ?: res.obj("webApp")?.str("url")
+                    ?: cObj?.str("webAppUrl")
+                    ?: chatObj?.str("webAppUrl")
+                    ?: ""
+                if (resolvedUid > 0L || resolvedAppUrl.isNotBlank()) {
+                    if (resolvedUid > 0L) botUserId = resolvedUid
+                    if (resolvedCid != 0L) botChatId = resolvedCid
+                    if (resolvedAppUrl.isNotBlank()) rawWebAppUrl = resolvedAppUrl
+                    cObj?.let { MaxMappers.parseUser(it) }?.let { u ->
+                        usersById[u.id] = u
+                        if (u.fullName.isNotBlank()) title = u.fullName
+                        if (rawWebAppUrl.isBlank()) rawWebAppUrl = u.webAppUrl.orEmpty()
+                    }
+                    break
+                }
+            }
+        }
+
+        // 3. Fallback search via PUBLIC_SEARCH (60) for official MAX Digital ID bot
+        if (botUserId <= 0L && isSocketOpen && handshakeCompleted) {
+            for (q in listOf("digitalid_bot", "Цифровой ID")) {
+                val searchRes = sendRequest(
+                    MaxOpcode.PUBLIC_SEARCH,
+                    buildJsonObject {
+                        put("query", JsonPrimitive(q))
+                        put("count", JsonPrimitive(10))
+                        put("type", JsonPrimitive("ALL"))
+                    }
+                ).getOrNull() ?: continue
+                val contacts = searchRes.arr("contacts").orEmpty() + searchRes.arr("users").orEmpty()
+                val match = contacts.mapNotNull { it.asObjOrNull()?.let { obj -> MaxMappers.parseUser(obj) } }
+                    .firstOrNull { u ->
+                        val un = u.username.lowercase()
+                        val fn = u.fullName.lowercase()
+                        un.contains("digitalid") || un.contains("digital_id") ||
+                            fn.contains("цифровой id") || fn.contains("цифровой айди")
+                    }
+                if (match != null) {
+                    usersById[match.id] = match
+                    botUserId = match.id
+                    if (match.fullName.isNotBlank()) title = match.fullName
+                    if (rawWebAppUrl.isBlank()) rawWebAppUrl = match.webAppUrl.orEmpty()
+                    break
+                }
+            }
+        }
+
+        // 4. Request signed MAX Mini App URL via official WEB_APP_INFO (160)
+        if (botUserId > 0L) {
+            val signedUrl = requestBotMiniAppUrl(
+                botUserId = botUserId,
+                chatId = botChatId,
+                rawUrl = rawWebAppUrl,
+                startParam = "",
+                platform = platform
+            )
+            if (signedUrl.isNotBlank()) {
+                return MaxResolvedLink(
+                    kind = "DIGITAL_ID_MINIAPP",
+                    chatId = botChatId.takeIf { it != 0L },
+                    userId = botUserId,
+                    url = signedUrl,
+                    title = title
+                )
+            }
+        }
+
+        // 5. Direct official MAX Digital ID / Gosuslugi portal fallback if WEB_APP_INFO unavailable
+        val fallbackUrl = rawWebAppUrl.takeIf { it.startsWith("https://", ignoreCase = true) }
+            ?: "https://max.ru/digitalid"
+        return MaxResolvedLink(
+            kind = "DIGITAL_ID_WEB",
+            chatId = botChatId.takeIf { it != 0L },
+            userId = botUserId.takeIf { it > 0L },
+            url = fallbackUrl,
+            title = title
+        )
+    }
+
+    fun resolveOfficialDigitalIdMiniAppUrlAsync(
+        platform: String = "ios",
+        onComplete: (MaxResolvedLink) -> Unit
+    ) {
+        scope.launch {
+            val res = runCatching {
+                resolveOfficialDigitalIdMiniAppUrl(platform = platform)
+            }.getOrElse {
+                MaxResolvedLink(
+                    kind = "DIGITAL_ID_WEB",
+                    url = "https://max.ru/digitalid",
+                    title = "Цифровой ID"
+                )
+            }
             onComplete(res)
         }
     }
@@ -12620,7 +12860,12 @@ class MaxClientEngine {
         } else {
             list.add(enriched)
         }
-        list.sortBy { it.timestampSec }
+        list.sortWith(
+            compareBy<MaxMessage>(
+                { it.timestampMs.takeIf { ms -> ms > 0L } ?: (it.timestampSec * 1000L) },
+                { it.id }
+            )
+        )
         map[chatId] = list
         _messagesByChat.value = map
     }
@@ -12630,7 +12875,12 @@ class MaxClientEngine {
         val list = map[chatId].orEmpty().toMutableList()
         val idx = list.indexOfFirst { it.id == tempId }
         if (idx >= 0) list[idx] = replacement else list.add(replacement)
-        list.sortBy { it.timestampSec }
+        list.sortWith(
+            compareBy<MaxMessage>(
+                { it.timestampMs.takeIf { ms -> ms > 0L } ?: (it.timestampSec * 1000L) },
+                { it.id }
+            )
+        )
         map[chatId] = list
         _messagesByChat.value = map
     }
@@ -12638,14 +12888,17 @@ class MaxClientEngine {
     private fun updateChatFromIncomingMessage(chatId: Long, msg: MaxMessage) {
         val preview = MaxMappers.formatMessagePreview(msg)
         val existing = _chats.value.firstOrNull { it.id == chatId }
+        val msgMs = msg.timestampMs.takeIf { it > 0L } ?: (msg.timestampSec * 1000L)
         val updated = if (existing != null) {
             existing.copy(
                 lastMessagePreview = preview,
-                lastMessageTimestampSec = msg.timestampSec,
+                lastMessageTimestampSec = maxOf(existing.lastMessageTimestampSec, msg.timestampSec),
+                lastMessageTimestampMs = maxOf(existing.lastMessageTimestampMs, msgMs),
+                lastMessageId = if (msg.id > 0L) maxOf(existing.lastMessageId, msg.id) else existing.lastMessageId,
                 isLastOutgoing = msg.isOutgoing,
                 isLastRead = msg.isRead,
-                unreadCount = if (!msg.isOutgoing && openChatId != chatId) existing.unreadCount + 1 else existing.unreadCount,
-                orderScore = msg.timestampSec
+                unreadCount = if (!msg.isOutgoing && (openChatId != chatId || privacyGhostRead)) existing.unreadCount + 1 else if (openChatId == chatId && !privacyGhostRead) 0 else existing.unreadCount,
+                orderScore = maxOf(existing.orderScore, msg.timestampSec)
             )
         } else {
             MaxChat(
@@ -12653,7 +12906,9 @@ class MaxClientEngine {
                 title = msg.senderName,
                 lastMessagePreview = preview,
                 lastMessageTimestampSec = msg.timestampSec,
-                unreadCount = if (msg.isOutgoing) 0 else 1,
+                lastMessageTimestampMs = msgMs,
+                lastMessageId = msg.id.coerceAtLeast(0L),
+                unreadCount = if (msg.isOutgoing || (openChatId == chatId && !privacyGhostRead)) 0 else 1,
                 isLastOutgoing = msg.isOutgoing,
                 orderScore = msg.timestampSec
             )

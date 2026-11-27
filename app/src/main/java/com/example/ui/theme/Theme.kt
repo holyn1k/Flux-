@@ -87,15 +87,20 @@ data class FluxVisualConfig(
     val customIncomingBubbleHex: Long? = null,
     val customWallpaperTopHex: Long? = null,
     val customWallpaperBottomHex: Long? = null,
-    val lowPerformanceMode: Boolean = false
+    val lowPerformanceMode: Boolean = false,
+    val ultraOptimizationEnabled: Boolean = false
 ) {
+    val isUltraLite: Boolean
+        get() = ultraOptimizationEnabled
     val isGlassActive: Boolean
-        get() = glassInterfaceEnabled || chatDesignStyle == ChatDesignStyle.GLASS
+        get() = !ultraOptimizationEnabled && (glassInterfaceEnabled || chatDesignStyle == ChatDesignStyle.GLASS)
+    val effectiveGlassHeader: Boolean
+        get() = !ultraOptimizationEnabled && glassHeaderEnabled
     val effectiveAnimationSpeed: AnimationSpeedMode
-        get() = if (!animationsEnabled) AnimationSpeedMode.OFF else animationSpeed
+        get() = if (ultraOptimizationEnabled || !animationsEnabled) AnimationSpeedMode.OFF else animationSpeed
 
     val animationDurationMillis: Int
-        get() = effectiveAnimationSpeed.durationMs
+        get() = if (ultraOptimizationEnabled) 0 else effectiveAnimationSpeed.durationMs
 
     val springStiffness: Float
         get() = if (material3Expressive && effectiveAnimationSpeed == AnimationSpeedMode.SLOW_SMOOTH) {

@@ -77,7 +77,7 @@ class FluxApp : Application(), ImageLoaderFactory {
                     .maxSizeBytes(if (lowEnd) 35L * 1024L * 1024L else 55L * 1024L * 1024L)
                     .build()
             }
-            .allowRgb565(true)
+            .allowRgb565(false)
             .respectCacheHeaders(false)
             .crossfade(!lowEnd)
             .build()

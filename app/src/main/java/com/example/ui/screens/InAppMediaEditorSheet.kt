@@ -134,6 +134,7 @@ import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.data.MaxUiHelpers
 import com.example.localization.FluxStrings
@@ -898,6 +899,28 @@ private fun InAppVideoPlayerEditor(
                     )
                 }
             }
+            var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+            val speeds = remember { listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
+            Surface(
+                shape = CircleShape,
+                color = Color.White.copy(alpha = 0.16f),
+                modifier = Modifier
+                    .clickable {
+                        val nextIdx = (speeds.indexOfFirst { kotlin.math.abs(it - playbackSpeed) < 0.01f } + 1) % speeds.size
+                        playbackSpeed = speeds[nextIdx]
+                        exoPlayer.setPlaybackSpeed(playbackSpeed)
+                    }
+                    .testTag("editor_video_speed_button")
+            ) {
+                val spdLabel = if (playbackSpeed == 1.0f) "1x" else if (playbackSpeed == 2.0f) "2x" else "${playbackSpeed}x"
+                Text(
+                    text = spdLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
             IconButton(onClick = { hasSpoiler = !hasSpoiler }) {
                 Icon(
                     imageVector = Icons.Rounded.HideImage,
@@ -923,13 +946,17 @@ private fun InAppVideoPlayerEditor(
                         PlayerView(ctx).apply {
                             player = exoPlayer
                             useController = !isEditing
+                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                             layoutParams = FrameLayout.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT
                             )
                         }
                     },
-                    update = { pv -> pv.useController = !isEditing },
+                    update = { pv ->
+                        pv.useController = !isEditing
+                        pv.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
                 if (tintOverlay != Color.Transparent) {

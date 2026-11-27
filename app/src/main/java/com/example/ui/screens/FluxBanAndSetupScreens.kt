@@ -1079,7 +1079,8 @@ fun FluxBottomNavigationPill(
     selectedPage: Int,
     unreadCount: Int,
     onSelectPage: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    pageOffsetFraction: Float = 0f
 ) {
     val visual = LocalFluxVisualConfig.current
     val haptic = LocalHapticFeedback.current
@@ -1127,12 +1128,13 @@ fun FluxBottomNavigationPill(
         }
     }
 
+    val livePagerFraction = (selectedPage.toFloat() + pageOffsetFraction).coerceIn(0f, items.lastIndex.toFloat())
     val animatedFraction by animateFloatAsState(
-        targetValue = if (isDragging) dragFraction else selectedPage.coerceIn(0, 2).toFloat(),
-        animationSpec = if (isDragging) {
+        targetValue = if (isDragging) dragFraction else livePagerFraction,
+        animationSpec = if (isDragging || kotlin.math.abs(pageOffsetFraction) > 0.005f) {
             spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh)
         } else {
-            spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
+            spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow)
         },
         label = "bottom_slider_fraction"
     )

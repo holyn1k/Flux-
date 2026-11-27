@@ -244,6 +244,13 @@ struct FluxMessageItem: Identifiable {
     var locationAddress: String = ""
     var isScheduled: Bool = false
     var scheduledAtSec: Int64 = 0
+    var isDocument: Bool = false
+    var fileId: Int64 = 0
+    var fileUrl: String? = nil
+    var fileLocalPath: String? = nil
+    var fileName: String = ""
+    var fileSizeBytes: Int64 = 0
+    var fileToken: String = ""
 }
 
 struct FluxStoryItem: Identifiable {
@@ -1960,6 +1967,117 @@ final class FluxMaxClient: ObservableObject {
         }
     }
 
+    func resolveFileUrl(chatId: Int64, messageId: Int64, fileId: Int64, token: String) async -> String? {
+        await withCheckedContinuation { cont in
+            engine.resolveFileDownloadUrlAsync(chatId: chatId, messageId: messageId, fileId: fileId, token: token) { u in
+                cont.resume(returning: u)
+            }
+        }
+    }
+
+    func downloadMessageFileForExport(_ msg: FluxMessageItem) async -> URL? {
+        let fm = FileManager.default
+        let exportDir = fm.temporaryDirectory.appendingPathComponent("flux_export", isDirectory: true)
+        try? fm.createDirectory(at: exportDir, withIntermediateDirectories: true)
+
+        func sanitizedFileName(_ raw: String, fallback: String) -> String {
+            let invalid = CharacterSet(charactersIn: "/\\:*?\"<>|\r\n")
+            let cleaned = raw.components(separatedBy: invalid).joined(separator: "_")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return cleaned.isEmpty ? fallback : cleaned
+        }
+
+        let targetName: String = {
+            if msg.isDocument {
+                return sanitizedFileName(msg.fileName, fallback: "file_\(msg.id).bin")
+            } else if msg.isVideo || msg.isVideoNote {
+                return "flux_video_\(msg.id).mp4"
+            } else if msg.isAudio {
+                return "flux_audio_\(msg.id).m4a"
+            } else if msg.photoUrl != nil || msg.photoLocalPath != nil {
+                return "flux_photo_\(msg.id).jpg"
+            } else {
+                return "flux_file_\(msg.id).bin"
+            }
+        }()
+
+        let destURL = exportDir.appendingPathComponent(targetName)
+
+        // 1. Reuse existing local file if available on disk
+        let localCandidates: [String?] = [msg.fileLocalPath, msg.videoLocalPath, msg.audioLocalPath, msg.photoLocalPath]
+        for cand in localCandidates {
+            if let path = cand, !path.isEmpty, fm.fileExists(atPath: path) {
+                if path == destURL.path { return destURL }
+                try? fm.removeItem(at: destURL)
+                if (try? fm.copyItem(at: URL(fileURLWithPath: path), to: destURL)) != nil {
+                    return destURL
+                }
+                return URL(fileURLWithPath: path)
+            }
+        }
+
+        // 2. Resolve URL (with 1 automatic fresh-URL retry if CDN link expired HTTP 401/403/404/410)
+        func candidateUrl(forceRefresh: Bool) async -> String? {
+            if msg.isDocument {
+                if !forceRefresh, let u = msg.fileUrl, !u.isEmpty { return u }
+                if let resolved = await resolveFileUrl(chatId: msg.chatId, messageId: msg.id, fileId: msg.fileId, token: msg.fileToken),
+                   !resolved.isEmpty {
+                    return resolved
+                }
+                return msg.fileUrl
+            } else if msg.isVideo || msg.isVideoNote {
+                if !forceRefresh, let u = msg.videoUrl, !u.isEmpty { return u }
+                if let resolved = await resolveVideoUrl(chatId: msg.chatId, messageId: msg.id, videoId: msg.videoId, token: msg.videoToken),
+                   !resolved.isEmpty {
+                    return resolved
+                }
+                return msg.videoUrl
+            } else if msg.isAudio {
+                if !forceRefresh, let u = msg.audioUrl, !u.isEmpty { return u }
+                if let resolved = await resolveAudioUrl(chatId: msg.chatId, messageId: msg.id, audioId: msg.audioId, token: msg.audioToken),
+                   !resolved.isEmpty {
+                    return resolved
+                }
+                return msg.audioUrl
+            } else if let pUrl = msg.photoUrl, !pUrl.isEmpty {
+                return pUrl
+            }
+            return nil
+        }
+
+        for attempt in 0...1 {
+            guard let urlStr = await candidateUrl(forceRefresh: attempt == 1), !urlStr.isEmpty else {
+                continue
+            }
+            if !urlStr.lowercased().hasPrefix("http") && fm.fileExists(atPath: urlStr) {
+                try? fm.removeItem(at: destURL)
+                if (try? fm.copyItem(at: URL(fileURLWithPath: urlStr), to: destURL)) != nil {
+                    return destURL
+                }
+                return URL(fileURLWithPath: urlStr)
+            }
+            guard let url = URL(string: urlStr) else { continue }
+            var req = URLRequest(url: url)
+            req.setValue(MaxEndpoints.shared.DEFAULT_MOBILE_USER_AGENT, forHTTPHeaderField: "User-Agent")
+            do {
+                let (data, response) = try await FluxMediaSession.shared.session.data(for: req)
+                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    if [401, 403, 404, 410].contains(http.statusCode) && attempt == 0 {
+                        continue
+                    }
+                    return nil
+                }
+                guard !data.isEmpty else { continue }
+                try? fm.removeItem(at: destURL)
+                try data.write(to: destURL, options: .atomic)
+                return destURL
+            } catch {
+                if attempt == 1 { return nil }
+            }
+        }
+        return nil
+    }
+
     func loadStickerSets() async {
         let sets: [MaxStickerSet] = await withCheckedContinuation { cont in
             engine.fetchStickerSetsAsync { list in
@@ -2182,6 +2300,21 @@ final class FluxMaxClient: ObservableObject {
         return await withCheckedContinuation { cont in
             engine.findUserByIdAsync(userId: parsed) { u in
                 cont.resume(returning: u.map(Self.mapUser))
+            }
+        }
+    }
+
+    func resolveOfficialDigitalIdMiniApp() async -> (title: String, url: String, botId: Int64, chatId: Int64) {
+        await withCheckedContinuation { cont in
+            engine.resolveOfficialDigitalIdMiniAppUrlAsync(platform: "ios") { link in
+                let title = link.title.isEmpty ? "Цифровой ID MAX" : link.title
+                let url = link.url.isEmpty ? "https://max.ru/digitalid" : link.url
+                cont.resume(returning: (
+                    title: title,
+                    url: url,
+                    botId: link.userId?.int64Value ?? 0,
+                    chatId: link.chatId?.int64Value ?? 0
+                ))
             }
         }
     }
@@ -2837,6 +2970,13 @@ final class FluxMaxClient: ObservableObject {
         var contactName: String? = nil
         var contactPhone: String? = nil
         var contactUserId: Int64 = 0
+        var isDocument = false
+        var fileId: Int64 = 0
+        var fileUrl: String? = nil
+        var fileLocalPath: String? = nil
+        var fileName = ""
+        var fileSizeBytes: Int64 = 0
+        var fileToken = ""
         var mediaLabel: String? = nil
         var mediaItems: [FluxMediaItem] = []
 
@@ -2889,6 +3029,13 @@ final class FluxMaxClient: ObservableObject {
                 audioDurationSec = Int(aud.durationSec)
                 mediaLabel = "🎤 Голосовое сообщение"
             } else if let file = first as? MaxAttachmentFile {
+                isDocument = true
+                fileId = file.fileId
+                fileUrl = file.url
+                fileLocalPath = file.localPath
+                fileName = file.fileName
+                fileSizeBytes = file.sizeBytes
+                fileToken = file.token
                 mediaLabel = "📎 \(file.fileName)"
             } else if let sticker = first as? MaxAttachmentSticker {
                 isSticker = true
@@ -3026,7 +3173,14 @@ final class FluxMaxClient: ObservableObject {
             locationLiveExpiresAtSec: locationLiveExpiresAtSec,
             locationAddress: locationAddress,
             isScheduled: m.isScheduled,
-            scheduledAtSec: m.scheduledAtSec
+            scheduledAtSec: m.scheduledAtSec,
+            isDocument: isDocument,
+            fileId: fileId,
+            fileUrl: fileUrl,
+            fileLocalPath: fileLocalPath,
+            fileName: fileName,
+            fileSizeBytes: fileSizeBytes,
+            fileToken: fileToken
         )
     }
 }

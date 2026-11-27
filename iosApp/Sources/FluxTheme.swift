@@ -47,7 +47,12 @@ extension Color {
 }
 
 enum FluxMotion {
+    static var isUltraOptimization: Bool {
+        UserDefaults.standard.bool(forKey: "flux_ultra_optimization")
+    }
+
     static func flow(speed: String = UserDefaults.standard.string(forKey: "flux_anim_speed") ?? "slow") -> Animation? {
+        if isUltraOptimization { return nil }
         switch speed {
         case "off":
             return nil
@@ -59,6 +64,7 @@ enum FluxMotion {
     }
 
     static func spring(speed: String = UserDefaults.standard.string(forKey: "flux_anim_speed") ?? "slow") -> Animation? {
+        if isUltraOptimization { return nil }
         switch speed {
         case "off":
             return nil
@@ -129,49 +135,59 @@ struct FluxWallpaperBackground: View {
     let palette: FluxPalette
     var ignoreSafeArea: Bool = true
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage("flux_ultra_optimization") private var ultraOptimization: Bool = false
 
     var body: some View {
         let isDark = colorScheme == .dark
         let presets = SharedThemeTokens.shared.wallpapers
         let wp = presets.first(where: { $0.id == wallpaperId }) ?? presets.first!
 
-        let gradient: LinearGradient = {
-            if palette.isCustom, let top = palette.wallpaperTop, let bottom = palette.wallpaperBottom {
-                return LinearGradient(
-                    colors: isDark
-                        ? [Color(.systemGroupedBackground), top.opacity(0.26), bottom.opacity(0.22)]
-                        : [top, top.opacity(0.86), bottom],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-            } else if isDark {
-                return LinearGradient(
-                    colors: [
-                        Color(.systemGroupedBackground),
-                        palette.primary.opacity(0.14),
-                        palette.secondary.opacity(0.10),
-                        Color(.systemGroupedBackground)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
+        if ultraOptimization {
+            let solid = isDark ? Color(.systemGroupedBackground) : Color(argbHex: wp.topHex)
+            if ignoreSafeArea {
+                solid.ignoresSafeArea()
             } else {
-                return LinearGradient(
-                    colors: [
-                        Color(argbHex: wp.topHex),
-                        Color(argbHex: wp.midHex),
-                        Color(argbHex: wp.bottomHex)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
+                solid
             }
-        }()
-
-        if ignoreSafeArea {
-            gradient.ignoresSafeArea()
         } else {
-            gradient
+            let gradient: LinearGradient = {
+                if palette.isCustom, let top = palette.wallpaperTop, let bottom = palette.wallpaperBottom {
+                    return LinearGradient(
+                        colors: isDark
+                            ? [Color(.systemGroupedBackground), top.opacity(0.26), bottom.opacity(0.22)]
+                            : [top, top.opacity(0.86), bottom],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                } else if isDark {
+                    return LinearGradient(
+                        colors: [
+                            Color(.systemGroupedBackground),
+                            palette.primary.opacity(0.14),
+                            palette.secondary.opacity(0.10),
+                            Color(.systemGroupedBackground)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                } else {
+                    return LinearGradient(
+                        colors: [
+                            Color(argbHex: wp.topHex),
+                            Color(argbHex: wp.midHex),
+                            Color(argbHex: wp.bottomHex)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                }
+            }()
+
+            if ignoreSafeArea {
+                gradient.ignoresSafeArea()
+            } else {
+                gradient
+            }
         }
     }
 }
@@ -222,11 +238,12 @@ struct FluxTranslucentHeader<Content: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "modern"
     @AppStorage("flux_glass_interface") private var glassInterfaceEnabled: Bool = false
+    @AppStorage("flux_ultra_optimization") private var ultraOptimization: Bool = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         let isDark = colorScheme == .dark
-        let effectiveGlass = glassInterfaceEnabled || chatDesignStyle == "glass" || useGlass
+        let effectiveGlass = !ultraOptimization && (glassInterfaceEnabled || chatDesignStyle == "glass" || useGlass)
         VStack(spacing: 0) {
             content()
                 .padding(.horizontal, 16)
@@ -279,11 +296,12 @@ struct FluxCardModifier: ViewModifier {
     @AppStorage("flux_m3_expressive") private var m3Expressive: Bool = false
     @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "modern"
     @AppStorage("flux_glass_interface") private var glassInterfaceEnabled: Bool = false
+    @AppStorage("flux_ultra_optimization") private var ultraOptimization: Bool = false
     var cornerRadius: CGFloat = 18
 
     func body(content: Content) -> some View {
         let isDark = colorScheme == .dark
-        let isGlass = glassInterfaceEnabled || chatDesignStyle == "glass"
+        let isGlass = !ultraOptimization && (glassInterfaceEnabled || chatDesignStyle == "glass")
         let radius: CGFloat = m3Expressive ? max(cornerRadius, 24) : cornerRadius
 
         content
@@ -310,10 +328,10 @@ struct FluxCardModifier: ViewModifier {
                     )
             )
             .shadow(
-                color: Color.black.opacity(isDark ? 0.16 : 0.04),
-                radius: m3Expressive ? 12 : 6,
+                color: ultraOptimization ? Color.clear : Color.black.opacity(isDark ? 0.16 : 0.04),
+                radius: ultraOptimization ? 0 : (m3Expressive ? 12 : 6),
                 x: 0,
-                y: m3Expressive ? 5 : 2
+                y: ultraOptimization ? 0 : (m3Expressive ? 5 : 2)
             )
     }
 }

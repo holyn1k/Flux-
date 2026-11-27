@@ -90,6 +90,34 @@ struct ChatDetailScreen: View {
     @State private var viewingLocation: FluxViewingLocationItem? = nil
     @State private var pendingPhotoEdit: FluxPendingPhotoEditItem? = nil
     @State private var pendingVideoEdit: FluxPendingVideoEditItem? = nil
+    @State private var exportingFileItem: FluxExportedFileItem? = nil
+    @State private var isExportingFile: Bool = false
+    @State private var swipeBackOffset: CGFloat = 0
+    @State private var swipeBlockedByOwnBubble: Bool = false
+    @AppStorage("flux_ultra_optimization") private var ultraOptimization: Bool = false
+
+    private func isExportableMessage(_ msg: FluxMessageItem) -> Bool {
+        msg.isDocument ||
+            msg.photoUrl != nil ||
+            msg.photoLocalPath != nil ||
+            msg.isVideo ||
+            msg.isVideoNote ||
+            msg.isAudio
+    }
+
+    private func exportMessageFile(_ msg: FluxMessageItem) {
+        guard !isExportingFile else { return }
+        isExportingFile = true
+        Task {
+            let localUrl = await maxClient.downloadMessageFileForExport(msg)
+            await MainActor.run {
+                isExportingFile = false
+                if let localUrl {
+                    exportingFileItem = FluxExportedFileItem(url: localUrl)
+                }
+            }
+        }
+    }
 
     private var liveChat: FluxChatItem {
         maxClient.chats.first(where: { $0.id == chat.id }) ?? chat
@@ -227,6 +255,75 @@ struct ChatDetailScreen: View {
             .animation(FluxMotion.flow(speed: animSpeed), value: audioRecorder.isRecording)
             .animation(FluxMotion.flow(speed: animSpeed), value: replyingTo?.id)
             .animation(FluxMotion.flow(speed: animSpeed), value: editingMessage?.id)
+            .offset(x: swipeBackOffset)
+
+            if swipeBackOffset > 12 {
+                let progress = min(1.0, max(0.0, swipeBackOffset / 88.0))
+                HStack {
+                    ZStack {
+                        Circle()
+                            .fill(palette.primary.opacity(0.92))
+                            .frame(width: 40, height: 40)
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.leading, 12)
+                    .scaleEffect(0.75 + 0.25 * progress)
+                    .opacity(progress)
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+            }
+
+            if isExportingFile {
+                VStack(spacing: 8) {
+                    ProgressView()
+                        .tint(.white)
+                    Text("Сохранение файла…")
+                        .font(.caption.bold())
+                        .foregroundStyle(.white)
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+                .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+        }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 16, coordinateSpace: .local)
+                .onChanged { value in
+                    guard !swipeBlockedByOwnBubble,
+                          !isSupportOnlyBannedMode,
+                          selectedMessageIds.isEmpty,
+                          !audioRecorder.isRecording else { return }
+                    let dx = value.translation.width
+                    let dy = abs(value.translation.height)
+                    if dx > 12 && dx > dy * 1.35 {
+                        swipeBackOffset = min(220, max(0, dx - 10))
+                    }
+                }
+                .onEnded { value in
+                    let shouldExit = !swipeBlockedByOwnBubble &&
+                        !isSupportOnlyBannedMode &&
+                        selectedMessageIds.isEmpty &&
+                        !audioRecorder.isRecording &&
+                        (swipeBackOffset >= 88 || (value.predictedEndTranslation.width > 160 && value.translation.width > 42 && abs(value.translation.height) < 60))
+                    swipeBlockedByOwnBubble = false
+                    if shouldExit {
+                        let gen = UIImpactFeedbackGenerator(style: .light)
+                        gen.impactOccurred()
+                        dismiss()
+                    } else if ultraOptimization {
+                        swipeBackOffset = 0
+                    } else {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                            swipeBackOffset = 0
+                        }
+                    }
+                }
+        )
+        .sheet(item: $exportingFileItem) { item in
+            FluxFileActivitySheet(fileURL: item.url)
         }
         .navigationBarBackButtonHidden(true)
         .onAppear {
@@ -1062,6 +1159,15 @@ struct ChatDetailScreen: View {
                     },
                     onOpenLocation: { locItem in
                         viewingLocation = locItem
+                    },
+                    onSaveFile: isExportableMessage(msg) ? {
+                        exportMessageFile(msg)
+                    } : nil,
+                    onOwnBubbleRightSwipeChanged: { blocked in
+                        swipeBlockedByOwnBubble = blocked
+                        if blocked && swipeBackOffset > 0 {
+                            swipeBackOffset = 0
+                        }
                     }
                 )
                 .frame(maxWidth: .infinity)
@@ -1191,6 +1297,13 @@ struct ChatDetailScreen: View {
                 editHistoryMessage = msg
             } label: {
                 Label("История изменений", systemImage: "clock.arrow.circlepath")
+            }
+        }
+        if isExportableMessage(msg) {
+            Button {
+                exportMessageFile(msg)
+            } label: {
+                Label("Сохранить файл", systemImage: "square.and.arrow.down")
             }
         }
         if !msg.text.isEmpty {
@@ -1615,6 +1728,8 @@ private struct MessageBubble: View {
     var onJumpToMessage: ((Int64) -> Void)? = nil
     var onOpenSenderProfile: ((Int64) -> Void)? = nil
     var onOpenLocation: ((FluxViewingLocationItem) -> Void)? = nil
+    var onSaveFile: (() -> Void)? = nil
+    var onOwnBubbleRightSwipeChanged: ((Bool) -> Void)? = nil
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 6) {
@@ -1634,7 +1749,22 @@ private struct MessageBubble: View {
                 .buttonStyle(.plain)
             }
             VStack(alignment: msg.isOutgoing ? .trailing : .leading, spacing: 6) {
-                bubbleCard
+                if msg.isOutgoing {
+                    bubbleCard
+                        .highPriorityGesture(
+                            DragGesture(minimumDistance: 10, coordinateSpace: .local)
+                                .onChanged { value in
+                                    if value.translation.width > 6 && value.translation.width > abs(value.translation.height) {
+                                        onOwnBubbleRightSwipeChanged?(true)
+                                    }
+                                }
+                                .onEnded { _ in
+                                    onOwnBubbleRightSwipeChanged?(false)
+                                }
+                        )
+                } else {
+                    bubbleCard
+                }
                 if !msg.inlineButtons.isEmpty {
                     botButtonsSection
                 }
@@ -1792,10 +1922,10 @@ private struct MessageBubble: View {
                 .strokeBorder(bubbleBorderColor, lineWidth: bubbleBorderWidth)
         )
         .shadow(
-            color: isFramelessMedia ? Color.clear : Color.black.opacity(msg.isOutgoing ? 0.14 : 0.06),
-            radius: isFramelessMedia ? 0 : 7,
+            color: (isFramelessMedia || ultraOptimization) ? Color.clear : Color.black.opacity(msg.isOutgoing ? 0.14 : 0.06),
+            radius: (isFramelessMedia || ultraOptimization) ? 0 : 7,
             x: 0,
-            y: isFramelessMedia ? 0 : 3
+            y: (isFramelessMedia || ultraOptimization) ? 0 : 3
         )
         .foregroundStyle(msg.isOutgoing ? Color.white : Color.primary)
         .opacity(msg.isDeletedByPeer ? 0.85 : 1.0)
@@ -1819,9 +1949,10 @@ private struct MessageBubble: View {
 
     @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "modern"
     @AppStorage("flux_glass_interface") private var glassInterfaceEnabled: Bool = false
+    @AppStorage("flux_ultra_optimization") private var ultraOptimization: Bool = false
 
     private var isGlassDesign: Bool {
-        glassInterfaceEnabled || chatDesignStyle == "glass"
+        !ultraOptimization && (glassInterfaceEnabled || chatDesignStyle == "glass")
     }
 
     private var effectiveBubbleRadius: Double {
@@ -1846,6 +1977,9 @@ private struct MessageBubble: View {
 
     private var bubbleBackground: AnyShapeStyle {
         if msg.isOutgoing {
+            if ultraOptimization {
+                return AnyShapeStyle(palette.outgoingBubble)
+            }
             if isGlassDesign {
                 return AnyShapeStyle(palette.outgoingBubble.opacity(0.72))
             }
@@ -2074,6 +2208,44 @@ private struct MessageBubble: View {
                 isOutgoing: msg.isOutgoing,
                 palette: palette
             )
+        } else if msg.isDocument {
+            Button {
+                onSaveFile?()
+            } label: {
+                HStack(spacing: 10) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(msg.isOutgoing ? Color.white.opacity(0.22) : palette.primary.opacity(0.14))
+                            .frame(width: 40, height: 40)
+                        Image(systemName: "doc.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(msg.isOutgoing ? .white : palette.primary)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(msg.fileName.isEmpty ? "Файл" : msg.fileName)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        HStack(spacing: 6) {
+                            if msg.fileSizeBytes > 0 {
+                                Text(ByteCountFormatter.string(fromByteCount: msg.fileSizeBytes, countStyle: .file))
+                                    .font(.caption2)
+                                    .opacity(0.8)
+                            }
+                            Text("Сохранить")
+                                .font(.caption2.bold())
+                                .opacity(0.9)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(msg.isOutgoing ? .white.opacity(0.92) : palette.primary)
+                }
+                .padding(.vertical, 4)
+                .frame(minWidth: 190)
+            }
+            .buttonStyle(.plain)
         } else if let mediaLabel = msg.mediaLabel, msg.text.isEmpty {
             Text(mediaLabel)
                 .font(.subheadline)
@@ -2254,7 +2426,7 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
                     webView.load(URLRequest(url: upgraded))
                 }
                 decisionHandler(.cancel)
-            } else if scheme == "mailto" || scheme == "tel" {
+            } else if scheme == "mailto" || scheme == "tel" || scheme == "gosuslugi" || scheme == "esia" || scheme == "max" || scheme == "oneme" {
                 UIApplication.shared.open(url)
                 decisionHandler(.cancel)
             } else {
@@ -2358,7 +2530,7 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
     }
 }
 
-private struct FluxMiniAppWebViewSheet: View {
+struct FluxMiniAppWebViewSheet: View {
     @Environment(\.dismiss) private var dismiss
     let title: String
     let urlString: String
@@ -3512,7 +3684,31 @@ private struct FluxEditHistorySheet: View {
     }
 }
 
-// MARK: - Fullscreen Video Player Sheet (iOS Parity)
+// MARK: - Fullscreen Video Player Sheet (iOS Parity — Proper Aspect Ratio + Speed/Seek/Loop)
+
+private struct FluxAspectVideoPlayerRepresentable: UIViewControllerRepresentable {
+    let player: AVPlayer
+    let fillMode: Bool
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let vc = AVPlayerViewController()
+        vc.player = player
+        vc.showsPlaybackControls = true
+        vc.allowsPictureInPicturePlayback = true
+        vc.videoGravity = fillMode ? .resizeAspectFill : .resizeAspect
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {
+        if uiViewController.player !== player {
+            uiViewController.player = player
+        }
+        let targetGravity: AVLayerVideoGravity = fillMode ? .resizeAspectFill : .resizeAspect
+        if uiViewController.videoGravity != targetGravity {
+            uiViewController.videoGravity = targetGravity
+        }
+    }
+}
 
 private struct FluxVideoPlayerSheet: View {
     @EnvironmentObject private var maxClient: FluxMaxClient
@@ -3523,13 +3719,29 @@ private struct FluxVideoPlayerSheet: View {
     @State private var player: AVPlayer? = nil
     @State private var errorText: String? = nil
     @State private var isLoading = true
+    @State private var playbackSpeed: Float = 1.0
+    @State private var isMuted: Bool = false
+    @State private var isLooping: Bool = false
+    @State private var fillCrop: Bool = false
+    @State private var showControlsBar: Bool = true
+    @State private var endObserver: NSObjectProtocol? = nil
+
+    private let speedOptions: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+
+    private func speedLabel(_ speed: Float) -> String {
+        if abs(speed - 1.0) < 0.01 { return "1x" }
+        if abs(speed - 2.0) < 0.01 { return "2x" }
+        if abs(speed - 0.5) < 0.01 { return "0.5x" }
+        if abs(speed - 1.5) < 0.01 { return "1.5x" }
+        return String(format: "%.2gx", speed)
+    }
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
+        ZStack {
             Color.black.ignoresSafeArea()
 
             if let player {
-                VideoPlayer(player: player)
+                FluxAspectVideoPlayerRepresentable(player: player, fillMode: fillCrop)
                     .ignoresSafeArea()
             } else if isLoading {
                 VStack(spacing: 12) {
@@ -3551,25 +3763,202 @@ private struct FluxVideoPlayerSheet: View {
                 }
             }
 
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
-                    .background(Color.black.opacity(0.55), in: Circle())
+            VStack(spacing: 0) {
+                // Top Bar: Pro Player Tools + Close
+                HStack(spacing: 10) {
+                    if player != nil {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                showControlsBar.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "speedometer")
+                                    .font(.caption.bold())
+                                Text(speedLabel(playbackSpeed))
+                                    .font(.caption.bold().monospacedDigit())
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color.black.opacity(0.62), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            fillCrop.toggle()
+                        } label: {
+                            Image(systemName: fillCrop ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.white)
+                                .frame(width: 38, height: 38)
+                                .background(Color.black.opacity(0.62), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            isMuted.toggle()
+                            player?.isMuted = isMuted
+                        } label: {
+                            Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.white)
+                                .frame(width: 38, height: 38)
+                                .background(Color.black.opacity(0.62), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            isLooping.toggle()
+                        } label: {
+                            Image(systemName: "repeat")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(isLooping ? palette.primary : .white)
+                                .frame(width: 38, height: 38)
+                                .background(
+                                    isLooping ? Color.white.opacity(0.92) : Color.black.opacity(0.62),
+                                    in: Circle()
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Spacer()
+
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .frame(width: 40, height: 40)
+                            .background(Color.black.opacity(0.62), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.top, 14)
+                .padding(.horizontal, 16)
+
+                // Speed & Quick ±10s Seek Pill Bar (Positioned neatly below top controls so AVPlayerViewController's bottom scrubber stays unobstructed)
+                if let p = player, showControlsBar {
+                    VStack(spacing: 8) {
+                        HStack(spacing: 8) {
+                            Button {
+                                seekBy(seconds: -10, player: p)
+                            } label: {
+                                Label("-10с", systemImage: "gobackward.10")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Color.white.opacity(0.16), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                seekBy(seconds: 10, player: p)
+                            } label: {
+                                Label("+10с", systemImage: "goforward.10")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Color.white.opacity(0.16), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+
+                            Spacer()
+
+                            Text(fillCrop ? "Заполнение" : "Оригинал")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.75))
+                        }
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(speedOptions, id: \.self) { sp in
+                                    let active = abs(playbackSpeed - sp) < 0.01
+                                    Button {
+                                        applySpeed(sp, player: p)
+                                    } label: {
+                                        Text(speedLabel(sp))
+                                            .font(.caption.bold().monospacedDigit())
+                                            .foregroundStyle(active ? .white : .white.opacity(0.85))
+                                            .padding(.horizontal, 11)
+                                            .padding(.vertical, 6)
+                                            .background(
+                                                active ? palette.primary : Color.white.opacity(0.15),
+                                                in: Capsule()
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Color.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                }
+
+                Spacer()
             }
-            .padding(.top, 16)
-            .padding(.trailing, 16)
         }
         .task {
             await loadVideo()
         }
         .onDisappear {
+            if let obs = endObserver {
+                NotificationCenter.default.removeObserver(obs)
+                endObserver = nil
+            }
             player?.pause()
             player = nil
         }
+    }
+
+    private func applySpeed(_ speed: Float, player p: AVPlayer) {
+        playbackSpeed = speed
+        p.defaultRate = speed
+        if p.timeControlStatus == .playing || p.rate > 0 {
+            p.rate = speed
+        }
+    }
+
+    private func seekBy(seconds delta: Double, player p: AVPlayer) {
+        let cur = CMTimeGetSeconds(p.currentTime())
+        let dur = p.currentItem.map { CMTimeGetSeconds($0.duration) } ?? 0
+        var target = max(0, cur + delta)
+        if dur.isFinite && dur > 0 {
+            target = min(dur, target)
+        }
+        p.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    private func configurePlayer(_ p: AVPlayer) {
+        p.isMuted = isMuted
+        p.defaultRate = playbackSpeed
+        if let obs = endObserver {
+            NotificationCenter.default.removeObserver(obs)
+            endObserver = nil
+        }
+        if let item = p.currentItem {
+            endObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime,
+                object: item,
+                queue: .main
+            ) { _ in
+                if isLooping {
+                    p.seek(to: .zero)
+                    p.playImmediately(atRate: playbackSpeed)
+                }
+            }
+        }
+        player = p
+        isLoading = false
+        p.playImmediately(atRate: playbackSpeed)
     }
 
     private func loadVideo() async {
@@ -3577,9 +3966,7 @@ private struct FluxVideoPlayerSheet: View {
         errorText = nil
         if let local = msg.videoLocalPath, !local.isEmpty, FileManager.default.fileExists(atPath: local) {
             let p = AVPlayer(url: URL(fileURLWithPath: local))
-            player = p
-            isLoading = false
-            p.play()
+            configurePlayer(p)
             return
         }
 
@@ -3607,14 +3994,10 @@ private struct FluxVideoPlayerSheet: View {
             fileExtension: "mp4"
         ) {
             let p = AVPlayer(url: cached)
-            player = p
-            isLoading = false
-            p.play()
+            configurePlayer(p)
         } else if let direct = URL(string: remoteUrl) {
             let p = AVPlayer(url: direct)
-            player = p
-            isLoading = false
-            p.play()
+            configurePlayer(p)
         } else {
             isLoading = false
             errorText = "Некорректная ссылка на видео"
@@ -3872,5 +4255,21 @@ private struct FluxChannelCommentsSheet: View {
         isLoading = false
     }
 }
+
+private struct FluxExportedFileItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+private struct FluxFileActivitySheet: UIViewControllerRepresentable {
+    let fileURL: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
 
 

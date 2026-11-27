@@ -258,6 +258,15 @@ fun FluxWallpaperBackground(modifier: Modifier = Modifier) {
     val lavenderAccent = fluxColors.stripeLavender
 
     val lowPerf = visualConfig.lowPerformanceMode
+    val ultraLite = visualConfig.isUltraLite
+    if (ultraLite) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(colors.first())
+        )
+        return
+    }
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -318,8 +327,8 @@ fun FluxPastelBanner(
     val primaryTint = MaterialTheme.colorScheme.primary
     val dividerColor = MaterialTheme.colorScheme.outline
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.45f
-    val glassEnabled = visualConfig.glassHeaderEnabled
-    val expressive = visualConfig.material3Expressive
+    val glassEnabled = visualConfig.effectiveGlassHeader
+    val expressive = visualConfig.material3Expressive && !visualConfig.isUltraLite
 
     Box(
         modifier = modifier
@@ -538,7 +547,11 @@ fun FluxAvatar(
         ) {
             val context = LocalContext.current
             val density = LocalDensity.current
-            val px = remember(size, density) { with(density) { size.roundToPx() }.coerceIn(48, 256) }
+            val isUltraLite = LocalFluxVisualConfig.current.isUltraLite
+            val px = remember(size, density, isUltraLite) {
+                val raw = with(density) { size.roundToPx() }
+                if (isUltraLite) raw.coerceIn(48, 96) else raw.coerceIn(48, 256)
+            }
             val resolvedAvatarModel: Any? = remember(localPath) {
                 when {
                     localPath.isNullOrBlank() -> null
@@ -556,10 +569,11 @@ fun FluxAvatar(
                     )
                 }
                 resolvedAvatarModel != null -> {
-                    val avatarRequest = remember(resolvedAvatarModel, px) {
+                    val avatarRequest = remember(resolvedAvatarModel, px, isUltraLite) {
                         ImageRequest.Builder(context)
                             .data(resolvedAvatarModel)
                             .size(Size(px, px))
+                            .allowRgb565(isUltraLite)
                             .crossfade(false)
                             .build()
                     }

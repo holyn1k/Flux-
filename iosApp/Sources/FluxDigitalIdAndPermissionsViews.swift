@@ -5,13 +5,21 @@ import Photos
 import Contacts
 import CoreLocation
 import UserNotifications
-import CoreImage.CIFilterBuiltins
 import FluxShared
 
-// MARK: - Flux v1.3 Digital ID Screen (iOS)
+// MARK: - Flux v1.3 Official MAX Digital ID Screen (iOS)
+
+private struct FluxDigitalIdWebLaunch: Identifiable {
+    let id = UUID()
+    let title: String
+    let url: String
+    let botId: Int64
+    let chatId: Int64
+}
 
 struct FluxDigitalIdView: View {
     @EnvironmentObject private var maxClient: FluxMaxClient
+    @Environment(\.colorScheme) private var colorScheme
     let palette: FluxPalette
     var onOpenChat: (FluxChatItem) -> Void = { _ in }
 
@@ -20,9 +28,11 @@ struct FluxDigitalIdView: View {
     @State private var foundUser: FluxUserItem? = nil
     @State private var lookupMessage: String? = nil
     @State private var copiedFeedback: Bool = false
-    @State private var brightnessBoosted: Bool = false
-    @State private var savedBrightness: CGFloat = UIScreen.main.brightness
-    @State private var showShareSheet: Bool = false
+
+    @State private var isResolvingOfficial: Bool = false
+    @State private var statusText: String? = nil
+    @State private var webLaunch: FluxDigitalIdWebLaunch? = nil
+    @State private var didAutoLaunch: Bool = false
 
     private var userId: Int64 { maxClient.me.id }
 
@@ -39,66 +49,88 @@ struct FluxDigitalIdView: View {
         return chunks.joined(separator: " ")
     }
 
-    private var digitalIdLink: String {
-        "flux://id/\(userId)"
-    }
-
-    private var shareText: String {
-        "Мой цифровой ID в MAX (Flux): \(userId)\n\(digitalIdLink)"
-    }
-
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
-                // Digital ID Pass Card
-                VStack(spacing: 14) {
+                // Official MAX Digital ID (Госуслуги / Age Verification / Passport) Card
+                VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 12) {
-                        FluxAvatarView(
-                            urlString: maxClient.me.avatarUrl,
-                            initials: String(maxClient.me.firstName.prefix(1)).ifEmpty("F"),
-                            size: 62,
-                            palette: palette,
-                            isOnline: true
-                        )
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(palette.primary.opacity(0.14))
+                                .frame(width: 52, height: 52)
+                            Image(systemName: "person.badge.shield.checkmark.fill")
+                                .font(.title2)
+                                .foregroundStyle(palette.primary)
+                        }
+
                         VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 5) {
-                                Text(maxClient.me.fullName)
-                                    .font(.headline.bold())
-                                    .lineLimit(1)
-                                if maxClient.me.isVerified {
-                                    FluxVerifiedBadgeView(size: 14)
-                                }
-                                FluxBadgeView(
-                                    userId: maxClient.me.id,
-                                    displayName: maxClient.me.fullName,
-                                    size: 16,
-                                    palette: palette
-                                )
-                            }
-                            if !maxClient.me.username.isEmpty {
-                                Text("@\(maxClient.me.username)")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(palette.primary)
-                            } else if !maxClient.me.phone.isEmpty {
-                                Text(maxClient.me.phone)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Text("Цифровой паспорт MAX")
-                                .font(.caption2.weight(.semibold))
+                            Text("Цифровой ID MAX")
+                                .font(.headline.bold())
+                            Text("Официальный сервис MAX и Госуслуг для подтверждения возраста и документов")
+                                .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
-                        Spacer()
+                        Spacer(minLength: 0)
                     }
 
-                    // Highlighted Numeric ID Pill
+                    if let statusText, !statusText.isEmpty {
+                        Text(statusText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    // Primary Launch Button: Real Official MAX Digital ID Page / Mini App
+                    Button {
+                        launchOfficialDigitalId()
+                    } label: {
+                        HStack(spacing: 8) {
+                            if isResolvingOfficial {
+                                ProgressView()
+                                    .tint(.white)
+                            } else {
+                                Image(systemName: "checkmark.shield.fill")
+                            }
+                            Text(isResolvingOfficial ? "Открытие сервиса MAX…" : "Открыть Цифровой ID MAX")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .background(palette.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isResolvingOfficial)
+
+                    // Direct Gosuslugi Portal Button
+                    Button {
+                        webLaunch = FluxDigitalIdWebLaunch(
+                            title: "Госуслуги",
+                            url: "https://www.gosuslugi.ru/",
+                            botId: 0,
+                            chatId: 0
+                        )
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "building.columns.fill")
+                            Text("Открыть Госуслуги")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .foregroundStyle(palette.primary)
+                    }
+                    .buttonStyle(.plain)
+
+                    // Compact Account Numeric MAX ID Pill (for sharing/lookup)
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("ЦИФРОВОЙ ID")
+                            Text("НОМЕР АККАУНТА MAX")
                                 .font(.caption2.weight(.bold))
                                 .foregroundStyle(.secondary)
                             Text(userId > 0 ? "ID: \(formattedId)" : "Не получен")
-                                .font(.title2.monospacedDigit().bold())
+                                .font(.headline.monospacedDigit().bold())
                                 .foregroundStyle(palette.primary)
                         }
                         Spacer()
@@ -119,56 +151,8 @@ struct FluxDigitalIdView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    .padding(14)
-                    .background(palette.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-
-                    // Scannable QR Code
-                    if userId > 0, let qrImage = generateQrImage(from: digitalIdLink) {
-                        VStack(spacing: 8) {
-                            Image(uiImage: qrImage)
-                                .interpolation(.none)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(width: 210, height: 210)
-                                .padding(14)
-                                .background(Color.white, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                                .shadow(color: Color.black.opacity(0.08), radius: 10, x: 0, y: 4)
-
-                            Text(digitalIdLink)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    // Action Buttons: Share + Max Brightness
-                    HStack(spacing: 10) {
-                        Button {
-                            showShareSheet = true
-                        } label: {
-                            Label("Поделиться ID", systemImage: "square.and.arrow.up")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(palette.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                .foregroundStyle(.white)
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            toggleBrightness()
-                        } label: {
-                            Label(brightnessBoosted ? "Обычная" : "Яркость QR", systemImage: brightnessBoosted ? "sun.max.fill" : "sun.max")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(
-                                    brightnessBoosted ? palette.primary.opacity(0.20) : Color(.secondarySystemBackground),
-                                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                )
-                                .foregroundStyle(brightnessBoosted ? palette.primary : .primary)
-                        }
-                        .buttonStyle(.plain)
-                    }
+                    .padding(12)
+                    .background(palette.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .padding(18)
                 .fluxCard(cornerRadius: 22)
@@ -181,7 +165,7 @@ struct FluxDigitalIdView: View {
                         Text("Найти аккаунт по цифровому ID")
                             .font(.headline)
                     }
-                    Text("Введите числовой ID (например 12345678, id12345678 или ссылку flux://id/...)")
+                    Text("Введите числовой ID (например 12345678 или id12345678)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
@@ -292,28 +276,56 @@ struct FluxDigitalIdView: View {
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .navigationTitle("Цифровой ID")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            savedBrightness = UIScreen.main.brightness
-        }
-        .onDisappear {
-            if brightnessBoosted {
-                UIScreen.main.brightness = savedBrightness
-                brightnessBoosted = false
+        .task {
+            if !didAutoLaunch {
+                didAutoLaunch = true
+                launchOfficialDigitalId()
             }
         }
-        .sheet(isPresented: $showShareSheet) {
-            FluxSimpleActivitySheet(items: [shareText])
+        .fullScreenCover(item: $webLaunch) { launch in
+            let bridgeJson = maxClient.buildMiniAppBridgeConfigJson(
+                botUserId: launch.botId,
+                chatId: launch.chatId,
+                url: launch.url,
+                isDark: colorScheme == .dark
+            )
+            FluxMiniAppWebViewSheet(
+                title: launch.title,
+                urlString: launch.url,
+                bridgeConfigJson: bridgeJson,
+                palette: palette,
+                onOpenInAppLink: { link in
+                    Task {
+                        await maxClient.handleDeepLink(url: link)
+                        await MainActor.run {
+                            if let targetChat = maxClient.pendingDeepLinkChat {
+                                maxClient.pendingDeepLinkChat = nil
+                                webLaunch = nil
+                                onOpenChat(targetChat)
+                            }
+                        }
+                    }
+                }
+            )
         }
     }
 
-    private func toggleBrightness() {
-        if brightnessBoosted {
-            UIScreen.main.brightness = savedBrightness
-            brightnessBoosted = false
-        } else {
-            savedBrightness = UIScreen.main.brightness
-            UIScreen.main.brightness = 1.0
-            brightnessBoosted = true
+    private func launchOfficialDigitalId() {
+        guard !isResolvingOfficial else { return }
+        isResolvingOfficial = true
+        statusText = "Подключение к официальному сервису MAX…"
+        Task {
+            let res = await maxClient.resolveOfficialDigitalIdMiniApp()
+            await MainActor.run {
+                isResolvingOfficial = false
+                statusText = nil
+                webLaunch = FluxDigitalIdWebLaunch(
+                    title: res.title,
+                    url: res.url,
+                    botId: res.botId,
+                    chatId: res.chatId
+                )
+            }
         }
     }
 
@@ -335,27 +347,6 @@ struct FluxDigitalIdView: View {
             }
         }
     }
-
-    private func generateQrImage(from text: String) -> UIImage? {
-        let ctx = CIContext()
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(text.utf8)
-        filter.correctionLevel = "M"
-        guard let output = filter.outputImage else { return nil }
-        let scaled = output.transformed(by: CGAffineTransform(scaleX: 9, y: 9))
-        guard let cg = ctx.createCGImage(scaled, from: scaled.extent) else { return nil }
-        return UIImage(cgImage: cg)
-    }
-}
-
-private struct FluxSimpleActivitySheet: UIViewControllerRepresentable {
-    let items: [Any]
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
 // MARK: - Flux v1.3 Permissions Center Screen (iOS)
