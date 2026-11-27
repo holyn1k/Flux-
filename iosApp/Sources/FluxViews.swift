@@ -1060,13 +1060,13 @@ private struct ChatsTabView: View {
                     }
                 } else {
                     ScrollView {
-                        LazyVStack(spacing: isClassicMode ? 0 : (compactMode ? 6 : 10)) {
+                        LazyVStack(spacing: compactMode ? 6 : 10) {
                             if !searchQuery.isEmpty && !visibleChats.isEmpty {
                                 Text("Чаты и пользователи")
                                     .font(.caption.bold())
                                     .foregroundStyle(.secondary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, isClassicMode ? 14 : 4)
+                                    .padding(.horizontal, 4)
                             }
                             FluxStoryStripView(
                                 stories: maxClient.stories,
@@ -1107,26 +1107,15 @@ private struct ChatsTabView: View {
                                     .fluxCard(cornerRadius: compactMode ? 14 : 18)
                                 }
                                 .buttonStyle(.plain)
-                                .padding(.horizontal, isClassicMode ? 12 : 0)
-                                .padding(.bottom, isClassicMode ? 6 : 0)
                             }
 
                             ForEach(visibleChats) { chat in
                                 let activeDraft = maxClient.draftsByChat[chat.id] ?? chat.draftText
                                 NavigationLink(value: chat) {
-                                    if isClassicMode {
-                                        VStack(spacing: 0) {
-                                            ChatRowView(chat: chat, palette: palette, compact: compactMode, draftText: activeDraft)
-                                                .padding(.horizontal, 14)
-                                                .padding(.vertical, compactMode ? 7 : 10)
-                                            Divider().padding(.leading, 72)
-                                        }
-                                    } else {
-                                        ChatRowView(chat: chat, palette: palette, compact: compactMode, draftText: activeDraft)
-                                            .padding(.horizontal, 14)
-                                            .padding(.vertical, compactMode ? 8 : 11)
-                                            .fluxCard(cornerRadius: compactMode ? 14 : 18)
-                                    }
+                                    ChatRowView(chat: chat, palette: palette, compact: compactMode, draftText: activeDraft)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, compactMode ? 8 : 11)
+                                        .fluxCard(cornerRadius: compactMode ? 14 : 18)
                                 }
                                 .buttonStyle(.plain)
                                 .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -1238,8 +1227,8 @@ private struct ChatsTabView: View {
                                 }
                             }
                         }
-                        .padding(.horizontal, isClassicMode ? 0 : 14)
-                        .padding(.vertical, isClassicMode ? 4 : 12)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
                         .animation(FluxMotion.flow(speed: animSpeed), value: visibleChats.count)
                     }
                     .refreshable {
@@ -1971,7 +1960,7 @@ private struct DiscoveryQrTabView: View {
 
 // MARK: - Redesigned Modern iOS Settings Screen (Clean Telegram / Apple Native Style)
 
-private struct FluxSettingsIconBadge: View {
+struct FluxSettingsIconBadge: View {
     let icon: String
     let colors: [Color]
 
@@ -3340,7 +3329,7 @@ func formatUnixTime(_ epoch: Int64) -> String {
     return formatter.string(from: date)
 }
 
-private extension String {
+extension String {
     func ifEmpty(_ fallback: String) -> String {
         isEmpty ? fallback : self
     }

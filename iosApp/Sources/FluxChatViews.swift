@@ -1792,10 +1792,10 @@ private struct MessageBubble: View {
                 .strokeBorder(bubbleBorderColor, lineWidth: bubbleBorderWidth)
         )
         .shadow(
-            color: isFramelessMedia || isClassicDesign ? Color.clear : Color.black.opacity(msg.isOutgoing ? 0.14 : 0.06),
-            radius: isFramelessMedia || isClassicDesign ? 0 : 7,
+            color: isFramelessMedia ? Color.clear : Color.black.opacity(msg.isOutgoing ? 0.14 : 0.06),
+            radius: isFramelessMedia ? 0 : 7,
             x: 0,
-            y: isFramelessMedia || isClassicDesign ? 0 : 3
+            y: isFramelessMedia ? 0 : 3
         )
         .foregroundStyle(msg.isOutgoing ? Color.white : Color.primary)
         .opacity(msg.isDeletedByPeer ? 0.85 : 1.0)
