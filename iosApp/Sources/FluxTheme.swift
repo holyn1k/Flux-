@@ -279,15 +279,20 @@ struct FluxTranslucentHeader<Content: View>: View {
             }
         )
         .overlay(
-            Rectangle()
-                .frame(height: chatDesignStyle == "glass" ? 0.75 : 0.33)
-                .foregroundStyle(
-                    chatDesignStyle == "glass"
-                        ? palette.primary.opacity(isDark ? 0.32 : 0.22)
-                        : (isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.10))
-                ),
+            dividerLine(isDark: isDark),
             alignment: .bottom
         )
+    }
+
+    private func dividerLine(isDark: Bool) -> some View {
+        let isGlass = !ultraOptimization && chatDesignStyle == "glass"
+        let lineHeight: CGFloat = isGlass ? 0.75 : 0.33
+        let lineColor: Color = isGlass
+            ? palette.primary.opacity(isDark ? 0.32 : 0.22)
+            : (isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.10))
+        return Rectangle()
+            .frame(height: lineHeight)
+            .foregroundStyle(lineColor)
     }
 }
 
@@ -300,39 +305,44 @@ struct FluxCardModifier: ViewModifier {
     var cornerRadius: CGFloat = 18
 
     func body(content: Content) -> some View {
-        let isDark = colorScheme == .dark
-        let isGlass = !ultraOptimization && (glassInterfaceEnabled || chatDesignStyle == "glass")
+        let isDark: Bool = colorScheme == .dark
+        let isGlass: Bool = !ultraOptimization && (glassInterfaceEnabled || chatDesignStyle == "glass")
         let radius: CGFloat = m3Expressive ? max(cornerRadius, 24) : cornerRadius
+        let borderColor: Color = {
+            if isGlass {
+                return isDark ? Color.white.opacity(0.22) : Color.white.opacity(0.75)
+            }
+            return isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.04)
+        }()
+        let borderWidth: CGFloat = isGlass ? 1.0 : 0.5
+        let shadowColor: Color = ultraOptimization ? Color.clear : Color.black.opacity(isDark ? 0.16 : 0.04)
+        let shadowRadius: CGFloat = ultraOptimization ? 0 : (m3Expressive ? 12 : 6)
+        let shadowY: CGFloat = ultraOptimization ? 0 : (m3Expressive ? 5 : 2)
 
         content
-            .background {
-                if isGlass {
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .fill(.ultraThinMaterial)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                                .fill(isDark ? Color.white.opacity(0.05) : Color.white.opacity(0.45))
-                        )
-                } else {
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .fill(isDark ? Color(.secondarySystemGroupedBackground) : Color(.systemBackground))
-                }
-            }
+            .background(cardBackground(isDark: isDark, isGlass: isGlass, radius: radius))
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(
-                        isGlass
-                            ? (isDark ? Color.white.opacity(0.22) : Color.white.opacity(0.75))
-                            : (isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.04)),
-                        lineWidth: isGlass ? 1.0 : 0.5
-                    )
+                    .strokeBorder(borderColor, lineWidth: borderWidth)
             )
-            .shadow(
-                color: ultraOptimization ? Color.clear : Color.black.opacity(isDark ? 0.16 : 0.04),
-                radius: ultraOptimization ? 0 : (m3Expressive ? 12 : 6),
-                x: 0,
-                y: ultraOptimization ? 0 : (m3Expressive ? 5 : 2)
-            )
+            .shadow(color: shadowColor, radius: shadowRadius, x: 0, y: shadowY)
+    }
+
+    @ViewBuilder
+    private func cardBackground(isDark: Bool, isGlass: Bool, radius: CGFloat) -> some View {
+        if isGlass {
+            let tint: Color = isDark ? Color.white.opacity(0.05) : Color.white.opacity(0.45)
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(tint)
+                )
+        } else {
+            let bg: Color = isDark ? Color(.secondarySystemGroupedBackground) : Color(.systemBackground)
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .fill(bg)
+        }
     }
 }
 

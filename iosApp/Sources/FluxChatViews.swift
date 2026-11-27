@@ -1922,10 +1922,10 @@ private struct MessageBubble: View {
                 .strokeBorder(bubbleBorderColor, lineWidth: bubbleBorderWidth)
         )
         .shadow(
-            color: (isFramelessMedia || ultraOptimization) ? Color.clear : Color.black.opacity(msg.isOutgoing ? 0.14 : 0.06),
-            radius: (isFramelessMedia || ultraOptimization) ? 0 : 7,
+            color: bubbleShadowColor,
+            radius: bubbleShadowRadius,
             x: 0,
-            y: (isFramelessMedia || ultraOptimization) ? 0 : 3
+            y: bubbleShadowY
         )
         .foregroundStyle(msg.isOutgoing ? Color.white : Color.primary)
         .opacity(msg.isDeletedByPeer ? 0.85 : 1.0)
@@ -1973,6 +1973,19 @@ private struct MessageBubble: View {
         if !isFramelessMedia && msg.isDeletedByPeer { return 1.2 }
         if !isFramelessMedia && isGlassDesign { return 1.0 }
         return 0
+    }
+
+    private var bubbleShadowColor: Color {
+        if isFramelessMedia || ultraOptimization { return Color.clear }
+        return Color.black.opacity(msg.isOutgoing ? 0.14 : 0.06)
+    }
+
+    private var bubbleShadowRadius: CGFloat {
+        (isFramelessMedia || ultraOptimization) ? 0 : 7
+    }
+
+    private var bubbleShadowY: CGFloat {
+        (isFramelessMedia || ultraOptimization) ? 0 : 3
     }
 
     private var bubbleBackground: AnyShapeStyle {
