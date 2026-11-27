@@ -3522,7 +3522,6 @@ private fun MessageBubbleRow(
                 val cornerDp = when (visual.chatDesignStyle) {
                     ChatDesignStyle.MODERN -> visual.bubbleCornerDp.coerceIn(14f, 20f)
                     ChatDesignStyle.GLASS -> visual.bubbleCornerDp.coerceIn(16f, 24f)
-                    ChatDesignStyle.CLASSIC -> visual.bubbleCornerDp.coerceIn(10f, 26f)
                 }
                 val tailDp = if (visual.chatDesignStyle == ChatDesignStyle.MODERN) 5f else (cornerDp * 0.3f).coerceAtLeast(4f)
                 val bubbleShape = RoundedCornerShape(

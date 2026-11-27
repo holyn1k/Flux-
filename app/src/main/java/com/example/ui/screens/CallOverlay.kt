@@ -517,7 +517,7 @@ fun CallOverlay(
                     setEnableHardwareScaler(true)
                     setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
                     setZOrderMediaOverlay(true)
-                    setMirror(true)
+                    setMirror(false)
                 }
             }.getOrNull()
         } else null
@@ -535,7 +535,7 @@ fun CallOverlay(
     // Always attach remoteRenderer immediately (even in audio calls so peer camera shows instantly)
     // and attach localRenderer whenever local camera or screen sharing is enabled.
     LaunchedEffect(remoteRenderer, localRenderer, videoEnabled, isScreenSharing, call.isVideo) {
-        runCatching { localRenderer?.setMirror(!isScreenSharing) }
+        runCatching { localRenderer?.setMirror(false) }
         onAttachVideoSinks(
             if (videoEnabled || isScreenSharing || call.isVideo) localRenderer else null,
             remoteRenderer

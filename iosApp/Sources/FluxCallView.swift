@@ -383,7 +383,7 @@ final class FluxIosWebRtcSession: NSObject, ObservableObject, WKUIDelegate, WKSc
           html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden;}
           #remoteVideo{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:transparent;opacity:0;transition:opacity 0.25s ease;}
           #remoteVideo.visible{opacity:1;}
-          #localVideo{position:fixed;top:76px;right:16px;width:108px;height:152px;border-radius:16px;object-fit:cover;transform:scaleX(-1);background:#101420;box-shadow:0 8px 24px rgba(0,0,0,0.45);border:1.5px solid rgba(255,255,255,0.28);opacity:0;transition:opacity 0.25s ease;z-index:5;}
+          #localVideo{position:fixed;top:76px;right:16px;width:108px;height:152px;border-radius:16px;object-fit:cover;transform:none;background:#101420;box-shadow:0 8px 24px rgba(0,0,0,0.45);border:1.5px solid rgba(255,255,255,0.28);opacity:0;transition:opacity 0.25s ease;z-index:5;}
           #localVideo.visible{opacity:1;}
           #remoteAudio{display:none;}
         </style>
@@ -405,6 +405,8 @@ final class FluxIosWebRtcSession: NSObject, ObservableObject, WKUIDelegate, WKSc
             const boot = JSON.parse(b64Decode('\(bootB64)'));
             let pc = null;
             let localStream = null;
+            let rawCameraVideoTrack = null;
+            let mirrorCleanup = null;
             let facingMode = 'user';
             let pendingIce = [];
             let remoteDescSet = false;
@@ -412,17 +414,88 @@ final class FluxIosWebRtcSession: NSObject, ObservableObject, WKUIDelegate, WKSc
             const lv = document.getElementById('localVideo');
             const ra = document.getElementById('remoteAudio');
 
+            function stopMirrorPipeline() {
+              if (mirrorCleanup) {
+                try { mirrorCleanup(); } catch(e) {}
+                mirrorCleanup = null;
+              }
+              if (rawCameraVideoTrack) {
+                try { rawCameraVideoTrack.stop(); } catch(e) {}
+                rawCameraVideoTrack = null;
+              }
+            }
+
+            async function normalizeOutgoingVideoTrack(rawTrack, isFront) {
+              stopMirrorPipeline();
+              rawCameraVideoTrack = rawTrack;
+              if (!isFront) {
+                return rawTrack;
+              }
+              try {
+                const helperVideo = document.createElement('video');
+                helperVideo.muted = true;
+                helperVideo.playsInline = true;
+                helperVideo.autoplay = true;
+                helperVideo.srcObject = new MediaStream([rawTrack]);
+                await helperVideo.play().catch(() => {});
+                const settings = rawTrack.getSettings ? rawTrack.getSettings() : {};
+                const w = settings.width || helperVideo.videoWidth || 640;
+                const h = settings.height || helperVideo.videoHeight || 480;
+                const canvas = document.createElement('canvas');
+                canvas.width = w;
+                canvas.height = h;
+                const ctx = canvas.getContext('2d');
+                if (!ctx || !canvas.captureStream) {
+                  return rawTrack;
+                }
+                let active = true;
+                let timerId = null;
+                const drawFrame = () => {
+                  if (!active || rawTrack.readyState !== 'live') return;
+                  if (helperVideo.videoWidth > 0 && helperVideo.videoHeight > 0 &&
+                      (canvas.width !== helperVideo.videoWidth || canvas.height !== helperVideo.videoHeight)) {
+                    canvas.width = helperVideo.videoWidth;
+                    canvas.height = helperVideo.videoHeight;
+                  }
+                  ctx.save();
+                  ctx.translate(canvas.width, 0);
+                  ctx.scale(-1, 1);
+                  ctx.drawImage(helperVideo, 0, 0, canvas.width, canvas.height);
+                  ctx.restore();
+                  timerId = setTimeout(drawFrame, 40);
+                };
+                drawFrame();
+                const outStream = canvas.captureStream(24);
+                const outTrack = outStream.getVideoTracks()[0];
+                if (!outTrack) {
+                  active = false;
+                  if (timerId) clearTimeout(timerId);
+                  return rawTrack;
+                }
+                mirrorCleanup = () => {
+                  active = false;
+                  if (timerId) clearTimeout(timerId);
+                  try { helperVideo.pause(); helperVideo.srcObject = null; } catch(e) {}
+                  try { outTrack.stop(); } catch(e) {}
+                };
+                return outTrack;
+              } catch (e) {
+                return rawTrack;
+              }
+            }
+
             async function ensureLocalStream(videoOn) {
               if (localStream) return localStream;
+              let rawStream = null;
               try {
-                localStream = await navigator.mediaDevices.getUserMedia({
+                rawStream = await navigator.mediaDevices.getUserMedia({
                   audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
                   video: videoOn ? { facingMode: facingMode, width: { ideal: 640 }, height: { ideal: 480 } } : false
                 });
               } catch (e) {
                 if (videoOn) {
                   try {
-                    localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+                    rawStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
                   } catch (e2) {
                     post('error', { message: String(e2) });
                     return null;
@@ -432,8 +505,14 @@ final class FluxIosWebRtcSession: NSObject, ObservableObject, WKUIDelegate, WKSc
                   return null;
                 }
               }
-              if (localStream && localStream.getVideoTracks().length > 0 && videoOn) {
+              localStream = new MediaStream();
+              rawStream.getAudioTracks().forEach(t => localStream.addTrack(t));
+              const rawV = rawStream.getVideoTracks()[0];
+              if (rawV && videoOn) {
+                const outV = await normalizeOutgoingVideoTrack(rawV, facingMode === 'user');
+                localStream.addTrack(outV);
                 lv.srcObject = localStream;
+                lv.style.transform = 'none';
                 lv.classList.add('visible');
                 post('localVideo', { active: true });
               }
@@ -546,15 +625,18 @@ final class FluxIosWebRtcSession: NSObject, ObservableObject, WKUIDelegate, WKSc
               const vTracks = localStream.getVideoTracks();
               if (vTracks.length > 0) {
                 vTracks.forEach(t => { t.enabled = !!enabled; });
+                if (rawCameraVideoTrack) rawCameraVideoTrack.enabled = !!enabled;
                 lv.classList.toggle('visible', !!enabled);
               } else if (enabled && pc) {
                 try {
                   const camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode } });
-                  const track = camStream.getVideoTracks()[0];
-                  if (track) {
+                  const rawTrack = camStream.getVideoTracks()[0];
+                  if (rawTrack) {
+                    const track = await normalizeOutgoingVideoTrack(rawTrack, facingMode === 'user');
                     localStream.addTrack(track);
                     pc.addTrack(track, localStream);
                     lv.srcObject = localStream;
+                    lv.style.transform = 'none';
                     lv.classList.add('visible');
                   }
                 } catch(e) {}
@@ -566,16 +648,18 @@ final class FluxIosWebRtcSession: NSObject, ObservableObject, WKUIDelegate, WKSc
               facingMode = (facingMode === 'user') ? 'environment' : 'user';
               try {
                 const camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode } });
-                const newTrack = camStream.getVideoTracks()[0];
-                if (!newTrack) return;
+                const rawTrack = camStream.getVideoTracks()[0];
+                if (!rawTrack) return;
                 const oldTracks = localStream.getVideoTracks();
+                const newTrack = await normalizeOutgoingVideoTrack(rawTrack, facingMode === 'user');
                 const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
                 if (sender) {
                   await sender.replaceTrack(newTrack);
                 }
-                oldTracks.forEach(t => { t.stop(); localStream.removeTrack(t); });
+                oldTracks.forEach(t => { if (t !== newTrack) { try { t.stop(); } catch(e) {} localStream.removeTrack(t); } });
                 localStream.addTrack(newTrack);
                 lv.srcObject = localStream;
+                lv.style.transform = 'none';
               } catch(e) {}
             };
 
@@ -602,7 +686,7 @@ final class FluxIosWebRtcSession: NSObject, ObservableObject, WKUIDelegate, WKSc
               if (!enabled) {
                 try { if (screenStream) screenStream.getTracks().forEach(t => t.stop()); } catch(e) {}
                 screenStream = null;
-                lv.style.transform = 'scaleX(-1)';
+                lv.style.transform = 'none';
                 if (localStream) {
                   const camTrack = localStream.getVideoTracks()[0];
                   const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
@@ -642,6 +726,7 @@ final class FluxIosWebRtcSession: NSObject, ObservableObject, WKUIDelegate, WKSc
             };
 
             window.__fluxHangup = () => {
+              stopMirrorPipeline();
               try { if (screenStream) screenStream.getTracks().forEach(t => t.stop()); } catch(e) {}
               try { if (localStream) localStream.getTracks().forEach(t => t.stop()); } catch(e) {}
               try { if (pc) pc.close(); } catch(e) {}

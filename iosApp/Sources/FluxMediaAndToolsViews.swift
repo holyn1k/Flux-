@@ -291,7 +291,8 @@ struct FluxLottieTgsStickerView: View {
     let size: CGFloat
 
     @State private var parsed: FluxParsedLottie? = nil
-    @State private var loadAttempted = false
+    @State private var appearNonce: Int = 0
+    @State private var isPlaying: Bool = true
 
     private var candidateLottieUrl: String? {
         if let l = lottieUrl, !l.isEmpty { return l }
@@ -307,7 +308,7 @@ struct FluxLottieTgsStickerView: View {
     var body: some View {
         ZStack {
             if let doc = parsed {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying)) { timeline in
                     Canvas { ctx, canvasSize in
                         let duration = max(0.2, (doc.op - doc.ip) / doc.fr)
                         let elapsed = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: duration)
@@ -348,6 +349,7 @@ struct FluxLottieTgsStickerView: View {
                         }
                     }
                 }
+                .id("lottie_\(candidateLottieUrl ?? "")_\(appearNonce)")
                 .frame(width: size, height: size)
             } else if let img = fallbackImageUrl,
                       img.hasPrefix("http"),
@@ -361,10 +363,21 @@ struct FluxLottieTgsStickerView: View {
                     .frame(width: size, height: size)
             }
         }
-        .task(id: candidateLottieUrl) {
-            guard !loadAttempted, let url = candidateLottieUrl else { return }
-            loadAttempted = true
-            parsed = await FluxLottieCache.shared.load(urlString: url)
+        .onAppear {
+            isPlaying = true
+            appearNonce &+= 1
+        }
+        .onDisappear {
+            isPlaying = false
+        }
+        .task(id: "\(candidateLottieUrl ?? "")|\(appearNonce)") {
+            guard let url = candidateLottieUrl else { return }
+            if parsed == nil {
+                let loaded = await FluxLottieCache.shared.load(urlString: url)
+                if !Task.isCancelled, let loaded {
+                    parsed = loaded
+                }
+            }
         }
     }
 

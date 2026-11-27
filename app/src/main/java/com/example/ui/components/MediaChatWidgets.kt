@@ -342,11 +342,20 @@ fun StickerBubbleView(
             }
         }
         if (!loadedJson.isNullOrBlank()) {
-            val composition by rememberLottieComposition(LottieCompositionSpec.JsonString(loadedJson!!))
+            val composition by rememberLottieComposition(
+                spec = LottieCompositionSpec.JsonString(loadedJson!!),
+                cacheKey = lottieRemoteUrl
+            )
             if (composition != null) {
+                val progress by com.airbnb.lottie.compose.animateLottieCompositionAsState(
+                    composition = composition,
+                    isPlaying = true,
+                    restartOnPlay = true,
+                    iterations = LottieConstants.IterateForever
+                )
                 LottieAnimation(
                     composition = composition,
-                    iterations = LottieConstants.IterateForever,
+                    progress = { progress },
                     modifier = Modifier
                         .size(size)
                         .clip(RoundedCornerShape(12.dp))
@@ -355,18 +364,29 @@ fun StickerBubbleView(
                 return
             }
         }
-        // While Lottie loads or if fallback needed, render static raster preview if available
+        // While Lottie loads or if fallback needed, render static/animated raster preview if available
         if (isRasterRemote && remoteUrl != null) {
             val req = remember(remoteUrl) {
                 coil.request.ImageRequest.Builder(context)
                     .data(remoteUrl)
-                    .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
+                    // Disable RAM cache for stickers so AnimatedImageDrawable always starts fresh on chat reopen
+                    .memoryCachePolicy(coil.request.CachePolicy.DISABLED)
                     .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+                    .setParameter("coil#repeat_count", -1)
                     .crossfade(false)
                     .build()
             }
+            val painter = rememberAsyncImagePainter(
+                model = req,
+                onSuccess = { state ->
+                    val d = state.result.drawable
+                    if (d is android.graphics.drawable.Animatable && !d.isRunning) {
+                        runCatching { d.start() }
+                    }
+                }
+            )
             Image(
-                painter = rememberAsyncImagePainter(model = req),
+                painter = painter,
                 contentDescription = sticker.emoji.ifBlank { "Sticker" },
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
@@ -382,13 +402,24 @@ fun StickerBubbleView(
         val req = remember(remoteUrl) {
             coil.request.ImageRequest.Builder(context)
                 .data(remoteUrl)
-                .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
+                // Disable RAM cache for stickers so AnimatedImageDrawable/GifDrawable always replays after reopening chat
+                .memoryCachePolicy(coil.request.CachePolicy.DISABLED)
                 .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+                .setParameter("coil#repeat_count", -1)
                 .crossfade(false)
                 .build()
         }
+        val painter = rememberAsyncImagePainter(
+            model = req,
+            onSuccess = { state ->
+                val d = state.result.drawable
+                if (d is android.graphics.drawable.Animatable && !d.isRunning) {
+                    runCatching { d.start() }
+                }
+            }
+        )
         Image(
-            painter = rememberAsyncImagePainter(model = req),
+            painter = painter,
             contentDescription = sticker.emoji.ifBlank { "Sticker" },
             contentScale = ContentScale.Fit,
             modifier = Modifier
@@ -424,10 +455,19 @@ fun StickerBubbleView(
                 }.getOrNull()
             }
             if (!lottieJson.isNullOrBlank()) {
-                val composition by rememberLottieComposition(LottieCompositionSpec.JsonString(lottieJson))
+                val composition by rememberLottieComposition(
+                    spec = LottieCompositionSpec.JsonString(lottieJson),
+                    cacheKey = localPath
+                )
+                val progress by com.airbnb.lottie.compose.animateLottieCompositionAsState(
+                    composition = composition,
+                    isPlaying = true,
+                    restartOnPlay = true,
+                    iterations = LottieConstants.IterateForever
+                )
                 LottieAnimation(
                     composition = composition,
-                    iterations = LottieConstants.IterateForever,
+                    progress = { progress },
                     modifier = Modifier.size(size).then(clickMod)
                 )
             } else {
@@ -445,8 +485,25 @@ fun StickerBubbleView(
             )
         }
         StickerFormatKind.WEBP -> {
+            val localReq = remember(localPath) {
+                coil.request.ImageRequest.Builder(context)
+                    .data(File(localPath))
+                    .memoryCachePolicy(coil.request.CachePolicy.DISABLED)
+                    .setParameter("coil#repeat_count", -1)
+                    .crossfade(false)
+                    .build()
+            }
+            val painter = rememberAsyncImagePainter(
+                model = localReq,
+                onSuccess = { state ->
+                    val d = state.result.drawable
+                    if (d is android.graphics.drawable.Animatable && !d.isRunning) {
+                        runCatching { d.start() }
+                    }
+                }
+            )
             Image(
-                painter = rememberAsyncImagePainter(File(localPath)),
+                painter = painter,
                 contentDescription = sticker.emoji,
                 modifier = Modifier.size(size).then(clickMod)
             )

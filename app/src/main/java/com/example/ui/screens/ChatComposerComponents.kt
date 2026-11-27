@@ -883,7 +883,9 @@ fun InlineVideoNoteRecorderOverlay(
             val recorder = Recorder.Builder()
                 .setQualitySelector(QualitySelector.from(Quality.SD))
                 .build()
-            val vc = VideoCapture.withOutput(recorder)
+            val vc = VideoCapture.Builder(recorder)
+                .setMirrorMode(androidx.camera.core.MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
+                .build()
             val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
             runCatching {
                 provider.unbindAll()

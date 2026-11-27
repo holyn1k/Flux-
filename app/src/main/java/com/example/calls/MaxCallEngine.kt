@@ -27,6 +27,7 @@ import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.Camera2Enumerator
 import org.webrtc.CameraVideoCapturer
+import org.webrtc.CapturerObserver
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
@@ -42,6 +43,8 @@ import org.webrtc.ScreenCapturerAndroid
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
+import org.webrtc.TextureBufferImpl
+import org.webrtc.VideoFrame
 import org.webrtc.VideoSink
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
@@ -90,6 +93,8 @@ class MaxCallEngine(
     private var videoTrack: VideoTrack? = null
     private var remoteVideoTrack: VideoTrack? = null
     private var videoCapturer: CameraVideoCapturer? = null
+    @Volatile
+    private var isFrontCameraFacing: Boolean = true
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
     private var screenCapturer: ScreenCapturerAndroid? = null
     private var screenTextureHelper: SurfaceTextureHelper? = null
@@ -887,7 +892,15 @@ class MaxCallEngine(
     fun switchCamera() {
         scope.launch {
             if (_mediaState.value.isScreenSharing) return@launch
-            runCatching { videoCapturer?.switchCamera(null) }
+            runCatching {
+                videoCapturer?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
+                    override fun onCameraSwitchDone(isFrontCamera: Boolean) {
+                        isFrontCameraFacing = isFrontCamera
+                    }
+
+                    override fun onCameraSwitchError(errorDescription: String?) {}
+                })
+            }
         }
     }
 
@@ -1054,10 +1067,39 @@ class MaxCallEngine(
             val camName = enumerator.deviceNames.firstOrNull { enumerator.isFrontFacing(it) }
                 ?: enumerator.deviceNames.firstOrNull()
                 ?: return
+            isFrontCameraFacing = enumerator.isFrontFacing(camName)
             val capturer = enumerator.createCapturer(camName, null) ?: return
             val helper = SurfaceTextureHelper.create("MaxCallCapture", eglCtx)
             val vSource = pcf.createVideoSource(capturer.isScreencast)
-            capturer.initialize(helper, context.applicationContext, vSource.capturerObserver)
+            val delegateObserver = vSource.capturerObserver
+            val mirrorNormalizingObserver = object : CapturerObserver {
+                override fun onCapturerStarted(success: Boolean) = delegateObserver.onCapturerStarted(success)
+                override fun onCapturerStopped() = delegateObserver.onCapturerStopped()
+                override fun onFrameCaptured(frame: VideoFrame) {
+                    if (!isFrontCameraFacing) {
+                        delegateObserver.onFrameCaptured(frame)
+                        return
+                    }
+                    val buf = frame.buffer
+                    if (buf is TextureBufferImpl) {
+                        val flipMatrix = android.graphics.Matrix().apply {
+                            preTranslate(0.5f, 0.5f)
+                            preScale(-1f, 1f)
+                            preTranslate(-0.5f, -0.5f)
+                        }
+                        val flippedBuf = buf.applyTransformMatrix(flipMatrix, buf.width, buf.height)
+                        val flippedFrame = VideoFrame(flippedBuf, frame.rotation, frame.timestampNs)
+                        try {
+                            delegateObserver.onFrameCaptured(flippedFrame)
+                        } finally {
+                            flippedFrame.release()
+                        }
+                    } else {
+                        delegateObserver.onFrameCaptured(frame)
+                    }
+                }
+            }
+            capturer.initialize(helper, context.applicationContext, mirrorNormalizingObserver)
             capturer.startCapture(640, 480, 24)
 
             val vTrack = pcf.createVideoTrack("ARDAMSv0", vSource)

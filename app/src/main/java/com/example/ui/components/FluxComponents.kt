@@ -189,48 +189,31 @@ fun FluxVerifiedBadge(
 @Composable
 fun FluxFlowEntrance(
     delayMs: Int = 0,
-    offsetYDp: Float = 26f,
+    offsetYDp: Float = 16f,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
     val visual = LocalFluxVisualConfig.current
-    val duration = visual.animationDurationMillis
+    val duration = visual.animationDurationMillis.coerceAtMost(180)
     if (duration <= 0 || visual.lowPerformanceMode) {
         Box(modifier = modifier) { content() }
         return
     }
-    val alpha = remember { Animatable(0f) }
-    val slideY = remember { Animatable(offsetYDp) }
-    val scale = remember { Animatable(0.965f) }
+    val progress = remember { Animatable(0f) }
 
     LaunchedEffect(Unit) {
-        if (delayMs > 0) delay(delayMs.toLong())
-        launch {
-            alpha.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = duration, easing = FastOutSlowInEasing)
-            )
-        }
-        launch {
-            slideY.animateTo(
-                targetValue = 0f,
-                animationSpec = tween(durationMillis = (duration * 1.08f).toInt(), easing = FastOutSlowInEasing)
-            )
-        }
-        launch {
-            scale.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = duration, easing = FastOutSlowInEasing)
-            )
-        }
+        if (delayMs > 0) delay(delayMs.coerceAtMost(80).toLong())
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = duration, easing = FastOutSlowInEasing)
+        )
     }
 
     Box(
         modifier = modifier.graphicsLayer {
-            this.alpha = alpha.value
-            this.translationY = slideY.value * density
-            this.scaleX = scale.value
-            this.scaleY = scale.value
+            val p = progress.value
+            alpha = p
+            translationY = (1f - p) * offsetYDp * density
         }
     ) {
         content()

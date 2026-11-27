@@ -785,7 +785,7 @@ fun ChatsScreen(
                     FluxSearchBar(
                         query = searchQuery,
                         onQueryChange = onSearchQueryChange,
-                        placeholder = "Поиск",
+                        placeholder = "Поиск по чатам, @нику или ID",
                         testTag = "chats_search_bar"
                     )
                 }

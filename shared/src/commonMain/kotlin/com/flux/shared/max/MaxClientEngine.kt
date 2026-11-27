@@ -835,7 +835,14 @@ class MaxClientEngine {
             .forEach { st ->
                 val prev = combined[st.id]
                 combined[st.id] = if (prev != null) {
-                    st.copy(isViewed = prev.isViewed || st.isViewed)
+                    st.copy(
+                        isViewed = prev.isViewed || st.isViewed,
+                        mediaUrl = st.mediaUrl?.takeIf { it.isNotBlank() } ?: prev.mediaUrl,
+                        localPath = st.localPath?.takeIf { it.isNotBlank() } ?: prev.localPath,
+                        caption = st.caption.ifBlank { prev.caption },
+                        authorAvatarUrl = st.authorAvatarUrl?.takeIf { it.isNotBlank() } ?: prev.authorAvatarUrl,
+                        authorName = if (st.authorName == "История" && prev.authorName != "История") prev.authorName else st.authorName
+                    )
                 } else {
                     st
                 }
@@ -5474,6 +5481,27 @@ class MaxClientEngine {
             }
         }
 
+        // 2.5 Direct numeric Digital ID lookup (supports 12345678, id12345678, id:12345678, #12345678, flux://id/12345678, max://user/12345678)
+        val parsedTargetId = parseSearchUserId(q)
+        if (parsedTargetId != null && parsedTargetId > 0L) {
+            val byId = runCatching { findUserById(parsedTargetId) }.getOrNull()
+            if (byId != null) {
+                remoteResults.add(
+                    0,
+                    MaxChat(
+                        id = byId.id,
+                        title = byId.fullName,
+                        kind = if (byId.isBot) MaxChatKind.BOT else MaxChatKind.DIALOG,
+                        avatarUrl = byId.avatarUrl,
+                        peerUserId = byId.id,
+                        isOnline = byId.isOnline,
+                        isVerified = byId.isVerified,
+                        lastMessagePreview = "ID: ${byId.id}" + (byId.username?.takeIf { it.isNotBlank() }?.let { " • @$it" } ?: "")
+                    )
+                )
+            }
+        }
+
         // 3. Phone number global lookup via CONTACT_INFO_BY_PHONE (46)
         val digits = SharedFormatting.sanitizePhoneDigits(q)
         if (digits.length >= 7) {
@@ -5785,16 +5813,22 @@ class MaxClientEngine {
         val ownersToFetch = LinkedHashSet<Pair<Long, Int>>()
         val readProgressByOwner = LinkedHashMap<Long, Pair<Int, Int>>()
 
-        // 1. Official MAX STORIES_LIST (opcode 208) — returns all active story rings (own + contacts + channels)
+        // 1. Official MAX STORIES_LIST (opcode 208) — try clean { count } first (empty cursor causes proto.payload on many nodes)
         if (!storiesFeedUnsupported) {
             runCatching {
-                val feedRes = sendRequest(
+                var feedRes = sendRequest(
                     MaxOpcode.STORIES_LIST,
-                    buildJsonObject {
-                        put("cursor", JsonPrimitive(""))
-                        put("count", JsonPrimitive(50))
-                    }
+                    buildJsonObject { put("count", JsonPrimitive(50)) }
                 )
+                if (feedRes.isFailure) {
+                    feedRes = sendRequest(
+                        MaxOpcode.STORIES_LIST,
+                        buildJsonObject {
+                            put("cursor", JsonPrimitive(""))
+                            put("count", JsonPrimitive(50))
+                        }
+                    )
+                }
                 feedRes.onSuccess { res ->
                     res.arr("storiesPreviews")?.forEach { el ->
                         val prev = el.asObjOrNull() ?: return@forEach
@@ -5815,14 +5849,14 @@ class MaxClientEngine {
                     }
                 }.onFailure { err ->
                     val msg = err.message.orEmpty().lowercase()
-                    if (msg.contains("not.found") || msg.contains("unsupported") || msg.contains("disabled")) {
+                    if (msg.contains("unsupported") || msg.contains("feature.disabled")) {
                         storiesFeedUnsupported = true
                     }
                 }
             }
         }
 
-        // 2. Always include self + top active dialog peers so own & recent friends' stories always sync
+        // 2. Always include self + top active dialog peers + channels so own & recent friends' stories always sync
         _currentUser.value?.id?.takeIf { it > 0L }?.let { ownersToFetch.add(it to 0) }
         _chats.value
             .mapNotNull { it.peerUserId }
@@ -5832,8 +5866,32 @@ class MaxClientEngine {
             .forEach { ownersToFetch.add(it to 0) }
 
         // 3. Official MAX STORIES_GET_BY_OWNER (opcode 210) — fetches full photo/video story payloads
+        val beforeCount = _stories.value.size
         if (ownersToFetch.isNotEmpty()) {
             fetchStoriesForOwners(ownersToFetch.toList())
+        }
+        // 4. Fallback via STORIES_LIST_BY_OWNER (209) for own stories if STORIES_GET_BY_OWNER returned nothing new
+        val myIdForList = _currentUser.value?.id ?: 0L
+        if (myIdForList > 0L && _stories.value.size == beforeCount) {
+            runCatching {
+                val ownRes = sendRequest(
+                    MaxOpcode.STORIES_LIST_BY_OWNER,
+                    buildJsonObject {
+                        put("owner", buildJsonObject {
+                            put("ownerId", JsonPrimitive(myIdForList))
+                            put("type", JsonPrimitive(0))
+                        })
+                        put("count", JsonPrimitive(30))
+                    }
+                ).getOrNull()
+                if (ownRes != null) {
+                    val ownStories = MaxMappers.extractStoriesFromContainer(ownRes, usersById)
+                    if (ownStories.isNotEmpty()) {
+                        mergeStories(ownStories)
+                        saveLocalStories(_stories.value)
+                    }
+                }
+            }
         }
 
         // Apply read-ring status from storiesPreviews
@@ -6262,12 +6320,36 @@ class MaxClientEngine {
                 )
             }
 
+            // Variant 10: Minimal official OneMe stories array (no owner, no empty elements)
+            storyPayloads.add(
+                buildJsonObject {
+                    put("stories", buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("cid", JsonPrimitive(baseCid + 10L))
+                                put("media", mediaClean)
+                                if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
+                            }
+                        )
+                    })
+                }
+            )
+            // Variant 11: Flat story with privacy object
+            storyPayloads.add(
+                buildJsonObject {
+                    put("cid", JsonPrimitive(baseCid + 11L))
+                    put("media", mediaClean)
+                    put("privacy", buildJsonObject { put("type", JsonPrimitive("ALL")) })
+                    if (trimmedCaption.isNotEmpty()) put("caption", JsonPrimitive(trimmedCaption))
+                }
+            )
+
             for ((idx, payload) in storyPayloads.withIndex()) {
                 postRes = sendRequestWithNotReadyRetry(
                     opcode = MaxOpcode.STORIES_SEND,
                     payload = payload,
-                    maxAttempts = if (idx == 0) 6 else 2,
-                    retryDelayMs = 650L
+                    maxAttempts = if (idx == 0) 4 else 2,
+                    retryDelayMs = 600L
                 )
                 if (postRes.isSuccess) break
             }
@@ -7790,10 +7872,12 @@ class MaxClientEngine {
             }
         }
 
-        // Direct user id: max.ru/u/<id> or max.ru/id<id> or max.ru/chat/<id>
+        // Direct user id: max.ru/u/<id>, max.ru/id<id>, flux://id/<id>, max://user/<id>, max.ru/chat/<id>
         val directId = when {
             pathOnly.startsWith("u/", ignoreCase = true) -> pathOnly.substringAfter("u/").substringBefore("/").toLongOrNull()
-            pathOnly.startsWith("id", ignoreCase = true) -> pathOnly.drop(2).substringBefore("/").toLongOrNull()
+            pathOnly.startsWith("user/", ignoreCase = true) -> pathOnly.substringAfter("user/").substringBefore("/").toLongOrNull()
+            pathOnly.startsWith("id/", ignoreCase = true) -> pathOnly.substringAfter("id/").substringBefore("/").toLongOrNull()
+            pathOnly.startsWith("id", ignoreCase = true) -> pathOnly.drop(2).trimStart(':').substringBefore("/").toLongOrNull()
             pathOnly.startsWith("chat/", ignoreCase = true) -> pathOnly.substringAfter("chat/").substringBefore("/").toLongOrNull()
             else -> null
         }
@@ -9572,6 +9656,62 @@ class MaxClientEngine {
 
     fun findUserByPhoneAsync(phone: String, completion: (MaxUser?) -> Unit) {
         scope.launch { completion(findUserByPhone(phone)) }
+    }
+
+    /**
+     * Parses a user Digital ID from formats like:
+     * "12345678", "id12345678", "id:12345678", "ID 12345678", "#12345678",
+     * "flux://id/12345678", "max://user/12345678", "https://max.ru/u/12345678"
+     */
+    fun parseSearchUserId(rawQuery: String): Long? {
+        val q = rawQuery.trim()
+        if (q.isEmpty()) return null
+        val lower = q.lowercase()
+        val candidate = when {
+            lower.startsWith("flux://id/") -> q.substringAfter("flux://id/").substringBefore("?").substringBefore("/")
+            lower.startsWith("max://user/") -> q.substringAfter("max://user/").substringBefore("?").substringBefore("/")
+            lower.startsWith("max://u/") -> q.substringAfter("max://u/").substringBefore("?").substringBefore("/")
+            lower.contains("max.ru/u/") -> q.substringAfter("max.ru/u/").substringBefore("?").substringBefore("/")
+            lower.contains("max.ru/id") -> q.substringAfter("max.ru/id").substringBefore("?").substringBefore("/")
+            lower.startsWith("id:") -> q.drop(3).trim()
+            lower.startsWith("id ") -> q.drop(3).trim()
+            lower.startsWith("id") && q.length > 2 && q.drop(2).all { it.isDigit() } -> q.drop(2)
+            q.startsWith("#") && q.length > 1 && q.drop(1).all { it.isDigit() } -> q.drop(1)
+            q.all { it.isDigit() } && q.length in 3..15 -> q
+            else -> null
+        } ?: return null
+        val parsed = candidate.trim().toLongOrNull() ?: return null
+        return parsed.takeIf { it > 0L }
+    }
+
+    /**
+     * Looks up a MAX user directly by their numeric Digital ID via CONTACT_INFO_BATCH (32) / CONTACT_INFO.
+     */
+    suspend fun findUserById(userId: Long): MaxUser? {
+        if (userId <= 0L) return null
+        if (_currentUser.value?.id == userId) return _currentUser.value
+        val reqPayload = buildJsonObject {
+            put("contactIds", buildJsonArray { add(JsonPrimitive(userId)) })
+        }
+        var res = runCatching { sendRequest(MaxOpcode.CONTACT_INFO_BATCH, reqPayload) }.getOrNull()
+        if (res == null || res.isFailure) {
+            res = runCatching { sendRequest(MaxOpcode.CONTACT_INFO, reqPayload) }.getOrNull()
+        }
+        val payload = res?.getOrNull()
+        val uObj = payload?.arr("contacts")?.firstOrNull()?.asObjOrNull()
+            ?: payload?.obj("contact")
+        if (uObj != null) {
+            val parsed = MaxMappers.parseUser(uObj, usersById[userId])
+            if (parsed != null && parsed.id > 0L) {
+                usersById[parsed.id] = parsed
+                return parsed
+            }
+        }
+        return usersById[userId]
+    }
+
+    fun findUserByIdAsync(userId: Long, completion: (MaxUser?) -> Unit) {
+        scope.launch { completion(findUserById(userId)) }
     }
 
     /**

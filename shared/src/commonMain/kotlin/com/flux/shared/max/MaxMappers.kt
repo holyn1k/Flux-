@@ -798,10 +798,13 @@ object MaxMappers {
                 }
                 "STICKER" -> {
                     val lottie = obj.str("lottieUrl")
+                        ?: obj.str("animationUrl")
+                        ?: obj.str("tgsUrl")
+                        ?: obj.str("animUrl")
                         ?: listOfNotNull(obj.str("url"), obj.str("baseUrl"))
                             .firstOrNull { cand ->
                                 val low = cand.substringBefore("?").lowercase()
-                                low.endsWith(".tgs") || low.endsWith(".json") || low.endsWith(".lottie")
+                                low.endsWith(".tgs") || low.endsWith(".json") || low.endsWith(".lottie") || low.contains("lottie")
                             }
                     val staticUrl = obj.str("staticUrl")
                         ?: obj.str("webpUrl")
@@ -809,9 +812,13 @@ object MaxMappers {
                         ?: obj.str("url")
                         ?: obj.str("baseUrl")
                         ?: lottie
+                    val lowStatic = staticUrl?.substringBefore("?")?.lowercase().orEmpty()
                     val animated = !lottie.isNullOrBlank() ||
                         (obj.boolOrNull("animated") == true) ||
-                        (obj.str("stickerType")?.uppercase() in setOf("LOTTIE", "TGS", "ANIMATED", "ANIMOJI"))
+                        (obj.boolOrNull("isAnimated") == true) ||
+                        (obj.str("stickerType")?.uppercase() in setOf("LOTTIE", "TGS", "ANIMATED", "ANIMOJI", "GIF")) ||
+                        lowStatic.endsWith(".gif") ||
+                        lowStatic.endsWith(".webp")
                     attaches.add(
                         MaxAttachment.Sticker(
                             stickerId = obj.longOrNull("stickerId") ?: obj.longOrNull("id") ?: 0L,
@@ -1068,19 +1075,31 @@ object MaxMappers {
         val author = usersById[authorId]
         val firstAttach = obj.arr("attaches")?.firstOrNull()?.asObjOrNull()
             ?: obj.arr("attachments")?.firstOrNull()?.asObjOrNull()
-        val photoObj = obj.obj("photo") ?: obj.obj("image") ?: firstAttach?.obj("photo")
-        val videoObj = obj.obj("video") ?: firstAttach?.obj("video")
+            ?: obj.obj("attach")
         val mediaObj = obj.obj("media")
+        val photoObj = obj.obj("photo")
+            ?: obj.obj("image")
+            ?: mediaObj?.obj("photo")
+            ?: firstAttach?.obj("photo")
+        val videoObj = obj.obj("video")
+            ?: mediaObj?.obj("video")
+            ?: firstAttach?.obj("video")
         val mediaType = (mediaObj?.str("_type") ?: mediaObj?.str("type") ?: "").uppercase()
         val mediaFromKometObj = when (mediaType) {
             "PHOTO" -> mediaObj?.str("photoUrl")
                 ?: mediaObj?.str("baseUrl")
+                ?: mediaObj?.str("baseRawUrl")
+                ?: mediaObj?.str("originalUrl")
+                ?: mediaObj?.str("fullUrl")
                 ?: mediaObj?.str("url")
+                ?: mediaObj?.str("previewUrl")
             "VIDEO" -> mediaObj?.str("mp4Url")
                 ?: mediaObj?.str("videoUrl")
                 ?: mediaObj?.str("MP4_1080")
                 ?: mediaObj?.str("MP4_720")
                 ?: mediaObj?.str("MP4_480")
+                ?: mediaObj?.str("MP4_360")
+                ?: mediaObj?.str("hls")
                 ?: mediaObj?.str("baseUrl")
                 ?: mediaObj?.str("url")
                 ?: mediaObj?.str("thumbnail")
@@ -1088,23 +1107,35 @@ object MaxMappers {
                 ?: mediaObj?.str("mp4Url")
                 ?: mediaObj?.str("videoUrl")
                 ?: mediaObj?.str("MP4_1080")
+                ?: mediaObj?.str("MP4_720")
                 ?: mediaObj?.str("baseUrl")
+                ?: mediaObj?.str("baseRawUrl")
                 ?: mediaObj?.str("url")
+                ?: mediaObj?.str("previewUrl")
         }
         val mediaUrl = mediaFromKometObj
             ?: obj.str("url")
             ?: obj.str("mediaUrl")
+            ?: obj.str("photoUrl")
+            ?: obj.str("imageUrl")
             ?: obj.str("baseUrl")
+            ?: obj.str("baseRawUrl")
             ?: obj.str("mp4Url")
             ?: obj.str("hls")
             ?: photoObj?.str("baseUrl")
+            ?: photoObj?.str("baseRawUrl")
+            ?: photoObj?.str("originalUrl")
             ?: photoObj?.str("url")
             ?: videoObj?.str("mp4Url")
+            ?: videoObj?.str("videoUrl")
+            ?: videoObj?.str("MP4_1080")
+            ?: videoObj?.str("MP4_720")
             ?: videoObj?.str("url")
             ?: videoObj?.str("externalUrl")
             ?: videoObj?.str("hls")
             ?: firstAttach?.str("mp4Url")
             ?: firstAttach?.str("baseUrl")
+            ?: firstAttach?.str("baseRawUrl")
             ?: firstAttach?.str("url")
             ?: firstAttach?.str("previewUrl")
         val attachType = (firstAttach?.str("_type") ?: firstAttach?.str("type") ?: obj.str("type") ?: "").uppercase()

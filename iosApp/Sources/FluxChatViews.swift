@@ -1824,12 +1824,8 @@ private struct MessageBubble: View {
         glassInterfaceEnabled || chatDesignStyle == "glass"
     }
 
-    private var isClassicDesign: Bool {
-        chatDesignStyle == "classic" && !glassInterfaceEnabled
-    }
-
     private var effectiveBubbleRadius: Double {
-        isClassicDesign ? min(cornerRadius, 12) : cornerRadius
+        cornerRadius
     }
 
     private var bubbleBorderColor: Color {
@@ -1839,16 +1835,12 @@ private struct MessageBubble: View {
         if !isFramelessMedia && isGlassDesign {
             return msg.isOutgoing ? Color.white.opacity(0.32) : Color.white.opacity(0.55)
         }
-        if !isFramelessMedia && isClassicDesign && !msg.isOutgoing {
-            return Color.primary.opacity(0.08)
-        }
         return Color.clear
     }
 
     private var bubbleBorderWidth: CGFloat {
         if !isFramelessMedia && msg.isDeletedByPeer { return 1.2 }
         if !isFramelessMedia && isGlassDesign { return 1.0 }
-        if !isFramelessMedia && isClassicDesign && !msg.isOutgoing { return 0.5 }
         return 0
     }
 
@@ -1856,9 +1848,6 @@ private struct MessageBubble: View {
         if msg.isOutgoing {
             if isGlassDesign {
                 return AnyShapeStyle(palette.outgoingBubble.opacity(0.72))
-            }
-            if isClassicDesign {
-                return AnyShapeStyle(palette.outgoingBubble)
             }
             return AnyShapeStyle(
                 LinearGradient(

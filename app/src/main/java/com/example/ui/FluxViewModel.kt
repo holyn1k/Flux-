@@ -145,6 +145,28 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    val contacts: StateFlow<List<UserProfileUi>> = max.contacts
+        .map { list -> list.map { it.toUi() } }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    @Volatile
+    private var lastContactsFetchAtMs: Long = 0L
+
+    fun ensureContactsLoaded(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && contacts.value.isNotEmpty() && (now - lastContactsFetchAtMs) < 90_000L) return
+        lastContactsFetchAtMs = now
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { max.fetchContacts() }
+        }
+    }
+
+    fun showToast(message: String) {
+        _toastMessage.tryEmit(message)
+    }
+
     val voiceTranscriptions: StateFlow<Map<Long, String>> = max.voiceTranscriptions
     val transcribingMessageIds: StateFlow<Set<Long>> = max.transcribingMessageIds
     val draftsByChat: StateFlow<Map<Long, String>> = max.draftsByChat
@@ -1046,6 +1068,11 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun findUserByPhone(phone: String): UserProfileUi? =
         max.findUserByPhone(phone)?.toUi()
+
+    suspend fun findUserByIdQuery(rawQuery: String): UserProfileUi? {
+        val uid = max.parseSearchUserId(rawQuery) ?: return null
+        return max.findUserById(uid)?.toUi()
+    }
 
     suspend fun approveQrLogin(linkOrToken: String): String? =
         max.approveQrLogin(linkOrToken)
@@ -2079,12 +2106,36 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             val f = File(path)
             if (!f.exists()) return@launch
             val savedCopy = FluxCacheManager.persistStoryCopy(app, f)
-            val bytes = f.readBytes()
+            // Normalize huge / HEIC / PNG photos to standard JPEG (<= 1920px) so MAX photo upload always succeeds fast
+            val normalizedBytes: ByteArray = runCatching {
+                val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeFile(f.absolutePath, opts)
+                val maxDim = maxOf(opts.outWidth, opts.outHeight)
+                var sample = 1
+                while (maxDim / sample > 1920) sample *= 2
+                val bmp = android.graphics.BitmapFactory.decodeFile(
+                    f.absolutePath,
+                    android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                ) ?: return@runCatching f.readBytes()
+                val scaled = if (maxOf(bmp.width, bmp.height) > 1920) {
+                    val scale = 1920f / maxOf(bmp.width, bmp.height).toFloat()
+                    android.graphics.Bitmap.createScaledBitmap(
+                        bmp,
+                        (bmp.width * scale).toInt().coerceAtLeast(1),
+                        (bmp.height * scale).toInt().coerceAtLeast(1),
+                        true
+                    ).also { if (it !== bmp) bmp.recycle() }
+                } else bmp
+                val baos = java.io.ByteArrayOutputStream()
+                scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, baos)
+                scaled.recycle()
+                baos.toByteArray()
+            }.getOrElse { f.readBytes() }
             val posted = max.postStoryBytes(
                 isVideo = false,
-                fileName = f.name,
+                fileName = "story_${System.currentTimeMillis()}.jpg",
                 mimeType = "image/jpeg",
-                bytes = bytes,
+                bytes = normalizedBytes,
                 caption = caption,
                 localPath = savedCopy?.absolutePath ?: path,
                 durationSec = 0

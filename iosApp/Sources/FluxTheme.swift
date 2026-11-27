@@ -226,7 +226,7 @@ struct FluxTranslucentHeader<Content: View>: View {
 
     var body: some View {
         let isDark = colorScheme == .dark
-        let effectiveGlass = glassInterfaceEnabled || chatDesignStyle == "glass" || (useGlass && chatDesignStyle != "classic")
+        let effectiveGlass = glassInterfaceEnabled || chatDesignStyle == "glass" || useGlass
         VStack(spacing: 0) {
             content()
                 .padding(.horizontal, 16)
@@ -235,9 +235,7 @@ struct FluxTranslucentHeader<Content: View>: View {
         }
         .background(
             ZStack {
-                if chatDesignStyle == "classic" && !glassInterfaceEnabled {
-                    Rectangle().fill(isDark ? Color(red: 0.11, green: 0.12, blue: 0.15) : Color(.systemBackground))
-                } else if effectiveGlass {
+                if effectiveGlass {
                     Rectangle().fill(.ultraThinMaterial)
                     if isDark {
                         LinearGradient(
@@ -286,8 +284,7 @@ struct FluxCardModifier: ViewModifier {
     func body(content: Content) -> some View {
         let isDark = colorScheme == .dark
         let isGlass = glassInterfaceEnabled || chatDesignStyle == "glass"
-        let isClassic = chatDesignStyle == "classic" && !glassInterfaceEnabled
-        let radius: CGFloat = isClassic ? min(cornerRadius, 10) : (m3Expressive ? max(cornerRadius, 24) : cornerRadius)
+        let radius: CGFloat = m3Expressive ? max(cornerRadius, 24) : cornerRadius
 
         content
             .background {
@@ -308,17 +305,15 @@ struct FluxCardModifier: ViewModifier {
                     .strokeBorder(
                         isGlass
                             ? (isDark ? Color.white.opacity(0.22) : Color.white.opacity(0.75))
-                            : (isClassic
-                                ? (isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.08))
-                                : (isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.04))),
+                            : (isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.04)),
                         lineWidth: isGlass ? 1.0 : 0.5
                     )
             )
             .shadow(
-                color: Color.black.opacity(isClassic ? 0.0 : (isDark ? 0.16 : 0.04)),
-                radius: isClassic ? 0 : (m3Expressive ? 12 : 6),
+                color: Color.black.opacity(isDark ? 0.16 : 0.04),
+                radius: m3Expressive ? 12 : 6,
                 x: 0,
-                y: isClassic ? 0 : (m3Expressive ? 5 : 2)
+                y: m3Expressive ? 5 : 2
             )
     }
 }

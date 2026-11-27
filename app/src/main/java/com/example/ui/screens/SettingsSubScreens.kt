@@ -1133,7 +1133,7 @@ fun AppearanceSettingsScreen(
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // v1.2 Chat Design Style (Обычный / Новый дизайн / Стеклянный) + Glass + Navigation Bar
+            // v1.3 Chat Design Style (Обычный / Стеклянный) + Glass + Navigation Bar
             FluxFlowEntrance(delayMs = 10, offsetYDp = 16f) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
@@ -1142,10 +1142,9 @@ fun AppearanceSettingsScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                     DesignMiniPreviewCard(design = prefs.chatDesignStyle)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         listOf(
-                            com.example.ui.theme.ChatDesignStyle.CLASSIC to "Обычный",
-                            com.example.ui.theme.ChatDesignStyle.MODERN to "Новый дизайн",
+                            com.example.ui.theme.ChatDesignStyle.MODERN to "Обычный",
                             com.example.ui.theme.ChatDesignStyle.GLASS to "Стеклянный"
                         ).forEach { (style, label) ->
                             val selected = prefs.chatDesignStyle == style
@@ -3082,12 +3081,12 @@ fun HelpAboutScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             FluxLogo(size = 86.dp)
-            Text("flux v1.2", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text("flux v1.3", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Text(
                 text = if (isAbout) {
-                    "Быстрый и плавный клиент MAX на базе общего ядра Kotlin Multiplatform (Android и iOS) с настраиваемым интерфейсом, звонками, историями и расширенной приватностью."
+                    "Быстрый и плавный клиент MAX на базе общего ядра Kotlin Multiplatform (Android и iOS) с цифровым ID, поиском по ID, звонками, историями и расширенной приватностью."
                 } else {
-                    "• Для входа используйте номер телефона с СМС или QR-код MAX.\n• Короткое нажатие на сообщение открывает меню действий, двойной тап ставит реакцию.\n• В меню сообщения доступны выделение нескольких сообщений, пересылка с автором или без автора, отмена голоса в опросах и просмотр прочитавших.\n• Переключайте дизайн (Обычный / Новый дизайн / Стеклянный) и стиль навигации (С полоской / Без полоски) в Настройках → Внешний вид."
+                    "• Для входа используйте номер телефона с СМС или QR-код MAX.\n• В Настройках под профилем доступен Цифровой ID с QR-кодом и быстрым поиском аккаунтов по ID.\n• В разделе «Разрешения» можно удобно выдать доступ к камере, микрофону, уведомлениям, контактам и геолокации.\n• Переключайте дизайн (Обычный / Стеклянный) и стиль навигации (С полоской / Без полоски) в Настройках → Внешний вид."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -3103,21 +3102,20 @@ fun HelpAboutScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "Что нового в flux v1.2",
+                            text = "Что нового в flux v1.3",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = "• Новый дизайн чатов, групп и каналов + режим «Стеклянный» и «Обычный»\n" +
-                                "• Выбор навигации: боковая полоска или нижняя панель (Чаты / Контакты / Настройки) со свайпами\n" +
-                                "• Пошаговая настройка после входа (уведомления, дизайн, панель)\n" +
-                                "• Поиск по всему MAX (пользователи, каналы, группы, номера) и по сообщениям\n" +
-                                "• Выделение нескольких сообщений и пересылка с автором или без автора\n" +
-                                "• Переход в профиль автора из «Переслано от» и исправление фантомного чата\n" +
-                                "• Отмена голоса в опросах\n" +
-                                "• Улучшенная фоновая доставка уведомлений и синхронизация каждые 5 секунд\n" +
-                                "• Расширенные функции значков, модерации и «Удалить для Flux»",
+                            text = "• Цифровой ID прямо под профилем в Настройках с QR-кодом и быстрым копированием\n" +
+                                "• Поиск аккаунтов MAX по цифровому ID (12345678, id12345678, #ID) в чатах и контактах\n" +
+                                "• Новый экран «Разрешения» для удобного запроса доступа к камере, микрофону, уведомлениям, контактам и геолокации\n" +
+                                "• Убрана зеркальность фронтальной камеры в кружках и видеозвонках\n" +
+                                "• Исправлено повторное воспроизведение анимированных стикеров после закрытия и повторного открытия чата\n" +
+                                "• Восстановлена загрузка и публикация историй MAX\n" +
+                                "• Глубокая оптимизация плавности: мгновенное переключение вкладок и кэширование контактов без лагов в обоих режимах\n" +
+                                "• Обновлённые стили интерфейса: «Обычный» и «Стеклянный» (старый интерфейс удалён)",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -3138,7 +3136,8 @@ fun HelpAboutScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "v1.1: Реакции двойным тапом, расшифровка голосовых и кружков со сворачиванием текста, просмотр прочитавших, публикация историй, аудио/видеозвонки WebRTC, обход VPN, гибкие уведомления и кастомные значки.\n\n" +
+                            text = "v1.2: Выбор панели навигации, поиск по всему MAX, множественное выделение и пересылка, отмена голоса в опросах, 2FA, статистика историй, права админов и мастер создания групп/каналов.\n\n" +
+                                "v1.1: Реакции двойным тапом, расшифровка голосовых и кружков, просмотр прочитавших, видеозвонки WebRTC, обход VPN и кастомные значки.\n\n" +
                                 "v1.0: Базовый клиент MAX — чаты, группы, каналы, медиа, голосовые, опросы, стикеры, папки, темы, мультиаккаунт и PIN-код.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant

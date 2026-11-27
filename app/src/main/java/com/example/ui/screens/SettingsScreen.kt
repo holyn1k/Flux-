@@ -60,14 +60,20 @@ import com.example.ui.components.FluxVerifiedBadge
 import com.example.ui.theme.LocalFluxColors
 import com.example.ui.theme.RubikFontFamily
 
+import androidx.compose.material.icons.rounded.Badge
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.VerifiedUser
+
 enum class SettingsSection {
     PROFILE,
+    DIGITAL_ID,
     ACCOUNTS,
     SECURITY,
     TWO_FACTOR,
     APPEARANCE,
     NOTIFICATIONS,
     PRIVACY,
+    PERMISSIONS,
     BLOCKED,
     STORAGE,
     LANGUAGE,
@@ -122,7 +128,6 @@ fun SettingsScreen(
                 modifier = Modifier.padding(horizontal = 4.dp)
             )
 
-            FluxFlowEntrance(delayMs = 40, offsetYDp = 22f) {
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -199,6 +204,61 @@ fun SettingsScreen(
                     )
                 }
             }
+
+            // Digital ID quick-access card right under Profile
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenSection(SettingsSection.DIGITAL_ID) }
+                    .testTag("settings_digital_id_card")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.QrCode2,
+                                contentDescription = "Цифровой ID",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Цифровой ID",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Text(
+                            text = if ((currentUser?.id ?: 0L) > 0L) {
+                                "ID: ${currentUser?.id} • QR-код и поиск по ID"
+                            } else {
+                                "Ваш цифровой ID, QR-код и поиск"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
 
             if (accounts.size > 1) {
@@ -222,7 +282,6 @@ fun SettingsScreen(
                 }
             }
 
-            FluxFlowEntrance(delayMs = 110, offsetYDp = 24f) {
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -286,6 +345,15 @@ fun SettingsScreen(
                     )
                     SettingsGroupDivider()
                     SettingsMenuRow(
+                        icon = Icons.Rounded.VerifiedUser,
+                        iconBg = Color(0xFF2E7D32),
+                        title = "Разрешения",
+                        moreLabel = "Камера, микр., гео",
+                        onClick = { onOpenSection(SettingsSection.PERMISSIONS) },
+                        testTag = "settings_permissions"
+                    )
+                    SettingsGroupDivider()
+                    SettingsMenuRow(
                         icon = Icons.Rounded.Storage,
                         iconBg = Color(0xFF26A69A),
                         title = "Память и кеш",
@@ -304,10 +372,8 @@ fun SettingsScreen(
                     )
                 }
             }
-            }
 
             // "flux: Папки и ответы" Highlight Card
-            FluxFlowEntrance(delayMs = 180, offsetYDp = 24f) {
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -336,9 +402,7 @@ fun SettingsScreen(
                     )
                 }
             }
-            }
 
-            FluxFlowEntrance(delayMs = 240, offsetYDp = 24f) {
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -359,7 +423,7 @@ fun SettingsScreen(
                         icon = Icons.Rounded.Info,
                         iconBg = Color(0xFF5C6BC0),
                         title = strings.aboutApp,
-                        moreLabel = strings.moreLabel,
+                        moreLabel = "v1.3",
                         onClick = { onOpenSection(SettingsSection.ABOUT) },
                         testTag = "settings_about"
                     )
@@ -380,7 +444,15 @@ fun SettingsScreen(
                     )
                 }
             }
-            }
+
+            Text(
+                text = "flux • Версия 1.3",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(top = 2.dp)
+            )
 
             Spacer(modifier = Modifier.height(if (showEdgeRail) 16.dp else 92.dp))
         }

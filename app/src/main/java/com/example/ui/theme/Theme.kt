@@ -61,8 +61,7 @@ val FluxExpressiveShapes = Shapes(
 )
 
 enum class ChatDesignStyle(val id: String, val label: String) {
-    CLASSIC("classic", "Обычный"),
-    MODERN("modern", "Новый дизайн"),
+    MODERN("modern", "Обычный"),
     GLASS("glass", "Стеклянный")
 }
 

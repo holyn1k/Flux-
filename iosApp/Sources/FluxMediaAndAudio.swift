@@ -1130,6 +1130,15 @@ final class FluxCircleCameraController: NSObject, ObservableObject, AVCaptureFil
             if self.session.canAddOutput(self.movieOutput) {
                 self.session.addOutput(self.movieOutput)
                 self.movieOutput.maxRecordedDuration = CMTime(seconds: 60, preferredTimescale: 600)
+                if let conn = self.movieOutput.connection(with: .video) {
+                    if conn.isVideoOrientationSupported {
+                        conn.videoOrientation = .portrait
+                    }
+                    if conn.isVideoMirroringSupported {
+                        conn.automaticallyAdjustsVideoMirroring = false
+                        conn.isVideoMirrored = front
+                    }
+                }
             }
             self.session.commitConfiguration()
             if !self.session.isRunning {

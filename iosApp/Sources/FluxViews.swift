@@ -200,6 +200,9 @@ struct FluxRootView: View {
         .animation(FluxMotion.spring(speed: animSpeed), value: maxClient.activeCall?.id)
         .preferredColorScheme(themeMode == "dark" ? .dark : (themeMode == "light" ? .light : nil))
         .onAppear {
+            if chatDesignStyle == "classic" {
+                chatDesignStyle = "modern"
+            }
             maxClient.start()
             FluxIosWebRtcSession.shared.sync(call: maxClient.activeCall, client: maxClient)
         }
@@ -937,12 +940,9 @@ private struct ChatsTabView: View {
 
     var body: some View {
         let isGlassMode = glassInterfaceEnabled || chatDesignStyle == "glass"
-        let isClassicMode = chatDesignStyle == "classic" && !glassInterfaceEnabled
         ZStack {
             if isGlassMode {
                 FluxWallpaperBackground(wallpaperId: wallpaperId, palette: palette)
-            } else if isClassicMode {
-                Color(.systemBackground).ignoresSafeArea()
             } else {
                 Color(.systemGroupedBackground).ignoresSafeArea()
             }
@@ -999,7 +999,7 @@ private struct ChatsTabView: View {
                     }
 
                     if isSearching {
-                        TextField("Поиск", text: $searchQuery)
+                        TextField("Поиск по чатам, @нику или ID", text: $searchQuery)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
                             .background(Color(.systemBackground).opacity(0.95), in: RoundedRectangle(cornerRadius: 12))
@@ -1821,18 +1821,24 @@ private struct DiscoveryQrTabView: View {
                 .fluxCard(cornerRadius: 20)
                 .padding(.horizontal, 16)
 
-                // Find by phone
+                // Find by phone or Digital ID
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(strings.findByPhone)
+                    Text("Поиск по номеру или цифровому ID")
                         .font(.headline)
                     HStack {
-                        TextField(strings.phoneLookupHint, text: $phoneQuery)
-                            .keyboardType(.phonePad)
+                        TextField("Номер телефона или ID (напр. 12345678)", text: $phoneQuery)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled(true)
                             .padding(12)
                             .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
                         Button {
                             Task {
-                                foundUser = await maxClient.findUserByPhone(phoneQuery)
+                                let trimmed = phoneQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if let byId = await maxClient.findUserByIdQuery(trimmed) {
+                                    foundUser = byId
+                                } else {
+                                    foundUser = await maxClient.findUserByPhone(trimmed)
+                                }
                                 lookupDone = true
                             }
                         } label: {
@@ -2015,6 +2021,35 @@ private struct SettingsScreen: View {
             VStack(spacing: 18) {
                 profileHeroCard
 
+                // Prominent Digital ID Card right below Profile
+                NavigationLink {
+                    FluxDigitalIdView(palette: palette, onOpenChat: onOpenChat)
+                } label: {
+                    HStack(spacing: 12) {
+                        FluxSettingsIconBadge(
+                            icon: "qrcode",
+                            colors: [palette.primary, palette.secondary]
+                        )
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Цифровой ID")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(.primary)
+                            Text(maxClient.me.id > 0 ? "ID: \(maxClient.me.id) • QR-визитка и поиск по ID" : "QR-визитка и поиск по цифровому ID")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .fluxCard(cornerRadius: 18)
+                }
+                .buttonStyle(.plain)
+
                 // Group 1: Accounts, Customization & Organization
                 settingsGroup {
                     NavigationLink {
@@ -2119,6 +2154,20 @@ private struct SettingsScreen: View {
                     Divider().padding(.leading, 56)
 
                     NavigationLink {
+                        FluxPermissionsSettingsView(palette: palette)
+                    } label: {
+                        settingsNavRow(
+                            icon: "checkmark.shield.fill",
+                            colors: [Color(red: 0.18, green: 0.68, blue: 0.92), Color(red: 0.14, green: 0.46, blue: 0.90)],
+                            title: "Разрешения",
+                            subtitle: "Камера, микрофон, уведомления, контакты, геолокация"
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    Divider().padding(.leading, 56)
+
+                    NavigationLink {
                         FluxNetworkSettingsView(palette: palette)
                     } label: {
                         settingsNavRow(
@@ -2193,12 +2242,12 @@ private struct SettingsScreen: View {
                                 Text("Flux для iOS")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.primary)
-                                Text("История версий v1.0 → v1.2 • Kotlin Multiplatform")
+                                Text("История версий v1.0 → v1.3 • Kotlin Multiplatform")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Text("v1.2")
+                            Text("v1.3")
                                 .font(.caption.bold())
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
@@ -2227,6 +2276,11 @@ private struct SettingsScreen: View {
                     .fluxCard(cornerRadius: 18)
                 }
                 .buttonStyle(.plain)
+
+                Text("flux • Версия 1.3")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 2)
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
@@ -2604,8 +2658,7 @@ private struct FluxAppearanceSettingsView: View {
         Form {
             Section {
                 let isGlassPreview = glassInterfaceEnabled || chatDesignStyle == "glass"
-                let isClassicPreview = chatDesignStyle == "classic" && !glassInterfaceEnabled
-                let previewRadius: CGFloat = isClassicPreview ? min(bubbleRadius, 12) : bubbleRadius
+                let previewRadius: CGFloat = bubbleRadius
                 VStack(spacing: 8) {
                     HStack {
                         Text("Привет! Обновлённый Flux просто космос")
@@ -2627,7 +2680,7 @@ private struct FluxAppearanceSettingsView: View {
                     }
                     HStack {
                         Spacer()
-                        Text("flux • \(isGlassPreview ? "Стеклянный" : (isClassicPreview ? "Обычный" : "Новый дизайн")) ✨")
+                        Text("flux • \(isGlassPreview ? "Стеклянный" : "Обычный") ✨")
                             .font(.subheadline)
                             .foregroundStyle(.white)
                             .padding(.horizontal, 14)
@@ -2637,9 +2690,6 @@ private struct FluxAppearanceSettingsView: View {
                                     RoundedRectangle(cornerRadius: previewRadius, style: .continuous)
                                         .fill(palette.outgoingBubble.opacity(0.72))
                                         .overlay(RoundedRectangle(cornerRadius: previewRadius, style: .continuous).strokeBorder(Color.white.opacity(0.35), lineWidth: 1))
-                                } else if isClassicPreview {
-                                    RoundedRectangle(cornerRadius: previewRadius, style: .continuous)
-                                        .fill(palette.outgoingBubble)
                                 } else {
                                     RoundedRectangle(cornerRadius: previewRadius, style: .continuous)
                                         .fill(
@@ -2707,13 +2757,17 @@ private struct FluxAppearanceSettingsView: View {
                 }
             }
 
-            Section("Дизайн чата и навигация (v1.2)") {
+            Section("Дизайн чата и навигация (v1.3)") {
                 Picker("Дизайн чатов", selection: $chatDesignStyle) {
-                    Text("Обычный").tag("classic")
-                    Text("Новый дизайн").tag("modern")
+                    Text("Обычный").tag("modern")
                     Text("Стеклянный").tag("glass")
                 }
                 .pickerStyle(.segmented)
+                .onAppear {
+                    if chatDesignStyle == "classic" {
+                        chatDesignStyle = "modern"
+                    }
+                }
 
                 Toggle("Стеклянный интерфейс", isOn: $glassInterfaceEnabled)
                     .tint(palette.primary)
@@ -3444,8 +3498,8 @@ private struct FluxIosPostLoginSetupWizard: View {
                     .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
                     .padding(.horizontal, 20)
 
-                    HStack(spacing: 8) {
-                        ForEach([("classic", "Обычный"), ("modern", "Новый дизайн"), ("glass", "Стеклянный")], id: \.0) { id, title in
+                    HStack(spacing: 10) {
+                        ForEach([("modern", "Обычный"), ("glass", "Стеклянный")], id: \.0) { id, title in
                             Button {
                                 selectedDesign = id
                             } label: {
@@ -3524,14 +3578,22 @@ private struct FluxIosAboutChangelogView: View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("flux v1.2")
+                    Text("flux v1.3")
                         .font(.title2.bold())
                         .foregroundStyle(palette.primary)
-                    Text("История обновлений клиента MAX (v1.0 → v1.2)")
+                    Text("История обновлений клиента MAX (v1.0 → v1.3)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 4)
+            }
+            Section("v1.3 — Цифровой ID, оптимизация и исправления") {
+                Label("Цифровой ID под профилем в Настройках с QR-визиткой и копированием", systemImage: "qrcode")
+                Label("Поиск аккаунтов по цифровому ID (в поиске, контактах и QR)", systemImage: "person.text.rectangle")
+                Label("Центр «Разрешения» для быстрого запроса камеры, микрофона и др.", systemImage: "checkmark.shield")
+                Label("Убрана зеркальность фронтальной камеры в кружках и видеозвонках", systemImage: "video")
+                Label("Исправлено повторное воспроизведение анимированных стикеров и публикация историй", systemImage: "sparkles")
+                Label("Оставлены 2 стиля: Обычный и Стеклянный + глубокая оптимизация интерфейса", systemImage: "paintbrush")
             }
             Section("v1.2 — Большое обновление") {
                 Label("Переход в профиль автора из заголовка пересланного сообщения", systemImage: "person.crop.circle")
@@ -3539,7 +3601,6 @@ private struct FluxIosAboutChangelogView: View {
                 Label("Отмена голоса в опросах в меню сообщения", systemImage: "arrow.uturn.backward")
                 Label("Поиск по всем чатам, пользователям MAX и по сообщениям", systemImage: "magnifyingglass")
                 Label("Исправлен баг призрачного чата при открытии профиля", systemImage: "ladybug")
-                Label("3 стиля дизайна: Обычный, Новый дизайн, Стеклянный + выбор панели", systemImage: "paintbrush")
                 Label("Система блокировок и мгновенного удаления сообщений Flux", systemImage: "shield.fill")
             }
             Section("v1.1") {

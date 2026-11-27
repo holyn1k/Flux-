@@ -1505,9 +1505,10 @@ final class FluxMaxClient: ObservableObject {
     // MARK: - iOS Stories
 
     func postPhotoStory(data: Data, caption: String) async -> Bool {
+        let normalizedData = Self.normalizeStoryPhotoJpeg(data)
         let fileName = "story_\(Int(Date().timeIntervalSince1970)).jpg"
-        let localPath = persistStoryFile(data: data, fileName: fileName)
-        let kBytes = Self.toKotlinBytes(data)
+        let localPath = persistStoryFile(data: normalizedData, fileName: fileName)
+        let kBytes = Self.toKotlinBytes(normalizedData)
         return await withCheckedContinuation { cont in
             engine.postStoryBytesAsync(
                 isVideo: false,
@@ -1521,6 +1522,27 @@ final class FluxMaxClient: ObservableObject {
                 cont.resume(returning: posted != nil)
             }
         }
+    }
+
+    private static func normalizeStoryPhotoJpeg(_ rawData: Data) -> Data {
+        guard let image = UIImage(data: rawData) else { return rawData }
+        let maxDim: CGFloat = 1920
+        let size = image.size
+        let longest = max(size.width, size.height)
+        let targetImage: UIImage
+        if longest > maxDim, longest > 0 {
+            let scale = maxDim / longest
+            let newSize = CGSize(width: floor(size.width * scale), height: floor(size.height * scale))
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
+            targetImage = renderer.image { _ in
+                image.draw(in: CGRect(origin: .zero, size: newSize))
+            }
+        } else {
+            targetImage = image
+        }
+        return targetImage.jpegData(compressionQuality: 0.88) ?? rawData
     }
 
     func postVideoStory(data: Data, caption: String) async -> Bool {
@@ -2145,6 +2167,20 @@ final class FluxMaxClient: ObservableObject {
     func findUserByPhone(_ phone: String) async -> FluxUserItem? {
         await withCheckedContinuation { cont in
             engine.findUserByPhoneAsync(phone: phone) { u in
+                cont.resume(returning: u.map(Self.mapUser))
+            }
+        }
+    }
+
+    func findUserByIdQuery(_ rawQuery: String) async -> FluxUserItem? {
+        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let parsed = engine.parseSearchUserId(rawQuery: trimmed)?.int64Value,
+              parsed > 0 else {
+            return nil
+        }
+        return await withCheckedContinuation { cont in
+            engine.findUserByIdAsync(userId: parsed) { u in
                 cont.resume(returning: u.map(Self.mapUser))
             }
         }
