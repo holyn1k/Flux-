@@ -115,13 +115,12 @@ fun DigitalIdScreen(
     var resolvingService by remember { mutableStateOf(false) }
     var activeMiniApp by remember { mutableStateOf<MaxResolvedLink?>(null) }
     var serviceNotice by remember { mutableStateOf<String?>(null) }
-    var autoLaunchedOnce by remember { mutableStateOf(false) }
     var lookupInput by remember { mutableStateOf("") }
     var lookupBusy by remember { mutableStateOf(false) }
     var lookupResult by remember { mutableStateOf<UserProfileUi?>(null) }
     var lookupError by remember { mutableStateOf<String?>(null) }
 
-    fun launchOfficialDigitalId(isUserTap: Boolean = false) {
+    fun launchOfficialDigitalId(isUserTap: Boolean = true) {
         if (resolvingService) return
         resolvingService = true
         serviceNotice = null
@@ -149,14 +148,6 @@ fun DigitalIdScreen(
             } else {
                 serviceNotice = "Нажмите кнопку ниже, чтобы открыть Цифровой ID и документы через Госуслуги прямо внутри Flux."
             }
-        }
-    }
-
-    // Silently check if MAX server exposes signed Digital ID Mini App URL on first entry
-    LaunchedEffect(Unit) {
-        if (!autoLaunchedOnce) {
-            autoLaunchedOnce = true
-            launchOfficialDigitalId(isUserTap = false)
         }
     }
 

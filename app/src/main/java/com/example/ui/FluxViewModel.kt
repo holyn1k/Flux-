@@ -122,6 +122,9 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, ConnectionUiState.CONNECTING)
 
+    val connectionProtocolMode: StateFlow<com.flux.shared.max.MaxConnectionProtocolMode> =
+        max.connectionProtocolMode
+
     val chats: StateFlow<List<ChatItemUi>> = max.chats
         .map { list -> list.map { it.toUi() } }
         .flowOn(Dispatchers.Default)
@@ -1247,6 +1250,15 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
 
     fun retryConnection() {
         max.retryConnectionNow()
+    }
+
+    fun setConnectionProtocolMode(mode: com.flux.shared.max.MaxConnectionProtocolMode) {
+        max.setConnectionProtocolMode(mode, reconnectIfChanged = true)
+        val label = when (mode) {
+            com.flux.shared.max.MaxConnectionProtocolMode.LEGACY_V12 -> "Выбран старый протокол (1.1 / 1.2)"
+            com.flux.shared.max.MaxConnectionProtocolMode.MODERN_V13 -> "Выбран новый протокол (1.3+)"
+        }
+        _toastMessage.tryEmit(label)
     }
 
     suspend fun handleIncomingDeepLink(rawUrl: String): MaxResolvedLink? =

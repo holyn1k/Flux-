@@ -12,6 +12,7 @@ import platform.posix.memcpy
 import kotlin.coroutines.resume
 
 private var iosVpnBypassEnabled: Boolean = true
+private var iosLegacyConnectionMode: Boolean = false
 
 @OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
 private fun ByteArray.toNSData(): NSData {
@@ -38,7 +39,7 @@ private fun makeIosSessionConfig(): NSURLSessionConfiguration =
         allowsExpensiveNetworkAccess = true
         allowsConstrainedNetworkAccess = true
         waitsForConnectivity = true
-        if (iosVpnBypassEnabled) {
+        if (iosVpnBypassEnabled && !iosLegacyConnectionMode) {
             connectionProxyDictionary = emptyMap<Any?, Any>()
         }
     }
@@ -574,11 +575,22 @@ actual fun platformSetVpnBypassEnabled(enabled: Boolean) {
 
 actual fun platformIsVpnActive(): Boolean = false
 
-actual fun platformNetworkRouteLabel(): String =
-    if (iosVpnBypassEnabled) "Прямой маршрут MAX (без прокси)" else "Системный маршрут iOS"
+actual fun platformNetworkRouteLabel(): String = when {
+    iosLegacyConnectionMode -> "Старый протокол (1.1 / 1.2) • api.oneme.ru"
+    iosVpnBypassEnabled -> "Прямой маршрут MAX (без прокси)"
+    else -> "Системный маршрут iOS"
+}
 
 actual fun platformSetNetworkChangeListener(listener: () -> Unit) {
     // iOS NSURLSession / NWConnection handles cellular/Wi-Fi handoffs via system path monitor
+}
+
+actual fun platformResetNetworkCooldowns() {
+    // No OS VPN bypass cooldowns on iOS
+}
+
+actual fun platformSetLegacyConnectionMode(enabled: Boolean) {
+    iosLegacyConnectionMode = enabled
 }
 
 actual fun platformDeviceProfile(): MaxDeviceProfile {

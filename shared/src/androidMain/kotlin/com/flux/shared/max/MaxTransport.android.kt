@@ -75,6 +75,9 @@ internal object MaxNetworkRouter {
         }
 
     @Volatile
+    var legacyConnectionMode: Boolean = false
+
+    @Volatile
     private var strictVpnLockdownUntilMs: Long = 0L
 
     @Volatile
@@ -313,6 +316,14 @@ internal object MaxNetworkRouter {
         }
     }
 
+    fun resetCooldowns() {
+        strictVpnLockdownUntilMs = 0L
+        directBypassFailedUntilMs = 0L
+        lastWorkingDirectNetwork = null
+        ensureCallbacksRegistered()
+        applyProcessNetworkBinding()
+    }
+
     fun reportDirectNetworkBlockedByOs(err: Throwable?) {
         val msg = err?.message?.lowercase().orEmpty()
         val isHardOsBlock = err is SecurityException ||
@@ -332,6 +343,9 @@ internal object MaxNetworkRouter {
     }
 
     fun routeLabel(): String {
+        if (legacyConnectionMode) {
+            return "Старый протокол (1.1 / 1.2) • api.oneme.ru"
+        }
         val vpnOn = isVpnActive()
         val cm = connectivityManager()
         val directNet = lastWorkingDirectNetwork?.takeIf { directNetworks.containsKey(it) }
@@ -379,18 +393,18 @@ internal object MaxNetworkRouter {
             else -> emptyList()
         }
         val combined = LinkedHashMap<String, InetAddress>()
-        // Prefer IPv4 first on mobile carriers (many 4G/5G APNs advertise AAAA that stalls on raw TCP:443)
-        // while keeping IPv6 fallbacks intact for IPv6-only/NAT64 networks.
+        // Always try real OS/carrier DNS results first (IPv4 then IPv6/NAT64), and only fall back
+        // to hardcoded IPs AFTER real DNS addresses so IPv6-only 4G/VoLTE networks are never blocked.
         resolved.filterIsInstance<Inet4Address>().forEach { addr ->
             addr.hostAddress?.let { combined[it] = addr }
+        }
+        resolved.filterNot { it is Inet4Address }.forEach { addr ->
+            addr.hostAddress?.let { combined.putIfAbsent(it, addr) }
         }
         extraIps.forEach { ip ->
             runCatching { InetAddress.getByName(ip) }.getOrNull()?.let { addr ->
                 addr.hostAddress?.let { combined.putIfAbsent(it, addr) }
             }
-        }
-        resolved.filterNot { it is Inet4Address }.forEach { addr ->
-            addr.hostAddress?.let { combined.putIfAbsent(it, addr) }
         }
         return combined.values.toList()
     }
@@ -398,6 +412,9 @@ internal object MaxNetworkRouter {
 
 private class MaxNetworkBoundDns(private val boundNetwork: Network?) : okhttp3.Dns {
     override fun lookup(hostname: String): List<InetAddress> {
+        if (MaxNetworkRouter.legacyConnectionMode) {
+            return okhttp3.Dns.SYSTEM.lookup(hostname)
+        }
         if (boundNetwork == null) {
             val sys = runCatching { okhttp3.Dns.SYSTEM.lookup(hostname) }.getOrDefault(emptyList())
             if (sys.isNotEmpty()) {
@@ -468,7 +485,9 @@ private object SharedOkHttp {
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .writeTimeout(25, TimeUnit.SECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
+        // NOTE: Do NOT set OkHttp RFC6455 .pingInterval()! MAX WebSocket servers use
+        // application-level opcode=1 PING frames (like web.max.ru) and do not always reply
+        // to WS control pings, causing OkHttp to drop healthy sockets every 20-40s.
         .retryOnConnectionFailure(true)
         .build()
 
@@ -485,6 +504,9 @@ private object SharedOkHttp {
     private val directHttpClientCache = ConcurrentHashMap<Network, OkHttpClient>()
 
     fun wsClientsForCurrentRoute(): List<Pair<Network?, OkHttpClient>> {
+        if (MaxNetworkRouter.legacyConnectionMode) {
+            return listOf(null to defaultWsClient)
+        }
         val list = mutableListOf<Pair<Network?, OkHttpClient>>()
         if (MaxNetworkRouter.vpnBypassEnabled && MaxNetworkRouter.isVpnActive()) {
             MaxNetworkRouter.findAllDirectNonVpnNetworks().take(1).forEach { directNet ->
@@ -506,6 +528,9 @@ private object SharedOkHttp {
     fun wsClientForCurrentRoute(): OkHttpClient = wsClientsForCurrentRoute().first().second
 
     fun httpClientsForCurrentRoute(): List<Pair<Network?, OkHttpClient>> {
+        if (MaxNetworkRouter.legacyConnectionMode) {
+            return listOf(null to defaultHttpClient)
+        }
         val list = mutableListOf<Pair<Network?, OkHttpClient>>()
         if (MaxNetworkRouter.vpnBypassEnabled && MaxNetworkRouter.isVpnActive()) {
             MaxNetworkRouter.findAllDirectNonVpnNetworks().take(1).forEach { directNet ->
@@ -679,17 +704,23 @@ actual class PlatformBinarySocket actual constructor() {
                 var consecutiveReadTimeouts = 0
 
                 while (!session.closedByClient && currentSession === session && !socket.isClosed) {
-                    try {
-                        dis.readFully(headerBuf)
-                        consecutiveReadTimeouts = 0
-                    } catch (ste: java.net.SocketTimeoutException) {
-                        // On Xiaomi MIUI/HyperOS battery saver or quiet 4G periods, a single read timeout
-                        // can occur while heartbeat timers drift; tolerate one idle timeout before closing.
-                        consecutiveReadTimeouts++
-                        if (consecutiveReadTimeouts < 2 && !session.closedByClient && currentSession === session && !socket.isClosed) {
-                            continue
+                    var headerRead = 0
+                    while (headerRead < headerBuf.size) {
+                        try {
+                            val n = dis.read(headerBuf, headerRead, headerBuf.size - headerRead)
+                            if (n < 0) throw EOFException("EOF")
+                            headerRead += n
+                            consecutiveReadTimeouts = 0
+                        } catch (ste: java.net.SocketTimeoutException) {
+                            // Only tolerate idle timeout between frames (headerRead == 0) so we never desync a partial frame.
+                            if (headerRead == 0) {
+                                consecutiveReadTimeouts++
+                                if (consecutiveReadTimeouts < 2 && !session.closedByClient && currentSession === session && !socket.isClosed) {
+                                    continue
+                                }
+                            }
+                            throw ste
                         }
-                        throw ste
                     }
                     val header = MaxPacketCodec.decodeBinaryHeader(headerBuf)
                     if (header == null) {
@@ -753,9 +784,9 @@ actual class PlatformBinarySocket actual constructor() {
         }
         try {
             ssl.startHandshake()
-            // Heartbeat pings every 24s; 90s read timeout (x2 tolerated in reader loop) avoids MIUI false drops
-            // while still detecting dead half-open mobile sockets cleanly.
-            ssl.soTimeout = 90_000
+            // In classic 1.1/1.2 mode, keep blocking stream with no artificial idle read timeout.
+            // In modern mode, 90s read timeout (x2 tolerated in reader loop) detects half-open mobile sockets.
+            ssl.soTimeout = if (MaxNetworkRouter.legacyConnectionMode) 0 else 90_000
             return ssl
         } catch (t: Throwable) {
             runCatching { ssl.close() }
@@ -765,6 +796,20 @@ actual class PlatformBinarySocket actual constructor() {
     }
 
     private fun openTcpWithFallback(host: String, port: Int): Socket {
+        if (MaxNetworkRouter.legacyConnectionMode) {
+            // Classic 1.1 / 1.2 direct system socket: native OS DNS & routing, zero VPN bypass or IP shuffling.
+            val directSocket = Socket()
+            try {
+                directSocket.tcpNoDelay = true
+                directSocket.keepAlive = true
+                directSocket.soTimeout = 12_000
+                directSocket.connect(InetSocketAddress(host, port), 10_000)
+                return directSocket
+            } catch (t: Throwable) {
+                runCatching { directSocket.close() }
+                throw t
+            }
+        }
         var lastError: Throwable? = null
 
         // 1. Optional single fast direct bypass attempt when VPN is active and not in lockdown/cooldown.
@@ -794,9 +839,16 @@ actual class PlatformBinarySocket actual constructor() {
             }
         }
 
-        // 2. Standard system Socket() route (just like v1.1/v1.2): Android natively handles
-        // Wi-Fi, 4G/5G cellular, IPv6/NAT64, carrier APN, and VPN tunnels reliably.
-        val defaultAddrs = MaxNetworkRouter.resolveHost(host, null).take(2)
+        // 2. Standard system Socket() route: try up to 4 real DNS addresses (balancing IPv4 + IPv6/NAT64)
+        // before any hardcoded fallback IPs, so dual-stack and IPv6-only 4G carriers connect reliably.
+        val resolvedAll = MaxNetworkRouter.resolveHost(host, null)
+        val ipv4Candidates = resolvedAll.filterIsInstance<Inet4Address>()
+        val ipv6Candidates = resolvedAll.filterNot { it is Inet4Address }
+        val defaultAddrs = buildList {
+            ipv4Candidates.take(2).forEach { add(it) }
+            ipv6Candidates.take(2).forEach { add(it) }
+            resolvedAll.forEach { if (size < 4 && !contains(it)) add(it) }
+        }
         for (addr in defaultAddrs) {
             var candidate: Socket? = null
             try {
@@ -805,7 +857,7 @@ actual class PlatformBinarySocket actual constructor() {
                     keepAlive = true
                     soTimeout = 10_000
                 }
-                candidate.connect(InetSocketAddress(addr, port), 3_500)
+                candidate.connect(InetSocketAddress(addr, port), 4_000)
                 return candidate
             } catch (t: Throwable) {
                 runCatching { candidate?.close() }
@@ -1312,6 +1364,17 @@ actual fun platformNetworkRouteLabel(): String = MaxNetworkRouter.routeLabel()
 actual fun platformSetNetworkChangeListener(listener: () -> Unit) {
     MaxNetworkRouter.onDefaultNetworkChanged = listener
     MaxNetworkRouter.ensureCallbacksRegistered()
+}
+
+actual fun platformResetNetworkCooldowns() {
+    MaxNetworkRouter.resetCooldowns()
+}
+
+actual fun platformSetLegacyConnectionMode(enabled: Boolean) {
+    MaxNetworkRouter.legacyConnectionMode = enabled
+    if (enabled) {
+        MaxNetworkRouter.applyProcessNetworkBinding()
+    }
 }
 
 actual fun platformDeviceProfile(): MaxDeviceProfile {

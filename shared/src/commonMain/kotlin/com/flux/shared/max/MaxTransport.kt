@@ -68,3 +68,8 @@ expect fun platformNetworkRouteLabel(): String
 
 expect fun platformSetNetworkChangeListener(listener: () -> Unit)
 
+expect fun platformResetNetworkCooldowns()
+
+expect fun platformSetLegacyConnectionMode(enabled: Boolean)
+
+

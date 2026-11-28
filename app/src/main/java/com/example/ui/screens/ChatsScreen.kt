@@ -183,6 +183,8 @@ fun ChatsScreen(
     accounts: List<AccountSlotUi> = emptyList(),
     activeAccountId: String = "default",
     connectionState: ConnectionUiState,
+    connectionProtocolMode: com.flux.shared.max.MaxConnectionProtocolMode = com.flux.shared.max.MaxConnectionProtocolMode.MODERN_V13,
+    onSelectConnectionProtocol: (com.flux.shared.max.MaxConnectionProtocolMode) -> Unit = {},
     onRetryConnection: () -> Unit = {},
     selectedTab: ChatFilterTab,
     searchQuery: String,
@@ -821,6 +823,7 @@ fun ChatsScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            var showProtocolDialog by remember { mutableStateOf(false) }
                             if (connectionState != ConnectionUiState.READY) {
                                 val statusText = when (connectionState) {
                                     ConnectionUiState.CONNECTING -> strings.connecting
@@ -828,22 +831,55 @@ fun ChatsScreen(
                                     ConnectionUiState.WAITING_FOR_NETWORK -> strings.waitingNetwork
                                     ConnectionUiState.READY -> strings.connected
                                 }
+                                val isWaiting = connectionState == ConnectionUiState.WAITING_FOR_NETWORK
+                                val pillTint = if (isWaiting) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                }
                                 Surface(
-                                    onClick = onRetryConnection,
+                                    onClick = { showProtocolDialog = true },
                                     shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                    color = pillTint.copy(alpha = 0.14f),
                                     modifier = Modifier.testTag("chats_connection_status")
                                 ) {
-                                    Text(
-                                        text = statusText,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        if (isWaiting) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Refresh,
+                                                contentDescription = strings.waitingNetwork,
+                                                tint = pillTint,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        } else {
+                                            CircularProgressIndicator(
+                                                strokeWidth = 1.6.dp,
+                                                color = pillTint,
+                                                modifier = Modifier.size(11.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = statusText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = pillTint,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
+                            }
+                            if (showProtocolDialog) {
+                                com.example.ui.components.ConnectionProtocolPickerDialog(
+                                    currentMode = connectionProtocolMode,
+                                    onSelectMode = onSelectConnectionProtocol,
+                                    onRetryCurrent = onRetryConnection,
+                                    onDismiss = { showProtocolDialog = false }
+                                )
                             }
                         }
 

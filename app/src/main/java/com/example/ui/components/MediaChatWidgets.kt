@@ -14,6 +14,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
 import android.view.HapticFeedbackConstants
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -22,6 +23,7 @@ import android.webkit.JsResult
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -2293,6 +2295,7 @@ fun MiniAppWebViewDialog(
     var pendingJsAlert by remember { mutableStateOf<Pair<String, JsResult>?>(null) }
     var pendingJsConfirm by remember { mutableStateOf<Pair<String, JsResult>?>(null) }
     var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    var mainFrameError by remember(url) { mutableStateOf<String?>(null) }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -2408,10 +2411,26 @@ fun MiniAppWebViewDialog(
                         }
                     }
                     IconButton(
-                        onClick = { webViewRef?.reload() },
+                        onClick = {
+                            mainFrameError = null
+                            webViewRef?.reload()
+                        },
                         modifier = Modifier.testTag("miniapp_reload_button")
                     ) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Обновить")
+                    }
+                    val browserUrl = sanitizeMiniAppUrl(currentUrl) ?: safeInitialUrl
+                    if (browserUrl != null) {
+                        IconButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(browserUrl)))
+                                }
+                            },
+                            modifier = Modifier.testTag("miniapp_open_browser_button")
+                        ) {
+                            Icon(Icons.Rounded.OpenInBrowser, contentDescription = "Открыть в браузере")
+                        }
                     }
                     IconButton(
                         onClick = onDismiss,
@@ -2462,6 +2481,11 @@ fun MiniAppWebViewDialog(
                         }
                     }
                 } else {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
                     AndroidView(
                         factory = { ctx ->
                             WebView(ctx).apply {
@@ -2480,8 +2504,8 @@ fun MiniAppWebViewDialog(
                                     @Suppress("DEPRECATION")
                                     allowUniversalAccessFromFileURLs = false
                                     mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                    javaScriptCanOpenWindowsAutomatically = false
-                                    setSupportMultipleWindows(false)
+                                    javaScriptCanOpenWindowsAutomatically = true
+                                    setSupportMultipleWindows(true)
                                     useWideViewPort = true
                                     loadWithOverviewMode = true
                                     mediaPlaybackRequiresUserGesture = false
@@ -2754,6 +2778,7 @@ fun MiniAppWebViewDialog(
 
                                     override fun onPageStarted(view: WebView?, pageUrl: String?, favicon: Bitmap?) {
                                         super.onPageStarted(view, pageUrl, favicon)
+                                        mainFrameError = null
                                         if (!pageUrl.isNullOrBlank()) currentUrl = pageUrl
                                         canGoBack = view?.canGoBack() == true
                                         view?.evaluateJavascript(MAX_WEBVIEW_EVENT_DISPATCHER_JS, null)
@@ -2766,9 +2791,58 @@ fun MiniAppWebViewDialog(
                                         view?.evaluateJavascript(MAX_WEBVIEW_EVENT_DISPATCHER_JS, null)
                                         view?.evaluateJavascript(MAX_WEBAPP_FALLBACK_SHIM_JS, null)
                                     }
+
+                                    override fun onReceivedError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        error: WebResourceError?
+                                    ) {
+                                        super.onReceivedError(view, request, error)
+                                        if (request?.isForMainFrame == true) {
+                                            val desc = error?.description?.toString()?.takeIf { it.isNotBlank() }
+                                            mainFrameError = desc ?: "Не удалось загрузить страницу"
+                                        }
+                                    }
                                 }
 
                                 webChromeClient = object : WebChromeClient() {
+                                    override fun onCreateWindow(
+                                        view: WebView?,
+                                        isDialog: Boolean,
+                                        isUserGesture: Boolean,
+                                        resultMsg: Message?
+                                    ): Boolean {
+                                        val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                                        val popupWebView = WebView(ctx).apply {
+                                            webViewClient = object : WebViewClient() {
+                                                override fun shouldOverrideUrlLoading(
+                                                    popup: WebView?,
+                                                    request: WebResourceRequest?
+                                                ): Boolean {
+                                                    val targetUri = request?.url ?: return true
+                                                    val targetStr = targetUri.toString()
+                                                    val scheme = targetUri.scheme?.lowercase().orEmpty()
+                                                    when (scheme) {
+                                                        "https" -> wvInstance.loadUrl(targetStr)
+                                                        "http" -> wvInstance.loadUrl("https://" + targetStr.substring(7))
+                                                        "gosuslugi", "esia", "mailto", "tel" -> runCatching {
+                                                            context.startActivity(Intent(Intent.ACTION_VIEW, targetUri))
+                                                        }
+                                                        "max", "oneme" -> if (onOpenInAppLink != null) {
+                                                            onDismiss()
+                                                            onOpenInAppLink.invoke(targetStr)
+                                                        }
+                                                    }
+                                                    popup?.destroy()
+                                                    return true
+                                                }
+                                            }
+                                        }
+                                        transport.webView = popupWebView
+                                        resultMsg.sendToTarget()
+                                        return true
+                                    }
+
                                     override fun onPermissionRequest(request: PermissionRequest?) {
                                         if (request != null) {
                                             runCatching { request.grant(request.resources) }
@@ -2834,10 +2908,65 @@ fun MiniAppWebViewDialog(
                                 loadUrl(safeInitialUrl)
                             }
                         },
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
+                        modifier = Modifier.fillMaxSize()
                     )
+
+                    mainFrameError?.let { errorMsg ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background)
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Widgets,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(48.dp)
+                                )
+                                Text(
+                                    text = "Не удалось открыть страницу",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = errorMsg,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(
+                                        onClick = {
+                                            mainFrameError = null
+                                            webViewRef?.reload()
+                                        }
+                                    ) {
+                                        Text("Повторить")
+                                    }
+                                    val fallbackUrl = sanitizeMiniAppUrl(currentUrl) ?: safeInitialUrl
+                                    if (fallbackUrl != null) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl))
+                                                    )
+                                                }
+                                            }
+                                        ) {
+                                            Text("В браузере")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    }
                 }
 
                 if (mainButtonVisible && mainButtonText.isNotBlank()) {

@@ -163,6 +163,16 @@ enum class MaxTransportKind {
     WEBSOCKET_WEB
 }
 
+enum class MaxConnectionProtocolMode(val id: String) {
+    LEGACY_V12("legacy_v12"),
+    MODERN_V13("modern_v13");
+
+    companion object {
+        fun fromId(raw: String?): MaxConnectionProtocolMode =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: MODERN_V13
+    }
+}
+
 data class MaxConnectionMethod(
     val id: String,
     val transportKind: MaxTransportKind,
@@ -561,6 +571,67 @@ object MaxPacketCodec {
         } else {
             listOf(tcpApi2Primary, tcpApi1Primary, wsFallback, wsAltFallback, tcpApi2V10, tcpApi1V10)
         }
+    }
+
+    /**
+     * Classic 1.1 / 1.2 connection order: direct api.oneme.ru TCP v10 first,
+     * followed by api.oneme.ru v11 and standard WebSocket fallback.
+     */
+    fun buildLegacyNegotiationMethods(nativeProfile: MaxDeviceProfile): List<MaxConnectionMethod> {
+        val primaryAndroid = if (nativeProfile.deviceType == "ANDROID") {
+            nativeProfile.copy(
+                appVersion = MaxEndpoints.MOBILE_APP_VERSION,
+                buildNumber = MaxEndpoints.MOBILE_BUILD_NUMBER,
+                pushDeviceType = "GCM",
+                arch = nativeProfile.arch.ifBlank { "arm64-v8a" }
+            )
+        } else {
+            MaxDeviceProfile(
+                deviceType = "ANDROID",
+                locale = nativeProfile.locale,
+                deviceLocale = nativeProfile.deviceLocale,
+                osVersion = "Android 15",
+                deviceName = "samsung SM-S911B",
+                headerUserAgent = "OKMessages/${MaxEndpoints.MOBILE_APP_VERSION} (Android 15; samsung SM-S911B; ${nativeProfile.locale})",
+                appVersion = MaxEndpoints.MOBILE_APP_VERSION,
+                buildNumber = MaxEndpoints.MOBILE_BUILD_NUMBER,
+                screen = "xxhdpi 480dpi 1080x2340",
+                timezone = nativeProfile.timezone,
+                pushDeviceType = "GCM",
+                arch = "arm64-v8a"
+            )
+        }
+        val legacyTcpV10 = MaxConnectionMethod(
+            id = "legacy_tcp_api1_v10",
+            transportKind = MaxTransportKind.TCP_BINARY,
+            label = "Legacy TCP v10 ${MaxEndpoints.ALT_TCP_HOST}",
+            profileOverride = primaryAndroid,
+            host = MaxEndpoints.ALT_TCP_HOST,
+            binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
+        )
+        val legacyTcpV11 = MaxConnectionMethod(
+            id = "legacy_tcp_api1_v11",
+            transportKind = MaxTransportKind.TCP_BINARY,
+            label = "Legacy TCP v11 ${MaxEndpoints.ALT_TCP_HOST}",
+            profileOverride = primaryAndroid,
+            host = MaxEndpoints.ALT_TCP_HOST,
+            binaryProtocolVersion = MaxEndpoints.PROTOCOL_VERSION
+        )
+        val legacyWsWeb = MaxConnectionMethod(
+            id = "legacy_ws_web",
+            transportKind = MaxTransportKind.WEBSOCKET_WEB,
+            label = "Legacy WebSocket (ws-api.oneme.ru)",
+            profileOverride = webDeviceProfile(nativeProfile.locale, nativeProfile.timezone),
+            wsUrl = MaxEndpoints.WS_URL
+        )
+        val legacyWsApi = MaxConnectionMethod(
+            id = "legacy_ws_api",
+            transportKind = MaxTransportKind.WEBSOCKET_WEB,
+            label = "Legacy WebSocket (api.oneme.ru)",
+            profileOverride = webDeviceProfile(nativeProfile.locale, nativeProfile.timezone),
+            wsUrl = MaxEndpoints.ALT_WS_URL
+        )
+        return listOf(legacyTcpV10, legacyTcpV11, legacyWsWeb, legacyWsApi)
     }
 
     fun encodeFrame(seq: Int, opcode: Int, payload: JsonObject, cmd: Int = MaxCmd.REQUEST): String {

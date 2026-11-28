@@ -246,6 +246,7 @@ fun FluxRootApp(
     var globalMiniAppState by remember { mutableStateOf<Pair<String, String>?>(null) }
     var bannedSupportChatId by remember { mutableStateOf<Long?>(null) }
     var checkingBanStatus by remember { mutableStateOf(false) }
+    val connectionProtocolMode by viewModel.connectionProtocolMode.collectAsStateWithLifecycle()
 
     val strings = remember(prefs.language) { stringsFor(prefs.language) }
     val navController = rememberNavController()
@@ -621,6 +622,8 @@ fun FluxRootApp(
                             accounts = prefs.accounts,
                             activeAccountId = prefs.activeAccountId,
                             connectionState = connectionState,
+                            connectionProtocolMode = connectionProtocolMode,
+                            onSelectConnectionProtocol = { viewModel.setConnectionProtocolMode(it) },
                             onRetryConnection = { viewModel.retryConnection() },
                             selectedTab = selectedTab,
                             searchQuery = searchQuery,
@@ -1222,7 +1225,10 @@ fun FluxRootApp(
                                 onTerminateAllOtherSessions = { viewModel.terminateAllOtherSessions() },
                                 isVpnActive = viewModel.isVpnActive(),
                                 networkRouteLabel = viewModel.networkRouteLabel(),
-                                onToggleVpnBypass = { viewModel.setVpnBypassEnabled(it) }
+                                onToggleVpnBypass = { viewModel.setVpnBypassEnabled(it) },
+                                connectionProtocolMode = connectionProtocolMode,
+                                onSelectConnectionProtocol = { viewModel.setConnectionProtocolMode(it) },
+                                onRetryConnection = { viewModel.retryConnection() }
                             )
                         }
 

@@ -53,6 +53,7 @@ class MaxClientEngine {
         private const val KEY_VIDEO_NOTE_IDS = "known_video_note_ids_v1"
         private const val KEY_PENDING_READ_MARKS = "pending_read_marks_v1"
         private const val KEY_STABLE_STRATEGY_ID = "stable_strategy_id_v1"
+        private const val KEY_CONNECTION_PROTOCOL_MODE = "connection_protocol_mode_v1"
         private const val KEY_2FA_ENABLED = "twofa_enabled_v1"
         private const val KEY_2FA_HINT = "twofa_hint_v1"
         private const val FLUX_CALL_SIGNAL_PREFIX = "\u2063FLUX_CALL:"
@@ -71,6 +72,11 @@ class MaxClientEngine {
 
     private val _connectionStatus = MutableStateFlow(MaxConnectionStatus.CONNECTING)
     val connectionStatus: StateFlow<MaxConnectionStatus> = _connectionStatus.asStateFlow()
+
+    private val _connectionProtocolMode = MutableStateFlow(
+        MaxConnectionProtocolMode.fromId(storage.getString(KEY_CONNECTION_PROTOCOL_MODE))
+    )
+    val connectionProtocolMode: StateFlow<MaxConnectionProtocolMode> = _connectionProtocolMode.asStateFlow()
 
     private val _currentUser = MutableStateFlow<MaxUser?>(null)
     val currentUser: StateFlow<MaxUser?> = _currentUser.asStateFlow()
@@ -414,6 +420,31 @@ class MaxClientEngine {
         }
     }
 
+    fun setConnectionProtocolMode(
+        mode: MaxConnectionProtocolMode,
+        reconnectIfChanged: Boolean = true
+    ) {
+        val prev = _connectionProtocolMode.value
+        storage.putString(KEY_CONNECTION_PROTOCOL_MODE, mode.id)
+        _connectionProtocolMode.value = mode
+        platformSetLegacyConnectionMode(mode == MaxConnectionProtocolMode.LEGACY_V12)
+        storage.remove(slotKey(KEY_STABLE_STRATEGY_ID))
+        if (started && (reconnectIfChanged || prev != mode)) {
+            reconnectJob?.cancel()
+            connectWatchdogJob?.cancel()
+            reconnectAttempt = 0
+            rapidDisconnectStreak = 0
+            consecutiveHandshakeFailures = 0
+            consecutiveLoginFailures = 0
+            zombieProbeInFlight = false
+            lastConnectionError = null
+            platformResetNetworkCooldowns()
+            strategyIndex = preferredInitialStrategyIndex()
+            _connectionStatus.value = MaxConnectionStatus.CONNECTING
+            connectSocket(forceConnectingStatus = true)
+        }
+    }
+
     fun setPrivacyFlags(hideTyping: Boolean, ghostRead: Boolean) {
         privacyHideTyping = hideTyping
         privacyGhostRead = ghostRead
@@ -591,8 +622,14 @@ class MaxClientEngine {
 
     fun networkRouteLabel(): String = platformNetworkRouteLabel()
 
-    private fun negotiationMethods(): List<MaxConnectionMethod> =
-        MaxPacketCodec.buildNegotiationMethods(platformDeviceProfile())
+    private fun negotiationMethods(): List<MaxConnectionMethod> {
+        val profile = platformDeviceProfile()
+        return if (_connectionProtocolMode.value == MaxConnectionProtocolMode.LEGACY_V12) {
+            MaxPacketCodec.buildLegacyNegotiationMethods(profile)
+        } else {
+            MaxPacketCodec.buildNegotiationMethods(profile)
+        }
+    }
 
     private fun qrNegotiationMethods(): List<MaxConnectionMethod> =
         MaxPacketCodec.buildQrNegotiationMethods(platformDeviceProfile())
@@ -651,6 +688,9 @@ class MaxClientEngine {
         if (started && activeSlotPrefix == accountSlotId) return
         activeSlotPrefix = accountSlotId
         started = true
+        val savedProtocolMode = MaxConnectionProtocolMode.fromId(storage.getString(KEY_CONNECTION_PROTOCOL_MODE))
+        _connectionProtocolMode.value = savedProtocolMode
+        platformSetLegacyConnectionMode(savedProtocolMode == MaxConnectionProtocolMode.LEGACY_V12)
         strategyIndex = preferredInitialStrategyIndex()
         activeProfileOverride = null
         restoreKnownVideoNoteIds()
@@ -1061,7 +1101,7 @@ class MaxClientEngine {
         runCatching { webSocket.close() }
     }
 
-    private fun connectSocket() {
+    private fun connectSocket(forceConnectingStatus: Boolean = false) {
         reconnectJob?.cancel()
         connectWatchdogJob?.cancel()
         closeActiveSockets()
@@ -1083,7 +1123,9 @@ class MaxClientEngine {
         handshakeCompleted = false
         sessionAuthenticated = false
         val hasCachedReadyUi = _authStage.value == MaxAuthStage.Ready && _chats.value.isNotEmpty()
-        if (!hasCachedReadyUi || reconnectAttempt >= 2) {
+        if (forceConnectingStatus) {
+            _connectionStatus.value = MaxConnectionStatus.CONNECTING
+        } else if (!hasCachedReadyUi || reconnectAttempt >= 2 || _connectionStatus.value == MaxConnectionStatus.RECONNECTING) {
             _connectionStatus.value = if (reconnectAttempt == 0) {
                 MaxConnectionStatus.CONNECTING
             } else {
@@ -1092,8 +1134,9 @@ class MaxClientEngine {
         }
 
         // Guard against silently hung TCP/TLS handshakes on flaky 4G towers
+        val watchdogMs = if (_connectionProtocolMode.value == MaxConnectionProtocolMode.LEGACY_V12) 20_000L else 14_000L
         connectWatchdogJob = scope.launch {
-            delay(14_000L)
+            delay(watchdogMs)
             if (started && gen == connectionGeneration && isConnecting && !isSocketOpen) {
                 closeActiveSockets()
                 handleDisconnect("connect timeout")
@@ -1505,14 +1548,20 @@ class MaxClientEngine {
         pingJob = scope.launch {
             var failedPings = 0
             while (isSocketOpen && handshakeCompleted) {
-                // 24s bidirectional keepalive keeps mobile 4G/5G CGNAT mappings warm in both directions
-                delay(24_000L)
+                val isLegacy = _connectionProtocolMode.value == MaxConnectionProtocolMode.LEGACY_V12
+                // Legacy 1.1/1.2 uses calm 30s pings; Modern uses 24s bidirectional keepalive for CGNAT.
+                val pingPeriodMs = if (isLegacy) 30_000L else 24_000L
+                delay(pingPeriodMs)
                 if (!isSocketOpen || !handshakeCompleted) break
                 val nowMs = platformEpochMillis()
-                val sinceLastFrame = if (lastFrameReceivedMs > 0L) nowMs - lastFrameReceivedMs else 24_000L
-                val sinceLastSend = if (lastClientSendMs > 0L) nowMs - lastClientSendMs else 24_000L
-                // Only skip PING if BOTH uplink and downlink were active very recently
-                if (sinceLastFrame < 16_000L && sinceLastSend < 16_000L) {
+                val sinceLastFrame = if (lastFrameReceivedMs > 0L) nowMs - lastFrameReceivedMs else pingPeriodMs
+                val sinceLastSend = if (lastClientSendMs > 0L) nowMs - lastClientSendMs else pingPeriodMs
+                val shouldSkip = if (isLegacy) {
+                    sinceLastFrame < 25_000L
+                } else {
+                    sinceLastFrame < 16_000L && sinceLastSend < 16_000L
+                }
+                if (shouldSkip) {
                     failedPings = 0
                     continue
                 }
@@ -1531,7 +1580,9 @@ class MaxClientEngine {
                 } else if (isSocketOpen) {
                     failedPings++
                     val idleMs = platformEpochMillis() - lastFrameReceivedMs
-                    if (failedPings >= 2 && idleMs > 50_000L) {
+                    val maxFails = if (isLegacy) 3 else 2
+                    val maxIdleMs = if (isLegacy) 90_000L else 50_000L
+                    if (failedPings >= maxFails && idleMs > maxIdleMs) {
                         closeActiveSockets()
                         handleDisconnect("ping timeout")
                         break
@@ -1699,7 +1750,13 @@ class MaxClientEngine {
         lastClientSendMs = platformEpochMillis()
         val result = withTimeoutOrNull(RESPONSE_TIMEOUT_MS) { deferred.await() }
         pendingResponses.remove(seq)
-        if (result == null && opcode != MaxOpcode.PING && isSocketOpen && handshakeCompleted && !zombieProbeInFlight) {
+        if (result == null &&
+            opcode != MaxOpcode.PING &&
+            _connectionProtocolMode.value != MaxConnectionProtocolMode.LEGACY_V12 &&
+            isSocketOpen &&
+            handshakeCompleted &&
+            !zombieProbeInFlight
+        ) {
             val silentMs = platformEpochMillis() - lastFrameReceivedMs
             if (silentMs >= 20_000L) {
                 zombieProbeInFlight = true
@@ -2296,16 +2353,29 @@ class MaxClientEngine {
 
     fun retryConnectionNow() {
         reconnectJob?.cancel()
+        connectWatchdogJob?.cancel()
         reconnectAttempt = 0
         rapidDisconnectStreak = 0
+        consecutiveHandshakeFailures = 0
+        consecutiveLoginFailures = 0
+        zombieProbeInFlight = false
         lastConnectionError = null
-        // If we're already struggling on the current route, step to the next transport (e.g. TCP <-> WebSocket)
-        if (!sessionAuthenticated || !isSocketOpen) {
-            advanceConnectionStrategy()
-        } else {
-            strategyIndex = preferredInitialStrategyIndex()
+        storage.remove(slotKey(KEY_STABLE_STRATEGY_ID))
+        platformResetNetworkCooldowns()
+        val methods = negotiationMethods()
+        if (methods.isNotEmpty()) {
+            if (!sessionAuthenticated || !isSocketOpen) {
+                // Explicitly jump to a DIFFERENT transport (TCP <-> WebSocket) on manual user retry
+                // so tapping "Ожидание сети…" immediately tries an alternate path instead of repeating a stuck route.
+                val curKind = methods[strategyIndex.coerceIn(0, methods.lastIndex)].transportKind
+                val otherKindIdx = methods.indexOfFirst { it.transportKind != curKind }
+                strategyIndex = if (otherKindIdx >= 0) otherKindIdx else (strategyIndex + 1) % methods.size
+            } else {
+                strategyIndex = preferredInitialStrategyIndex()
+            }
         }
-        connectSocket()
+        _connectionStatus.value = MaxConnectionStatus.CONNECTING
+        connectSocket(forceConnectingStatus = true)
     }
 
     private suspend fun ensureHandshakeReady(
@@ -2896,11 +2966,16 @@ class MaxClientEngine {
             }
         }
         return res.onSuccess { payload ->
+            val prevToken = storage.getString(slotKey(KEY_AUTH_TOKEN))
             storage.putString(slotKey(KEY_AUTH_TOKEN), token)
-            storage.putString(
-                slotKey(KEY_AUTH_TRANSPORT),
-                if (transportMode == MaxTransportKind.WEBSOCKET_WEB) "WEB" else "TCP"
-            )
+            // Only record initial auth transport when logging in with a new token (or when unset),
+            // so a temporary fallback to WebSocket never permanently locks a TCP mobile session onto WEB.
+            if (prevToken != token || storage.getString(slotKey(KEY_AUTH_TRANSPORT)).isNullOrBlank()) {
+                storage.putString(
+                    slotKey(KEY_AUTH_TRANSPORT),
+                    if (transportMode == MaxTransportKind.WEBSOCKET_WEB) "WEB" else "TCP"
+                )
+            }
             payload.obj("config")?.str("hash")?.takeIf { it.isNotBlank() }?.let {
                 storage.putString(slotKey(KEY_CONFIG_HASH), it)
             }
@@ -8132,7 +8207,7 @@ class MaxClientEngine {
      */
     suspend fun resolveOfficialDigitalIdMiniAppUrl(platform: String = "android"): MaxResolvedLink {
         if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
-            waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 5_000L)
+            waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 2_500L)
         }
 
         var botUserId = serverDigitalIdBotId
@@ -8172,96 +8247,99 @@ class MaxClientEngine {
             if (knownMatchChat.title.isNotBlank()) title = knownMatchChat.title
         }
 
-        // 2. Resolve official Digital ID / Gosuslugi bot handles via LINK_INFO (89)
-        if (botUserId <= 0L && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
-            val linkCandidates = listOf(
-                "https://max.ru/digitalid_bot",
-                "https://max.ru/digital_id_bot",
-                "https://max.ru/id_bot",
-                "https://max.ru/gosuslugi_bot",
-                "https://max.ru/gosuslugi",
-                "https://max.ru/esia_bot",
-                "https://max.ru/maxid_bot"
-            )
-            for (cand in linkCandidates) {
-                val res = sendRequest(
-                    MaxOpcode.LINK_INFO,
-                    buildJsonObject { put("link", JsonPrimitive(cand)) }
-                ).getOrNull() ?: continue
-                val cObj = res.obj("contact") ?: res.obj("user")
-                val chatObj = res.obj("chat")
-                val resolvedUid = cObj?.longOrNull("id")
-                    ?: res.longOrNull("contactId")
-                    ?: res.longOrNull("userId")
-                    ?: chatObj?.longOrNull("peerUserId")
-                    ?: 0L
-                val resolvedCid = chatObj?.longOrNull("id") ?: res.longOrNull("chatId") ?: 0L
-                val resolvedAppUrl = res.str("webAppUrl")
-                    ?: res.obj("webApp")?.str("url")
-                    ?: cObj?.str("webAppUrl")
-                    ?: chatObj?.str("webAppUrl")
-                    ?: ""
-                if (resolvedUid > 0L || (resolvedAppUrl.isNotBlank() && !isGenericMaxProfileUrl(resolvedAppUrl))) {
-                    if (resolvedUid > 0L) botUserId = resolvedUid
-                    if (resolvedCid != 0L) botChatId = resolvedCid
-                    if (resolvedAppUrl.isNotBlank()) rawWebAppUrl = resolvedAppUrl
-                    cObj?.let { MaxMappers.parseUser(it) }?.let { u ->
-                        usersById[u.id] = u
-                        if (u.fullName.isNotBlank()) title = u.fullName
-                        if (rawWebAppUrl.isBlank()) rawWebAppUrl = u.webAppUrl.orEmpty()
-                    }
-                    break
-                }
-            }
-        }
-
-        // 3. Fallback search via PUBLIC_SEARCH (60) for official MAX Digital ID bot
-        if (botUserId <= 0L && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
-            for (q in listOf("Цифровой ID", "digitalid_bot", "Госуслуги")) {
-                val searchRes = sendRequest(
-                    MaxOpcode.PUBLIC_SEARCH,
-                    buildJsonObject {
-                        put("query", JsonPrimitive(q))
-                        put("count", JsonPrimitive(10))
-                        put("type", JsonPrimitive("ALL"))
-                    }
-                ).getOrNull() ?: continue
-                val contacts = searchRes.arr("contacts").orEmpty() + searchRes.arr("users").orEmpty()
-                val match = contacts.mapNotNull { it.asObjOrNull()?.let { obj -> MaxMappers.parseUser(obj) } }
-                    .firstOrNull { u ->
-                        val un = u.username.lowercase()
-                        val fn = u.fullName.lowercase()
-                        un.contains("digitalid") || un.contains("digital_id") || un == "id_bot" ||
-                            fn.contains("цифровой id") || fn.contains("цифровой айди") ||
-                            (u.isBot && u.isVerified && fn.contains("госуслуг"))
-                    }
-                if (match != null) {
-                    usersById[match.id] = match
-                    botUserId = match.id
-                    if (match.fullName.isNotBlank()) title = match.fullName
-                    if (rawWebAppUrl.isBlank()) rawWebAppUrl = match.webAppUrl.orEmpty()
-                    break
-                }
-            }
-        }
-
-        // 4. Request signed MAX Mini App URL via official WEB_APP_INFO (160)
-        if (botUserId > 0L) {
-            val signedUrl = requestBotMiniAppUrl(
-                botUserId = botUserId,
-                chatId = botChatId,
-                rawUrl = rawWebAppUrl,
-                startParam = "",
-                platform = platform
-            )
-            if (signedUrl.isNotBlank() && !isGenericMaxProfileUrl(signedUrl)) {
-                return MaxResolvedLink(
-                    kind = "DIGITAL_ID_MINIAPP",
-                    chatId = botChatId.takeIf { it != 0L },
-                    userId = botUserId,
-                    url = signedUrl,
-                    title = title
+        // Bound remote discovery strictly to 4.5s total so Digital ID screen never hangs or freezes the button.
+        withTimeoutOrNull(4_500L) {
+            // 2. Resolve official Digital ID / Gosuslugi bot handles via LINK_INFO (89)
+            if (botUserId <= 0L && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
+                val linkCandidates = listOf(
+                    "https://max.ru/digitalid_bot",
+                    "https://max.ru/digital_id_bot",
+                    "https://max.ru/id_bot",
+                    "https://max.ru/gosuslugi_bot",
+                    "https://max.ru/gosuslugi",
+                    "https://max.ru/esia_bot",
+                    "https://max.ru/maxid_bot"
                 )
+                for (cand in linkCandidates) {
+                    val res = withTimeoutOrNull(1_200L) {
+                        sendRequest(
+                            MaxOpcode.LINK_INFO,
+                            buildJsonObject { put("link", JsonPrimitive(cand)) }
+                        ).getOrNull()
+                    } ?: continue
+                    val cObj = res.obj("contact") ?: res.obj("user")
+                    val chatObj = res.obj("chat")
+                    val resolvedUid = cObj?.longOrNull("id")
+                        ?: res.longOrNull("contactId")
+                        ?: res.longOrNull("userId")
+                        ?: chatObj?.longOrNull("peerUserId")
+                        ?: 0L
+                    val resolvedCid = chatObj?.longOrNull("id") ?: res.longOrNull("chatId") ?: 0L
+                    val resolvedAppUrl = res.str("webAppUrl")
+                        ?: res.obj("webApp")?.str("url")
+                        ?: cObj?.str("webAppUrl")
+                        ?: chatObj?.str("webAppUrl")
+                        ?: ""
+                    if (resolvedUid > 0L || (resolvedAppUrl.isNotBlank() && !isGenericMaxProfileUrl(resolvedAppUrl))) {
+                        if (resolvedUid > 0L) botUserId = resolvedUid
+                        if (resolvedCid != 0L) botChatId = resolvedCid
+                        if (resolvedAppUrl.isNotBlank()) rawWebAppUrl = resolvedAppUrl
+                        cObj?.let { MaxMappers.parseUser(it) }?.let { u ->
+                            usersById[u.id] = u
+                            if (u.fullName.isNotBlank()) title = u.fullName
+                            if (rawWebAppUrl.isBlank()) rawWebAppUrl = u.webAppUrl.orEmpty()
+                        }
+                        break
+                    }
+                }
+            }
+
+            // 3. Fallback search via PUBLIC_SEARCH (60) for official MAX Digital ID bot
+            if (botUserId <= 0L && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
+                for (q in listOf("Цифровой ID", "digitalid_bot", "Госуслуги")) {
+                    val searchRes = withTimeoutOrNull(1_200L) {
+                        sendRequest(
+                            MaxOpcode.PUBLIC_SEARCH,
+                            buildJsonObject {
+                                put("query", JsonPrimitive(q))
+                                put("count", JsonPrimitive(10))
+                                put("type", JsonPrimitive("ALL"))
+                            }
+                        ).getOrNull()
+                    } ?: continue
+                    val contacts = searchRes.arr("contacts").orEmpty() + searchRes.arr("users").orEmpty()
+                    val match = contacts.mapNotNull { it.asObjOrNull()?.let { obj -> MaxMappers.parseUser(obj) } }
+                        .firstOrNull { u ->
+                            val un = u.username.lowercase()
+                            val fn = u.fullName.lowercase()
+                            un.contains("digitalid") || un.contains("digital_id") || un == "id_bot" ||
+                                fn.contains("цифровой id") || fn.contains("цифровой айди") ||
+                                (u.isBot && u.isVerified && fn.contains("госуслуг"))
+                        }
+                    if (match != null) {
+                        usersById[match.id] = match
+                        botUserId = match.id
+                        if (match.fullName.isNotBlank()) title = match.fullName
+                        if (rawWebAppUrl.isBlank()) rawWebAppUrl = match.webAppUrl.orEmpty()
+                        break
+                    }
+                }
+            }
+
+            // 4. Request signed MAX Mini App URL via official WEB_APP_INFO (160)
+            if (botUserId > 0L) {
+                val signedUrl = withTimeoutOrNull(2_000L) {
+                    requestBotMiniAppUrl(
+                        botUserId = botUserId,
+                        chatId = botChatId,
+                        rawUrl = rawWebAppUrl,
+                        startParam = "",
+                        platform = platform
+                    )
+                }.orEmpty()
+                if (signedUrl.isNotBlank() && !isGenericMaxProfileUrl(signedUrl)) {
+                    rawWebAppUrl = signedUrl
+                }
             }
         }
 

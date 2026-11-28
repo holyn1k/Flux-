@@ -535,7 +535,10 @@ fun SecuritySettingsScreen(
     onTerminateAllOtherSessions: suspend () -> Boolean = { false },
     isVpnActive: Boolean = false,
     networkRouteLabel: String = "",
-    onToggleVpnBypass: (Boolean) -> Unit = {}
+    onToggleVpnBypass: (Boolean) -> Unit = {},
+    connectionProtocolMode: com.flux.shared.max.MaxConnectionProtocolMode = com.flux.shared.max.MaxConnectionProtocolMode.MODERN_V13,
+    onSelectConnectionProtocol: (com.flux.shared.max.MaxConnectionProtocolMode) -> Unit = {},
+    onRetryConnection: () -> Unit = {}
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
@@ -545,6 +548,16 @@ fun SecuritySettingsScreen(
     var terminatingAll by remember { mutableStateOf(false) }
     var showPinDialog by remember { mutableStateOf(false) }
     var pinInput by remember { mutableStateOf("") }
+    var showProtocolDialog by remember { mutableStateOf(false) }
+
+    if (showProtocolDialog) {
+        com.example.ui.components.ConnectionProtocolPickerDialog(
+            currentMode = connectionProtocolMode,
+            onSelectMode = onSelectConnectionProtocol,
+            onRetryCurrent = onRetryConnection,
+            onDismiss = { showProtocolDialog = false }
+        )
+    }
 
     fun refreshDevices() {
         scope.launch {
@@ -829,6 +842,39 @@ fun SecuritySettingsScreen(
                                     modifier = Modifier.testTag("vpn_bypass_switch")
                                 )
                             }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { showProtocolDialog = true }
+                                    .minimumInteractiveComponentSize()
+                                    .padding(vertical = 4.dp)
+                                    .testTag("settings_connection_protocol_row"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = "Протокол подключения",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = when (connectionProtocolMode) {
+                                            com.flux.shared.max.MaxConnectionProtocolMode.LEGACY_V12 ->
+                                                "Старый (как в 1.1 и 1.2) • api.oneme.ru"
+                                            com.flux.shared.max.MaxConnectionProtocolMode.MODERN_V13 ->
+                                                "Новый (1.3+) • api2.oneme.ru + авто-выбор"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                TextButton(onClick = { showProtocolDialog = true }) {
+                                    Text("Изменить")
+                                }
+                            }
                             if (networkRouteLabel.isNotBlank() || isVpnActive) {
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
@@ -836,7 +882,9 @@ fun SecuritySettingsScreen(
                                 ) {
                                     Text(
                                         text = buildString {
-                                            if (isVpnActive) append("VPN • ")
+                                            if (isVpnActive && connectionProtocolMode != com.flux.shared.max.MaxConnectionProtocolMode.LEGACY_V12) {
+                                                append("VPN • ")
+                                            }
                                             append(networkRouteLabel.ifBlank { if (prefs.vpnBypassEnabled) "Direct" else "System" })
                                         },
                                         style = MaterialTheme.typography.labelMedium,
