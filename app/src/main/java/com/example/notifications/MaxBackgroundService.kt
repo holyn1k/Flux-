@@ -233,13 +233,13 @@ class MaxBackgroundService : Service() {
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 val now = System.currentTimeMillis()
-                if (now - lastNetworkWakeupMs < 2_500L) return
+                if (now - lastNetworkWakeupMs < 4_000L) return
                 lastNetworkWakeupMs = now
                 val app = application as? FluxApp ?: return
                 if (!app.isUiInForeground) {
                     acquireBriefWakeLock(4_000L)
                 }
-                app.maxEngine.onNetworkInterfaceChanged()
+                app.maxEngine.ensureConnectedNow()
             }
 
             override fun onLost(network: Network) {

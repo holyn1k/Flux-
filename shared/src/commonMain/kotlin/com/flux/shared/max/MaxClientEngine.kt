@@ -310,7 +310,7 @@ class MaxClientEngine {
             if (!isSocketOpen && !isConnecting) {
                 reconnectAttempt = 0
                 connectSocket()
-            } else if (!isSocketOpen && isConnecting && connectStartedAtMs > 0L && (nowMs - connectStartedAtMs) > 12_000L) {
+            } else if (!isSocketOpen && isConnecting && connectStartedAtMs > 0L && (nowMs - connectStartedAtMs) > 30_000L) {
                 reconnectAttempt = 0
                 connectSocket()
             } else if (isSocketOpen && handshakeCompleted && idleMs > 75_000L) {
@@ -330,38 +330,19 @@ class MaxClientEngine {
     }
 
     /**
-     * Triggered when the OS switches active network interfaces (e.g. Wi-Fi <-> Mobile 4G/5G).
-     * Immediately wakes up stuck reconnect loops or probes potentially dead sockets on the old interface
-     * so mobile internet never stays stuck on "Ожидание сети…".
+     * Gentle wakeup when Android reports network availability.
+     * NEVER kills an open or actively handshaking socket; only nudges a disconnected engine to connect right away.
      */
     fun onNetworkInterfaceChanged() {
         if (!started) return
         val nowMs = platformEpochMillis()
-        if (nowMs - lastNetworkChangeHandledMs < 1_800L) return
+        if (nowMs - lastNetworkChangeHandledMs < 3_000L) return
         lastNetworkChangeHandledMs = nowMs
         scope.launch {
-            if (!isSocketOpen) {
-                val connectingStale = isConnecting && (connectStartedAtMs == 0L || (platformEpochMillis() - connectStartedAtMs) > 2_200L)
-                if (!isConnecting || connectingStale) {
-                    reconnectJob?.cancel()
-                    reconnectAttempt = 0
-                    consecutiveHandshakeFailures = 0
-                    connectSocket()
-                }
-            } else if (handshakeCompleted) {
-                val probeGen = connectionGeneration
-                val probeRes = withTimeoutOrNull(4_500L) {
-                    sendRequest(
-                        MaxOpcode.PING,
-                        buildJsonObject { put("interactive", JsonPrimitive(isAppInForeground)) }
-                    )
-                }
-                if ((probeRes == null || probeRes.isFailure) && probeGen == connectionGeneration && isSocketOpen) {
-                    reconnectAttempt = 0
-                    consecutiveHandshakeFailures = 0
-                    closeActiveSockets()
-                    connectSocket()
-                }
+            if (!isSocketOpen && !isConnecting) {
+                reconnectJob?.cancel()
+                reconnectAttempt = 0
+                connectSocket()
             }
         }
     }
@@ -1441,11 +1422,11 @@ class MaxClientEngine {
         pingJob = scope.launch {
             var failedPings = 0
             while (isSocketOpen && handshakeCompleted) {
-                delay(30_000L)
+                // 20s heartbeat keeps mobile 4G/5G CGNAT mappings alive (carriers often drop idle TCP after 30-45s)
+                delay(20_000L)
                 if (!isSocketOpen || !handshakeCompleted) break
                 val sinceLastFrame = platformEpochMillis() - lastFrameReceivedMs
-                // If server already sent frames recently, the socket is provably alive — skip redundant ping
-                if (lastFrameReceivedMs > 0L && sinceLastFrame < 24_000L) {
+                if (lastFrameReceivedMs > 0L && sinceLastFrame < 14_000L) {
                     failedPings = 0
                     continue
                 }
@@ -1455,12 +1436,11 @@ class MaxClientEngine {
                 )
                 if (res.isSuccess) {
                     failedPings = 0
-                    // Persist proven stable transport strategy once the connection passes a live heartbeat
                     storage.putString(slotKey(KEY_STABLE_STRATEGY_ID), currentMethod().id)
                 } else if (isSocketOpen) {
                     failedPings++
                     val idleMs = platformEpochMillis() - lastFrameReceivedMs
-                    if (failedPings >= 3 && idleMs > 95_000L) {
+                    if (failedPings >= 2 && idleMs > 50_000L) {
                         closeActiveSockets()
                         handleDisconnect("ping timeout")
                         break
@@ -8333,7 +8313,7 @@ class MaxClientEngine {
             start(activeSlotPrefix)
         }
         if (!handshakeCompleted) {
-            ensureHandshakeReady(preferMobileTcp = true, maxWaitMs = 10_000L)
+            ensureHandshakeReady(preferMobileTcp = false, maxWaitMs = 10_000L)
         }
         if (!handshakeCompleted) return false
         val savedToken = storage.getString(slotKey(KEY_AUTH_TOKEN))

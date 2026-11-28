@@ -8,10 +8,7 @@ import android.net.NetworkRequest
 import android.os.Build
 import com.flux.shared.AndroidSharedStorageHolder
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
-import javax.net.SocketFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -67,6 +64,7 @@ internal object MaxNetworkRouter {
     @Volatile
     var vpnBypassEnabled: Boolean = true
         set(value) {
+            if (field == value) return
             field = value
             strictVpnLockdownUntilMs = 0L
             directBypassFailedUntilMs = 0L
@@ -85,9 +83,6 @@ internal object MaxNetworkRouter {
     private var lastWorkingDirectNetwork: Network? = null
 
     @Volatile
-    private var lastDefaultNetwork: Network? = null
-
-    @Volatile
     var onDefaultNetworkChanged: (() -> Unit)? = null
 
     private val isStrictVpnLockdown: Boolean
@@ -103,10 +98,6 @@ internal object MaxNetworkRouter {
 
     private fun connectivityManager(): ConnectivityManager? = runCatching {
         AndroidSharedStorageHolder.appContext?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-    }.getOrNull()
-
-    fun currentActiveNetwork(): Network? = runCatching {
-        connectivityManager()?.activeNetwork
     }.getOrNull()
 
     fun ensureCallbacksRegistered() {
@@ -219,28 +210,12 @@ internal object MaxNetworkRouter {
             })
         }
 
-        // Live tracking of OS default network switches (Wi-Fi <-> Mobile 4G/5G <-> VPN)
-        lastDefaultNetwork = runCatching { cm.activeNetwork }.getOrNull()
+        // Only gently nudge engine when a new default network becomes available AND engine is disconnected.
+        // Never evict active connection pools or kill working sockets!
         runCatching {
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    val prev = lastDefaultNetwork
-                    lastDefaultNetwork = network
-                    if (prev != null && prev != network) {
-                        directBypassFailedUntilMs = 0L
-                        if (vpnNetworks.isEmpty()) {
-                            strictVpnLockdownUntilMs = 0L
-                        }
-                        SharedOkHttp.onNetworkChanged()
-                        runCatching { onDefaultNetworkChanged?.invoke() }
-                    }
-                }
-
-                override fun onLost(network: Network) {
-                    if (lastDefaultNetwork == network) {
-                        lastDefaultNetwork = runCatching { cm.activeNetwork }.getOrNull()
-                        SharedOkHttp.onNetworkChanged()
-                    }
+                    runCatching { onDefaultNetworkChanged?.invoke() }
                 }
             })
         }
@@ -346,13 +321,11 @@ internal object MaxNetworkRouter {
             msg.contains("operation not permitted") ||
             msg.contains("permission denied")
         if (isHardOsBlock) {
-            // Remember OS "Block connections without VPN" lockdown for 15 minutes (cleared immediately
-            // if VPN disconnects or user toggles bypass) so sockets never churn retrying blocked routes.
             strictVpnLockdownUntilMs = System.currentTimeMillis() + 15 * 60_000L
         } else {
-            // Cellular/VPN direct-socket timeout or unreachable: pause direct bypass for 2 minutes
-            // so reconnects immediately use the working default route instead of stalling 10+ seconds.
-            directBypassFailedUntilMs = System.currentTimeMillis() + 2 * 60_000L
+            // Direct bypass timed out or unreachable over cellular/VPN: back off for 5 minutes
+            // so normal system routing connects immediately with zero delay.
+            directBypassFailedUntilMs = System.currentTimeMillis() + 5 * 60_000L
         }
         lastWorkingDirectNetwork = null
         applyProcessNetworkBinding()
@@ -383,22 +356,17 @@ internal object MaxNetworkRouter {
     }
 
     fun resolveHost(hostname: String, network: Network?): List<InetAddress> {
-        val targetNet = network ?: currentActiveNetwork()
-        // Bound DNS lookup to 2.5s so stalled VPN/cellular resolvers never hang connection startup.
-        // Prefer activeNetwork.getAllByName so Wi-Fi -> Cellular handoffs use fresh cellular DNS (incl. NAT64/IPv6).
+        // Use standard OS DNS (InetAddress.getAllByName) for system route so Android handles
+        // Wi-Fi, 4G/5G, IPv6/NAT64, and VPN resolvers natively, just like v1.1/v1.2.
         val resolved = runCatching {
             val future = dnsExecutor.submit<List<InetAddress>> {
-                val viaNet = if (targetNet != null) {
-                    runCatching { targetNet.getAllByName(hostname).toList() }.getOrDefault(emptyList())
-                } else emptyList()
-                if (viaNet.isNotEmpty()) {
-                    viaNet
-                } else {
-                    runCatching { InetAddress.getAllByName(hostname).toList() }.getOrDefault(emptyList())
-                }
+                runCatching {
+                    if (network != null) network.getAllByName(hostname).toList()
+                    else InetAddress.getAllByName(hostname).toList()
+                }.getOrDefault(emptyList())
             }
             try {
-                future.get(2_500L, TimeUnit.MILLISECONDS)
+                future.get(3_000L, TimeUnit.MILLISECONDS)
             } catch (_: Throwable) {
                 future.cancel(true)
                 emptyList()
@@ -410,21 +378,8 @@ internal object MaxNetworkRouter {
             "ws-api.oneme.ru" -> MaxEndpoints.WS_FALLBACK_IPS
             else -> emptyList()
         }
-        // Interleave address families while respecting carrier/OS primary DNS preference
-        // (essential for IPv6-only/NAT64 Russian LTE networks where forcing IPv4 first fails!).
-        val v4 = resolved.filterIsInstance<Inet4Address>()
-        val v6 = resolved.filter { it !is Inet4Address }
-        val preferV6First = resolved.firstOrNull()?.let { it !is Inet4Address } == true
-        val interleaved = ArrayList<InetAddress>(resolved.size + extraIps.size)
-        val firstList = if (preferV6First) v6 else v4
-        val secondList = if (preferV6First) v4 else v6
-        val maxLen = maxOf(firstList.size, secondList.size)
-        for (i in 0 until maxLen) {
-            if (i < firstList.size) interleaved.add(firstList[i])
-            if (i < secondList.size) interleaved.add(secondList[i])
-        }
         val combined = LinkedHashMap<String, InetAddress>()
-        interleaved.forEach { addr ->
+        resolved.forEach { addr ->
             addr.hostAddress?.let { combined[it] = addr }
         }
         extraIps.forEach { ip ->
@@ -436,30 +391,12 @@ internal object MaxNetworkRouter {
     }
 }
 
-private class ActiveNetworkSocketFactory : SocketFactory() {
-    private fun delegate(): SocketFactory =
-        MaxNetworkRouter.currentActiveNetwork()?.socketFactory ?: getDefault()
-
-    override fun createSocket(): Socket =
-        runCatching { delegate().createSocket() }.getOrElse { getDefault().createSocket() }
-
-    override fun createSocket(host: String?, port: Int): Socket =
-        runCatching { delegate().createSocket(host, port) }.getOrElse { getDefault().createSocket(host, port) }
-
-    override fun createSocket(host: String?, port: Int, localHost: InetAddress?, localPort: Int): Socket =
-        runCatching { delegate().createSocket(host, port, localHost, localPort) }
-            .getOrElse { getDefault().createSocket(host, port, localHost, localPort) }
-
-    override fun createSocket(host: InetAddress?, port: Int): Socket =
-        runCatching { delegate().createSocket(host, port) }.getOrElse { getDefault().createSocket(host, port) }
-
-    override fun createSocket(address: InetAddress?, port: Int, localAddress: InetAddress?, localPort: Int): Socket =
-        runCatching { delegate().createSocket(address, port, localAddress, localPort) }
-            .getOrElse { getDefault().createSocket(address, port, localAddress, localPort) }
-}
-
 private class MaxNetworkBoundDns(private val boundNetwork: Network?) : okhttp3.Dns {
     override fun lookup(hostname: String): List<InetAddress> {
+        if (boundNetwork == null) {
+            val sys = runCatching { okhttp3.Dns.SYSTEM.lookup(hostname) }.getOrDefault(emptyList())
+            if (sys.isNotEmpty()) return sys
+        }
         val list = MaxNetworkRouter.resolveHost(hostname, boundNetwork)
         return list.ifEmpty { okhttp3.Dns.SYSTEM.lookup(hostname) }
     }
@@ -516,25 +453,19 @@ internal object MaxTlsTrust {
 }
 
 private object SharedOkHttp {
-    private val activeSocketFactory = ActiveNetworkSocketFactory()
-
     private val defaultWsClient: OkHttpClient = OkHttpClient.Builder()
         .dns(MaxNetworkBoundDns(null))
-        .socketFactory(activeSocketFactory)
         .sslSocketFactory(MaxTlsTrust.socketFactory, MaxTlsTrust.trustManager)
-        .connectTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
-        // Do NOT set OkHttp RFC6455 pingInterval: MAX ws-api uses application-level opcode 1 PING,
-        // and VPN/NAT gateways frequently drop WS control ping frames causing 20-40s reconnect loops.
         .retryOnConnectionFailure(true)
         .build()
 
     private val defaultHttpClient: OkHttpClient = OkHttpClient.Builder()
         .dns(MaxNetworkBoundDns(null))
-        .socketFactory(activeSocketFactory)
         .sslSocketFactory(MaxTlsTrust.socketFactory, MaxTlsTrust.trustManager)
-        .connectTimeout(16, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
@@ -543,22 +474,13 @@ private object SharedOkHttp {
     private val directWsClientCache = ConcurrentHashMap<Network, OkHttpClient>()
     private val directHttpClientCache = ConcurrentHashMap<Network, OkHttpClient>()
 
-    fun onNetworkChanged() {
-        runCatching { defaultWsClient.connectionPool.evictAll() }
-        runCatching { defaultHttpClient.connectionPool.evictAll() }
-        directWsClientCache.values.forEach { runCatching { it.connectionPool.evictAll() } }
-        directHttpClientCache.values.forEach { runCatching { it.connectionPool.evictAll() } }
-        directWsClientCache.clear()
-        directHttpClientCache.clear()
-    }
-
     fun wsClientsForCurrentRoute(): List<Pair<Network?, OkHttpClient>> {
         val list = mutableListOf<Pair<Network?, OkHttpClient>>()
         if (MaxNetworkRouter.vpnBypassEnabled && MaxNetworkRouter.isVpnActive()) {
-            MaxNetworkRouter.findAllDirectNonVpnNetworks().forEach { directNet ->
+            MaxNetworkRouter.findAllDirectNonVpnNetworks().take(1).forEach { directNet ->
                 val cached = directWsClientCache.computeIfAbsent(directNet) { net ->
                     defaultWsClient.newBuilder()
-                        .connectTimeout(6, TimeUnit.SECONDS)
+                        .connectTimeout(4, TimeUnit.SECONDS)
                         .socketFactory(net.socketFactory)
                         .dns(MaxNetworkBoundDns(net))
                         .proxy(Proxy.NO_PROXY)
@@ -576,10 +498,10 @@ private object SharedOkHttp {
     fun httpClientsForCurrentRoute(): List<Pair<Network?, OkHttpClient>> {
         val list = mutableListOf<Pair<Network?, OkHttpClient>>()
         if (MaxNetworkRouter.vpnBypassEnabled && MaxNetworkRouter.isVpnActive()) {
-            MaxNetworkRouter.findAllDirectNonVpnNetworks().forEach { directNet ->
+            MaxNetworkRouter.findAllDirectNonVpnNetworks().take(1).forEach { directNet ->
                 val cached = directHttpClientCache.computeIfAbsent(directNet) { net ->
                     defaultHttpClient.newBuilder()
-                        .connectTimeout(10, TimeUnit.SECONDS)
+                        .connectTimeout(6, TimeUnit.SECONDS)
                         .socketFactory(net.socketFactory)
                         .dns(MaxNetworkBoundDns(net))
                         .proxy(Proxy.NO_PROXY)
@@ -592,7 +514,8 @@ private object SharedOkHttp {
         return list
     }
 
-    fun httpClientForCurrentRoute(): OkHttpClient = httpClientsForCurrentRoute().first().second
+    // Use standard defaultHttpClient for Coil images/general HTTP so image loading never stalls on VPN bypass
+    fun httpClientForCurrentRoute(): OkHttpClient = defaultHttpClient
 }
 
 fun platformMaxOkHttpClient(): OkHttpClient = SharedOkHttp.httpClientForCurrentRoute()
@@ -796,8 +719,8 @@ actual class PlatformBinarySocket actual constructor() {
         }
         try {
             ssl.startHandshake()
-            // Heartbeat pings every 30s; a 180s read timeout prevents spurious drops over VPN/cellular NAT
-            ssl.soTimeout = 180_000
+            // Heartbeat pings every 20s; 75s read timeout detects dead mobile/Wi-Fi sockets cleanly without false drops
+            ssl.soTimeout = 75_000
             return ssl
         } catch (t: Throwable) {
             runCatching { ssl.close() }
@@ -809,19 +732,15 @@ actual class PlatformBinarySocket actual constructor() {
     private fun openTcpWithFallback(host: String, port: Int): Socket {
         var lastError: Throwable? = null
 
-        // 1. If VPN Bypass is enabled and VPN is active (and OS lockdown / cooldown isn't active),
-        // try physical non-VPN interfaces first with fast timeout so cellular never stalls.
-        val directCandidates = if (MaxNetworkRouter.vpnBypassEnabled && MaxNetworkRouter.isVpnActive()) {
-            MaxNetworkRouter.findAllDirectNonVpnNetworks()
+        // 1. Optional single fast direct bypass attempt when VPN is active and not in lockdown/cooldown.
+        val directNet = if (MaxNetworkRouter.vpnBypassEnabled && MaxNetworkRouter.isVpnActive()) {
+            MaxNetworkRouter.findDirectNonVpnNetwork()
         } else {
-            emptyList()
+            null
         }
-        var directAttempted = false
-        var lastDirectErr: Throwable? = null
-        for (directNet in directCandidates.take(2)) {
-            directAttempted = true
-            val directAddrs = MaxNetworkRouter.resolveHost(host, directNet)
-            for (addr in directAddrs.take(2)) {
+        if (directNet != null) {
+            val directAddr = MaxNetworkRouter.resolveHost(host, directNet).firstOrNull()
+            if (directAddr != null) {
                 var candidate: Socket? = null
                 try {
                     candidate = directNet.socketFactory.createSocket().apply {
@@ -829,71 +748,33 @@ actual class PlatformBinarySocket actual constructor() {
                         keepAlive = true
                         soTimeout = 10_000
                     }
-                    candidate.connect(InetSocketAddress(addr, port), 2_800)
+                    candidate.connect(InetSocketAddress(directAddr, port), 2_200)
                     MaxNetworkRouter.markWorkingDirectNetwork(directNet)
                     return candidate
                 } catch (t: Throwable) {
                     runCatching { candidate?.close() }
                     lastError = t
-                    lastDirectErr = t
-                    val m = t.message?.lowercase().orEmpty()
-                    if (t is SecurityException || m.contains("eperm") || m.contains("eacces") || m.contains("not permitted")) {
-                        break
-                    }
+                    MaxNetworkRouter.reportDirectNetworkBlockedByOs(t)
                 }
             }
         }
 
-        // Pause failing direct bypass attempts while VPN is active (hard EPERM = 15m, timeout = 2m)
-        if (directAttempted && MaxNetworkRouter.isVpnActive()) {
-            MaxNetworkRouter.reportDirectNetworkBlockedByOs(lastDirectErr)
-        }
-
-        // 2. Active OS network route (Cellular 4G/5G, Wi-Fi, or VPN tunnel) with Happy Eyeballs parallel race
-        // so blocked IPv4/IPv6 addresses never stall mobile internet for 40+ seconds!
-        val activeNet = MaxNetworkRouter.currentActiveNetwork()
-        val defaultAddrs = MaxNetworkRouter.resolveHost(host, activeNet).take(4)
-        if (defaultAddrs.isNotEmpty()) {
-            val winner = AtomicReference<Socket?>(null)
-            val raceErr = AtomicReference<Throwable?>(null)
-            val batch = defaultAddrs.take(3)
-            val latch = CountDownLatch(batch.size)
-            val pool = Executors.newFixedThreadPool(batch.size)
+        // 2. Standard system Socket() route (just like v1.1/v1.2): Android natively handles
+        // Wi-Fi, 4G/5G cellular, IPv6/NAT64, carrier APN, and VPN tunnels reliably.
+        val defaultAddrs = MaxNetworkRouter.resolveHost(host, null).take(3)
+        for (addr in defaultAddrs) {
+            var candidate: Socket? = null
             try {
-                batch.forEachIndexed { idx, addr ->
-                    pool.execute {
-                        try {
-                            if (idx > 0) Thread.sleep(idx * 250L)
-                            if (winner.get() != null) return@execute
-                            val candidate = runCatching {
-                                activeNet?.socketFactory?.createSocket()
-                            }.getOrNull() ?: Socket(Proxy.NO_PROXY)
-                            candidate.apply {
-                                tcpNoDelay = true
-                                keepAlive = true
-                                soTimeout = 12_000
-                            }
-                            candidate.connect(InetSocketAddress(addr, port), 4_500)
-                            if (winner.compareAndSet(null, candidate)) {
-                                // Won the race!
-                            } else {
-                                runCatching { candidate.close() }
-                            }
-                        } catch (t: Throwable) {
-                            raceErr.compareAndSet(null, t)
-                        } finally {
-                            latch.countDown()
-                        }
-                    }
+                candidate = Socket().apply {
+                    tcpNoDelay = true
+                    keepAlive = true
+                    soTimeout = 15_000
                 }
-                val deadline = System.currentTimeMillis() + 5_200L
-                while (winner.get() == null && latch.count > 0 && System.currentTimeMillis() < deadline) {
-                    latch.await(120L, TimeUnit.MILLISECONDS)
-                }
-                winner.get()?.let { return it }
-                raceErr.get()?.let { lastError = it }
-            } finally {
-                pool.shutdownNow()
+                candidate.connect(InetSocketAddress(addr, port), 6_000)
+                return candidate
+            } catch (t: Throwable) {
+                runCatching { candidate?.close() }
+                lastError = t
             }
         }
 
