@@ -165,7 +165,8 @@ enum class MaxTransportKind {
 
 enum class MaxConnectionProtocolMode(val id: String) {
     LEGACY_V12("legacy_v12"),
-    MODERN_V13("modern_v13");
+    MODERN_V13("modern_v13"),
+    WEBSOCKET_STABLE("websocket_stable");
 
     companion object {
         fun fromId(raw: String?): MaxConnectionProtocolMode =
@@ -632,6 +633,38 @@ object MaxPacketCodec {
             wsUrl = MaxEndpoints.ALT_WS_URL
         )
         return listOf(legacyTcpV10, legacyTcpV11, legacyWsWeb, legacyWsApi)
+    }
+
+    /**
+     * Pure WebSocket (web.max.ru JSON v11) mode: bypasses raw TCP binary framing,
+     * APK fingerprint checks, and LOGIN2 completely.
+     */
+    fun buildWebSocketNegotiationMethods(nativeProfile: MaxDeviceProfile): List<MaxConnectionMethod> {
+        val webPrimary = webDeviceProfile(nativeProfile.locale, nativeProfile.timezone, MaxEndpoints.WEB_APP_VERSION)
+        val webAlt = webDeviceProfile(nativeProfile.locale, nativeProfile.timezone, MaxEndpoints.ALT_WEB_APP_VERSION)
+        return listOf(
+            MaxConnectionMethod(
+                id = "ws_stable_primary",
+                transportKind = MaxTransportKind.WEBSOCKET_WEB,
+                label = "WebSocket ws-api.oneme.ru (${MaxEndpoints.WEB_APP_VERSION})",
+                profileOverride = webPrimary,
+                wsUrl = MaxEndpoints.WS_URL
+            ),
+            MaxConnectionMethod(
+                id = "ws_stable_api",
+                transportKind = MaxTransportKind.WEBSOCKET_WEB,
+                label = "WebSocket api.oneme.ru (${MaxEndpoints.WEB_APP_VERSION})",
+                profileOverride = webPrimary,
+                wsUrl = MaxEndpoints.ALT_WS_URL
+            ),
+            MaxConnectionMethod(
+                id = "ws_stable_alt_ver",
+                transportKind = MaxTransportKind.WEBSOCKET_WEB,
+                label = "WebSocket ws-api.oneme.ru (${MaxEndpoints.ALT_WEB_APP_VERSION})",
+                profileOverride = webAlt,
+                wsUrl = MaxEndpoints.WS_URL
+            )
+        )
     }
 
     fun encodeFrame(seq: Int, opcode: Int, payload: JsonObject, cmd: Int = MaxCmd.REQUEST): String {

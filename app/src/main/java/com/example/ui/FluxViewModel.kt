@@ -125,6 +125,8 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     val connectionProtocolMode: StateFlow<com.flux.shared.max.MaxConnectionProtocolMode> =
         max.connectionProtocolMode
 
+    val connectionDiagnostics: StateFlow<String> = max.connectionDiagnostics
+
     val chats: StateFlow<List<ChatItemUi>> = max.chats
         .map { list -> list.map { it.toUi() } }
         .flowOn(Dispatchers.Default)
@@ -1256,6 +1258,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         max.setConnectionProtocolMode(mode, reconnectIfChanged = true)
         val label = when (mode) {
             com.flux.shared.max.MaxConnectionProtocolMode.LEGACY_V12 -> "Выбран старый протокол (1.1 / 1.2)"
+            com.flux.shared.max.MaxConnectionProtocolMode.WEBSOCKET_STABLE -> "Выбран WebSocket (web.max.ru)"
             com.flux.shared.max.MaxConnectionProtocolMode.MODERN_V13 -> "Выбран новый протокол (1.3+)"
         }
         _toastMessage.tryEmit(label)

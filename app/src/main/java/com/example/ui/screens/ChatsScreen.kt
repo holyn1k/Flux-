@@ -184,6 +184,7 @@ fun ChatsScreen(
     activeAccountId: String = "default",
     connectionState: ConnectionUiState,
     connectionProtocolMode: com.flux.shared.max.MaxConnectionProtocolMode = com.flux.shared.max.MaxConnectionProtocolMode.MODERN_V13,
+    connectionDiagnostics: String = "",
     onSelectConnectionProtocol: (com.flux.shared.max.MaxConnectionProtocolMode) -> Unit = {},
     onRetryConnection: () -> Unit = {},
     selectedTab: ChatFilterTab,
@@ -876,6 +877,7 @@ fun ChatsScreen(
                             if (showProtocolDialog) {
                                 com.example.ui.components.ConnectionProtocolPickerDialog(
                                     currentMode = connectionProtocolMode,
+                                    connectionDiagnostics = connectionDiagnostics,
                                     onSelectMode = onSelectConnectionProtocol,
                                     onRetryCurrent = onRetryConnection,
                                     onDismiss = { showProtocolDialog = false }

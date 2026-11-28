@@ -78,6 +78,9 @@ class MaxClientEngine {
     )
     val connectionProtocolMode: StateFlow<MaxConnectionProtocolMode> = _connectionProtocolMode.asStateFlow()
 
+    private val _connectionDiagnostics = MutableStateFlow("")
+    val connectionDiagnostics: StateFlow<String> = _connectionDiagnostics.asStateFlow()
+
     private val _currentUser = MutableStateFlow<MaxUser?>(null)
     val currentUser: StateFlow<MaxUser?> = _currentUser.asStateFlow()
 
@@ -253,6 +256,23 @@ class MaxClientEngine {
     private var connectStartedAtMs: Long = 0L
     private var lastNetworkChangeHandledMs: Long = 0L
     private var rapidDisconnectStreak: Int = 0
+    private var useSimpleTcpHandshake: Boolean = false
+    private var skipLogin2ForSession: Boolean = false
+    private var serverRedirectHost: String? = null
+    private var serverRedirectPort: Int = MaxEndpoints.TCP_PORT
+    private var activeRouteSummary: String = ""
+    private var lastDisconnectSummary: String? = null
+
+    private fun refreshConnectionDiagnostics(connected: Boolean) {
+        val route = activeRouteSummary.ifBlank { currentMethod().label }
+        val tail = lastDisconnectSummary?.takeIf { it.isNotBlank() }
+        _connectionDiagnostics.value = when {
+            connected && tail != null -> "На связи: $route • прошлый сбой: $tail"
+            connected -> "На связи: $route"
+            tail != null -> "$route • $tail"
+            else -> "Подключение: $route"
+        }
+    }
 
     private fun nextSeq(): Int {
         seqCounter = (seqCounter + 1) and 0x7FFF
@@ -437,7 +457,12 @@ class MaxClientEngine {
             consecutiveHandshakeFailures = 0
             consecutiveLoginFailures = 0
             zombieProbeInFlight = false
+            useSimpleTcpHandshake = mode == MaxConnectionProtocolMode.LEGACY_V12
+            skipLogin2ForSession = mode == MaxConnectionProtocolMode.LEGACY_V12
+            serverRedirectHost = null
+            serverRedirectPort = MaxEndpoints.TCP_PORT
             lastConnectionError = null
+            lastDisconnectSummary = null
             platformResetNetworkCooldowns()
             strategyIndex = preferredInitialStrategyIndex()
             _connectionStatus.value = MaxConnectionStatus.CONNECTING
@@ -624,10 +649,10 @@ class MaxClientEngine {
 
     private fun negotiationMethods(): List<MaxConnectionMethod> {
         val profile = platformDeviceProfile()
-        return if (_connectionProtocolMode.value == MaxConnectionProtocolMode.LEGACY_V12) {
-            MaxPacketCodec.buildLegacyNegotiationMethods(profile)
-        } else {
-            MaxPacketCodec.buildNegotiationMethods(profile)
+        return when (_connectionProtocolMode.value) {
+            MaxConnectionProtocolMode.LEGACY_V12 -> MaxPacketCodec.buildLegacyNegotiationMethods(profile)
+            MaxConnectionProtocolMode.WEBSOCKET_STABLE -> MaxPacketCodec.buildWebSocketNegotiationMethods(profile)
+            MaxConnectionProtocolMode.MODERN_V13 -> MaxPacketCodec.buildNegotiationMethods(profile)
         }
     }
 
@@ -690,6 +715,8 @@ class MaxClientEngine {
         started = true
         val savedProtocolMode = MaxConnectionProtocolMode.fromId(storage.getString(KEY_CONNECTION_PROTOCOL_MODE))
         _connectionProtocolMode.value = savedProtocolMode
+        useSimpleTcpHandshake = savedProtocolMode == MaxConnectionProtocolMode.LEGACY_V12
+        skipLogin2ForSession = savedProtocolMode == MaxConnectionProtocolMode.LEGACY_V12
         platformSetLegacyConnectionMode(savedProtocolMode == MaxConnectionProtocolMode.LEGACY_V12)
         strategyIndex = preferredInitialStrategyIndex()
         activeProfileOverride = null
@@ -1105,6 +1132,7 @@ class MaxClientEngine {
         reconnectJob?.cancel()
         connectWatchdogJob?.cancel()
         closeActiveSockets()
+        seqCounter = 0
         clientSessionId = Random.nextInt(1, 71)
         val gen = connectionGeneration
         val method = if (pendingQrAuthOnOpen) {
@@ -1116,6 +1144,28 @@ class MaxClientEngine {
         transportMode = method.transportKind
         activeProfileOverride = method.profileOverride
         activeBinaryVer = method.binaryProtocolVersion
+
+        val effectiveTcpHost = if (transportMode == MaxTransportKind.TCP_BINARY && !serverRedirectHost.isNullOrBlank()) {
+            serverRedirectHost!!
+        } else {
+            method.host
+        }
+        val effectiveTcpPort = if (transportMode == MaxTransportKind.TCP_BINARY && !serverRedirectHost.isNullOrBlank()) {
+            serverRedirectPort
+        } else {
+            MaxEndpoints.TCP_PORT
+        }
+        serverRedirectHost = null
+        serverRedirectPort = MaxEndpoints.TCP_PORT
+
+        val isLegacyWire = _connectionProtocolMode.value == MaxConnectionProtocolMode.LEGACY_V12 || useSimpleTcpHandshake
+        activeRouteSummary = when (transportMode) {
+            MaxTransportKind.TCP_BINARY ->
+                "TCP v$activeBinaryVer • $effectiveTcpHost${if (isLegacyWire) " (1.2)" else ""}"
+            MaxTransportKind.WEBSOCKET_WEB ->
+                "WebSocket • ${method.wsUrl.removePrefix("wss://").substringBefore('/')}"
+        }
+        refreshConnectionDiagnostics(connected = false)
 
         isSocketOpen = false
         isConnecting = true
@@ -1146,8 +1196,8 @@ class MaxClientEngine {
         when (transportMode) {
             MaxTransportKind.TCP_BINARY -> {
                 binarySocket.connect(
-                    host = method.host,
-                    port = MaxEndpoints.TCP_PORT,
+                    host = effectiveTcpHost,
+                    port = effectiveTcpPort,
                     listener = object : MaxBinarySocketListener {
                         override fun onOpen() {
                             scope.launch {
@@ -1232,9 +1282,16 @@ class MaxClientEngine {
         }
     }
 
-    private fun advanceConnectionStrategy() {
+    private fun advanceConnectionStrategy(preferWebSocket: Boolean = false) {
         val methods = negotiationMethods()
         if (methods.isEmpty()) return
+        if (preferWebSocket) {
+            val wsIdx = methods.indexOfFirst { it.transportKind == MaxTransportKind.WEBSOCKET_WEB }
+            if (wsIdx >= 0 && methods[strategyIndex.coerceIn(0, methods.lastIndex)].transportKind != MaxTransportKind.WEBSOCKET_WEB) {
+                strategyIndex = wsIdx
+                return
+            }
+        }
         val savedTransport = storage.getString(slotKey(KEY_AUTH_TRANSPORT))
         val hasToken = !storage.getString(slotKey(KEY_AUTH_TOKEN)).isNullOrBlank()
         if (hasToken && savedTransport == "WEB" && consecutiveHandshakeFailures < 3 && rapidDisconnectStreak < 3) {
@@ -1277,8 +1334,21 @@ class MaxClientEngine {
             return
         }
         val wasHandshaked = handshakeCompleted
-        val wasAuthenticated = _authStage.value is MaxAuthStage.Ready
+        val wasAuthenticated = sessionAuthenticated || _authStage.value is MaxAuthStage.Ready
+        val wasTcpBinary = transportMode == MaxTransportKind.TCP_BINARY
         val transient = isTransientSocketDrop(reason)
+        val nowMs = platformEpochMillis()
+        val aliveMs = if (wasAuthenticated && lastLoginSuccessAtMs > 0L) {
+            (nowMs - lastLoginSuccessAtMs).coerceAtLeast(0L)
+        } else {
+            -1L
+        }
+        lastDisconnectSummary = if (aliveMs >= 0L) {
+            "Обрыв через ${(aliveMs / 1000L).coerceAtLeast(1L)}с: $reason"
+        } else {
+            "Сбой: $reason"
+        }
+
         isSocketOpen = false
         isConnecting = false
         handshakeCompleted = false
@@ -1291,17 +1361,23 @@ class MaxClientEngine {
             if (transient) "Соединение с MAX переподключается"
             else "Соединение разорвано: $reason"
         )
-        val nowMs = platformEpochMillis()
-        if (wasAuthenticated && lastLoginSuccessAtMs > 0L && (nowMs - lastLoginSuccessAtMs) < 12_000L) {
+
+        val isRapidDrop = wasAuthenticated && aliveMs in 0L..15_000L
+        if (isRapidDrop) {
             rapidDisconnectStreak++
-        } else {
+            if (wasTcpBinary) {
+                // If MAX drops a TCP binary socket within 15s of LOGIN, immediately drop
+                // synthetic APK fingerprint / LOGIN2 extensions and use clean v1.1/v1.2 wire payloads.
+                useSimpleTcpHandshake = true
+                skipLogin2ForSession = true
+            }
+        } else if (aliveMs >= 18_000L) {
             rapidDisconnectStreak = 0
         }
+
         if (!wasHandshaked) {
             consecutiveHandshakeFailures++
-            val recentlyHealthyOnThisRoute = wasAuthenticated &&
-                lastLoginSuccessAtMs > 0L &&
-                (nowMs - lastLoginSuccessAtMs) < 60_000L
+            val recentlyHealthyOnThisRoute = wasAuthenticated && aliveMs >= 18_000L
             // Rotate immediately when a carrier/VPN blocks raw TCP; wait 2 failures only if this route just worked.
             val rotateThreshold = if (recentlyHealthyOnThisRoute) 2 else 1
             if (!pendingQrAuthOnOpen && consecutiveHandshakeFailures >= rotateThreshold) {
@@ -1315,14 +1391,23 @@ class MaxClientEngine {
             }
         } else {
             consecutiveHandshakeFailures = 0
-            if (!pendingQrAuthOnOpen && (reconnectAttempt >= 2 || rapidDisconnectStreak >= 2)) {
-                advanceConnectionStrategy()
+            val serverForcedReconnect = reason.startsWith("server reconnect", ignoreCase = true)
+            val hasRedirect = !serverRedirectHost.isNullOrBlank()
+            if (!pendingQrAuthOnOpen && !hasRedirect) {
+                if (wasTcpBinary && rapidDisconnectStreak >= 2) {
+                    // After 2 rapid drops on TCP binary (including simple v1.2 payload), jump straight
+                    // to WebSocket (wss://ws-api.oneme.ru/websocket) which bypasses binary anti-mod kicks.
+                    advanceConnectionStrategy(preferWebSocket = true)
+                } else if (reconnectAttempt >= 2 || rapidDisconnectStreak >= 2 || (serverForcedReconnect && rapidDisconnectStreak >= 1)) {
+                    advanceConnectionStrategy()
+                }
             }
             if (reconnectAttempt >= 4 || rapidDisconnectStreak >= 4) {
                 storage.remove(slotKey(KEY_CONFIG_HASH))
                 storage.remove(slotKey(KEY_STABLE_STRATEGY_ID))
             }
         }
+        refreshConnectionDiagnostics(connected = false)
         if (_authStage.value is MaxAuthStage.Loading &&
             !pendingQrAuthOnOpen &&
             storage.getString(slotKey(KEY_AUTH_TOKEN)).isNullOrBlank()
@@ -1375,7 +1460,9 @@ class MaxClientEngine {
 
     private suspend fun sendHandshakeForMode(): Result<JsonObject> {
         val activeProfile = activeProfileForCurrentMode()
+        val useLegacyWire = _connectionProtocolMode.value == MaxConnectionProtocolMode.LEGACY_V12 || useSimpleTcpHandshake
         return if (transportMode == MaxTransportKind.TCP_BINARY &&
+            !useLegacyWire &&
             activeProfile.deviceType != "WEB" &&
             activeProfile.deviceType != "DESKTOP"
         ) {
@@ -1546,14 +1633,31 @@ class MaxClientEngine {
     private fun startHeartbeat() {
         pingJob?.cancel()
         pingJob = scope.launch {
+            val myGen = connectionGeneration
             var failedPings = 0
-            while (isSocketOpen && handshakeCompleted) {
+            var markedStable = false
+            while (isSocketOpen && handshakeCompleted && myGen == connectionGeneration) {
                 val isLegacy = _connectionProtocolMode.value == MaxConnectionProtocolMode.LEGACY_V12
-                // Legacy 1.1/1.2 uses calm 30s pings; Modern uses 24s bidirectional keepalive for CGNAT.
-                val pingPeriodMs = if (isLegacy) 30_000L else 24_000L
-                delay(pingPeriodMs)
-                if (!isSocketOpen || !handshakeCompleted) break
+                // Lock in a working strategy once it stays connected for 16s without dropping
+                if (!markedStable) {
+                    delay(16_000L)
+                    if (!isSocketOpen || !handshakeCompleted || myGen != connectionGeneration) break
+                    if (sessionAuthenticated) {
+                        markedStable = true
+                        rapidDisconnectStreak = 0
+                        reconnectAttempt = 0
+                        storage.putString(slotKey(KEY_STABLE_STRATEGY_ID), currentMethod().id)
+                        refreshConnectionDiagnostics(connected = true)
+                    }
+                    // Wait remaining portion of first ping interval
+                    delay(if (isLegacy) 14_000L else 8_000L)
+                } else {
+                    val pingPeriodMs = if (isLegacy) 30_000L else 24_000L
+                    delay(pingPeriodMs)
+                }
+                if (!isSocketOpen || !handshakeCompleted || myGen != connectionGeneration) break
                 val nowMs = platformEpochMillis()
+                val pingPeriodMs = if (isLegacy) 30_000L else 24_000L
                 val sinceLastFrame = if (lastFrameReceivedMs > 0L) nowMs - lastFrameReceivedMs else pingPeriodMs
                 val sinceLastSend = if (lastClientSendMs > 0L) nowMs - lastClientSendMs else pingPeriodMs
                 val shouldSkip = if (isLegacy) {
@@ -1577,6 +1681,7 @@ class MaxClientEngine {
                         _connectionStatus.value = MaxConnectionStatus.READY
                     }
                     storage.putString(slotKey(KEY_STABLE_STRATEGY_ID), currentMethod().id)
+                    refreshConnectionDiagnostics(connected = true)
                 } else if (isSocketOpen) {
                     failedPings++
                     val idleMs = platformEpochMillis() - lastFrameReceivedMs
@@ -1839,9 +1944,10 @@ class MaxClientEngine {
         else -> JsonPrimitive(value.toString())
     }
 
-    private fun sendAck(seq: Int, opcode: Int) {
+    private fun sendAck(seq: Int, opcode: Int, frameVer: Int = activeBinaryVer) {
         if (!isSocketOpen) return
         val emptyPayload = buildJsonObject { }
+        val ackVer = if (frameVer in 10..11) frameVer else activeBinaryVer
         val sent = when (transportMode) {
             MaxTransportKind.TCP_BINARY -> {
                 val frame = MaxPacketCodec.encodeBinaryFrame(
@@ -1849,7 +1955,7 @@ class MaxClientEngine {
                     opcode = opcode,
                     payload = emptyPayload,
                     cmd = MaxCmd.RESPONSE,
-                    ver = activeBinaryVer
+                    ver = ackVer
                 )
                 binarySocket.sendFrame(frame)
             }
@@ -1906,7 +2012,9 @@ class MaxClientEngine {
 
         // Server-initiated push notification (cmd == 0)
         if (frame.cmd == MaxCmd.REQUEST) {
-            sendAck(frame.seq, frame.opcode)
+            if (frame.opcode != MaxOpcode.RECONNECT) {
+                sendAck(frame.seq, frame.opcode, frame.ver)
+            }
             handleServerPush(frame.opcode, frame.payload)
         }
     }
@@ -1915,8 +2023,18 @@ class MaxClientEngine {
         val myId = _currentUser.value?.id ?: 0L
         when (opcode) {
             MaxOpcode.RECONNECT -> {
+                val redirectHost = payload.str("host")?.trim()?.takeIf {
+                    it.isNotBlank() && (it.endsWith("oneme.ru", ignoreCase = true) || it.endsWith("max.ru", ignoreCase = true))
+                }
+                val redirectPort = payload.intOrNull("port")?.takeIf { it in 80..65535 } ?: MaxEndpoints.TCP_PORT
+                if (redirectHost != null && transportMode == MaxTransportKind.TCP_BINARY) {
+                    serverRedirectHost = redirectHost
+                    serverRedirectPort = redirectPort
+                }
                 closeActiveSockets()
-                handleDisconnect("server reconnect")
+                handleDisconnect(
+                    if (redirectHost != null) "server reconnect -> $redirectHost" else "server reconnect"
+                )
             }
             MaxOpcode.NOTIF_MESSAGE -> {
                 val chatId = payload.longOrNull("chatId") ?: return
@@ -2359,6 +2477,8 @@ class MaxClientEngine {
         consecutiveHandshakeFailures = 0
         consecutiveLoginFailures = 0
         zombieProbeInFlight = false
+        serverRedirectHost = null
+        serverRedirectPort = MaxEndpoints.TCP_PORT
         lastConnectionError = null
         storage.remove(slotKey(KEY_STABLE_STRATEGY_ID))
         platformResetNetworkCooldowns()
@@ -2926,7 +3046,9 @@ class MaxClientEngine {
         qrPollJob?.cancel()
         val activeProfile = activeProfileForCurrentMode()
         val configHash = storage.getString(slotKey(KEY_CONFIG_HASH)) ?: MaxEndpoints.DEFAULT_CONFIG_HASH
+        val useLegacyWire = _connectionProtocolMode.value == MaxConnectionProtocolMode.LEGACY_V12 || useSimpleTcpHandshake
         var res = if (transportMode == MaxTransportKind.TCP_BINARY &&
+            !useLegacyWire &&
             activeProfile.deviceType != "WEB" &&
             activeProfile.deviceType != "DESKTOP"
         ) {
@@ -2939,6 +3061,15 @@ class MaxClientEngine {
                     chatCacheFingerprint = ccf,
                     interactive = true,
                     configHash = configHash
+                )
+            )
+        } else if (transportMode == MaxTransportKind.TCP_BINARY) {
+            // Classic v1.1 / v1.2 clean LOGIN payload: no synthetic APK fingerprint, exp blob, or configHash.
+            sendRequest(
+                MaxOpcode.LOGIN,
+                MaxPacketCodec.buildLoginPayload(
+                    token = token,
+                    interactive = true
                 )
             )
         } else {
@@ -2956,9 +3087,11 @@ class MaxClientEngine {
             val err = res.exceptionOrNull()
             val code = (err as? MaxProtocolException)?.errorCode?.lowercase().orEmpty()
             if (!isAuthInvalidError(err) && (code.contains("proto") || code.contains("payload") || code.contains("error"))) {
-                res = sendMapRequest(
+                useSimpleTcpHandshake = true
+                skipLogin2ForSession = true
+                res = sendRequest(
                     MaxOpcode.LOGIN,
-                    MaxPacketCodec.buildWebSyncMap(
+                    MaxPacketCodec.buildLoginPayload(
                         token = token,
                         interactive = true
                     )
@@ -2982,15 +3115,13 @@ class MaxClientEngine {
             applyLoginOrSyncPayload(payload)
 
             val nowMs = platformEpochMillis()
-            if (lastLoginSuccessAtMs == 0L || (nowMs - lastLoginSuccessAtMs) > 15_000L) {
-                rapidDisconnectStreak = 0
-            }
             reconnectAttempt = 0
             lastLoginSuccessAtMs = nowMs
             consecutiveLoginFailures = 0
             sessionAuthenticated = true
             _authStage.value = MaxAuthStage.Ready
             _connectionStatus.value = MaxConnectionStatus.READY
+            refreshConnectionDiagnostics(connected = true)
             startRealtimeSyncLoop()
 
             // Deliver any messages queued while the connection was recovering
@@ -2998,18 +3129,26 @@ class MaxClientEngine {
                 scope.launch { flushPendingTextOutbox() }
             }
 
-            // Run secondary LOGIN2 sync only on TCP binary after a short settle delay
+            // Only run secondary LOGIN2 on MODERN TCP when LOGIN did NOT already deliver profile/chats.
+            // Never fire LOGIN2 in LEGACY_V12 or after any rapid disconnect (prevents server-side drops).
             val login2Flags = payload.obj("login2Flags")
-            if (transportMode == MaxTransportKind.TCP_BINARY && login2Flags != null) {
+            val missingProfileOrChats = _currentUser.value == null || _chats.value.isEmpty()
+            if (transportMode == MaxTransportKind.TCP_BINARY &&
+                !useLegacyWire &&
+                !skipLogin2ForSession &&
+                missingProfileOrChats &&
+                login2Flags != null
+            ) {
                 val needProfile = login2Flags.boolOrNull("profileEnabled") ?: false
                 val contactEnabled = login2Flags.boolOrNull("contactEnabled") ?: false
                 val configEnabled = login2Flags.boolOrNull("configEnabled") ?: false
                 if (needProfile || contactEnabled || configEnabled) {
+                    val expectedGen = connectionGeneration
                     scope.launch {
-                        delay(350L)
-                        if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) return@launch
+                        delay(800L)
+                        if (expectedGen != connectionGeneration || !isSocketOpen || !handshakeCompleted || !sessionAuthenticated) return@launch
                         val savedHash = storage.getString(slotKey(KEY_CONFIG_HASH)) ?: MaxEndpoints.DEFAULT_CONFIG_HASH
-                        runCatching {
+                        val l2Res = runCatching {
                             sendRequest(
                                 MaxOpcode.LOGIN2,
                                 buildJsonObject {
@@ -3017,36 +3156,41 @@ class MaxClientEngine {
                                     put("contactsSync", JsonPrimitive(if (contactEnabled) 0 else -1))
                                     put("configHash", JsonPrimitive(savedHash))
                                 }
-                            ).onSuccess { l2 ->
-                                l2.obj("config")?.str("hash")?.takeIf { it.isNotBlank() }?.let {
-                                    storage.putString(slotKey(KEY_CONFIG_HASH), it)
-                                }
-                                applyLoginOrSyncPayload(l2)
+                            )
+                        }.getOrNull()
+                        if (l2Res != null && l2Res.isSuccess) {
+                            val l2 = l2Res.getOrNull()
+                            l2?.obj("config")?.str("hash")?.takeIf { it.isNotBlank() }?.let {
+                                storage.putString(slotKey(KEY_CONFIG_HASH), it)
                             }
+                            if (l2 != null) applyLoginOrSyncPayload(l2)
+                        } else {
+                            skipLogin2ForSession = true
                         }
                     }
                 }
             }
 
-            // Keep post-login traffic strictly minimal (just like v1.1/v1.2) so MAX never drops the socket:
-            // hydrate missing peer names, fetch folders once if empty, and gently flush pending read marks.
-            // 2FA details, stories, and sticker sets are loaded lazily when those screens/pickers are opened.
+            // Gently stagger post-login hydration so the socket stays completely quiet right after LOGIN.
+            val postLoginGen = connectionGeneration
             scope.launch {
-                delay(500L)
-                if (isSocketOpen && handshakeCompleted && sessionAuthenticated) {
+                delay(1_500L)
+                if (postLoginGen == connectionGeneration && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
                     hydrateMissingChatPeers()
                 }
             }
-            if (_folders.value.isEmpty()) {
+            if (_folders.value.isEmpty() && rapidDisconnectStreak == 0) {
                 scope.launch {
-                    delay(1_500L)
-                    if (isSocketOpen && handshakeCompleted && sessionAuthenticated) fetchFolders()
+                    delay(4_500L)
+                    if (postLoginGen == connectionGeneration && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
+                        fetchFolders()
+                    }
                 }
             }
-            if (pendingServerReadMarks.isNotEmpty()) {
+            if (pendingServerReadMarks.isNotEmpty() && rapidDisconnectStreak == 0) {
                 scope.launch {
-                    delay(2_200L)
-                    if (isSocketOpen && handshakeCompleted && sessionAuthenticated) {
+                    delay(6_500L)
+                    if (postLoginGen == connectionGeneration && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
                         flushPendingServerReadMarks()
                     }
                 }

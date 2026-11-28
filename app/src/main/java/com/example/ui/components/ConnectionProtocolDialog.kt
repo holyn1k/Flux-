@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.SettingsEthernet
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -39,6 +40,7 @@ import com.flux.shared.max.MaxConnectionProtocolMode
 @Composable
 fun ConnectionProtocolPickerDialog(
     currentMode: MaxConnectionProtocolMode,
+    connectionDiagnostics: String = "",
     onSelectMode: (MaxConnectionProtocolMode) -> Unit,
     onRetryCurrent: () -> Unit,
     onDismiss: () -> Unit
@@ -73,9 +75,26 @@ fun ConnectionProtocolPickerDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
+                if (connectionDiagnostics.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("protocol_diagnostics_badge")
+                    ) {
+                        Text(
+                            text = connectionDiagnostics,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
                 ProtocolOptionCard(
                     title = "Старый (как в 1.1 и 1.2)",
-                    description = "Прямое подключение к api.oneme.ru (v10) через стандартный системный сокет Android без обхода VPN и лишних таймеров.",
+                    description = "Чистый протокол api.oneme.ru (v10) без LOGIN2, APK-проверок и обхода VPN.",
                     icon = Icons.Rounded.History,
                     selected = selectedMode == MaxConnectionProtocolMode.LEGACY_V12,
                     tag = "protocol_option_legacy",
@@ -83,8 +102,17 @@ fun ConnectionProtocolPickerDialog(
                 )
 
                 ProtocolOptionCard(
+                    title = "WebSocket (web.max.ru)",
+                    description = "Стабильный HTTPS/WebSocket канал ws-api.oneme.ru — устойчив к обрывам мобильных сетей и DPI.",
+                    icon = Icons.Rounded.Public,
+                    selected = selectedMode == MaxConnectionProtocolMode.WEBSOCKET_STABLE,
+                    tag = "protocol_option_websocket",
+                    onClick = { selectedMode = MaxConnectionProtocolMode.WEBSOCKET_STABLE }
+                )
+
+                ProtocolOptionCard(
                     title = "Новый (1.3+)",
-                    description = "Сервер api2.oneme.ru (v11), авто-переключение TCP/WebSocket, поддержка IPv6/NAT64 и встроенный обход VPN.",
+                    description = "Сервер api2.oneme.ru (v11), авто-переключение TCP/WebSocket, IPv6/NAT64 и обход VPN.",
                     icon = Icons.Rounded.Bolt,
                     selected = selectedMode == MaxConnectionProtocolMode.MODERN_V13,
                     tag = "protocol_option_modern",
