@@ -2093,11 +2093,86 @@ private fun sanitizeMiniAppUrl(raw: String): String? {
     }
 }
 
-private const val MAX_WEBAPP_BRIDGE_SHIM_JS = """
+private fun isMiniAppInternalAuthOrServiceUrl(url: String): Boolean {
+    val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+    val host = uri.host?.lowercase().orEmpty()
+    val lower = url.lowercase()
+    return host.endsWith("digital-id.max.ru") ||
+        host.endsWith("id.max.ru") ||
+        host.endsWith("oauth.max.ru") ||
+        host.endsWith("gosuslugi.ru") ||
+        lower.contains("webappdata=") ||
+        lower.contains("/oauth") ||
+        lower.contains("/auth") ||
+        lower.contains("/callback") ||
+        lower.contains("esia") ||
+        lower.contains("digital-id")
+}
+
+private const val MAX_WEBVIEW_EVENT_DISPATCHER_JS = """
 (function() {
   try {
-    if (window.__fluxBridgeInstalled) return;
-    window.__fluxBridgeInstalled = true;
+    if (!window.__fluxListeners) window.__fluxListeners = {};
+    window.__fluxEmitEvent = function(ev, payload) {
+      try {
+        var arr = window.__fluxListeners[ev] || [];
+        for (var i = 0; i < arr.length; i++) { try { arr[i](payload); } catch (e) {} }
+      } catch (e) {}
+      try {
+        if (window.WebView && typeof window.WebView.receiveEvent === 'function' && window.WebView.receiveEvent !== window.__fluxReceiveEvent) {
+          window.WebView.receiveEvent(ev, payload);
+        }
+      } catch (e) {}
+      try {
+        window.dispatchEvent(new CustomEvent('max:webapp:' + ev, { detail: payload || {} }));
+      } catch (e) {}
+    };
+    window.__fluxReceiveEvent = function(ev, payload) {
+      try {
+        var parsed = typeof payload === 'string' ? JSON.parse(payload) : (payload || {});
+        var arr = window.__fluxListeners[ev] || [];
+        for (var i = 0; i < arr.length; i++) { try { arr[i](parsed); } catch (e) {} }
+        if (window.WebView && window.WebView._fluxHandlers && window.WebView._fluxHandlers[ev]) {
+          var h = window.WebView._fluxHandlers[ev];
+          for (var j = 0; j < h.length; j++) { try { h[j](ev, parsed); } catch (e) {} }
+        }
+      } catch (e) {}
+    };
+    if (!window.WebView) {
+      window.WebView = {
+        _fluxHandlers: {},
+        receiveEvent: window.__fluxReceiveEvent,
+        onEvent: function(ev, cb) {
+          this._fluxHandlers[ev] = this._fluxHandlers[ev] || [];
+          this._fluxHandlers[ev].push(cb);
+        },
+        offEvent: function(ev, cb) {
+          this._fluxHandlers[ev] = (this._fluxHandlers[ev] || []).filter(function(f){ return f !== cb; });
+        },
+        postEvent: function(ev, cb, data) {
+          try {
+            if (window.WebViewHandler && window.WebViewHandler.postEvent) {
+              window.WebViewHandler.postEvent(String(ev), typeof data === 'string' ? data : JSON.stringify(data || {}));
+            }
+            if (typeof cb === 'function') cb();
+          } catch (e) {}
+        }
+      };
+    }
+  } catch (e) {}
+})();
+"""
+
+private const val MAX_WEBAPP_FALLBACK_SHIM_JS = """
+(function() {
+  try {
+    if (window.WebApp) {
+      // Official max-web-app.js is already loaded — never overwrite it.
+      if (!window.MaxWebApp) window.MaxWebApp = window.WebApp;
+      return;
+    }
+    if (window.__fluxFallbackInstalled) return;
+    window.__fluxFallbackInstalled = true;
     var cfg = {};
     try {
       if (window.FluxMiniAppBridge && window.FluxMiniAppBridge.getInitConfigJson) {
@@ -2111,12 +2186,8 @@ private const val MAX_WEBAPP_BRIDGE_SHIM_JS = """
         }
       } catch (e) {}
     };
-    var listeners = {};
-    var emit = function(ev, payload) {
-      var arr = listeners[ev] || [];
-      for (var i = 0; i < arr.length; i++) { try { arr[i](payload); } catch (e) {} }
-    };
-    window.__fluxEmitEvent = emit;
+    var listeners = window.__fluxListeners || {};
+    window.__fluxListeners = listeners;
     var backBtn = {
       isVisible: false,
       show: function() { this.isVisible = true; post('WebAppSetupBackButton', { is_visible: true }); },
@@ -2179,24 +2250,15 @@ private const val MAX_WEBAPP_BRIDGE_SHIM_JS = """
       expand: function() { this.isExpanded = true; post('WebAppExpand', {}); },
       close: function() { post('WebAppClose', {}); },
       openLink: function(u) { post('WebAppOpenLink', { url: String(u || '') }); },
-      openMaxLink: function(u) { post('WebAppOpenLink', { url: String(u || '') }); },
+      openMaxLink: function(u) { post('WebAppOpenMaxLink', { url: String(u || '') }); },
       sendData: function(d) { post('WebAppSendData', { data: String(d || '') }); },
       onEvent: function(ev, cb) { listeners[ev] = listeners[ev] || []; listeners[ev].push(cb); },
       offEvent: function(ev, cb) { listeners[ev] = (listeners[ev] || []).filter(function(f){ return f !== cb; }); }
     };
-    if (!window.WebApp) {
-      window.WebApp = api;
-    } else {
-      if (!window.WebApp.initData && api.initData) window.WebApp.initData = api.initData;
-      if (!window.WebApp.initDataUnsafe || !window.WebApp.initDataUnsafe.user) window.WebApp.initDataUnsafe = api.initDataUnsafe;
-      if (!window.WebApp.themeParams) window.WebApp.themeParams = api.themeParams;
-      if (!window.WebApp.BackButton) window.WebApp.BackButton = backBtn;
-      if (!window.WebApp.MainButton) window.WebApp.MainButton = mainBtn;
-      if (!window.WebApp.HapticFeedback) window.WebApp.HapticFeedback = haptic;
-    }
-    window.MaxWebApp = window.WebApp;
+    window.WebApp = api;
+    window.MaxWebApp = api;
     window.Telegram = window.Telegram || {};
-    if (!window.Telegram.WebApp) window.Telegram.WebApp = window.WebApp;
+    if (!window.Telegram.WebApp) window.Telegram.WebApp = api;
   } catch (e) {}
 })();
 """
@@ -2215,6 +2277,9 @@ fun MiniAppWebViewDialog(
     val context = LocalContext.current
     val safeInitialUrl = remember(url) { sanitizeMiniAppUrl(url) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val miniAppPrefs = remember(context) {
+        context.getSharedPreferences("flux_miniapp_storage", Context.MODE_PRIVATE)
+    }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var currentUrl by remember(url) { mutableStateOf(safeInitialUrl.orEmpty()) }
@@ -2236,11 +2301,23 @@ fun MiniAppWebViewDialog(
         pendingFileCallback = null
     }
 
+    fun dispatchWebViewEvent(wv: WebView?, eventName: String, payload: org.json.JSONObject = org.json.JSONObject()) {
+        if (wv == null) return
+        val evQuoted = org.json.JSONObject.quote(eventName)
+        val payloadJson = payload.toString()
+        val js = "(function(){try{" +
+            "if(window.WebView&&typeof window.WebView.receiveEvent==='function'){window.WebView.receiveEvent($evQuoted,$payloadJson);}" +
+            "if(window.__fluxEmitEvent){window.__fluxEmitEvent($evQuoted,$payloadJson);}" +
+            "}catch(e){}})();"
+        wv.evaluateJavascript(js, null)
+    }
+
     val handleBackNavigation: () -> Unit = {
         val wv = webViewRef
         when {
             jsBackButtonVisible && wv != null -> {
-                wv.evaluateJavascript("window.__fluxEmitEvent && window.__fluxEmitEvent('backButtonClicked');", null)
+                dispatchWebViewEvent(wv, "back_button_pressed")
+                dispatchWebViewEvent(wv, "backButtonClicked")
             }
             wv != null && wv.canGoBack() -> {
                 wv.goBack()
@@ -2408,10 +2485,29 @@ fun MiniAppWebViewDialog(
                                     useWideViewPort = true
                                     loadWithOverviewMode = true
                                     mediaPlaybackRequiresUserGesture = false
-                                    userAgentString = "$userAgentString MaxApp/26.37.1 Flux/1.0"
                                 }
                                 CookieManager.getInstance().setAcceptCookie(true)
                                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
+                                val wvInstance = this
+                                val parsedConfig = runCatching { org.json.JSONObject(bridgeConfigJson) }.getOrNull()
+                                val themeParamsObj = parsedConfig?.optJSONObject("themeParams") ?: org.json.JSONObject()
+
+                                fun storageOriginKey(): String {
+                                    val host = runCatching { Uri.parse(currentUrl).host.orEmpty() }.getOrDefault("")
+                                    return host.ifBlank { "default" }
+                                }
+
+                                fun echoRequestId(source: org.json.JSONObject?, target: org.json.JSONObject) {
+                                    val reqId = source?.optString("req_id").orEmpty()
+                                        .ifBlank { source?.optString("requestId").orEmpty() }
+                                        .ifBlank { source?.optString("request_id").orEmpty() }
+                                    if (reqId.isNotBlank()) {
+                                        target.put("req_id", reqId)
+                                        target.put("requestId", reqId)
+                                        target.put("request_id", reqId)
+                                    }
+                                }
 
                                 val nativeBridge = object {
                                     @JavascriptInterface
@@ -2422,14 +2518,60 @@ fun MiniAppWebViewDialog(
                                         val ev = eventType?.trim().orEmpty()
                                         val dataStr = eventData.orEmpty()
                                         mainHandler.post {
+                                            val parsed = runCatching {
+                                                if (dataStr.isNotBlank()) org.json.JSONObject(dataStr) else null
+                                            }.getOrNull()
                                             when (ev) {
+                                                "WebAppReady", "web_app_ready" -> {
+                                                    dispatchWebViewEvent(
+                                                        wvInstance,
+                                                        "theme_changed",
+                                                        org.json.JSONObject().put("theme_params", themeParamsObj)
+                                                    )
+                                                    val hDp = (wvInstance.height / context.resources.displayMetrics.density)
+                                                        .toInt().coerceAtLeast(320)
+                                                    dispatchWebViewEvent(
+                                                        wvInstance,
+                                                        "viewport_changed",
+                                                        org.json.JSONObject()
+                                                            .put("height", hDp)
+                                                            .put("is_expanded", true)
+                                                            .put("is_state_stable", true)
+                                                    )
+                                                }
+                                                "WebAppRequestTheme", "web_app_request_theme" -> {
+                                                    val out = org.json.JSONObject().put("theme_params", themeParamsObj)
+                                                    echoRequestId(parsed, out)
+                                                    dispatchWebViewEvent(wvInstance, "theme_changed", out)
+                                                }
+                                                "WebAppRequestViewport", "web_app_request_viewport", "WebAppExpand", "web_app_expand" -> {
+                                                    val hDp = (wvInstance.height / context.resources.displayMetrics.density)
+                                                        .toInt().coerceAtLeast(320)
+                                                    val out = org.json.JSONObject()
+                                                        .put("height", hDp)
+                                                        .put("is_expanded", true)
+                                                        .put("is_state_stable", true)
+                                                    echoRequestId(parsed, out)
+                                                    dispatchWebViewEvent(wvInstance, "viewport_changed", out)
+                                                }
+                                                "WebAppRequestSafeArea", "web_app_request_safe_area" -> {
+                                                    val out = org.json.JSONObject()
+                                                        .put("top", 0).put("bottom", 0).put("left", 0).put("right", 0)
+                                                    echoRequestId(parsed, out)
+                                                    dispatchWebViewEvent(wvInstance, "safe_area_changed", out)
+                                                }
+                                                "WebAppRequestContentSafeArea", "web_app_request_content_safe_area" -> {
+                                                    val out = org.json.JSONObject()
+                                                        .put("top", 0).put("bottom", 0).put("left", 0).put("right", 0)
+                                                    echoRequestId(parsed, out)
+                                                    dispatchWebViewEvent(wvInstance, "content_safe_area_changed", out)
+                                                }
                                                 "WebAppClose", "web_app_close" -> onDismiss()
                                                 "WebAppSetupBackButton", "web_app_setup_back_button" -> {
-                                                    jsBackButtonVisible = dataStr.contains("\"is_visible\":true") ||
-                                                        dataStr.contains("\"is_visible\": true")
+                                                    jsBackButtonVisible = parsed?.optBoolean("is_visible", false)
+                                                        ?: (dataStr.contains("\"is_visible\":true") || dataStr.contains("\"is_visible\": true"))
                                                 }
                                                 "WebAppSetupMainButton", "web_app_setup_main_button" -> {
-                                                    val parsed = runCatching { org.json.JSONObject(dataStr) }.getOrNull()
                                                     if (parsed != null) {
                                                         mainButtonVisible = parsed.optBoolean("is_visible", mainButtonVisible)
                                                         mainButtonEnabled = parsed.optBoolean("is_active", true)
@@ -2437,10 +2579,106 @@ fun MiniAppWebViewDialog(
                                                         if (txt.isNotBlank()) mainButtonText = txt
                                                     }
                                                 }
-                                                "WebAppOpenLink", "web_app_open_link" -> {
-                                                    val parsed = runCatching { org.json.JSONObject(dataStr) }.getOrNull()
+                                                "WebAppSetupClosingBehavior", "web_app_setup_closing_behavior" -> {
+                                                    val out = org.json.JSONObject().put("status", "ok")
+                                                    echoRequestId(parsed, out)
+                                                    dispatchWebViewEvent(wvInstance, "closing_behavior_changed", out)
+                                                }
+                                                "WebAppSetupScreenCaptureBehavior", "web_app_setup_screen_capture_behavior" -> {
+                                                    val out = org.json.JSONObject().put("status", "ok")
+                                                    echoRequestId(parsed, out)
+                                                    dispatchWebViewEvent(wvInstance, "screen_capture_behavior_changed", out)
+                                                }
+                                                "WebAppDeviceStorageSaveKey", "web_app_device_storage_save_key",
+                                                "WebAppSecureStorageSaveKey", "web_app_secure_storage_save_key" -> {
+                                                    val key = parsed?.optString("key").orEmpty()
+                                                    val value = if (parsed == null || parsed.isNull("value")) null else parsed.optString("value")
+                                                    val prefix = if (ev.lowercase().contains("secure")) "sec_" else "dev_"
+                                                    if (key.isNotBlank()) {
+                                                        val editor = miniAppPrefs.edit()
+                                                        val fullKey = "${prefix}${storageOriginKey()}_$key"
+                                                        if (value == null) editor.remove(fullKey) else editor.putString(fullKey, value)
+                                                        editor.apply()
+                                                    }
+                                                    val out = org.json.JSONObject().put("status", "ok").put("key", key)
+                                                    echoRequestId(parsed, out)
+                                                    val respEvent = if (ev.lowercase().contains("secure")) {
+                                                        "secure_storage_key_saved"
+                                                    } else {
+                                                        "device_storage_key_saved"
+                                                    }
+                                                    dispatchWebViewEvent(wvInstance, respEvent, out)
+                                                }
+                                                "WebAppDeviceStorageGetKey", "web_app_device_storage_get_key",
+                                                "WebAppSecureStorageGetKey", "web_app_secure_storage_get_key" -> {
+                                                    val key = parsed?.optString("key").orEmpty()
+                                                    val prefix = if (ev.lowercase().contains("secure")) "sec_" else "dev_"
+                                                    val fullKey = "${prefix}${storageOriginKey()}_$key"
+                                                    val stored = if (key.isNotBlank()) miniAppPrefs.getString(fullKey, null) else null
+                                                    val out = org.json.JSONObject()
+                                                        .put("key", key)
+                                                        .put("value", stored ?: org.json.JSONObject.NULL)
+                                                    echoRequestId(parsed, out)
+                                                    val respEvent = if (ev.lowercase().contains("secure")) {
+                                                        "secure_storage_key_received"
+                                                    } else {
+                                                        "device_storage_key_received"
+                                                    }
+                                                    dispatchWebViewEvent(wvInstance, respEvent, out)
+                                                }
+                                                "WebAppDeviceStorageClear", "web_app_device_storage_clear",
+                                                "WebAppSecureStorageClear", "web_app_secure_storage_clear" -> {
+                                                    val prefix = (if (ev.lowercase().contains("secure")) "sec_" else "dev_") + "${storageOriginKey()}_"
+                                                    val editor = miniAppPrefs.edit()
+                                                    miniAppPrefs.all.keys.filter { it.startsWith(prefix) }.forEach { editor.remove(it) }
+                                                    editor.apply()
+                                                    val out = org.json.JSONObject().put("status", "ok")
+                                                    echoRequestId(parsed, out)
+                                                    val respEvent = if (ev.lowercase().contains("secure")) {
+                                                        "secure_storage_cleared"
+                                                    } else {
+                                                        "device_storage_cleared"
+                                                    }
+                                                    dispatchWebViewEvent(wvInstance, respEvent, out)
+                                                }
+                                                "WebAppBiometryGetInfo", "web_app_biometry_get_info" -> {
+                                                    val out = org.json.JSONObject()
+                                                        .put("available", false)
+                                                        .put("biometric_type", "unknown")
+                                                        .put("access_requested", false)
+                                                        .put("access_granted", false)
+                                                        .put("token_saved", false)
+                                                        .put("device_id", "")
+                                                    echoRequestId(parsed, out)
+                                                    dispatchWebViewEvent(wvInstance, "biometry_info_received", out)
+                                                }
+                                                "WebAppRequestPhone", "web_app_request_phone" -> {
+                                                    val out = org.json.JSONObject().put("status", "cancelled")
+                                                    echoRequestId(parsed, out)
+                                                    dispatchWebViewEvent(wvInstance, "phone_requested", out)
+                                                }
+                                                "WebAppRequestContact", "web_app_request_contact" -> {
+                                                    val out = org.json.JSONObject().put("status", "cancelled")
+                                                    echoRequestId(parsed, out)
+                                                    dispatchWebViewEvent(wvInstance, "contact_requested", out)
+                                                }
+                                                "WebAppOpenMaxLink", "web_app_open_max_link" -> {
                                                     val rawLink = parsed?.optString("url").orEmpty()
-                                                    if (isFluxInAppMaxLink(rawLink) && !rawLink.lowercase().contains("webappdata=")) {
+                                                        .ifBlank { parsed?.optString("path").orEmpty().let { if (it.startsWith("/")) "https://max.ru$it" else it } }
+                                                    if (rawLink.isNotBlank()) {
+                                                        if (isMiniAppInternalAuthOrServiceUrl(rawLink)) {
+                                                            sanitizeMiniAppUrl(rawLink)?.let { wvInstance.loadUrl(it) }
+                                                        } else {
+                                                            onDismiss()
+                                                            onOpenInAppLink?.invoke(rawLink)
+                                                        }
+                                                    }
+                                                }
+                                                "WebAppOpenLink", "web_app_open_link" -> {
+                                                    val rawLink = parsed?.optString("url").orEmpty()
+                                                    if (isMiniAppInternalAuthOrServiceUrl(rawLink)) {
+                                                        sanitizeMiniAppUrl(rawLink)?.let { wvInstance.loadUrl(it) }
+                                                    } else if (isFluxInAppMaxLink(rawLink)) {
                                                         onDismiss()
                                                         onOpenInAppLink?.invoke(rawLink)
                                                     } else {
@@ -2456,7 +2694,6 @@ fun MiniAppWebViewDialog(
                                                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                                 }
                                                 "WebAppCopyText", "web_app_copy_text" -> {
-                                                    val parsed = runCatching { org.json.JSONObject(dataStr) }.getOrNull()
                                                     val textToCopy = parsed?.optString("text").orEmpty()
                                                     if (textToCopy.isNotBlank()) {
                                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -2464,7 +2701,6 @@ fun MiniAppWebViewDialog(
                                                     }
                                                 }
                                                 "WebAppSendData", "web_app_data_send" -> {
-                                                    val parsed = runCatching { org.json.JSONObject(dataStr) }.getOrNull()
                                                     val payload = parsed?.optString("data").orEmpty()
                                                     if (payload.isNotBlank()) {
                                                         onSendDataToBot?.invoke(payload)
@@ -2485,7 +2721,7 @@ fun MiniAppWebViewDialog(
                                     ): Boolean {
                                         val targetUri = request?.url ?: return true
                                         val targetStr = targetUri.toString()
-                                        if (isFluxInAppMaxLink(targetStr) && !targetStr.lowercase().contains("webappdata=")) {
+                                        if (isFluxInAppMaxLink(targetStr) && !isMiniAppInternalAuthOrServiceUrl(targetStr)) {
                                             onDismiss()
                                             onOpenInAppLink?.invoke(targetStr)
                                             return true
@@ -2520,14 +2756,15 @@ fun MiniAppWebViewDialog(
                                         super.onPageStarted(view, pageUrl, favicon)
                                         if (!pageUrl.isNullOrBlank()) currentUrl = pageUrl
                                         canGoBack = view?.canGoBack() == true
-                                        view?.evaluateJavascript(MAX_WEBAPP_BRIDGE_SHIM_JS, null)
+                                        view?.evaluateJavascript(MAX_WEBVIEW_EVENT_DISPATCHER_JS, null)
                                     }
 
                                     override fun onPageFinished(view: WebView?, pageUrl: String?) {
                                         super.onPageFinished(view, pageUrl)
                                         if (!pageUrl.isNullOrBlank()) currentUrl = pageUrl
                                         canGoBack = view?.canGoBack() == true
-                                        view?.evaluateJavascript(MAX_WEBAPP_BRIDGE_SHIM_JS, null)
+                                        view?.evaluateJavascript(MAX_WEBVIEW_EVENT_DISPATCHER_JS, null)
+                                        view?.evaluateJavascript(MAX_WEBAPP_FALLBACK_SHIM_JS, null)
                                     }
                                 }
 
@@ -2611,10 +2848,8 @@ fun MiniAppWebViewDialog(
                     ) {
                         Button(
                             onClick = {
-                                webViewRef?.evaluateJavascript(
-                                    "window.__fluxEmitEvent && window.__fluxEmitEvent('mainButtonClicked');",
-                                    null
-                                )
+                                dispatchWebViewEvent(webViewRef, "main_button_pressed")
+                                dispatchWebViewEvent(webViewRef, "mainButtonClicked")
                             },
                             enabled = mainButtonEnabled,
                             shape = RoundedCornerShape(14.dp),

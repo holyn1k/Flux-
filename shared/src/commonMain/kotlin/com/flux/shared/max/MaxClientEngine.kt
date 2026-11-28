@@ -219,11 +219,14 @@ class MaxClientEngine {
     private var isRealtimeSyncInFlight: Boolean = false
     private var qrPollJob: Job? = null
     private var reconnectJob: Job? = null
+    private var connectWatchdogJob: Job? = null
     private var saveRecentMessagesJob: Job? = null
     private var reconnectAttempt = 0
     private var consecutiveHandshakeFailures = 0
     private var consecutiveLoginFailures = 0
     private var lastFrameReceivedMs = 0L
+    private var lastClientSendMs = 0L
+    private var zombieProbeInFlight = false
     private var lastStickerSyncMs = 0L
     private var stickerFetchInFlight = false
     private var lastOpenChatKnownMsgId: Long = 0L
@@ -667,7 +670,8 @@ class MaxClientEngine {
         val hasToken = !storage.getString(slotKey(KEY_AUTH_TOKEN)).isNullOrBlank()
         val savedTransport = storage.getString(slotKey(KEY_AUTH_TRANSPORT))
         return if (hasToken && savedTransport == "WEB") {
-            methods.indexOfLast { it.transportKind == MaxTransportKind.WEBSOCKET_WEB }.coerceAtLeast(0)
+            // Prefer primary wss://ws-api.oneme.ru/websocket (indexOfFirst), NOT api.oneme.ru
+            methods.indexOfFirst { it.transportKind == MaxTransportKind.WEBSOCKET_WEB }.coerceAtLeast(0)
         } else {
             0
         }
@@ -679,6 +683,7 @@ class MaxClientEngine {
         pingJob?.cancel()
         realtimeSyncJob?.cancel()
         reconnectJob?.cancel()
+        connectWatchdogJob?.cancel()
         pendingQrAuthOnOpen = false
         closeActiveSockets()
         isSocketOpen = false
@@ -1049,6 +1054,7 @@ class MaxClientEngine {
     }
 
     private fun closeActiveSockets() {
+        connectWatchdogJob?.cancel()
         connectionGeneration++
         callsSeed = null
         runCatching { binarySocket.close() }
@@ -1057,6 +1063,7 @@ class MaxClientEngine {
 
     private fun connectSocket() {
         reconnectJob?.cancel()
+        connectWatchdogJob?.cancel()
         closeActiveSockets()
         clientSessionId = Random.nextInt(1, 71)
         val gen = connectionGeneration
@@ -1084,6 +1091,15 @@ class MaxClientEngine {
             }
         }
 
+        // Guard against silently hung TCP/TLS handshakes on flaky 4G towers
+        connectWatchdogJob = scope.launch {
+            delay(14_000L)
+            if (started && gen == connectionGeneration && isConnecting && !isSocketOpen) {
+                closeActiveSockets()
+                handleDisconnect("connect timeout")
+            }
+        }
+
         when (transportMode) {
             MaxTransportKind.TCP_BINARY -> {
                 binarySocket.connect(
@@ -1093,6 +1109,7 @@ class MaxClientEngine {
                         override fun onOpen() {
                             scope.launch {
                                 if (gen != connectionGeneration) return@launch
+                                connectWatchdogJob?.cancel()
                                 isSocketOpen = true
                                 isConnecting = false
                                 lastConnectionError = null
@@ -1138,6 +1155,7 @@ class MaxClientEngine {
                         override fun onOpen() {
                             scope.launch {
                                 if (gen != connectionGeneration) return@launch
+                                connectWatchdogJob?.cancel()
                                 isSocketOpen = true
                                 isConnecting = false
                                 lastConnectionError = null
@@ -1173,9 +1191,29 @@ class MaxClientEngine {
 
     private fun advanceConnectionStrategy() {
         val methods = negotiationMethods()
-        if (methods.isNotEmpty()) {
-            strategyIndex = (strategyIndex + 1) % methods.size
+        if (methods.isEmpty()) return
+        val savedTransport = storage.getString(slotKey(KEY_AUTH_TRANSPORT))
+        val hasToken = !storage.getString(slotKey(KEY_AUTH_TOKEN)).isNullOrBlank()
+        if (hasToken && savedTransport == "WEB" && consecutiveHandshakeFailures < 3 && rapidDisconnectStreak < 3) {
+            val wsIndices = methods.indices.filter { methods[it].transportKind == MaxTransportKind.WEBSOCKET_WEB }
+            if (wsIndices.isNotEmpty()) {
+                val curPos = wsIndices.indexOf(strategyIndex)
+                strategyIndex = wsIndices[(curPos + 1) % wsIndices.size]
+                return
+            }
         }
+        if (hasToken && savedTransport == "TCP" && consecutiveHandshakeFailures < 2 && rapidDisconnectStreak < 2) {
+            // Try backup TCP host first before flipping an Android TCP session to WEB (avoids "Новый вход" alerts)
+            val tcpIndices = methods.indices.filter { methods[it].transportKind == MaxTransportKind.TCP_BINARY }
+            if (tcpIndices.size > 1) {
+                val curPos = tcpIndices.indexOf(strategyIndex)
+                if (curPos in 0 until tcpIndices.lastIndex) {
+                    strategyIndex = tcpIndices[curPos + 1]
+                    return
+                }
+            }
+        }
+        strategyIndex = (strategyIndex + 1) % methods.size
     }
 
     private fun isTransientSocketDrop(reason: String): Boolean {
@@ -1331,7 +1369,10 @@ class MaxClientEngine {
                 isSocketOpen = false
                 isConnecting = false
                 handshakeCompleted = false
-                _connectionStatus.value = MaxConnectionStatus.RECONNECTING
+                val hasCachedReadyUi = _authStage.value == MaxAuthStage.Ready && _chats.value.isNotEmpty()
+                if (!hasCachedReadyUi || reconnectAttempt >= 2) {
+                    _connectionStatus.value = MaxConnectionStatus.RECONNECTING
+                }
                 if (pendingQrAuthOnOpen) {
                     pendingQrAuthOnOpen = false
                     requestQrCodeWithFallback()
@@ -1464,11 +1505,14 @@ class MaxClientEngine {
         pingJob = scope.launch {
             var failedPings = 0
             while (isSocketOpen && handshakeCompleted) {
-                // 20s heartbeat keeps mobile 4G/5G CGNAT mappings alive (carriers often drop idle TCP after 30-45s)
-                delay(20_000L)
+                // 24s bidirectional keepalive keeps mobile 4G/5G CGNAT mappings warm in both directions
+                delay(24_000L)
                 if (!isSocketOpen || !handshakeCompleted) break
-                val sinceLastFrame = platformEpochMillis() - lastFrameReceivedMs
-                if (lastFrameReceivedMs > 0L && sinceLastFrame < 14_000L) {
+                val nowMs = platformEpochMillis()
+                val sinceLastFrame = if (lastFrameReceivedMs > 0L) nowMs - lastFrameReceivedMs else 24_000L
+                val sinceLastSend = if (lastClientSendMs > 0L) nowMs - lastClientSendMs else 24_000L
+                // Only skip PING if BOTH uplink and downlink were active very recently
+                if (sinceLastFrame < 16_000L && sinceLastSend < 16_000L) {
                     failedPings = 0
                     continue
                 }
@@ -1534,7 +1578,7 @@ class MaxClientEngine {
         realtimeSyncJob = scope.launch {
             var tick = 0
             while (started && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
-                delay(15_000L)
+                delay(30_000L)
                 if (!started || !isSocketOpen || !handshakeCompleted || !sessionAuthenticated) break
                 if (!isAppInForeground || _authStage.value != MaxAuthStage.Ready) continue
                 if (isRealtimeSyncInFlight) continue
@@ -1543,21 +1587,19 @@ class MaxClientEngine {
                     tick++
                     val activeCid = openChatId
                     if (activeCid != null) {
-                        // Gentle CHAT_INFO every 15s updates live read checkmarks without hammering MAX
+                        // Gentle read-mark sync every 30s (push NOTIF_MESSAGE/NOTIF_MARK handle live updates)
                         runCatching { refreshSingleChatReadMarks(activeCid) }
                         val latestChatMsgId = _chats.value.firstOrNull { it.id == activeCid }?.lastMessageId ?: 0L
                         val msgChanged = latestChatMsgId != 0L && latestChatMsgId != lastOpenChatKnownMsgId
                         if (msgChanged) {
                             lastOpenChatKnownMsgId = latestChatMsgId
-                        }
-                        if (msgChanged || tick % 4 == 0) {
                             runCatching { refreshChatHistory(activeCid) }
                         }
-                        if (tick % 8 == 0) {
+                        if (tick % 6 == 0) {
                             runCatching { refreshChats() }
                         }
                     } else if (tick % 6 == 0) {
-                        // Refresh chat list periodically (push NOTIF_MESSAGE handles instant live updates)
+                        // Light reconciliation every 3 minutes when idle on chat list
                         runCatching { refreshChats() }
                     }
                 } finally {
@@ -1654,8 +1696,29 @@ class MaxClientEngine {
             pendingResponses.remove(seq)
             return Result.failure(IllegalStateException("Ошибка отправки пакета MAX"))
         }
+        lastClientSendMs = platformEpochMillis()
         val result = withTimeoutOrNull(RESPONSE_TIMEOUT_MS) { deferred.await() }
         pendingResponses.remove(seq)
+        if (result == null && opcode != MaxOpcode.PING && isSocketOpen && handshakeCompleted && !zombieProbeInFlight) {
+            val silentMs = platformEpochMillis() - lastFrameReceivedMs
+            if (silentMs >= 20_000L) {
+                zombieProbeInFlight = true
+                scope.launch {
+                    try {
+                        val probe = sendRequest(
+                            MaxOpcode.PING,
+                            buildJsonObject { put("interactive", JsonPrimitive(isAppInForeground)) }
+                        )
+                        if (probe.isFailure && isSocketOpen && (platformEpochMillis() - lastFrameReceivedMs) >= 20_000L) {
+                            closeActiveSockets()
+                            handleDisconnect("zombie socket probe timeout")
+                        }
+                    } finally {
+                        zombieProbeInFlight = false
+                    }
+                }
+            }
+        }
         return result ?: Result.failure(IllegalStateException("Сервер MAX не ответил вовремя"))
     }
 
@@ -1691,6 +1754,7 @@ class MaxClientEngine {
             pendingResponses.remove(seq)
             return Result.failure(IllegalStateException("Ошибка отправки пакета MAX"))
         }
+        lastClientSendMs = platformEpochMillis()
         val result = withTimeoutOrNull(RESPONSE_TIMEOUT_MS) { deferred.await() }
         pendingResponses.remove(seq)
         return result ?: Result.failure(IllegalStateException("Сервер MAX не ответил вовремя"))
@@ -1721,7 +1785,7 @@ class MaxClientEngine {
     private fun sendAck(seq: Int, opcode: Int) {
         if (!isSocketOpen) return
         val emptyPayload = buildJsonObject { }
-        when (transportMode) {
+        val sent = when (transportMode) {
             MaxTransportKind.TCP_BINARY -> {
                 val frame = MaxPacketCodec.encodeBinaryFrame(
                     seq = seq,
@@ -1741,6 +1805,9 @@ class MaxClientEngine {
                 )
                 webSocket.send(raw)
             }
+        }
+        if (sent) {
+            lastClientSendMs = platformEpochMillis()
         }
     }
 
@@ -2789,7 +2856,7 @@ class MaxClientEngine {
         qrPollJob?.cancel()
         val activeProfile = activeProfileForCurrentMode()
         val configHash = storage.getString(slotKey(KEY_CONFIG_HASH)) ?: MaxEndpoints.DEFAULT_CONFIG_HASH
-        val res = if (transportMode == MaxTransportKind.TCP_BINARY &&
+        var res = if (transportMode == MaxTransportKind.TCP_BINARY &&
             activeProfile.deviceType != "WEB" &&
             activeProfile.deviceType != "DESKTOP"
         ) {
@@ -2812,6 +2879,21 @@ class MaxClientEngine {
                     interactive = true
                 )
             )
+        }
+        // If mobile sync map failed with a non-auth protocol payload error while socket is still open,
+        // retry cleanly with minimal standard sync map on the same socket before reconnecting.
+        if (res.isFailure && isSocketOpen && transportMode == MaxTransportKind.TCP_BINARY) {
+            val err = res.exceptionOrNull()
+            val code = (err as? MaxProtocolException)?.errorCode?.lowercase().orEmpty()
+            if (!isAuthInvalidError(err) && (code.contains("proto") || code.contains("payload") || code.contains("error"))) {
+                res = sendMapRequest(
+                    MaxOpcode.LOGIN,
+                    MaxPacketCodec.buildWebSyncMap(
+                        token = token,
+                        interactive = true
+                    )
+                )
+            }
         }
         return res.onSuccess { payload ->
             storage.putString(slotKey(KEY_AUTH_TOKEN), token)
@@ -6404,10 +6486,10 @@ class MaxClientEngine {
         localPath: String? = null,
         durationSec: Int = 0
     ): MaxStory? {
-        if (!isSocketOpen || !handshakeCompleted) {
-            waitUntilConnected(4_500L)
+        if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
+            waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 6_000L)
         }
-        if (!isSocketOpen || !handshakeCompleted) {
+        if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
             _errors.tryEmit("Нет подключения к серверу MAX для публикации истории")
             return null
         }
@@ -6429,6 +6511,11 @@ class MaxClientEngine {
         val uploadPlans = if (isVideo) {
             listOf(
                 StoryUploadPlan(
+                    "video_plain",
+                    MaxOpcode.VIDEO_UPLOAD,
+                    buildJsonObject { put("count", JsonPrimitive(1)) }
+                ),
+                StoryUploadPlan(
                     "video_komet_mobile",
                     MaxOpcode.VIDEO_UPLOAD,
                     buildJsonObject {
@@ -6444,11 +6531,6 @@ class MaxClientEngine {
                         put("count", JsonPrimitive(1))
                         put("story", JsonPrimitive(true))
                     }
-                ),
-                StoryUploadPlan(
-                    "video_plain",
-                    MaxOpcode.VIDEO_UPLOAD,
-                    buildJsonObject { put("count", JsonPrimitive(1)) }
                 )
             )
         } else {
@@ -6546,26 +6628,21 @@ class MaxClientEngine {
             }
         }
 
-        fun buildMediaPayload(includeAltFields: Boolean = false, useTypeKey: Boolean = false): JsonObject = if (isVideo) {
+        fun buildMediaObj(useTypeKey: Boolean = false, useGenericTokenKey: Boolean = false): JsonObject = if (isVideo) {
             buildJsonObject {
                 put(if (useTypeKey) "type" else "_type", JsonPrimitive("VIDEO"))
-                if (includeAltFields) put("type", JsonPrimitive("VIDEO"))
-                if (videoToken.isNotBlank()) {
-                    put("token", JsonPrimitive(videoToken))
-                    if (includeAltFields) put("videoToken", JsonPrimitive(videoToken))
-                }
                 if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
+                if (videoToken.isNotBlank()) put(if (useGenericTokenKey) "videoToken" else "token", JsonPrimitive(videoToken))
                 if (durationSec > 0) put("duration", JsonPrimitive(durationSec * 1000L))
             }
         } else {
             buildJsonObject {
                 put(if (useTypeKey) "type" else "_type", JsonPrimitive("PHOTO"))
-                if (includeAltFields) put("type", JsonPrimitive("PHOTO"))
                 if (photoToken.isNotBlank()) {
-                    put("photoToken", JsonPrimitive(photoToken))
-                    if (includeAltFields) put("token", JsonPrimitive(photoToken))
+                    put(if (useGenericTokenKey) "token" else "photoToken", JsonPrimitive(photoToken))
+                } else if (photoId > 0L) {
+                    put("photoId", JsonPrimitive(photoId))
                 }
-                if (includeAltFields && photoId > 0L) put("photoId", JsonPrimitive(photoId))
             }
         }
 
@@ -6587,90 +6664,86 @@ class MaxClientEngine {
 
         if (uploadedOk) {
             // Give MAX CDN time to index the uploaded media before STORIES_SEND
-            delay(if (isVideo) 1_500L else 700L)
-            val mediaClean = buildMediaPayload(includeAltFields = false, useTypeKey = false)
-            val mediaTypeKey = buildMediaPayload(includeAltFields = false, useTypeKey = true)
-            val mediaFull = buildMediaPayload(includeAltFields = true, useTypeKey = false)
+            delay(if (isVideo) 1_400L else 600L)
+            val mediaClean = buildMediaObj(useTypeKey = false, useGenericTokenKey = false)
+            val mediaGenericToken = buildMediaObj(useTypeKey = false, useGenericTokenKey = true)
+            val mediaTypeKey = buildMediaObj(useTypeKey = true, useGenericTokenKey = false)
             val trimmedCaption = caption.trim()
+            // Strict non-redundant OneMe/MAX STORIES_SEND (215) payload candidates matching STORIES_MARK/REACT/EDIT style
             val storyPayloads = listOf(
-                // 1. Clean OneMe STORIES_SEND (215): stories array without extra owner override
+                // 1. Flat owner (type 0) + cid + clean media (_type + photoToken/videoId)
                 buildJsonObject {
-                    put("stories", buildJsonArray {
-                        add(
-                            buildJsonObject {
-                                put("cid", JsonPrimitive(cid))
-                                put("media", mediaClean)
-                                if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                            }
-                        )
-                    })
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = false))
+                    put("cid", JsonPrimitive(cid))
+                    put("media", mediaClean)
+                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
                 },
-                // 2. Clean singular `story` with `attach` (matches OneMe mobile story composer)
+                // 2. Flat owner (type 0) + cid + clean media (_type + token)
                 buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = false))
+                    put("cid", JsonPrimitive(cid + 1L))
+                    put("media", mediaGenericToken)
+                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
+                },
+                // 3. Owner (type 0) + singular story object with clean media
+                buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = false))
                     put("story", buildJsonObject {
-                        put("cid", JsonPrimitive(cid + 1L))
-                        put("attach", mediaClean)
+                        put("cid", JsonPrimitive(cid + 2L))
+                        put("media", mediaClean)
                         if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
                     })
                 },
-                // 3. Official OneMe/MAX STORIES_SEND (215): owner (numeric type 0) + stories array
+                // 4. Flat owner (type 0) + cid + attaches array (mirrors MSG_SEND)
+                buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = false))
+                    put("cid", JsonPrimitive(cid + 3L))
+                    put("attaches", buildJsonArray { add(mediaClean) })
+                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
+                },
+                // 5. Flat owner (type 0) + cid + media (type key) + privacy
+                buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = false))
+                    put("cid", JsonPrimitive(cid + 4L))
+                    put("media", mediaTypeKey)
+                    put("privacy", JsonPrimitive("ALL"))
+                    if (trimmedCaption.isNotEmpty()) put("caption", JsonPrimitive(trimmedCaption))
+                },
+                // 6. Owner (type 0) + stories array (clean, no redundant fields)
                 buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = false))
                     put("stories", buildJsonArray {
                         add(
                             buildJsonObject {
-                                put("cid", JsonPrimitive(cid + 2L))
+                                put("cid", JsonPrimitive(cid + 5L))
                                 put("media", mediaClean)
-                                put("elements", JsonArray(emptyList()))
                                 if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
                             }
                         )
                     })
                 },
-                // 4. `stories` array with `attaches` + `privacy` + string owner type
+                // 7. Flat owner (type 0) + cid + attach
                 buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = true))
-                    put("privacy", buildJsonObject { put("type", JsonPrimitive("ALL")) })
-                    put("stories", buildJsonArray {
-                        add(
-                            buildJsonObject {
-                                put("cid", JsonPrimitive(cid + 3L))
-                                put("attaches", buildJsonArray { add(mediaClean) })
-                                if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                            }
-                        )
-                    })
-                },
-                // 5. Singular `story` wrapper with `media` (`type` key)
-                buildJsonObject {
-                    put("story", buildJsonObject {
-                        put("cid", JsonPrimitive(cid + 4L))
-                        put("media", mediaTypeKey)
-                        put("elements", JsonArray(emptyList()))
-                        if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                    })
-                },
-                // 6. Flat payload with `attach` / `media` + `cid`
-                buildJsonObject {
-                    put("cid", JsonPrimitive(cid + 5L))
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = false))
+                    put("cid", JsonPrimitive(cid + 6L))
                     put("attach", mediaClean)
-                    put("media", mediaFull)
                     if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
                 },
-                // 7. Minimal flat token payload (direct photoToken / videoId)
+                // 8. Flat owner (type 0) + cid + direct photoToken / videoId+token (no photoId conflict)
                 buildJsonObject {
-                    put("cid", JsonPrimitive(cid + 6L))
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = false))
+                    put("cid", JsonPrimitive(cid + 7L))
                     if (!isVideo && photoToken.isNotBlank()) put("photoToken", JsonPrimitive(photoToken))
-                    if (!isVideo && photoId > 0L) put("photoId", JsonPrimitive(photoId))
                     if (isVideo && videoId > 0L) put("videoId", JsonPrimitive(videoId))
                     if (isVideo && videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
                     if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
                 }
             )
 
-            for (payload in storyPayloads) {
-                if (!isSocketOpen || !handshakeCompleted) {
-                    waitUntilConnected(5_000L)
+            for ((idx, payload) in storyPayloads.withIndex()) {
+                if (idx > 0) delay(120L)
+                if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
+                    waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 5_000L)
                 }
                 postRes = sendRequestWithNotReadyRetry(
                     opcode = MaxOpcode.STORIES_SEND,
@@ -6694,7 +6767,12 @@ class MaxClientEngine {
         val responsePayload = postRes.getOrElse { err ->
             val code = (err as? MaxProtocolException)?.errorCode.orEmpty()
             val detail = listOf(code, err.message.orEmpty()).filter { it.isNotBlank() }.distinct().joinToString(": ")
-            _errors.tryEmit("Не удалось опубликовать историю: ${detail.ifBlank { uploadErrorDetail ?: "сервер MAX отклонил запрос" }}")
+            val friendly = if (detail.contains("proto.payload", ignoreCase = true)) {
+                "Сервер MAX отклонил формат публикации истории (proto.payload). Попробуйте фото в формате JPG или повторите чуть позже."
+            } else {
+                "Не удалось опубликовать историю: ${detail.ifBlank { uploadErrorDetail ?: "сервер MAX отклонил запрос" }}"
+            }
+            _errors.tryEmit(friendly)
             return null
         }
 
@@ -7961,7 +8039,12 @@ class MaxClientEngine {
         }
 
         // 1. Ask MAX server for a signed Mini App launch URL (#WebAppData=...) via WEB_APP_INFO (opcode 160)
-        if (targetBotId > 0L && isSocketOpen && handshakeCompleted) {
+        if (targetBotId > 0L) {
+            if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
+                waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 5_000L)
+            }
+        }
+        if (targetBotId > 0L && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
             val requestVariants = listOf(
                 buildJsonObject {
                     put("botId", JsonPrimitive(targetBotId))
@@ -7984,7 +8067,9 @@ class MaxClientEngine {
                 val initDataFromResp = resp.str("initData")
                     ?: resp.str("webAppData")
                     ?: resp.str("query")
+                    ?: resp.str("data")
                     ?: resp.obj("webApp")?.str("initData")
+                    ?: resp.obj("webApp")?.str("webAppData")
                 if (safeSigned.isNotBlank() && !isGenericMaxProfileUrl(safeSigned)) {
                     val finalSigned = if (!initDataFromResp.isNullOrBlank() && !safeSigned.contains("WebAppData=", ignoreCase = true)) {
                         val base = safeSigned.substringBefore("#")
@@ -8046,8 +8131,8 @@ class MaxClientEngine {
      * digital documents directly inside Flux.
      */
     suspend fun resolveOfficialDigitalIdMiniAppUrl(platform: String = "android"): MaxResolvedLink {
-        if (!isSocketOpen || !handshakeCompleted) {
-            waitUntilConnected(5_000L)
+        if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
+            waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 5_000L)
         }
 
         var botUserId = serverDigitalIdBotId
@@ -8088,7 +8173,7 @@ class MaxClientEngine {
         }
 
         // 2. Resolve official Digital ID / Gosuslugi bot handles via LINK_INFO (89)
-        if (botUserId <= 0L && isSocketOpen && handshakeCompleted) {
+        if (botUserId <= 0L && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
             val linkCandidates = listOf(
                 "https://max.ru/digitalid_bot",
                 "https://max.ru/digital_id_bot",
@@ -8131,7 +8216,7 @@ class MaxClientEngine {
         }
 
         // 3. Fallback search via PUBLIC_SEARCH (60) for official MAX Digital ID bot
-        if (botUserId <= 0L && isSocketOpen && handshakeCompleted) {
+        if (botUserId <= 0L && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
             for (q in listOf("Цифровой ID", "digitalid_bot", "Госуслуги")) {
                 val searchRes = sendRequest(
                     MaxOpcode.PUBLIC_SEARCH,

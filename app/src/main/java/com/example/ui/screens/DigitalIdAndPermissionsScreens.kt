@@ -264,6 +264,13 @@ fun DigitalIdScreen(
                         textAlign = TextAlign.Center
                     )
 
+                    Text(
+                        text = "Если страница «Цифровой ID» показывает «Техническая заминка», серверы MAX/Госуслуги требуют официальный подписанный клиент MAX — в этом случае откройте документы через кнопку «Госуслуги» ниже.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                        textAlign = TextAlign.Center
+                    )
+
                     serviceNotice?.let { notice ->
                         Text(
                             text = notice,
@@ -321,8 +328,8 @@ fun DigitalIdScreen(
                             onClick = {
                                 activeMiniApp = MaxResolvedLink(
                                     kind = "DIGITAL_ID_WEB",
-                                    url = "https://www.gosuslugi.ru/",
-                                    title = "Госуслуги"
+                                    url = "https://lk.gosuslugi.ru/profile/personal",
+                                    title = "Госуслуги • Документы"
                                 )
                             },
                             modifier = Modifier

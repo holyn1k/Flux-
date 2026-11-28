@@ -507,11 +507,8 @@ object MaxPacketCodec {
             buildNumber = MaxEndpoints.ALT_MOBILE_BUILD_NUMBER
         )
         val ltsAndroid = primaryAndroid.copy(
-            osVersion = "Android 14",
-            deviceName = "Google Pixel 8",
             appVersion = MaxEndpoints.LTS_MOBILE_APP_VERSION,
-            buildNumber = MaxEndpoints.LTS_MOBILE_BUILD_NUMBER,
-            screen = "420dpi 420dpi 1080x2400"
+            buildNumber = MaxEndpoints.LTS_MOBILE_BUILD_NUMBER
         )
         val tcpApi2Primary = MaxConnectionMethod(
             id = "tcp_api2_primary",

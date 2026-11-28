@@ -400,7 +400,11 @@ private class MaxNetworkBoundDns(private val boundNetwork: Network?) : okhttp3.D
     override fun lookup(hostname: String): List<InetAddress> {
         if (boundNetwork == null) {
             val sys = runCatching { okhttp3.Dns.SYSTEM.lookup(hostname) }.getOrDefault(emptyList())
-            if (sys.isNotEmpty()) return sys
+            if (sys.isNotEmpty()) {
+                val ipv4 = sys.filterIsInstance<Inet4Address>()
+                val other = sys.filterNot { it is Inet4Address }
+                return ipv4 + other
+            }
         }
         val list = MaxNetworkRouter.resolveHost(hostname, boundNetwork)
         return list.ifEmpty { okhttp3.Dns.SYSTEM.lookup(hostname) }
@@ -672,9 +676,21 @@ actual class PlatformBinarySocket actual constructor() {
 
                 val dis = DataInputStream(BufferedInputStream(socket.inputStream, 16 * 1024))
                 val headerBuf = ByteArray(MaxPacketCodec.BINARY_HEADER_SIZE)
+                var consecutiveReadTimeouts = 0
 
                 while (!session.closedByClient && currentSession === session && !socket.isClosed) {
-                    dis.readFully(headerBuf)
+                    try {
+                        dis.readFully(headerBuf)
+                        consecutiveReadTimeouts = 0
+                    } catch (ste: java.net.SocketTimeoutException) {
+                        // On Xiaomi MIUI/HyperOS battery saver or quiet 4G periods, a single read timeout
+                        // can occur while heartbeat timers drift; tolerate one idle timeout before closing.
+                        consecutiveReadTimeouts++
+                        if (consecutiveReadTimeouts < 2 && !session.closedByClient && currentSession === session && !socket.isClosed) {
+                            continue
+                        }
+                        throw ste
+                    }
                     val header = MaxPacketCodec.decodeBinaryHeader(headerBuf)
                     if (header == null) {
                         if (!session.closedByClient && currentSession === session) {
@@ -737,8 +753,9 @@ actual class PlatformBinarySocket actual constructor() {
         }
         try {
             ssl.startHandshake()
-            // Heartbeat pings every 20s; 75s read timeout detects dead mobile/Wi-Fi sockets cleanly without false drops
-            ssl.soTimeout = 75_000
+            // Heartbeat pings every 24s; 90s read timeout (x2 tolerated in reader loop) avoids MIUI false drops
+            // while still detecting dead half-open mobile sockets cleanly.
+            ssl.soTimeout = 90_000
             return ssl
         } catch (t: Throwable) {
             runCatching { ssl.close() }
@@ -779,16 +796,16 @@ actual class PlatformBinarySocket actual constructor() {
 
         // 2. Standard system Socket() route (just like v1.1/v1.2): Android natively handles
         // Wi-Fi, 4G/5G cellular, IPv6/NAT64, carrier APN, and VPN tunnels reliably.
-        val defaultAddrs = MaxNetworkRouter.resolveHost(host, null).take(3)
+        val defaultAddrs = MaxNetworkRouter.resolveHost(host, null).take(2)
         for (addr in defaultAddrs) {
             var candidate: Socket? = null
             try {
                 candidate = Socket().apply {
                     tcpNoDelay = true
                     keepAlive = true
-                    soTimeout = 12_000
+                    soTimeout = 10_000
                 }
-                candidate.connect(InetSocketAddress(addr, port), 4_500)
+                candidate.connect(InetSocketAddress(addr, port), 3_500)
                 return candidate
             } catch (t: Throwable) {
                 runCatching { candidate?.close() }
