@@ -65,3 +65,6 @@ expect fun platformSetVpnBypassEnabled(enabled: Boolean)
 expect fun platformIsVpnActive(): Boolean
 
 expect fun platformNetworkRouteLabel(): String
+
+expect fun platformSetNetworkChangeListener(listener: () -> Unit)
+

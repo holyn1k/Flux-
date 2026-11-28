@@ -560,9 +560,9 @@ object MaxPacketCodec {
             wsUrl = MaxEndpoints.WS_URL
         )
         return if (nativeProfile.deviceType == "IOS") {
-            listOf(tcpApi1Primary, tcpApi2Primary, tcpApi1V10, tcpApi2V10, wsAltFallback, wsFallback)
+            listOf(tcpApi1Primary, tcpApi2Primary, wsFallback, wsAltFallback, tcpApi1V10, tcpApi2V10)
         } else {
-            listOf(tcpApi2Primary, tcpApi1Primary, tcpApi2V10, tcpApi1V10, wsAltFallback, wsFallback)
+            listOf(tcpApi2Primary, tcpApi1Primary, wsFallback, wsAltFallback, tcpApi2V10, tcpApi1V10)
         }
     }
 

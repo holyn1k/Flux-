@@ -138,33 +138,16 @@ fun DigitalIdScreen(
                 resolved.kind == "DIGITAL_ID_MINIAPP"
             ) {
                 activeMiniApp = resolved
+            } else if (isUserTap) {
+                // Never jump out to the original MAX app — open official Gosuslugi Digital ID / Documents
+                // directly inside Flux's built-in Mini App WebView.
+                activeMiniApp = MaxResolvedLink(
+                    kind = "DIGITAL_ID_WEB",
+                    url = "https://lk.gosuslugi.ru/profile/personal",
+                    title = "Госуслуги • Цифровой ID"
+                )
             } else {
-                // Never dump the user onto the broken https://max.ru/digitalid 404 chat page!
-                val launchedOfficialApp = if (isUserTap) {
-                    runCatching {
-                        val pm = context.packageManager
-                        val launchIntent = pm.getLaunchIntentForPackage("ru.oneme.app")
-                            ?: pm.getLaunchIntentForPackage("ru.vk.max")
-                        if (launchIntent != null) {
-                            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            context.startActivity(launchIntent)
-                            true
-                        } else false
-                    }.getOrDefault(false)
-                } else false
-
-                if (!launchedOfficialApp) {
-                    if (isUserTap) {
-                        // Open official Gosuslugi Digital ID portal directly inside Flux WebView
-                        activeMiniApp = MaxResolvedLink(
-                            kind = "DIGITAL_ID_WEB",
-                            url = "https://www.gosuslugi.ru/",
-                            title = "Госуслуги • Цифровой ID"
-                        )
-                    } else {
-                        serviceNotice = "Мини-приложение «Цифровой ID» доступно через официальный клиент MAX или портал Госуслуг — нажмите кнопку ниже."
-                    }
-                }
+                serviceNotice = "Нажмите кнопку ниже, чтобы открыть Цифровой ID и документы через Госуслуги прямо внутри Flux."
             }
         }
     }

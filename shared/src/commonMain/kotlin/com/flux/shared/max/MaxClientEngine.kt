@@ -220,10 +220,13 @@ class MaxClientEngine {
     private var isAppInForeground: Boolean = true
     private var serverStoriesApiUrl: String? = null
     private var serverDigitalIdUrl: String? = null
+    private var serverDigitalIdBotId: Long = 0L
     private var storiesFeedUnsupported: Boolean = false
     private var lastStoriesRefreshMs: Long = 0L
     private var storiesRefreshInFlight: Boolean = false
     private var lastLoginSuccessAtMs: Long = 0L
+    private var connectStartedAtMs: Long = 0L
+    private var lastNetworkChangeHandledMs: Long = 0L
     private var rapidDisconnectStreak: Int = 0
 
     private fun restoreKnownVideoNoteIds() {
@@ -302,8 +305,12 @@ class MaxClientEngine {
     fun ensureConnectedNow() {
         if (!started) return
         scope.launch {
-            val idleMs = if (lastFrameReceivedMs > 0L) platformEpochMillis() - lastFrameReceivedMs else 0L
+            val nowMs = platformEpochMillis()
+            val idleMs = if (lastFrameReceivedMs > 0L) nowMs - lastFrameReceivedMs else 0L
             if (!isSocketOpen && !isConnecting) {
+                reconnectAttempt = 0
+                connectSocket()
+            } else if (!isSocketOpen && isConnecting && connectStartedAtMs > 0L && (nowMs - connectStartedAtMs) > 12_000L) {
                 reconnectAttempt = 0
                 connectSocket()
             } else if (isSocketOpen && handshakeCompleted && idleMs > 75_000L) {
@@ -317,6 +324,43 @@ class MaxClientEngine {
                         closeActiveSockets()
                         handleDisconnect("background resume ping failed")
                     }
+                }
+            }
+        }
+    }
+
+    /**
+     * Triggered when the OS switches active network interfaces (e.g. Wi-Fi <-> Mobile 4G/5G).
+     * Immediately wakes up stuck reconnect loops or probes potentially dead sockets on the old interface
+     * so mobile internet never stays stuck on "Ожидание сети…".
+     */
+    fun onNetworkInterfaceChanged() {
+        if (!started) return
+        val nowMs = platformEpochMillis()
+        if (nowMs - lastNetworkChangeHandledMs < 1_800L) return
+        lastNetworkChangeHandledMs = nowMs
+        scope.launch {
+            if (!isSocketOpen) {
+                val connectingStale = isConnecting && (connectStartedAtMs == 0L || (platformEpochMillis() - connectStartedAtMs) > 2_200L)
+                if (!isConnecting || connectingStale) {
+                    reconnectJob?.cancel()
+                    reconnectAttempt = 0
+                    consecutiveHandshakeFailures = 0
+                    connectSocket()
+                }
+            } else if (handshakeCompleted) {
+                val probeGen = connectionGeneration
+                val probeRes = withTimeoutOrNull(4_500L) {
+                    sendRequest(
+                        MaxOpcode.PING,
+                        buildJsonObject { put("interactive", JsonPrimitive(isAppInForeground)) }
+                    )
+                }
+                if ((probeRes == null || probeRes.isFailure) && probeGen == connectionGeneration && isSocketOpen) {
+                    reconnectAttempt = 0
+                    consecutiveHandshakeFailures = 0
+                    closeActiveSockets()
+                    connectSocket()
                 }
             }
         }
@@ -601,6 +645,7 @@ class MaxClientEngine {
         restoreKnownVideoNoteIds()
         restorePendingReadMarks()
         restoreCachedSnapshot()
+        platformSetNetworkChangeListener { onNetworkInterfaceChanged() }
         connectSocket()
     }
 
@@ -1015,6 +1060,7 @@ class MaxClientEngine {
 
         isSocketOpen = false
         isConnecting = true
+        connectStartedAtMs = platformEpochMillis()
         handshakeCompleted = false
         val hasCachedReadyUi = _authStage.value == MaxAuthStage.Ready && _chats.value.isNotEmpty()
         if (!hasCachedReadyUi || reconnectAttempt >= 2) {
@@ -1158,9 +1204,13 @@ class MaxClientEngine {
         }
         if (!wasHandshaked) {
             consecutiveHandshakeFailures++
-            // Only rotate transport after 2 consecutive handshake failures so transient VPN/mobile
-            // blips don't throw away a working TCP v11 session onto incompatible fallback profiles.
-            if (!pendingQrAuthOnOpen && consecutiveHandshakeFailures >= 2) {
+            val recentlyHealthyOnThisRoute = wasAuthenticated &&
+                lastLoginSuccessAtMs > 0L &&
+                (nowMs - lastLoginSuccessAtMs) < 60_000L
+            // Rotate immediately when a carrier blocks raw TCP (no recent healthy session on this route);
+            // wait 2 failures only if this exact route was working moments ago.
+            val rotateThreshold = if (recentlyHealthyOnThisRoute) 2 else 1
+            if (!pendingQrAuthOnOpen && consecutiveHandshakeFailures >= rotateThreshold) {
                 advanceConnectionStrategy()
             }
             if (consecutiveHandshakeFailures >= 6) {
@@ -1188,7 +1238,7 @@ class MaxClientEngine {
         if (!hasCachedReadyUi || reconnectAttempt >= 2 || rapidDisconnectStreak >= 2) {
             _connectionStatus.value = MaxConnectionStatus.RECONNECTING
         }
-        scheduleReconnect(fastRetry = !wasHandshaked && consecutiveHandshakeFailures == 1 && rapidDisconnectStreak == 0)
+        scheduleReconnect(fastRetry = !wasHandshaked && consecutiveHandshakeFailures <= 4 && rapidDisconnectStreak == 0)
     }
 
     private fun scheduleReconnect(fastRetry: Boolean = false) {
@@ -2908,8 +2958,29 @@ class MaxClientEngine {
                         ?: sCfg.str("digitalIdUrl")
                         ?: sCfg.str("digital_id_url")
                         ?: sCfg.str("digitalIdMiniAppUrl")
+                        ?: sCfg.entries.firstOrNull { (k, v) ->
+                            val kl = k.lowercase()
+                            (kl.contains("digital") || kl.contains("esia") || kl.contains("gosuslug")) &&
+                                runCatching { v.jsonPrimitive.contentOrNull }.getOrNull()
+                                    ?.startsWith("https://", ignoreCase = true) == true
+                        }?.value?.let { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }
                     if (!digIdEp.isNullOrBlank() && digIdEp.startsWith("http", ignoreCase = true)) {
                         serverDigitalIdUrl = digIdEp
+                    }
+                    val digBotId = sCfg.longOrNull("digital-id-bot-id")
+                        ?: sCfg.longOrNull("digitalIdBotId")
+                        ?: sCfg.longOrNull("gosuslugi-bot-id")
+                        ?: sCfg.longOrNull("gosuslugiBotId")
+                        ?: sCfg.longOrNull("esia-bot-id")
+                        ?: sCfg.entries.firstOrNull { (k, v) ->
+                            val kl = k.lowercase()
+                            (kl.contains("digital") || kl.contains("esia") || kl.contains("gosuslug")) &&
+                                kl.contains("bot") &&
+                                (runCatching { v.jsonPrimitive.longOrNull }.getOrNull() ?: 0L) > 0L
+                        }?.value?.let { runCatching { it.jsonPrimitive.longOrNull }.getOrNull() }
+                        ?: 0L
+                    if (digBotId > 0L) {
+                        serverDigitalIdBotId = digBotId
                     }
                 }
                 cfg.obj("user")?.let { uCfg ->
@@ -7867,7 +7938,7 @@ class MaxClientEngine {
             waitUntilConnected(5_000L)
         }
 
-        var botUserId = 0L
+        var botUserId = serverDigitalIdBotId
         var botChatId = 0L
         var rawWebAppUrl = serverDigitalIdUrl.orEmpty()
         var title = "Цифровой ID"
@@ -7876,8 +7947,10 @@ class MaxClientEngine {
         val knownMatchUser = usersById.values.firstOrNull { u ->
             val un = u.username.lowercase()
             val fn = u.fullName.lowercase()
-            un == "digitalid_bot" || un == "digital_id_bot" || un == "digitalid" ||
+            (botUserId > 0L && u.id == botUserId) ||
+                un == "digitalid_bot" || un == "digital_id_bot" || un == "digitalid" ||
                 un == "id_bot" || un == "gosuslugi_bot" || un == "gosuslugi" ||
+                un == "esia_bot" || un == "maxid_bot" ||
                 (u.isBot && (fn.contains("цифровой id") || fn.contains("цифровой айди") || fn.contains("digital id")))
         }
         if (knownMatchUser != null) {
@@ -7909,7 +7982,9 @@ class MaxClientEngine {
                 "https://max.ru/digital_id_bot",
                 "https://max.ru/id_bot",
                 "https://max.ru/gosuslugi_bot",
-                "https://max.ru/gosuslugi"
+                "https://max.ru/gosuslugi",
+                "https://max.ru/esia_bot",
+                "https://max.ru/maxid_bot"
             )
             for (cand in linkCandidates) {
                 val res = sendRequest(

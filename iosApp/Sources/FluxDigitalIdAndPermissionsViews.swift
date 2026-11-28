@@ -330,12 +330,12 @@ struct FluxDigitalIdView: View {
                     statusText = nil
                     webLaunch = FluxDigitalIdWebLaunch(
                         title: "Госуслуги • Цифровой ID",
-                        url: "https://www.gosuslugi.ru/",
+                        url: "https://lk.gosuslugi.ru/profile/personal",
                         botId: 0,
                         chatId: 0
                     )
                 } else {
-                    statusText = "Мини-приложение «Цифровой ID» доступно через официальный клиент MAX или портал Госуслуг — нажмите кнопку ниже."
+                    statusText = "Нажмите кнопку ниже, чтобы открыть Цифровой ID и документы через Госуслуги прямо внутри Flux."
                 }
             }
         }

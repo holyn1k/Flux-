@@ -2498,7 +2498,15 @@ fun MiniAppWebViewDialog(
                                                 view?.loadUrl(upgraded)
                                                 true
                                             }
-                                            "mailto", "tel", "gosuslugi", "esia", "max", "oneme" -> {
+                                            "max", "oneme" -> {
+                                                // Keep MAX deep links inside Flux instead of bouncing out to ru.oneme.app
+                                                if (onOpenInAppLink != null) {
+                                                    onDismiss()
+                                                    onOpenInAppLink.invoke(targetStr)
+                                                }
+                                                true
+                                            }
+                                            "mailto", "tel", "gosuslugi", "esia" -> {
                                                 runCatching {
                                                     context.startActivity(Intent(Intent.ACTION_VIEW, targetUri))
                                                 }

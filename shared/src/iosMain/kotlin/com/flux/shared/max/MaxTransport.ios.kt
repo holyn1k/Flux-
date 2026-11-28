@@ -577,6 +577,10 @@ actual fun platformIsVpnActive(): Boolean = false
 actual fun platformNetworkRouteLabel(): String =
     if (iosVpnBypassEnabled) "Прямой маршрут MAX (без прокси)" else "Системный маршрут iOS"
 
+actual fun platformSetNetworkChangeListener(listener: () -> Unit) {
+    // iOS NSURLSession / NWConnection handles cellular/Wi-Fi handoffs via system path monitor
+}
+
 actual fun platformDeviceProfile(): MaxDeviceProfile {
     val lang = (NSLocale.currentLocale.languageCode ?: "ru").ifBlank { "ru" }
     val dev = UIDevice.currentDevice
