@@ -182,11 +182,27 @@ class MaxClientEngine {
     private val pendingCallSignalingFrames = mutableListOf<String>()
     private val probedBotWebApps = HashSet<Long>()
 
+    private data class PendingTextOutboxItem(
+        val cid: Long,
+        val chatId: Long,
+        val text: String,
+        val entities: List<MaxTextEntity>,
+        val replyToMessageId: Long?,
+        val silent: Boolean,
+        val optimistic: MaxMessage,
+        val createdAtMs: Long,
+        var attempts: Int = 0
+    )
+
+    private val pendingTextOutbox = LinkedHashMap<Long, PendingTextOutboxItem>()
+    private var outboxFlushInFlight: Boolean = false
+
     private var seqCounter = 0
     private var started = false
     private var isSocketOpen = false
     private var isConnecting = false
     private var handshakeCompleted = false
+    private var sessionAuthenticated = false
     private var callsSeed: Long? = null
     private var clientSessionId: Int = Random.nextInt(1, 71)
     private var activeSlotPrefix = "default"
@@ -229,6 +245,12 @@ class MaxClientEngine {
     private var lastNetworkChangeHandledMs: Long = 0L
     private var rapidDisconnectStreak: Int = 0
 
+    private fun nextSeq(): Int {
+        seqCounter = (seqCounter + 1) and 0x7FFF
+        if (seqCounter == 0) seqCounter = 1
+        return seqCounter
+    }
+
     private fun restoreKnownVideoNoteIds() {
         val raw = storage.getString(slotKey(KEY_VIDEO_NOTE_IDS)) ?: return
         raw.split(',').forEach { token ->
@@ -269,13 +291,13 @@ class MaxClientEngine {
 
     private fun flushPendingServerReadMarks() {
         if (privacyGhostRead || pendingServerReadMarks.isEmpty()) return
-        val snapshot = pendingServerReadMarks.entries.toList()
+        val snapshot = pendingServerReadMarks.entries.take(5).toList()
         scope.launch {
-            if (!waitUntilConnected(4_500L)) return@launch
+            if (!waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 5_000L)) return@launch
             for ((cid, pair) in snapshot) {
-                if (!isSocketOpen || !handshakeCompleted) break
+                if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) break
                 sendServerChatMarkRead(cid, pair.first, pair.second)
-                delay(120L)
+                delay(300L)
             }
         }
     }
@@ -376,6 +398,11 @@ class MaxClientEngine {
     }
 
     fun setVpnBypassEnabled(enabled: Boolean) {
+        vpnBypassEnabledState = enabled
+        platformSetVpnBypassEnabled(enabled)
+    }
+
+    fun setVpnBypassEnabledByUser(enabled: Boolean) {
         val prev = vpnBypassEnabledState
         vpnBypassEnabledState = enabled
         platformSetVpnBypassEnabled(enabled)
@@ -657,6 +684,7 @@ class MaxClientEngine {
         isSocketOpen = false
         isConnecting = false
         handshakeCompleted = false
+        sessionAuthenticated = false
     }
 
     fun switchAccountSlot(accountSlotId: String) {
@@ -672,7 +700,10 @@ class MaxClientEngine {
         transportMode = negotiationMethods()[strategyIndex].transportKind
         closeActiveSockets()
         isSocketOpen = false
+        isConnecting = false
         handshakeCompleted = false
+        sessionAuthenticated = false
+        pendingTextOutbox.clear()
         usersById.clear()
         _currentUser.value = null
         _chats.value = emptyList()
@@ -1043,6 +1074,7 @@ class MaxClientEngine {
         isConnecting = true
         connectStartedAtMs = platformEpochMillis()
         handshakeCompleted = false
+        sessionAuthenticated = false
         val hasCachedReadyUi = _authStage.value == MaxAuthStage.Ready && _chats.value.isNotEmpty()
         if (!hasCachedReadyUi || reconnectAttempt >= 2) {
             _connectionStatus.value = if (reconnectAttempt == 0) {
@@ -1169,6 +1201,7 @@ class MaxClientEngine {
         isSocketOpen = false
         isConnecting = false
         handshakeCompleted = false
+        sessionAuthenticated = false
         lastConnectionError = if (transient) "переподключение к MAX" else reason
         pingJob?.cancel()
         realtimeSyncJob?.cancel()
@@ -1178,7 +1211,7 @@ class MaxClientEngine {
             else "Соединение разорвано: $reason"
         )
         val nowMs = platformEpochMillis()
-        if (wasAuthenticated && lastLoginSuccessAtMs > 0L && (nowMs - lastLoginSuccessAtMs) < 15_000L) {
+        if (wasAuthenticated && lastLoginSuccessAtMs > 0L && (nowMs - lastLoginSuccessAtMs) < 12_000L) {
             rapidDisconnectStreak++
         } else {
             rapidDisconnectStreak = 0
@@ -1188,8 +1221,7 @@ class MaxClientEngine {
             val recentlyHealthyOnThisRoute = wasAuthenticated &&
                 lastLoginSuccessAtMs > 0L &&
                 (nowMs - lastLoginSuccessAtMs) < 60_000L
-            // Rotate immediately when a carrier blocks raw TCP (no recent healthy session on this route);
-            // wait 2 failures only if this exact route was working moments ago.
+            // Rotate immediately when a carrier/VPN blocks raw TCP; wait 2 failures only if this route just worked.
             val rotateThreshold = if (recentlyHealthyOnThisRoute) 2 else 1
             if (!pendingQrAuthOnOpen && consecutiveHandshakeFailures >= rotateThreshold) {
                 advanceConnectionStrategy()
@@ -1202,11 +1234,12 @@ class MaxClientEngine {
             }
         } else {
             consecutiveHandshakeFailures = 0
-            if (!pendingQrAuthOnOpen && (reconnectAttempt >= 3 || rapidDisconnectStreak >= 3)) {
+            if (!pendingQrAuthOnOpen && (reconnectAttempt >= 2 || rapidDisconnectStreak >= 2)) {
                 advanceConnectionStrategy()
             }
             if (reconnectAttempt >= 4 || rapidDisconnectStreak >= 4) {
                 storage.remove(slotKey(KEY_CONFIG_HASH))
+                storage.remove(slotKey(KEY_STABLE_STRATEGY_ID))
             }
         }
         if (_authStage.value is MaxAuthStage.Loading &&
@@ -1228,13 +1261,20 @@ class MaxClientEngine {
         reconnectJob = scope.launch {
             val effectiveStep = maxOf(reconnectAttempt, rapidDisconnectStreak)
             val delayMs = if (fastRetry) {
-                700L
+                500L
+            } else if (isAppInForeground) {
+                when (effectiveStep) {
+                    0 -> 700L
+                    1 -> 1500L
+                    2 -> 2500L
+                    3 -> 4000L
+                    else -> 5000L
+                }
             } else {
                 when (effectiveStep) {
-                    0 -> 1500L
-                    1 -> 3000L
-                    2 -> 6000L
-                    3 -> 10000L
+                    0 -> 2000L
+                    1 -> 4000L
+                    2 -> 8000L
                     else -> 15000L
                 }
             }
@@ -1399,6 +1439,8 @@ class MaxClientEngine {
             return
         }
         lastForcedLogoutAtMs = now
+        sessionAuthenticated = false
+        pendingTextOutbox.clear()
         realtimeSyncJob?.cancel()
         isRealtimeSyncInFlight = false
         storage.remove(slotKey(KEY_AUTH_TOKEN))
@@ -1436,6 +1478,11 @@ class MaxClientEngine {
                 )
                 if (res.isSuccess) {
                     failedPings = 0
+                    rapidDisconnectStreak = 0
+                    reconnectAttempt = 0
+                    if (sessionAuthenticated && _connectionStatus.value != MaxConnectionStatus.READY) {
+                        _connectionStatus.value = MaxConnectionStatus.READY
+                    }
                     storage.putString(slotKey(KEY_STABLE_STRATEGY_ID), currentMethod().id)
                 } else if (isSocketOpen) {
                     failedPings++
@@ -1451,7 +1498,7 @@ class MaxClientEngine {
     }
 
     private suspend fun refreshSingleChatReadMarks(chatId: Long) {
-        if (!isSocketOpen || !handshakeCompleted || chatId == 0L) return
+        if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated || chatId == 0L) return
         val res = sendRequest(
             MaxOpcode.CHAT_INFO,
             buildJsonObject {
@@ -1486,9 +1533,9 @@ class MaxClientEngine {
         realtimeSyncJob?.cancel()
         realtimeSyncJob = scope.launch {
             var tick = 0
-            while (started && isSocketOpen && handshakeCompleted) {
-                delay(12_000L)
-                if (!started || !isSocketOpen || !handshakeCompleted) break
+            while (started && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
+                delay(15_000L)
+                if (!started || !isSocketOpen || !handshakeCompleted || !sessionAuthenticated) break
                 if (!isAppInForeground || _authStage.value != MaxAuthStage.Ready) continue
                 if (isRealtimeSyncInFlight) continue
                 isRealtimeSyncInFlight = true
@@ -1496,25 +1543,22 @@ class MaxClientEngine {
                     tick++
                     val activeCid = openChatId
                     if (activeCid != null) {
-                        // Gentle CHAT_INFO every 12s updates live read checkmarks without hammering MAX
+                        // Gentle CHAT_INFO every 15s updates live read checkmarks without hammering MAX
                         runCatching { refreshSingleChatReadMarks(activeCid) }
                         val latestChatMsgId = _chats.value.firstOrNull { it.id == activeCid }?.lastMessageId ?: 0L
                         val msgChanged = latestChatMsgId != 0L && latestChatMsgId != lastOpenChatKnownMsgId
                         if (msgChanged) {
                             lastOpenChatKnownMsgId = latestChatMsgId
                         }
-                        if (msgChanged || tick % 5 == 0) {
+                        if (msgChanged || tick % 4 == 0) {
                             runCatching { refreshChatHistory(activeCid) }
                         }
                         if (tick % 8 == 0) {
                             runCatching { refreshChats() }
                         }
-                    } else if (tick % 8 == 0) {
-                        // Refresh chat list every ~96s when browsing list (push NOTIF_MESSAGE handles live updates)
+                    } else if (tick % 6 == 0) {
+                        // Refresh chat list periodically (push NOTIF_MESSAGE handles instant live updates)
                         runCatching { refreshChats() }
-                    }
-                    if (tick % 30 == 0) {
-                        runCatching { fetchStories() }
                     }
                 } finally {
                     isRealtimeSyncInFlight = false
@@ -1523,29 +1567,66 @@ class MaxClientEngine {
         }
     }
 
-    private suspend fun waitUntilConnected(maxWaitMs: Long = 5_000L): Boolean {
-        if (isSocketOpen && handshakeCompleted) return true
+    private fun isPreAuthOpcode(opcode: Int): Boolean = when (opcode) {
+        MaxOpcode.SESSION_INIT,
+        MaxOpcode.PING,
+        MaxOpcode.LOGIN,
+        MaxOpcode.AUTH_REQUEST,
+        MaxOpcode.AUTH,
+        MaxOpcode.AUTH_CONFIRM,
+        MaxOpcode.AUTH_LOGIN_CHECK_PASSWORD,
+        MaxOpcode.AUTH_VALIDATE_PASSWORD,
+        MaxOpcode.QR_AUTH_REQUEST,
+        MaxOpcode.QR_AUTH_POLL,
+        MaxOpcode.LOGIN_BY_QR,
+        MaxOpcode.LOGOUT -> true
+        else -> false
+    }
+
+    private suspend fun waitUntilReadyForRpc(
+        requireLogin: Boolean,
+        maxWaitMs: Long = 8_000L
+    ): Boolean {
+        fun isReadyNow(): Boolean = isSocketOpen && handshakeCompleted && (!requireLogin || sessionAuthenticated)
+        if (isReadyNow()) return true
         if (started && !isSocketOpen && !isConnecting) {
+            reconnectJob?.cancel()
             connectSocket()
         }
         val deadline = platformEpochMillis() + maxWaitMs
         while (platformEpochMillis() < deadline) {
-            if (isSocketOpen && handshakeCompleted) return true
+            if (isReadyNow()) return true
+            if (started && !isSocketOpen && !isConnecting && reconnectJob?.isActive != true) {
+                connectSocket()
+            }
             delay(120L)
         }
-        return isSocketOpen
+        return isReadyNow()
     }
 
+    private suspend fun waitUntilConnected(maxWaitMs: Long = 5_000L): Boolean =
+        waitUntilReadyForRpc(requireLogin = false, maxWaitMs = maxWaitMs)
+
     private suspend fun sendRequest(opcode: Int, payload: JsonObject): Result<JsonObject> {
-        if (!isSocketOpen) {
-            if (opcode != MaxOpcode.SESSION_INIT && opcode != MaxOpcode.PING) {
-                waitUntilConnected(4_000L)
+        val needsHandshake = opcode != MaxOpcode.SESSION_INIT
+        val needsLogin = !isPreAuthOpcode(opcode) && !storage.getString(slotKey(KEY_AUTH_TOKEN)).isNullOrBlank()
+        if (needsHandshake) {
+            val ready = isSocketOpen && handshakeCompleted && (!needsLogin || sessionAuthenticated)
+            if (!ready) {
+                val waitBudget = if (opcode == MaxOpcode.MSG_SEND) 10_000L else 6_000L
+                val ok = if (opcode == MaxOpcode.PING) {
+                    false
+                } else {
+                    waitUntilReadyForRpc(requireLogin = needsLogin, maxWaitMs = waitBudget)
+                }
+                if (!ok) {
+                    return Result.failure(IllegalStateException("Нет подключения к серверу MAX"))
+                }
             }
-            if (!isSocketOpen) {
-                return Result.failure(IllegalStateException("Нет подключения к серверу MAX"))
-            }
+        } else if (!isSocketOpen) {
+            return Result.failure(IllegalStateException("Нет подключения к серверу MAX"))
         }
-        val seq = ++seqCounter
+        val seq = nextSeq()
         val deferred = CompletableDeferred<Result<JsonObject>>()
         pendingResponses[seq] = deferred
         val sent = when (transportMode) {
@@ -1582,7 +1663,7 @@ class MaxClientEngine {
         if (!isSocketOpen) {
             return Result.failure(IllegalStateException("Нет подключения к серверу MAX"))
         }
-        val seq = ++seqCounter
+        val seq = nextSeq()
         val deferred = CompletableDeferred<Result<JsonObject>>()
         pendingResponses[seq] = deferred
         val sent = when (transportMode) {
@@ -1665,6 +1746,9 @@ class MaxClientEngine {
 
     private fun handleIncomingMaxFrame(frame: MaxFrame) {
         lastFrameReceivedMs = platformEpochMillis()
+        if (isSocketOpen && handshakeCompleted && sessionAuthenticated && _connectionStatus.value != MaxConnectionStatus.READY) {
+            _connectionStatus.value = MaxConnectionStatus.READY
+        }
         if (frame.cmd == MaxCmd.RESPONSE || frame.cmd == MaxCmd.ERROR) {
             val waiter = pendingResponses.remove(frame.seq)
             if (waiter != null) {
@@ -2144,9 +2228,16 @@ class MaxClientEngine {
     // --- Authentication Flows (Phone + SMS, QR Web Auth, 2FA, Registration) ---
 
     fun retryConnectionNow() {
+        reconnectJob?.cancel()
         reconnectAttempt = 0
-        strategyIndex = 0
+        rapidDisconnectStreak = 0
         lastConnectionError = null
+        // If we're already struggling on the current route, step to the next transport (e.g. TCP <-> WebSocket)
+        if (!sessionAuthenticated || !isSocketOpen) {
+            advanceConnectionStrategy()
+        } else {
+            strategyIndex = preferredInitialStrategyIndex()
+        }
         connectSocket()
     }
 
@@ -2734,24 +2825,32 @@ class MaxClientEngine {
             applyLoginOrSyncPayload(payload)
 
             val nowMs = platformEpochMillis()
-            if (lastLoginSuccessAtMs == 0L || (nowMs - lastLoginSuccessAtMs) > 20_000L) {
-                reconnectAttempt = 0
+            if (lastLoginSuccessAtMs == 0L || (nowMs - lastLoginSuccessAtMs) > 15_000L) {
                 rapidDisconnectStreak = 0
             }
+            reconnectAttempt = 0
             lastLoginSuccessAtMs = nowMs
             consecutiveLoginFailures = 0
+            sessionAuthenticated = true
             _authStage.value = MaxAuthStage.Ready
             _connectionStatus.value = MaxConnectionStatus.READY
             startRealtimeSyncLoop()
 
-            // Run secondary LOGIN2 sync asynchronously so UI never stalls in "Синхронизация…"
+            // Deliver any messages queued while the connection was recovering
+            if (pendingTextOutbox.isNotEmpty()) {
+                scope.launch { flushPendingTextOutbox() }
+            }
+
+            // Run secondary LOGIN2 sync only on TCP binary after a short settle delay
             val login2Flags = payload.obj("login2Flags")
-            if (login2Flags != null) {
+            if (transportMode == MaxTransportKind.TCP_BINARY && login2Flags != null) {
                 val needProfile = login2Flags.boolOrNull("profileEnabled") ?: false
                 val contactEnabled = login2Flags.boolOrNull("contactEnabled") ?: false
                 val configEnabled = login2Flags.boolOrNull("configEnabled") ?: false
                 if (needProfile || contactEnabled || configEnabled) {
                     scope.launch {
+                        delay(350L)
+                        if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) return@launch
                         val savedHash = storage.getString(slotKey(KEY_CONFIG_HASH)) ?: MaxEndpoints.DEFAULT_CONFIG_HASH
                         runCatching {
                             sendRequest(
@@ -2772,44 +2871,26 @@ class MaxClientEngine {
                 }
             }
 
+            // Keep post-login traffic strictly minimal (just like v1.1/v1.2) so MAX never drops the socket:
+            // hydrate missing peer names, fetch folders once if empty, and gently flush pending read marks.
+            // 2FA details, stories, and sticker sets are loaded lazily when those screens/pickers are opened.
             scope.launch {
-                hydrateMissingChatPeers()
-            }
-            // Stagger non-critical background syncs so reconnects NEVER flood MAX or drop the socket
-            if ((nowMs - lastStoriesRefreshMs) > 90_000L) {
-                scope.launch {
-                    delay(4_500L)
-                    if (isSocketOpen && handshakeCompleted && _authStage.value == MaxAuthStage.Ready) {
-                        fetchStories()
-                    }
-                }
-            }
-            if (_stickerSets.value.isEmpty() || (nowMs - lastStickerSyncMs) > 15 * 60_000L) {
-                scope.launch {
-                    delay(6_500L)
-                    if (isSocketOpen && handshakeCompleted && _authStage.value == MaxAuthStage.Ready) {
-                        runCatching { fetchStickerSets(forceRefresh = _stickerSets.value.isEmpty()) }
-                    }
+                delay(500L)
+                if (isSocketOpen && handshakeCompleted && sessionAuthenticated) {
+                    hydrateMissingChatPeers()
                 }
             }
             if (_folders.value.isEmpty()) {
                 scope.launch {
-                    delay(1_800L)
-                    if (isSocketOpen && handshakeCompleted) fetchFolders()
+                    delay(1_500L)
+                    if (isSocketOpen && handshakeCompleted && sessionAuthenticated) fetchFolders()
                 }
             }
             if (pendingServerReadMarks.isNotEmpty()) {
                 scope.launch {
-                    delay(900L)
-                    flushPendingServerReadMarks()
-                }
-            }
-            // Silently sync 2FA cloud password status after login so Security settings shows accurate state immediately
-            if (!_twoFactorStatus.value.isLoaded) {
-                scope.launch {
-                    delay(3_200L)
-                    if (isSocketOpen && handshakeCompleted && _authStage.value == MaxAuthStage.Ready) {
-                        runCatching { fetchTwoFactorStatus() }
+                    delay(2_200L)
+                    if (isSocketOpen && handshakeCompleted && sessionAuthenticated) {
+                        flushPendingServerReadMarks()
                     }
                 }
             }
@@ -3082,6 +3163,8 @@ class MaxClientEngine {
     fun logout() {
         realtimeSyncJob?.cancel()
         isRealtimeSyncInFlight = false
+        sessionAuthenticated = false
+        pendingTextOutbox.clear()
         scope.launch {
             runCatching { sendRequest(MaxOpcode.LOGOUT, buildJsonObject { }) }
             storage.remove(slotKey(KEY_AUTH_TOKEN))
@@ -3491,6 +3574,18 @@ class MaxClientEngine {
         )
         if (effectiveScheduledMs == null) {
             upsertMessage(chatId, optimistic)
+            pendingTextOutbox[cid] = PendingTextOutboxItem(
+                cid = cid,
+                chatId = chatId,
+                text = finalText,
+                entities = finalEntities,
+                replyToMessageId = replyToMessageId,
+                silent = silent,
+                optimistic = optimistic,
+                createdAtMs = platformEpochMillis()
+            )
+            scope.launch { flushPendingTextOutbox() }
+            return
         }
 
         scope.launch {
@@ -3507,12 +3602,10 @@ class MaxClientEngine {
                         put("messageId", JsonPrimitive(replyToMessageId))
                     })
                 }
-                if (effectiveScheduledMs != null) {
-                    put("delayedAttributes", buildJsonObject {
-                        put("timeToFire", JsonPrimitive(effectiveScheduledMs))
-                        put("notifySender", JsonPrimitive(true))
-                    })
-                }
+                put("delayedAttributes", buildJsonObject {
+                    put("timeToFire", JsonPrimitive(effectiveScheduledMs))
+                    put("notifySender", JsonPrimitive(true))
+                })
             }
             val res = sendRequest(
                 MaxOpcode.MSG_SEND,
@@ -3523,43 +3616,116 @@ class MaxClientEngine {
                 }
             )
             res.onSuccess { p ->
-                if (effectiveScheduledMs != null) {
-                    val serverMsg = p.obj("message")?.let { MaxMappers.parseMessage(it, chatId, myId, usersById) }
-                    val scheduledMsg = (serverMsg ?: optimistic).copy(
-                        isSending = false,
-                        isScheduled = true,
-                        scheduledAtSec = effectiveScheduledMs / 1000L,
-                        entities = if (serverMsg != null && serverMsg.entities.isNotEmpty()) serverMsg.entities else finalEntities
-                    )
-                    upsertScheduledMessage(chatId, scheduledMsg)
-                    _errors.tryEmit("Отложенное сообщение запланировано")
-                    return@onSuccess
-                }
                 val serverMsg = p.obj("message")?.let { MaxMappers.parseMessage(it, chatId, myId, usersById) }
-                val finalMsg = when {
-                    serverMsg != null && serverMsg.entities.isEmpty() && finalEntities.isNotEmpty() ->
-                        serverMsg.copy(entities = finalEntities)
-                    serverMsg != null -> serverMsg
-                    else -> optimistic.copy(isSending = false)
+                val scheduledMsg = (serverMsg ?: optimistic).copy(
+                    isSending = false,
+                    isScheduled = true,
+                    scheduledAtSec = effectiveScheduledMs / 1000L,
+                    entities = if (serverMsg != null && serverMsg.entities.isNotEmpty()) serverMsg.entities else finalEntities
+                )
+                upsertScheduledMessage(chatId, scheduledMsg)
+                _errors.tryEmit("Отложенное сообщение запланировано")
+            }.onFailure {
+                val localScheduled = optimistic.copy(
+                    isSending = false,
+                    isScheduled = true,
+                    scheduledAtSec = effectiveScheduledMs / 1000L
+                )
+                upsertScheduledMessage(chatId, localScheduled)
+                armLocalScheduledDispatch(localScheduled)
+                _errors.tryEmit("Отложенное сообщение сохранено в очередь")
+            }
+        }
+    }
+
+    private fun isRetryableSendError(err: Throwable?): Boolean {
+        if (err is MaxProtocolException) {
+            val code = err.errorCode.lowercase()
+            return code.contains("timeout") || code.contains("proto.state") || code.contains("service.unavailable")
+        }
+        val msg = err?.message.orEmpty().lowercase()
+        return isTransientSocketDrop(msg) ||
+            msg.contains("нет подключения") ||
+            msg.contains("переподключается") ||
+            msg.contains("разорвано") ||
+            msg.contains("вовремя") ||
+            msg.contains("отправки пакета")
+    }
+
+    private suspend fun flushPendingTextOutbox() {
+        if (outboxFlushInFlight) return
+        outboxFlushInFlight = true
+        try {
+            while (pendingTextOutbox.isNotEmpty()) {
+                val item = pendingTextOutbox.values.firstOrNull() ?: break
+                val ready = waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 12_000L)
+                if (!ready) {
+                    item.attempts++
+                    if (item.attempts >= 3) {
+                        pendingTextOutbox.remove(item.cid)
+                        replaceOptimisticMessage(item.chatId, item.cid, item.optimistic.copy(isSending = false, isFailed = true))
+                        _errors.tryEmit("Не удалось отправить сообщение: нет соединения с MAX")
+                    } else {
+                        // Leave queued in pendingTextOutbox — will auto-flush on next LOGIN success
+                        break
+                    }
+                    continue
                 }
-                replaceOptimisticMessage(chatId, cid, finalMsg)
-                updateChatFromIncomingMessage(chatId, finalMsg)
-            }.onFailure { err ->
-                if (effectiveScheduledMs != null) {
-                    // Fallback: queue locally and auto-dispatch at the scheduled time
-                    val localScheduled = optimistic.copy(
-                        isSending = false,
-                        isScheduled = true,
-                        scheduledAtSec = effectiveScheduledMs / 1000L
-                    )
-                    upsertScheduledMessage(chatId, localScheduled)
-                    armLocalScheduledDispatch(localScheduled)
-                    _errors.tryEmit("Отложенное сообщение сохранено в очередь")
+
+                val myId = _currentUser.value?.id ?: 0L
+                val elementsJson = MaxMappers.encodeEntitiesToJson(item.entities, item.text.length)
+                val messageObj = buildJsonObject {
+                    put("text", JsonPrimitive(item.text))
+                    put("cid", JsonPrimitive(item.cid))
+                    put("elements", elementsJson)
+                    put("attaches", JsonArray(emptyList()))
+                    if (item.replyToMessageId != null && item.replyToMessageId > 0L) {
+                        put("link", buildJsonObject {
+                            put("type", JsonPrimitive("REPLY"))
+                            put("chatId", JsonPrimitive(item.chatId))
+                            put("messageId", JsonPrimitive(item.replyToMessageId))
+                        })
+                    }
+                }
+                val res = sendRequest(
+                    MaxOpcode.MSG_SEND,
+                    buildJsonObject {
+                        put("chatId", JsonPrimitive(item.chatId))
+                        put("message", messageObj)
+                        put("notify", JsonPrimitive(!item.silent))
+                    }
+                )
+                if (res.isSuccess) {
+                    pendingTextOutbox.remove(item.cid)
+                    val p = res.getOrNull()
+                    val serverMsg = p?.obj("message")?.let { MaxMappers.parseMessage(it, item.chatId, myId, usersById) }
+                    val finalMsg = when {
+                        serverMsg != null && serverMsg.entities.isEmpty() && item.entities.isNotEmpty() ->
+                            serverMsg.copy(entities = item.entities)
+                        serverMsg != null -> serverMsg
+                        else -> item.optimistic.copy(isSending = false)
+                    }
+                    replaceOptimisticMessage(item.chatId, item.cid, finalMsg)
+                    updateChatFromIncomingMessage(item.chatId, finalMsg)
                 } else {
-                    replaceOptimisticMessage(chatId, cid, optimistic.copy(isSending = false, isFailed = true))
-                    _errors.tryEmit(err.message ?: "Ошибка отправки")
+                    val err = res.exceptionOrNull()
+                    item.attempts++
+                    if (isRetryableSendError(err) && item.attempts < 3) {
+                        if (!isSocketOpen && !isConnecting && started) {
+                            reconnectJob?.cancel()
+                            connectSocket()
+                        }
+                        delay(800L)
+                        continue
+                    } else {
+                        pendingTextOutbox.remove(item.cid)
+                        replaceOptimisticMessage(item.chatId, item.cid, item.optimistic.copy(isSending = false, isFailed = true))
+                        _errors.tryEmit(err?.message ?: "Ошибка отправки")
+                    }
                 }
             }
+        } finally {
+            outboxFlushInFlight = false
         }
     }
 
@@ -5341,70 +5507,37 @@ class MaxClientEngine {
     }
 
     private suspend fun sendServerChatMarkRead(chatId: Long, readMarkMs: Long, lastId: Long): Boolean {
-        if (!isSocketOpen || !handshakeCompleted) {
-            if (!waitUntilConnected(4_500L)) return false
+        if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
+            if (!waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 4_500L)) return false
         }
-        if (!isSocketOpen || !handshakeCompleted) return false
+        if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) return false
 
-        val nowMs = platformEpochMillis()
-        val safeCatchUpMs = maxOf(readMarkMs, nowMs)
-        val payloads = buildList {
-            // 1. Official MAX Web/Mobile CHAT_MARK (50) with READ_MESSAGE + setAsUnread=false + string messageId
-            add(
+        val primaryPayload = buildJsonObject {
+            put("type", JsonPrimitive("READ_MESSAGE"))
+            put("chatId", JsonPrimitive(chatId))
+            put("mark", JsonPrimitive(readMarkMs))
+            put("setAsUnread", JsonPrimitive(false))
+            if (lastId > 0L) put("messageId", JsonPrimitive(lastId.toString()))
+        }
+
+        var res = sendRequest(MaxOpcode.CHAT_MARK_READ, primaryPayload)
+        if (res.isFailure && isSocketOpen && handshakeCompleted && sessionAuthenticated && lastId > 0L) {
+            // Single clean fallback with numeric messageId if server rejected string messageId
+            res = sendRequest(
+                MaxOpcode.CHAT_MARK_READ,
                 buildJsonObject {
-                    put("type", JsonPrimitive("READ_MESSAGE"))
                     put("chatId", JsonPrimitive(chatId))
                     put("mark", JsonPrimitive(readMarkMs))
-                    put("setAsUnread", JsonPrimitive(false))
-                    if (lastId > 0L) put("messageId", JsonPrimitive(lastId.toString()))
-                }
-            )
-            // 2. Numeric messageId + setAsUnread=false + fresh catch-up mark (handles PyMax/TCP & mobile builds)
-            if (lastId > 0L) {
-                add(
-                    buildJsonObject {
-                        put("chatId", JsonPrimitive(chatId))
-                        put("mark", JsonPrimitive(safeCatchUpMs))
-                        put("messageId", JsonPrimitive(lastId))
-                        put("setAsUnread", JsonPrimitive(false))
-                    }
-                )
-                add(
-                    buildJsonObject {
-                        put("type", JsonPrimitive("READ_MESSAGE"))
-                        put("chatId", JsonPrimitive(chatId))
-                        put("mark", JsonPrimitive(readMarkMs + 1_000L))
-                        put("messageId", JsonPrimitive(lastId))
-                    }
-                )
-            }
-            // 3. Pure timestamp catch-up (guarantees all older unread messages up to now are cleared on server)
-            add(
-                buildJsonObject {
-                    put("chatId", JsonPrimitive(chatId))
-                    put("mark", JsonPrimitive(maxOf(readMarkMs + 2_000L, nowMs + 1_000L)))
-                    put("setAsUnread", JsonPrimitive(false))
+                    put("messageId", JsonPrimitive(lastId))
                 }
             )
         }
 
-        var confirmedZero = false
-        var bestServerMark = readMarkMs
-        var lastServerUnread: Int? = null
-
-        for (payload in payloads) {
-            if (!isSocketOpen) break
-            val res = sendRequest(MaxOpcode.CHAT_MARK_READ, payload)
-            val p = res.getOrNull() ?: continue
-            val srvMark = p.longOrNull("mark")?.let { if (it in 1L..9_999_999_999L) it * 1000L else it } ?: readMarkMs
-            if (srvMark > bestServerMark) bestServerMark = srvMark
-            val srvUnread = p.intOrNull("unread")
-            lastServerUnread = srvUnread
-            if (srvUnread == null || srvUnread <= 0) {
-                confirmedZero = true
-                break
-            }
-        }
+        val p = res.getOrNull() ?: return false
+        val srvMark = p.longOrNull("mark")?.let { if (it in 1L..9_999_999_999L) it * 1000L else it } ?: readMarkMs
+        val bestServerMark = maxOf(readMarkMs, srvMark)
+        val srvUnread = p.intOrNull("unread")
+        val confirmedZero = srvUnread == null || srvUnread <= 0
 
         if (confirmedZero) {
             pendingServerReadMarks.remove(chatId)
@@ -5416,11 +5549,10 @@ class MaxClientEngine {
             }
             return true
         }
-        // Even if server still reported unread > 0, keep it in pendingServerReadMarks so next reconnect retries cleanly
-        if (lastServerUnread != null && lastServerUnread > 0) {
+        if (srvUnread != null && srvUnread > 0) {
             _chats.value = _chats.value.map {
                 if (it.id == chatId) {
-                    it.copy(unreadCount = if (chatId == openChatId) 0 else lastServerUnread)
+                    it.copy(unreadCount = if (chatId == openChatId) 0 else srvUnread)
                 } else it
             }
         }

@@ -621,6 +621,7 @@ fun FluxRootApp(
                             accounts = prefs.accounts,
                             activeAccountId = prefs.activeAccountId,
                             connectionState = connectionState,
+                            onRetryConnection = { viewModel.retryConnection() },
                             selectedTab = selectedTab,
                             searchQuery = searchQuery,
                             globalSearchResults = globalSearchResults,

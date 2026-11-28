@@ -1535,7 +1535,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     fun setVpnBypassEnabled(enabled: Boolean) {
         viewModelScope.launch {
             prefsRepo.setVpnBypassEnabled(enabled)
-            max.setVpnBypassEnabled(enabled)
+            max.setVpnBypassEnabledByUser(enabled)
         }
     }
 

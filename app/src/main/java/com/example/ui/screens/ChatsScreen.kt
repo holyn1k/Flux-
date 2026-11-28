@@ -183,6 +183,7 @@ fun ChatsScreen(
     accounts: List<AccountSlotUi> = emptyList(),
     activeAccountId: String = "default",
     connectionState: ConnectionUiState,
+    onRetryConnection: () -> Unit = {},
     selectedTab: ChatFilterTab,
     searchQuery: String,
     globalSearchResults: List<ChatItemUi>?,
@@ -828,6 +829,7 @@ fun ChatsScreen(
                                     ConnectionUiState.READY -> strings.connected
                                 }
                                 Surface(
+                                    onClick = onRetryConnection,
                                     shape = CircleShape,
                                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                                     modifier = Modifier.testTag("chats_connection_status")

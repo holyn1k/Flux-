@@ -9,6 +9,7 @@ import android.os.Build
 import com.flux.shared.AndroidSharedStorageHolder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -190,7 +191,6 @@ internal object MaxNetworkRouter {
                     val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
                     if (caps != null) vpnNetworks[network] = caps
                     if (wasEmpty) {
-                        strictVpnLockdownUntilMs = 0L
                         applyProcessNetworkBinding()
                     }
                 }
@@ -379,13 +379,18 @@ internal object MaxNetworkRouter {
             else -> emptyList()
         }
         val combined = LinkedHashMap<String, InetAddress>()
-        resolved.forEach { addr ->
+        // Prefer IPv4 first on mobile carriers (many 4G/5G APNs advertise AAAA that stalls on raw TCP:443)
+        // while keeping IPv6 fallbacks intact for IPv6-only/NAT64 networks.
+        resolved.filterIsInstance<Inet4Address>().forEach { addr ->
             addr.hostAddress?.let { combined[it] = addr }
         }
         extraIps.forEach { ip ->
             runCatching { InetAddress.getByName(ip) }.getOrNull()?.let { addr ->
                 addr.hostAddress?.let { combined.putIfAbsent(it, addr) }
             }
+        }
+        resolved.filterNot { it is Inet4Address }.forEach { addr ->
+            addr.hostAddress?.let { combined.putIfAbsent(it, addr) }
         }
         return combined.values.toList()
     }
@@ -456,9 +461,10 @@ private object SharedOkHttp {
     private val defaultWsClient: OkHttpClient = OkHttpClient.Builder()
         .dns(MaxNetworkBoundDns(null))
         .sslSocketFactory(MaxTlsTrust.socketFactory, MaxTlsTrust.trustManager)
-        .connectTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -521,13 +527,16 @@ private object SharedOkHttp {
 fun platformMaxOkHttpClient(): OkHttpClient = SharedOkHttp.httpClientForCurrentRoute()
 
 actual class PlatformWebSocket actual constructor() {
+    @Volatile
     private var webSocket: WebSocket? = null
+    private val connectGen = AtomicInteger(0)
     @Volatile
     private var closedManually = false
 
     actual fun connect(url: String, origin: String, userAgent: String, listener: MaxWebSocketListener) {
         close()
         closedManually = false
+        val myGen = connectGen.incrementAndGet()
         val request = Request.Builder()
             .url(url)
             .header("Origin", origin)
@@ -536,21 +545,27 @@ actual class PlatformWebSocket actual constructor() {
 
         val routeCandidates = SharedOkHttp.wsClientsForCurrentRoute()
         fun attemptConnect(index: Int) {
-            if (closedManually || index >= routeCandidates.size) return
+            if (closedManually || connectGen.get() != myGen || index >= routeCandidates.size) return
             val (boundNet, client) = routeCandidates[index]
             var opened = false
             webSocket = client.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
+                    if (closedManually || connectGen.get() != myGen) {
+                        runCatching { webSocket.close(1000, "stale") }
+                        return
+                    }
                     opened = true
                     if (boundNet != null) MaxNetworkRouter.markWorkingDirectNetwork(boundNet)
                     listener.onOpen()
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (closedManually || connectGen.get() != myGen) return
                     listener.onMessage(text)
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    if (closedManually || connectGen.get() != myGen) return
                     listener.onClosed(reason.ifBlank { "code=$code" })
                 }
 
@@ -559,7 +574,8 @@ actual class PlatformWebSocket actual constructor() {
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    if (!opened && !closedManually) {
+                    if (closedManually || connectGen.get() != myGen) return
+                    if (!opened) {
                         if (boundNet != null && MaxNetworkRouter.isVpnActive()) {
                             MaxNetworkRouter.reportDirectNetworkBlockedByOs(t)
                         }
@@ -581,8 +597,10 @@ actual class PlatformWebSocket actual constructor() {
 
     actual fun close() {
         closedManually = true
-        runCatching { webSocket?.close(1000, "client close") }
+        connectGen.incrementAndGet()
+        val prev = webSocket
         webSocket = null
+        runCatching { prev?.close(1000, "client close") }
     }
 }
 
@@ -748,7 +766,7 @@ actual class PlatformBinarySocket actual constructor() {
                         keepAlive = true
                         soTimeout = 10_000
                     }
-                    candidate.connect(InetSocketAddress(directAddr, port), 2_200)
+                    candidate.connect(InetSocketAddress(directAddr, port), 1_800)
                     MaxNetworkRouter.markWorkingDirectNetwork(directNet)
                     return candidate
                 } catch (t: Throwable) {
@@ -768,9 +786,9 @@ actual class PlatformBinarySocket actual constructor() {
                 candidate = Socket().apply {
                     tcpNoDelay = true
                     keepAlive = true
-                    soTimeout = 15_000
+                    soTimeout = 12_000
                 }
-                candidate.connect(InetSocketAddress(addr, port), 6_000)
+                candidate.connect(InetSocketAddress(addr, port), 4_500)
                 return candidate
             } catch (t: Throwable) {
                 runCatching { candidate?.close() }
