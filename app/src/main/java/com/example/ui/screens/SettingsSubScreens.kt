@@ -865,11 +865,9 @@ fun SecuritySettingsScreen(
                                     Text(
                                         text = when (connectionProtocolMode) {
                                             com.flux.shared.max.MaxConnectionProtocolMode.LEGACY_V12 ->
-                                                "Старый (как в 1.1 и 1.2) • api.oneme.ru"
-                                            com.flux.shared.max.MaxConnectionProtocolMode.WEBSOCKET_STABLE ->
-                                                "WebSocket (web.max.ru) • ws-api.oneme.ru"
+                                                "Старый (как в 1.1 и 1.2) • TCP api.oneme.ru"
                                             com.flux.shared.max.MaxConnectionProtocolMode.MODERN_V13 ->
-                                                "Новый (1.3+) • api2.oneme.ru + авто-выбор"
+                                                "Новый (1.3+ • подпись MAX) • TCP api2.oneme.ru"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.primary
@@ -3237,8 +3235,7 @@ fun HelpAboutScreen(
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = "• Цифровой ID прямо под профилем в Настройках с QR-кодом и быстрым копированием\n" +
-                                "• Поиск аккаунтов MAX по цифровому ID (12345678, id12345678, #ID) в чатах и контактах\n" +
+                            text = "• Поиск аккаунтов MAX по цифровому ID (12345678, id12345678, #ID) в чатах и контактах\n" +
                                 "• Новый экран «Разрешения» для удобного запроса доступа к камере, микрофону, уведомлениям, контактам и геолокации\n" +
                                 "• Убрана зеркальность фронтальной камеры в кружках и видеозвонках\n" +
                                 "• Исправлено повторное воспроизведение анимированных стикеров после закрытия и повторного открытия чата\n" +

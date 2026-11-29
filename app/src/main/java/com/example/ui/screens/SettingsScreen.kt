@@ -61,12 +61,10 @@ import com.example.ui.theme.LocalFluxColors
 import com.example.ui.theme.RubikFontFamily
 
 import androidx.compose.material.icons.rounded.Badge
-import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.VerifiedUser
 
 enum class SettingsSection {
     PROFILE,
-    DIGITAL_ID,
     ACCOUNTS,
     SECURITY,
     TWO_FACTOR,
@@ -201,62 +199,6 @@ fun SettingsScreen(
                         imageVector = Icons.Rounded.ChevronRight,
                         contentDescription = strings.profile,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            // Digital ID quick-access card right under Profile
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpenSection(SettingsSection.DIGITAL_ID) }
-                    .testTag("settings_digital_id_card")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.QrCode2,
-                                contentDescription = "Цифровой ID",
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(21.dp)
-                            )
-                        }
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Цифровой ID",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        Text(
-                            text = if ((currentUser?.id ?: 0L) > 0L) {
-                                "ID: ${currentUser?.id} • QR-код и поиск по ID"
-                            } else {
-                                "Ваш цифровой ID, QR-код и поиск"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
                     )
                 }
             }

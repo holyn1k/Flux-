@@ -1257,9 +1257,8 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     fun setConnectionProtocolMode(mode: com.flux.shared.max.MaxConnectionProtocolMode) {
         max.setConnectionProtocolMode(mode, reconnectIfChanged = true)
         val label = when (mode) {
-            com.flux.shared.max.MaxConnectionProtocolMode.LEGACY_V12 -> "Выбран старый протокол (1.1 / 1.2)"
-            com.flux.shared.max.MaxConnectionProtocolMode.WEBSOCKET_STABLE -> "Выбран WebSocket (web.max.ru)"
-            com.flux.shared.max.MaxConnectionProtocolMode.MODERN_V13 -> "Выбран новый протокол (1.3+)"
+            com.flux.shared.max.MaxConnectionProtocolMode.LEGACY_V12 -> "Выбран старый TCP протокол (1.1 / 1.2)"
+            com.flux.shared.max.MaxConnectionProtocolMode.MODERN_V13 -> "Выбран новый TCP протокол (подпись MAX)"
         }
         _toastMessage.tryEmit(label)
     }

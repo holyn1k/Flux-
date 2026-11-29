@@ -81,7 +81,6 @@ import com.example.ui.screens.SharedMediaScreen
 import com.example.ui.screens.StorageCacheSettingsScreen
 import com.example.ui.screens.WelcomeScreen
 import com.example.ui.screens.BlockedUsersScreen
-import com.example.ui.screens.DigitalIdScreen
 import com.example.ui.screens.FluxBannedScreen
 import com.example.ui.screens.FluxBottomNavigationPill
 import com.example.ui.screens.FluxContactsTabScreen
@@ -1290,54 +1289,6 @@ fun FluxRootApp(
                                 showBackgroundNotification = prefs.showBackgroundNotification,
                                 onToggleShowBackgroundNotification = { viewModel.setShowBackgroundNotification(it) },
                                 isBackgroundServiceRunning = bgRunning
-                            )
-                        }
-
-                        SettingsSection.DIGITAL_ID -> {
-                            val me by viewModel.currentUser.collectAsStateWithLifecycle()
-                            val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.45f
-                            DigitalIdScreen(
-                                currentUser = me,
-                                strings = strings,
-                                isDark = isDarkTheme,
-                                onResolveOfficialDigitalId = { viewModel.resolveOfficialDigitalIdMiniAppUrl() },
-                                onBuildMiniAppBridgeConfig = { botId, cid, url, dark ->
-                                    viewModel.buildMiniAppBridgeConfig(
-                                        botUserId = botId,
-                                        chatId = cid,
-                                        url = url,
-                                        isDark = dark,
-                                        primaryHex = if (dark) "#60A5FA" else "#2563EB",
-                                        bgHex = if (dark) "#0F172A" else "#FFFFFF",
-                                        secondaryBgHex = if (dark) "#1E293B" else "#F1F5F9",
-                                        textHex = if (dark) "#F8FAFC" else "#0F172A"
-                                    )
-                                },
-                                onOpenInAppLink = { link ->
-                                    scope.launch {
-                                        val resolved = viewModel.handleIncomingDeepLink(link)
-                                        when {
-                                            resolved?.chatId != null && resolved.chatId != 0L -> navController.navigate("chat/${resolved.chatId}")
-                                            resolved?.userId != null && resolved.userId != 0L -> navController.navigate("user_profile/${resolved.userId}")
-                                        }
-                                    }
-                                },
-                                onBack = onBack,
-                                onFindUserById = { q -> viewModel.findUserByIdQuery(q) },
-                                onOpenUserChat = { uid ->
-                                    val cid = viewModel.openPrivateChat(uid)
-                                    if (cid != null) {
-                                        navController.navigate("chat/$cid")
-                                    } else {
-                                        navController.navigate("user_profile/$uid")
-                                    }
-                                },
-                                onOpenUserProfile = { uid ->
-                                    navController.navigate("user_profile/$uid") {
-                                        launchSingleTop = true
-                                    }
-                                },
-                                onNotify = { msg -> viewModel.showToast(msg) }
                             )
                         }
 

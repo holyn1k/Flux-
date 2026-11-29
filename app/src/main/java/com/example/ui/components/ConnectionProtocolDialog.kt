@@ -13,7 +13,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.SettingsEthernet
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -94,7 +93,7 @@ fun ConnectionProtocolPickerDialog(
 
                 ProtocolOptionCard(
                     title = "Старый (как в 1.1 и 1.2)",
-                    description = "Чистый протокол api.oneme.ru (v10) без LOGIN2, APK-проверок и обхода VPN.",
+                    description = "Прямой системный TCP к api.oneme.ru (v10) без обхода VPN и лишних переключений.",
                     icon = Icons.Rounded.History,
                     selected = selectedMode == MaxConnectionProtocolMode.LEGACY_V12,
                     tag = "protocol_option_legacy",
@@ -102,17 +101,8 @@ fun ConnectionProtocolPickerDialog(
                 )
 
                 ProtocolOptionCard(
-                    title = "WebSocket (web.max.ru)",
-                    description = "Стабильный HTTPS/WebSocket канал ws-api.oneme.ru — устойчив к обрывам мобильных сетей и DPI.",
-                    icon = Icons.Rounded.Public,
-                    selected = selectedMode == MaxConnectionProtocolMode.WEBSOCKET_STABLE,
-                    tag = "protocol_option_websocket",
-                    onClick = { selectedMode = MaxConnectionProtocolMode.WEBSOCKET_STABLE }
-                )
-
-                ProtocolOptionCard(
-                    title = "Новый (1.3+)",
-                    description = "Сервер api2.oneme.ru (v11), авто-переключение TCP/WebSocket, IPv6/NAT64 и обход VPN.",
+                    title = "Новый (1.3+ • подпись MAX)",
+                    description = "Прямой TCP к api2.oneme.ru / api.oneme.ru (v10/v11) с подменой подписи официального MAX, LOGIN2 и обходом VPN.",
                     icon = Icons.Rounded.Bolt,
                     selected = selectedMode == MaxConnectionProtocolMode.MODERN_V13,
                     tag = "protocol_option_modern",

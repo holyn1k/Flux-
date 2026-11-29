@@ -165,8 +165,7 @@ enum class MaxTransportKind {
 
 enum class MaxConnectionProtocolMode(val id: String) {
     LEGACY_V12("legacy_v12"),
-    MODERN_V13("modern_v13"),
-    WEBSOCKET_STABLE("websocket_stable");
+    MODERN_V13("modern_v13");
 
     companion object {
         fun fromId(raw: String?): MaxConnectionProtocolMode =
@@ -521,6 +520,22 @@ object MaxPacketCodec {
             appVersion = MaxEndpoints.LTS_MOBILE_APP_VERSION,
             buildNumber = MaxEndpoints.LTS_MOBILE_BUILD_NUMBER
         )
+        val tcpApi2V10Primary = MaxConnectionMethod(
+            id = "tcp_api2_v10_primary",
+            transportKind = MaxTransportKind.TCP_BINARY,
+            label = "TCP v10 ${MaxEndpoints.TCP_HOST} (${primaryAndroid.appVersion})",
+            profileOverride = primaryAndroid,
+            host = MaxEndpoints.TCP_HOST,
+            binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
+        )
+        val tcpApi1V10Primary = MaxConnectionMethod(
+            id = "tcp_api1_v10_primary",
+            transportKind = MaxTransportKind.TCP_BINARY,
+            label = "TCP v10 ${MaxEndpoints.ALT_TCP_HOST} (${primaryAndroid.appVersion})",
+            profileOverride = primaryAndroid,
+            host = MaxEndpoints.ALT_TCP_HOST,
+            binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
+        )
         val tcpApi2Primary = MaxConnectionMethod(
             id = "tcp_api2_primary",
             transportKind = MaxTransportKind.TCP_BINARY,
@@ -537,7 +552,7 @@ object MaxPacketCodec {
             host = MaxEndpoints.ALT_TCP_HOST,
             binaryProtocolVersion = MaxEndpoints.PROTOCOL_VERSION
         )
-        val tcpApi2V10 = MaxConnectionMethod(
+        val tcpApi2V10Alt = MaxConnectionMethod(
             id = "tcp_api2_v10",
             transportKind = MaxTransportKind.TCP_BINARY,
             label = "TCP v10 ${MaxEndpoints.TCP_HOST} (${altAndroid2637.appVersion})",
@@ -545,7 +560,7 @@ object MaxPacketCodec {
             host = MaxEndpoints.TCP_HOST,
             binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
         )
-        val tcpApi1V10 = MaxConnectionMethod(
+        val tcpApi1V10Lts = MaxConnectionMethod(
             id = "tcp_api1_v10",
             transportKind = MaxTransportKind.TCP_BINARY,
             label = "TCP v10 ${MaxEndpoints.ALT_TCP_HOST} (${ltsAndroid.appVersion})",
@@ -553,30 +568,16 @@ object MaxPacketCodec {
             host = MaxEndpoints.ALT_TCP_HOST,
             binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
         )
-        val wsAltFallback = MaxConnectionMethod(
-            id = "ws_api_fallback",
-            transportKind = MaxTransportKind.WEBSOCKET_WEB,
-            label = "WebSocket (api.oneme.ru)",
-            profileOverride = webDeviceProfile(nativeProfile.locale, nativeProfile.timezone),
-            wsUrl = MaxEndpoints.ALT_WS_URL
-        )
-        val wsFallback = MaxConnectionMethod(
-            id = "ws_web_fallback",
-            transportKind = MaxTransportKind.WEBSOCKET_WEB,
-            label = "WebSocket (ws-api.oneme.ru)",
-            profileOverride = webDeviceProfile(nativeProfile.locale, nativeProfile.timezone),
-            wsUrl = MaxEndpoints.WS_URL
-        )
         return if (nativeProfile.deviceType == "IOS") {
-            listOf(tcpApi1Primary, tcpApi2Primary, wsFallback, wsAltFallback, tcpApi1V10, tcpApi2V10)
+            listOf(tcpApi1V10Primary, tcpApi2V10Primary, tcpApi1Primary, tcpApi2Primary, tcpApi1V10Lts, tcpApi2V10Alt)
         } else {
-            listOf(tcpApi2Primary, tcpApi1Primary, wsFallback, wsAltFallback, tcpApi2V10, tcpApi1V10)
+            listOf(tcpApi2V10Primary, tcpApi1V10Primary, tcpApi2Primary, tcpApi1Primary, tcpApi2V10Alt, tcpApi1V10Lts)
         }
     }
 
     /**
-     * Classic 1.1 / 1.2 connection order: direct api.oneme.ru TCP v10 first,
-     * followed by api.oneme.ru v11 and standard WebSocket fallback.
+     * Classic 1.1 / 1.2 pure TCP connection order: direct api.oneme.ru TCP v10 first,
+     * followed by api.oneme.ru v11, api2.oneme.ru v10, and LTS build fallback (no WebSocket).
      */
     fun buildLegacyNegotiationMethods(nativeProfile: MaxDeviceProfile): List<MaxConnectionMethod> {
         val primaryAndroid = if (nativeProfile.deviceType == "ANDROID") {
@@ -602,6 +603,10 @@ object MaxPacketCodec {
                 arch = "arm64-v8a"
             )
         }
+        val ltsAndroid = primaryAndroid.copy(
+            appVersion = MaxEndpoints.LTS_MOBILE_APP_VERSION,
+            buildNumber = MaxEndpoints.LTS_MOBILE_BUILD_NUMBER
+        )
         val legacyTcpV10 = MaxConnectionMethod(
             id = "legacy_tcp_api1_v10",
             transportKind = MaxTransportKind.TCP_BINARY,
@@ -618,53 +623,23 @@ object MaxPacketCodec {
             host = MaxEndpoints.ALT_TCP_HOST,
             binaryProtocolVersion = MaxEndpoints.PROTOCOL_VERSION
         )
-        val legacyWsWeb = MaxConnectionMethod(
-            id = "legacy_ws_web",
-            transportKind = MaxTransportKind.WEBSOCKET_WEB,
-            label = "Legacy WebSocket (ws-api.oneme.ru)",
-            profileOverride = webDeviceProfile(nativeProfile.locale, nativeProfile.timezone),
-            wsUrl = MaxEndpoints.WS_URL
+        val legacyTcpApi2V10 = MaxConnectionMethod(
+            id = "legacy_tcp_api2_v10",
+            transportKind = MaxTransportKind.TCP_BINARY,
+            label = "Legacy TCP v10 ${MaxEndpoints.TCP_HOST}",
+            profileOverride = primaryAndroid,
+            host = MaxEndpoints.TCP_HOST,
+            binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
         )
-        val legacyWsApi = MaxConnectionMethod(
-            id = "legacy_ws_api",
-            transportKind = MaxTransportKind.WEBSOCKET_WEB,
-            label = "Legacy WebSocket (api.oneme.ru)",
-            profileOverride = webDeviceProfile(nativeProfile.locale, nativeProfile.timezone),
-            wsUrl = MaxEndpoints.ALT_WS_URL
+        val legacyTcpLts = MaxConnectionMethod(
+            id = "legacy_tcp_api1_lts",
+            transportKind = MaxTransportKind.TCP_BINARY,
+            label = "Legacy TCP v10 ${MaxEndpoints.ALT_TCP_HOST} (${ltsAndroid.appVersion})",
+            profileOverride = ltsAndroid,
+            host = MaxEndpoints.ALT_TCP_HOST,
+            binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
         )
-        return listOf(legacyTcpV10, legacyTcpV11, legacyWsWeb, legacyWsApi)
-    }
-
-    /**
-     * Pure WebSocket (web.max.ru JSON v11) mode: bypasses raw TCP binary framing,
-     * APK fingerprint checks, and LOGIN2 completely.
-     */
-    fun buildWebSocketNegotiationMethods(nativeProfile: MaxDeviceProfile): List<MaxConnectionMethod> {
-        val webPrimary = webDeviceProfile(nativeProfile.locale, nativeProfile.timezone, MaxEndpoints.WEB_APP_VERSION)
-        val webAlt = webDeviceProfile(nativeProfile.locale, nativeProfile.timezone, MaxEndpoints.ALT_WEB_APP_VERSION)
-        return listOf(
-            MaxConnectionMethod(
-                id = "ws_stable_primary",
-                transportKind = MaxTransportKind.WEBSOCKET_WEB,
-                label = "WebSocket ws-api.oneme.ru (${MaxEndpoints.WEB_APP_VERSION})",
-                profileOverride = webPrimary,
-                wsUrl = MaxEndpoints.WS_URL
-            ),
-            MaxConnectionMethod(
-                id = "ws_stable_api",
-                transportKind = MaxTransportKind.WEBSOCKET_WEB,
-                label = "WebSocket api.oneme.ru (${MaxEndpoints.WEB_APP_VERSION})",
-                profileOverride = webPrimary,
-                wsUrl = MaxEndpoints.ALT_WS_URL
-            ),
-            MaxConnectionMethod(
-                id = "ws_stable_alt_ver",
-                transportKind = MaxTransportKind.WEBSOCKET_WEB,
-                label = "WebSocket ws-api.oneme.ru (${MaxEndpoints.ALT_WEB_APP_VERSION})",
-                profileOverride = webAlt,
-                wsUrl = MaxEndpoints.WS_URL
-            )
-        )
+        return listOf(legacyTcpV10, legacyTcpV11, legacyTcpApi2V10, legacyTcpLts)
     }
 
     fun encodeFrame(seq: Int, opcode: Int, payload: JsonObject, cmd: Int = MaxCmd.REQUEST): String {
@@ -887,7 +862,9 @@ object MaxPacketCodec {
         val map = LinkedHashMap<String, Any?>()
         map["userAgent"] = buildMobileUserAgentMap(profile)
         map["token"] = token
-        map["chatCacheFingerprint"] = chatCacheFingerprint
+        if (chatCacheFingerprint != null && chatCacheFingerprint.isNotEmpty()) {
+            map["chatCacheFingerprint"] = chatCacheFingerprint
+        }
         map["chatsSync"] = chatsSync
         map["contactsSync"] = contactsSync
         map["draftsSync"] = draftsSync
@@ -934,7 +911,10 @@ fun JsonObject.str(key: String): String? = runCatching {
 
 fun JsonObject.longOrNull(key: String): Long? = runCatching {
     val el = this[key] ?: return null
-    el.jsonPrimitive.longOrNull ?: el.jsonPrimitive.contentOrNull?.toLongOrNull()
+    val prim = el.jsonPrimitive
+    prim.longOrNull
+        ?: prim.contentOrNull?.toLongOrNull()
+        ?: prim.contentOrNull?.toULongOrNull()?.toLong()
 }.getOrNull()
 
 fun JsonObject.intOrNull(key: String): Int? = runCatching {

@@ -282,19 +282,21 @@ class MaxProtocolTest {
     fun negotiationMethodsOrderAndFallbackIpsAreConfigured() {
         val androidMethods = MaxPacketCodec.buildNegotiationMethods(MaxDeviceProfile(deviceType = "ANDROID"))
         assertEquals(6, androidMethods.size)
-        assertEquals("tcp_api2_primary", androidMethods.first().id)
-        assertEquals(MaxEndpoints.PROTOCOL_VERSION, androidMethods.first().binaryProtocolVersion)
-        assertEquals("ws_web_fallback", androidMethods[2].id)
-        assertEquals(MaxTransportKind.TCP_BINARY, androidMethods.first().transportKind)
-        assertEquals(MaxTransportKind.WEBSOCKET_WEB, androidMethods[2].transportKind)
-        assertTrue(androidMethods.any { it.id == "ws_api_fallback" && it.transportKind == MaxTransportKind.WEBSOCKET_WEB })
-        assertTrue(androidMethods.any { it.binaryProtocolVersion == MaxEndpoints.TCP_PROTOCOL_VERSION })
+        assertEquals("tcp_api2_v10_primary", androidMethods.first().id)
+        assertEquals(MaxEndpoints.TCP_PROTOCOL_VERSION, androidMethods.first().binaryProtocolVersion)
+        assertTrue(androidMethods.all { it.transportKind == MaxTransportKind.TCP_BINARY })
+        assertTrue(androidMethods.any { it.binaryProtocolVersion == MaxEndpoints.PROTOCOL_VERSION })
         assertTrue(androidMethods.any { it.profileOverride?.appVersion == MaxEndpoints.ALT_MOBILE_APP_VERSION })
         assertTrue(androidMethods.any { it.profileOverride?.appVersion == MaxEndpoints.LTS_MOBILE_APP_VERSION })
 
+        val legacyMethods = MaxPacketCodec.buildLegacyNegotiationMethods(MaxDeviceProfile(deviceType = "ANDROID"))
+        assertEquals(4, legacyMethods.size)
+        assertEquals("legacy_tcp_api1_v10", legacyMethods.first().id)
+        assertTrue(legacyMethods.all { it.transportKind == MaxTransportKind.TCP_BINARY })
+
         val iosMethods = MaxPacketCodec.buildNegotiationMethods(MaxDeviceProfile(deviceType = "IOS"))
         assertEquals(6, iosMethods.size)
-        assertEquals("tcp_api1_primary", iosMethods.first().id)
+        assertEquals("tcp_api1_v10_primary", iosMethods.first().id)
         assertEquals(MaxEndpoints.ALT_TCP_HOST, iosMethods.first().host)
         assertEquals("ANDROID", iosMethods.first().profileOverride?.deviceType)
 
@@ -302,6 +304,11 @@ class MaxProtocolTest {
         assertEquals("qr_ws_web_primary", qrMethods.first().id)
         assertEquals(MaxTransportKind.WEBSOCKET_WEB, qrMethods.first().transportKind)
         assertTrue(qrMethods.any { it.id == "qr_tcp_desktop_v11" })
+
+        val uint64SeedObj = buildJsonObject {
+            put("callsSeed", JsonPrimitive("18446744073709551615"))
+        }
+        assertEquals(-1L, uint64SeedObj.longOrNull("callsSeed"))
 
         assertTrue(MaxEndpoints.TCP_FALLBACK_IPS.isNotEmpty())
         assertTrue(MaxEndpoints.WS_FALLBACK_IPS.isNotEmpty())
