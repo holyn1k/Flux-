@@ -128,11 +128,11 @@ class MaxProtocolTest {
         val hsMap = MaxPacketCodec.buildMobileHandshakeMap(
             deviceId = "0123456789abcdef",
             mtInstanceId = "fedcba9876543210",
-            clientSessionId = 42,
+            clientSessionId = 1_730_000_000_042L,
             profile = MaxDeviceProfile()
         )
         assertEquals("fedcba9876543210", hsMap["mt_instanceid"])
-        assertEquals(42, hsMap["clientSessionId"])
+        assertEquals(1_730_000_000_042L, hsMap["clientSessionId"])
         assertEquals("0123456789abcdef", hsMap["deviceId"])
 
         val webHs = MaxPacketCodec.buildWebHandshakeMap("0123456789abcdef", MaxPacketCodec.webDeviceProfile())
@@ -148,7 +148,14 @@ class MaxProtocolTest {
             chatCacheFingerprint = ByteArray(96)
         )
         assertEquals("tok", mobileSync["token"])
+        assertEquals(0L, mobileSync["chatsSync"])
+        assertEquals(0L, mobileSync["contactsSync"])
+        assertTrue(!mobileSync.containsKey("userAgent"), "LOGIN payload must not duplicate userAgent from SESSION_INIT")
         assertTrue(mobileSync["chatCacheFingerprint"] is ByteArray)
+
+        val legacyLogin = MaxPacketCodec.buildLoginPayload(token = "tok")
+        assertEquals(0, legacyLogin.intOrNull("chatsSync"))
+        assertEquals(0, legacyLogin.intOrNull("contactsSync"))
 
         val pem = MaxEndpoints.russianTrustedRootCaPem()
         assertTrue(pem.startsWith("-----BEGIN CERTIFICATE-----"))
@@ -292,6 +299,10 @@ class MaxProtocolTest {
         val legacyMethods = MaxPacketCodec.buildLegacyNegotiationMethods(MaxDeviceProfile(deviceType = "ANDROID"))
         assertEquals(4, legacyMethods.size)
         assertEquals("legacy_tcp_api1_v10", legacyMethods.first().id)
+        assertEquals(MaxEndpoints.LEGACY_MOBILE_APP_VERSION, legacyMethods.first().profileOverride?.appVersion)
+        assertEquals(0, legacyMethods.first().profileOverride?.buildNumber)
+        assertEquals("", legacyMethods.first().profileOverride?.pushDeviceType)
+        assertEquals("", legacyMethods.first().profileOverride?.arch)
         assertTrue(legacyMethods.all { it.transportKind == MaxTransportKind.TCP_BINARY })
 
         val iosMethods = MaxPacketCodec.buildNegotiationMethods(MaxDeviceProfile(deviceType = "IOS"))
@@ -309,6 +320,24 @@ class MaxProtocolTest {
             put("callsSeed", JsonPrimitive("18446744073709551615"))
         }
         assertEquals(-1L, uint64SeedObj.longOrNull("callsSeed"))
+
+        val fakeHash = "a".repeat(64)
+        val mergedCount = ApkFingerprintCatalog.mergeFromVersionsJson(
+            """
+            {
+              "versions": {
+                "26.99.0": {
+                  "buildNumber": 7100,
+                  "certMetaSha256": "$fakeHash",
+                  "dexMetaSha256": "$fakeHash",
+                  "soMetaSha256": { "arm64-v8a": "$fakeHash" }
+                }
+              }
+            }
+            """.trimIndent()
+        )
+        assertEquals(1, mergedCount)
+        assertEquals(7100, ApkFingerprintCatalog.resolve("26.99.0").buildNumber)
 
         assertTrue(MaxEndpoints.TCP_FALLBACK_IPS.isNotEmpty())
         assertTrue(MaxEndpoints.WS_FALLBACK_IPS.isNotEmpty())

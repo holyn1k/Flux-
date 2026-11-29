@@ -786,7 +786,9 @@ actual class PlatformBinarySocket actual constructor() {
             ssl.startHandshake()
             // In classic 1.1/1.2 mode, keep blocking stream with no artificial idle read timeout.
             // In modern mode, 90s read timeout (x2 tolerated in reader loop) detects half-open mobile sockets.
-            ssl.soTimeout = if (MaxNetworkRouter.legacyConnectionMode) 0 else 90_000
+            val postHandshakeTimeout = if (MaxNetworkRouter.legacyConnectionMode) 0 else 90_000
+            runCatching { rawSocket.soTimeout = postHandshakeTimeout }
+            ssl.soTimeout = postHandshakeTimeout
             return ssl
         } catch (t: Throwable) {
             runCatching { ssl.close() }
@@ -855,9 +857,9 @@ actual class PlatformBinarySocket actual constructor() {
                 candidate = Socket().apply {
                     tcpNoDelay = true
                     keepAlive = true
-                    soTimeout = 10_000
+                    soTimeout = 12_000
                 }
-                candidate.connect(InetSocketAddress(addr, port), 4_000)
+                candidate.connect(InetSocketAddress(addr, port), 8_000)
                 return candidate
             } catch (t: Throwable) {
                 runCatching { candidate?.close() }
