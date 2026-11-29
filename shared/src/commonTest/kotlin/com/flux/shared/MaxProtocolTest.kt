@@ -299,11 +299,20 @@ class MaxProtocolTest {
         val legacyMethods = MaxPacketCodec.buildLegacyNegotiationMethods(MaxDeviceProfile(deviceType = "ANDROID"))
         assertEquals(4, legacyMethods.size)
         assertEquals("legacy_tcp_api1_v10", legacyMethods.first().id)
-        assertEquals(MaxEndpoints.LEGACY_MOBILE_APP_VERSION, legacyMethods.first().profileOverride?.appVersion)
-        assertEquals(0, legacyMethods.first().profileOverride?.buildNumber)
+        assertTrue((legacyMethods.first().profileOverride?.buildNumber ?: 0) >= MaxEndpoints.MOBILE_BUILD_NUMBER)
         assertEquals("", legacyMethods.first().profileOverride?.pushDeviceType)
         assertEquals("", legacyMethods.first().profileOverride?.arch)
         assertTrue(legacyMethods.all { it.transportKind == MaxTransportKind.TCP_BINARY })
+
+        val authMethods = MaxPacketCodec.buildAuthNegotiationMethods(MaxDeviceProfile(deviceType = "ANDROID"))
+        assertTrue(authMethods.size >= 5)
+        assertEquals("auth_tcp_api2_v10_signed", authMethods.first().id)
+        assertTrue(authMethods.all { it.transportKind == MaxTransportKind.TCP_BINARY })
+        assertTrue(authMethods.any { it.profileOverride?.deviceType == "DESKTOP" })
+
+        val reqWithoutMode = MaxPacketCodec.buildRequestCodeMap(phone = "+79991112233", mode = null)
+        assertTrue(!reqWithoutMode.containsKey("mode"))
+        assertEquals(null, ApkFingerprintCatalog.resolveExact("99.99.99"))
 
         val iosMethods = MaxPacketCodec.buildNegotiationMethods(MaxDeviceProfile(deviceType = "IOS"))
         assertEquals(6, iosMethods.size)
@@ -322,7 +331,25 @@ class MaxProtocolTest {
         assertEquals(-1L, uint64SeedObj.longOrNull("callsSeed"))
 
         val fakeHash = "a".repeat(64)
-        val mergedCount = ApkFingerprintCatalog.mergeFromVersionsJson(
+        val mergedSnake = ApkFingerprintCatalog.mergeFromVersionsJson(
+            """
+            {
+              "latest": "26.42.0",
+              "versions": {
+                "26.42.0": {
+                  "build_number": 6945,
+                  "dex_meta_sha256": "$fakeHash",
+                  "so_meta_sha256": { "arm64-v8a": "$fakeHash" }
+                }
+              }
+            }
+            """.trimIndent()
+        )
+        assertEquals(1, mergedSnake)
+        assertEquals(6945, ApkFingerprintCatalog.resolveExact("26.42.0")?.buildNumber)
+        assertEquals(ApkFingerprintCatalog.OFFICIAL_MAX_CERT_SHA256, ApkFingerprintCatalog.resolveExact("26.42.0")?.certMetaSha256)
+
+        val mergedCamel = ApkFingerprintCatalog.mergeFromVersionsJson(
             """
             {
               "versions": {
@@ -336,8 +363,9 @@ class MaxProtocolTest {
             }
             """.trimIndent()
         )
-        assertEquals(1, mergedCount)
+        assertEquals(1, mergedCamel)
         assertEquals(7100, ApkFingerprintCatalog.resolve("26.99.0").buildNumber)
+        assertTrue(ApkFingerprintCatalog.hasRemoteCatalogLoaded)
 
         assertTrue(MaxEndpoints.TCP_FALLBACK_IPS.isNotEmpty())
         assertTrue(MaxEndpoints.WS_FALLBACK_IPS.isNotEmpty())

@@ -33,11 +33,17 @@ object MaxEndpoints {
     const val ALT_MOBILE_BUILD_NUMBER = 6886
     const val LTS_MOBILE_APP_VERSION = "26.36.2"
     const val LTS_MOBILE_BUILD_NUMBER = 6879
-    const val LEGACY_MOBILE_APP_VERSION = "25.12.13"
-    const val CLASSIC_MOBILE_APP_VERSION = "26.28.0"
+    const val FALLBACK_LATEST_APP_VERSION = "26.41.0"
+    const val FALLBACK_LATEST_BUILD_NUMBER = 6931
+    const val LEGACY_MOBILE_APP_VERSION = "26.37.1"
+    const val CLASSIC_MOBILE_APP_VERSION = "26.41.0"
     const val WEB_APP_VERSION = "26.28.0"
     const val ALT_WEB_APP_VERSION = "26.8.4"
     const val PYMAX_HASHES_URL = "https://hashes.pymax.org/versions.json"
+    val PYMAX_HASHES_URLS = listOf(
+        "https://hashes.pymax.org/versions.json",
+        "https://raw.githubusercontent.com/MaxApiTeam/PyMax/main/src/pymax/versions/versions.json"
+    )
     const val DEFAULT_MOBILE_USER_AGENT =
         "OKMessages/26.37.1 (Android 15; samsung SM-S911B; ru)"
     const val DEFAULT_WEB_USER_AGENT =
@@ -157,33 +163,126 @@ object ApkFingerprintCatalog {
         )
     )
 
+    const val OFFICIAL_MAX_CERT_SHA256 =
+        "1684414033eb263e2c615f8b7df5ed8793850a07656304997fbf07e9e21e1e93"
+
     private var entries: Map<String, ApkBuildFingerprint> = builtInEntries
+    var hasRemoteCatalogLoaded: Boolean = false
+        private set
 
     fun latestEntry(): ApkBuildFingerprint =
         entries.values.maxByOrNull { it.buildNumber } ?: builtInEntries.getValue(MaxEndpoints.MOBILE_APP_VERSION)
 
+    fun sortedNewestFirst(): List<ApkBuildFingerprint> =
+        entries.values.sortedByDescending { it.buildNumber }
+
+    fun resolveExact(appVersion: String?): ApkBuildFingerprint? =
+        appVersion?.let { entries[it] }
+
     fun resolve(appVersion: String?): ApkBuildFingerprint =
         entries[appVersion] ?: latestEntry()
 
+    private fun normalizeSha256(raw: String?): String {
+        val cleaned = raw?.trim()?.lowercase()?.removePrefix("0x").orEmpty()
+        return if (cleaned.length == 64 && cleaned.all { it in '0'..'9' || it in 'a'..'f' }) cleaned else ""
+    }
+
     /**
      * Parses remote PyMax-compatible `versions.json` catalog and merges valid APK hash entries.
-     * Supports both `{ "versions": { "26.x.y": { ... } } }` and top-level `{ "26.x.y": { ... } }` or array formats.
+     * Supports camelCase and snake_case keys (`buildNumber`/`build_number`/`version_code`),
+     * flat or nested `hashes`/`fingerprint`/`meta`/`android` objects, `{ "versions": { ... } }`,
+     * top-level version maps, and JSON arrays.
      */
     fun mergeFromVersionsJson(rawJson: String): Int {
         if (rawJson.isBlank()) return 0
         return runCatching {
             val root = MaxPacketCodec.json.parseToJsonElement(rawJson)
             val parsed = LinkedHashMap<String, ApkBuildFingerprint>()
+            val rootObj = root as? JsonObject
+            val rootDefaultCert = normalizeSha256(
+                rootObj?.str("certMetaSha256")
+                    ?: rootObj?.str("cert_meta_sha256")
+                    ?: rootObj?.str("certSha256")
+                    ?: rootObj?.str("cert_sha256")
+                    ?: rootObj?.str("cert")
+            ).ifBlank { OFFICIAL_MAX_CERT_SHA256 }
+
+            val ignoredKeys = setOf("latest", "updated_at", "updatedAt", "schema", "meta", "metadata", "default", "cert")
+
             fun parseItem(versionHint: String?, obj: JsonObject) {
-                val version = (obj.str("appVersion") ?: obj.str("version") ?: versionHint)?.trim().orEmpty()
-                val build = obj.intOrNull("buildNumber") ?: obj.intOrNull("build") ?: obj.intOrNull("versionCode") ?: 0
-                val cert = (obj.str("certMetaSha256") ?: obj.str("cert_meta_sha256") ?: obj.str("cert"))?.trim().orEmpty()
-                val dex = (obj.str("dexMetaSha256") ?: obj.str("dex_meta_sha256") ?: obj.str("dex"))?.trim().orEmpty()
-                val soObj = obj.obj("soMetaSha256") ?: obj.obj("so_meta_sha256") ?: obj.obj("so") ?: obj.obj("libs")
+                val hint = versionHint?.takeUnless { it.lowercase() in ignoredKeys }
+                val version = (
+                    obj.str("appVersion")
+                        ?: obj.str("app_version")
+                        ?: obj.str("version")
+                        ?: obj.str("versionName")
+                        ?: obj.str("version_name")
+                        ?: hint
+                    )?.trim().orEmpty()
+                val nested = obj.obj("hashes")
+                    ?: obj.obj("fingerprint")
+                    ?: obj.obj("fingerprints")
+                    ?: obj.obj("meta")
+                    ?: obj.obj("android")
+                val build = obj.intOrNull("buildNumber")
+                    ?: obj.intOrNull("build_number")
+                    ?: obj.intOrNull("build")
+                    ?: obj.intOrNull("versionCode")
+                    ?: obj.intOrNull("version_code")
+                    ?: obj.intOrNull("code")
+                    ?: nested?.intOrNull("buildNumber")
+                    ?: nested?.intOrNull("build_number")
+                    ?: nested?.intOrNull("versionCode")
+                    ?: nested?.intOrNull("version_code")
+                    ?: 0
+                val cert = normalizeSha256(
+                    obj.str("certMetaSha256")
+                        ?: obj.str("cert_meta_sha256")
+                        ?: obj.str("certSha256")
+                        ?: obj.str("cert_sha256")
+                        ?: obj.str("certHash")
+                        ?: obj.str("cert_hash")
+                        ?: obj.str("cert")
+                        ?: nested?.str("certMetaSha256")
+                        ?: nested?.str("cert_meta_sha256")
+                        ?: nested?.str("certSha256")
+                        ?: nested?.str("cert_sha256")
+                        ?: nested?.str("cert")
+                ).ifBlank { rootDefaultCert }
+                val dex = normalizeSha256(
+                    obj.str("dexMetaSha256")
+                        ?: obj.str("dex_meta_sha256")
+                        ?: obj.str("dexSha256")
+                        ?: obj.str("dex_sha256")
+                        ?: obj.str("dexHash")
+                        ?: obj.str("dex_hash")
+                        ?: obj.str("dex")
+                        ?: nested?.str("dexMetaSha256")
+                        ?: nested?.str("dex_meta_sha256")
+                        ?: nested?.str("dexSha256")
+                        ?: nested?.str("dex_sha256")
+                        ?: nested?.str("dex")
+                )
+                val soObj = obj.obj("soMetaSha256")
+                    ?: obj.obj("so_meta_sha256")
+                    ?: obj.obj("soSha256")
+                    ?: obj.obj("so_sha256")
+                    ?: obj.obj("soHashes")
+                    ?: obj.obj("so_hashes")
+                    ?: obj.obj("so")
+                    ?: obj.obj("libs")
+                    ?: obj.obj("abis")
+                    ?: obj.obj("arches")
+                    ?: nested?.obj("soMetaSha256")
+                    ?: nested?.obj("so_meta_sha256")
+                    ?: nested?.obj("soSha256")
+                    ?: nested?.obj("so_sha256")
+                    ?: nested?.obj("so")
+                    ?: nested?.obj("libs")
                 val soMap = LinkedHashMap<String, String>()
                 soObj?.forEach { (archKey, el) ->
-                    val hash = runCatching { el.jsonPrimitive.contentOrNull }.getOrNull()?.trim().orEmpty()
-                    if (hash.length == 64) {
+                    val hash = normalizeSha256(runCatching { el.jsonPrimitive.contentOrNull }.getOrNull())
+                    if (hash.isNotEmpty()) {
                         soMap[archKey] = hash
                     }
                 }
@@ -200,11 +299,11 @@ object ApkFingerprintCatalog {
 
             when (root) {
                 is JsonObject -> {
-                    val container = root.obj("versions") ?: root
                     val arr = root.arr("versions")
                     if (arr != null) {
                         arr.forEach { el -> el.asObjOrNull()?.let { parseItem(null, it) } }
                     } else {
+                        val container = root.obj("versions") ?: root.obj("android") ?: root
                         container.forEach { (k, v) ->
                             v.asObjOrNull()?.let { parseItem(k, it) }
                         }
@@ -221,6 +320,7 @@ object ApkFingerprintCatalog {
                 merged.putAll(entries)
                 merged.putAll(parsed)
                 entries = merged
+                hasRemoteCatalogLoaded = true
             }
             parsed.size
         }.getOrDefault(0)
@@ -559,11 +659,12 @@ object MaxPacketCodec {
 
     fun legacyDeviceProfile(
         nativeProfile: MaxDeviceProfile,
-        appVersion: String = MaxEndpoints.LEGACY_MOBILE_APP_VERSION
+        appVersion: String = ApkFingerprintCatalog.latestEntry().appVersion,
+        buildNumber: Int = ApkFingerprintCatalog.latestEntry().buildNumber
     ): MaxDeviceProfile = if (nativeProfile.deviceType == "ANDROID") {
         nativeProfile.copy(
             appVersion = appVersion,
-            buildNumber = 0,
+            buildNumber = buildNumber,
             pushDeviceType = "",
             arch = "",
             headerUserAgent = "OKMessages/$appVersion (${nativeProfile.osVersion}; ${nativeProfile.deviceName}; ${nativeProfile.locale})"
@@ -577,7 +678,7 @@ object MaxPacketCodec {
             deviceName = "samsung SM-S911B",
             headerUserAgent = "OKMessages/$appVersion (Android 15; samsung SM-S911B; ${nativeProfile.locale})",
             appVersion = appVersion,
-            buildNumber = 0,
+            buildNumber = buildNumber,
             screen = "xxhdpi 480dpi 1080x2340",
             timezone = nativeProfile.timezone,
             pushDeviceType = "",
@@ -585,39 +686,54 @@ object MaxPacketCodec {
         )
     }
 
-    fun buildNegotiationMethods(nativeProfile: MaxDeviceProfile): List<MaxConnectionMethod> {
-        val latestFp = ApkFingerprintCatalog.latestEntry()
-        val primaryAndroid = if (nativeProfile.deviceType == "ANDROID") {
-            nativeProfile.copy(
-                appVersion = latestFp.appVersion,
-                buildNumber = latestFp.buildNumber,
-                pushDeviceType = "GCM",
-                arch = nativeProfile.arch.ifBlank { "arm64-v8a" },
-                headerUserAgent = "OKMessages/${latestFp.appVersion} (${nativeProfile.osVersion}; ${nativeProfile.deviceName}; ${nativeProfile.locale})"
-            )
-        } else {
-            MaxDeviceProfile(
-                deviceType = "ANDROID",
-                locale = nativeProfile.locale,
-                deviceLocale = nativeProfile.deviceLocale,
-                osVersion = "Android 15",
-                deviceName = "samsung SM-S911B",
-                headerUserAgent = "OKMessages/${latestFp.appVersion} (Android 15; samsung SM-S911B; ${nativeProfile.locale})",
-                appVersion = latestFp.appVersion,
-                buildNumber = latestFp.buildNumber,
-                screen = "xxhdpi 480dpi 1080x2340",
-                timezone = nativeProfile.timezone,
-                pushDeviceType = "GCM",
-                arch = "arm64-v8a"
-            )
-        }
-        val altAndroid2637 = primaryAndroid.copy(
-            appVersion = MaxEndpoints.ALT_MOBILE_APP_VERSION,
-            buildNumber = MaxEndpoints.ALT_MOBILE_BUILD_NUMBER
+    private fun buildAndroidProfileForFingerprint(
+        nativeProfile: MaxDeviceProfile,
+        appVersion: String,
+        buildNumber: Int
+    ): MaxDeviceProfile = if (nativeProfile.deviceType == "ANDROID") {
+        nativeProfile.copy(
+            appVersion = appVersion,
+            buildNumber = buildNumber,
+            pushDeviceType = "GCM",
+            arch = nativeProfile.arch.ifBlank { "arm64-v8a" },
+            headerUserAgent = "OKMessages/$appVersion (${nativeProfile.osVersion}; ${nativeProfile.deviceName}; ${nativeProfile.locale})"
         )
-        val ltsAndroid = primaryAndroid.copy(
-            appVersion = MaxEndpoints.LTS_MOBILE_APP_VERSION,
-            buildNumber = MaxEndpoints.LTS_MOBILE_BUILD_NUMBER
+    } else {
+        MaxDeviceProfile(
+            deviceType = "ANDROID",
+            locale = nativeProfile.locale,
+            deviceLocale = nativeProfile.deviceLocale,
+            osVersion = "Android 15",
+            deviceName = "samsung SM-S911B",
+            headerUserAgent = "OKMessages/$appVersion (Android 15; samsung SM-S911B; ${nativeProfile.locale})",
+            appVersion = appVersion,
+            buildNumber = buildNumber,
+            screen = "xxhdpi 480dpi 1080x2340",
+            timezone = nativeProfile.timezone,
+            pushDeviceType = "GCM",
+            arch = "arm64-v8a"
+        )
+    }
+
+    fun buildNegotiationMethods(nativeProfile: MaxDeviceProfile): List<MaxConnectionMethod> {
+        val newest = ApkFingerprintCatalog.sortedNewestFirst()
+        val latestFp = newest.firstOrNull() ?: ApkFingerprintCatalog.latestEntry()
+        val secondFp = newest.getOrNull(1)
+        val thirdFp = newest.getOrNull(2)
+        val primaryAndroid = buildAndroidProfileForFingerprint(
+            nativeProfile = nativeProfile,
+            appVersion = latestFp.appVersion,
+            buildNumber = latestFp.buildNumber
+        )
+        val altAndroid = buildAndroidProfileForFingerprint(
+            nativeProfile = nativeProfile,
+            appVersion = secondFp?.appVersion ?: MaxEndpoints.ALT_MOBILE_APP_VERSION,
+            buildNumber = secondFp?.buildNumber ?: MaxEndpoints.ALT_MOBILE_BUILD_NUMBER
+        )
+        val ltsAndroid = buildAndroidProfileForFingerprint(
+            nativeProfile = nativeProfile,
+            appVersion = thirdFp?.appVersion ?: MaxEndpoints.LTS_MOBILE_APP_VERSION,
+            buildNumber = thirdFp?.buildNumber ?: MaxEndpoints.LTS_MOBILE_BUILD_NUMBER
         )
         val tcpApi2V10Primary = MaxConnectionMethod(
             id = "tcp_api2_v10_primary",
@@ -654,8 +770,8 @@ object MaxPacketCodec {
         val tcpApi2V10Alt = MaxConnectionMethod(
             id = "tcp_api2_v10",
             transportKind = MaxTransportKind.TCP_BINARY,
-            label = "TCP v10 ${MaxEndpoints.TCP_HOST} (${altAndroid2637.appVersion})",
-            profileOverride = altAndroid2637,
+            label = "TCP v10 ${MaxEndpoints.TCP_HOST} (${altAndroid.appVersion})",
+            profileOverride = altAndroid,
             host = MaxEndpoints.TCP_HOST,
             binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
         )
@@ -675,13 +791,114 @@ object MaxPacketCodec {
     }
 
     /**
-     * Authentic classic 1.1 / 1.2 pure TCP connection order: pre-attestation Android profile
-     * (25.12.13 without buildNumber/pushDeviceType/arch) on direct api.oneme.ru TCP v10 first,
-     * followed by api.oneme.ru v11, api2.oneme.ru v10, and 26.28.0 fallback (no WebSocket).
+     * Dedicated pure-TCP auth route sequence for SMS phone login (`AUTH_REQUEST`, opcode 17):
+     * tries the newest verified signed Android build first (including live `hashes.pymax.org` entries),
+     * then falls back to the higher unattested Android build (`26.41.0`) and Desktop TCP (`DESKTOP`)
+     * so login never gets stuck on "Приложение устарело, пожалуйста, обновитесь".
+     */
+    fun buildAuthNegotiationMethods(nativeProfile: MaxDeviceProfile): List<MaxConnectionMethod> {
+        val latestFp = ApkFingerprintCatalog.latestEntry()
+        val primaryAndroid = buildAndroidProfileForFingerprint(
+            nativeProfile = nativeProfile,
+            appVersion = latestFp.appVersion,
+            buildNumber = latestFp.buildNumber
+        )
+        val highestVersion = if (latestFp.buildNumber >= MaxEndpoints.FALLBACK_LATEST_BUILD_NUMBER) {
+            latestFp.appVersion
+        } else {
+            MaxEndpoints.FALLBACK_LATEST_APP_VERSION
+        }
+        val highestBuild = maxOf(latestFp.buildNumber, MaxEndpoints.FALLBACK_LATEST_BUILD_NUMBER)
+        val desktopProfile = desktopDeviceProfile(
+            locale = nativeProfile.locale,
+            timezone = nativeProfile.timezone,
+            appVersion = highestVersion,
+            buildNumber = highestBuild
+        )
+
+        val methods = mutableListOf(
+            MaxConnectionMethod(
+                id = "auth_tcp_api2_v10_signed",
+                transportKind = MaxTransportKind.TCP_BINARY,
+                label = "Auth TCP v10 ${MaxEndpoints.TCP_HOST} (${primaryAndroid.appVersion})",
+                profileOverride = primaryAndroid,
+                host = MaxEndpoints.TCP_HOST,
+                binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
+            ),
+            MaxConnectionMethod(
+                id = "auth_tcp_api1_v10_signed",
+                transportKind = MaxTransportKind.TCP_BINARY,
+                label = "Auth TCP v10 ${MaxEndpoints.ALT_TCP_HOST} (${primaryAndroid.appVersion})",
+                profileOverride = primaryAndroid,
+                host = MaxEndpoints.ALT_TCP_HOST,
+                binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
+            ),
+            MaxConnectionMethod(
+                id = "auth_tcp_api2_v11_signed",
+                transportKind = MaxTransportKind.TCP_BINARY,
+                label = "Auth TCP v11 ${MaxEndpoints.TCP_HOST} (${primaryAndroid.appVersion})",
+                profileOverride = primaryAndroid,
+                host = MaxEndpoints.TCP_HOST,
+                binaryProtocolVersion = MaxEndpoints.PROTOCOL_VERSION
+            )
+        )
+        if (latestFp.buildNumber < MaxEndpoints.FALLBACK_LATEST_BUILD_NUMBER) {
+            val bumpedAndroid = buildAndroidProfileForFingerprint(
+                nativeProfile = nativeProfile,
+                appVersion = MaxEndpoints.FALLBACK_LATEST_APP_VERSION,
+                buildNumber = MaxEndpoints.FALLBACK_LATEST_BUILD_NUMBER
+            )
+            methods += MaxConnectionMethod(
+                id = "auth_tcp_api2_v10_latest",
+                transportKind = MaxTransportKind.TCP_BINARY,
+                label = "Auth TCP v10 ${MaxEndpoints.TCP_HOST} (${bumpedAndroid.appVersion})",
+                profileOverride = bumpedAndroid,
+                host = MaxEndpoints.TCP_HOST,
+                binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
+            )
+        }
+        methods += MaxConnectionMethod(
+            id = "auth_tcp_desktop_v11",
+            transportKind = MaxTransportKind.TCP_BINARY,
+            label = "Auth TCP Desktop v11 ($highestVersion)",
+            profileOverride = desktopProfile,
+            host = MaxEndpoints.TCP_HOST,
+            binaryProtocolVersion = MaxEndpoints.PROTOCOL_VERSION
+        )
+        methods += MaxConnectionMethod(
+            id = "auth_tcp_desktop_v10",
+            transportKind = MaxTransportKind.TCP_BINARY,
+            label = "Auth TCP Desktop v10 ($highestVersion)",
+            profileOverride = desktopProfile,
+            host = MaxEndpoints.ALT_TCP_HOST,
+            binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
+        )
+        return methods
+    }
+
+    /**
+     * Classic 1.1 / 1.2 pure TCP wire protocol: clean simple `SESSION_INIT` & `LOGIN` (no `LOGIN2`,
+     * `exp`, or `chatCacheFingerprint`) on direct `api.oneme.ru` TCP v10 first, using a current
+     * accepted MAX version (never deprecated `25.12.13`) so the server does not reject it as outdated.
      */
     fun buildLegacyNegotiationMethods(nativeProfile: MaxDeviceProfile): List<MaxConnectionMethod> {
-        val legacyAndroid = legacyDeviceProfile(nativeProfile, MaxEndpoints.LEGACY_MOBILE_APP_VERSION)
-        val classicAndroid = legacyDeviceProfile(nativeProfile, MaxEndpoints.CLASSIC_MOBILE_APP_VERSION)
+        val latestFp = ApkFingerprintCatalog.latestEntry()
+        val legacyAndroid = legacyDeviceProfile(
+            nativeProfile = nativeProfile,
+            appVersion = latestFp.appVersion,
+            buildNumber = latestFp.buildNumber
+        )
+        val fallbackVersion = if (latestFp.buildNumber >= MaxEndpoints.FALLBACK_LATEST_BUILD_NUMBER) {
+            latestFp.appVersion
+        } else {
+            MaxEndpoints.FALLBACK_LATEST_APP_VERSION
+        }
+        val fallbackBuild = maxOf(latestFp.buildNumber, MaxEndpoints.FALLBACK_LATEST_BUILD_NUMBER)
+        val classicAndroid = legacyDeviceProfile(
+            nativeProfile = nativeProfile,
+            appVersion = fallbackVersion,
+            buildNumber = fallbackBuild
+        )
         val legacyTcpV10 = MaxConnectionMethod(
             id = "legacy_tcp_api1_v10",
             transportKind = MaxTransportKind.TCP_BINARY,
@@ -931,7 +1148,9 @@ object MaxPacketCodec {
         if (!token.isNullOrBlank()) {
             map["token"] = token
         }
-        map["mode"] = mode
+        if (mode != null && mode.isNotEmpty()) {
+            map["mode"] = mode
+        }
         return map
     }
 

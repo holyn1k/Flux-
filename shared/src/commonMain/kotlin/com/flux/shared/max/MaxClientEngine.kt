@@ -260,12 +260,22 @@ class MaxClientEngine {
     private var rapidDisconnectStreak: Int = 0
     private var useSimpleTcpHandshake: Boolean = false
     private var skipLogin2ForSession: Boolean = false
+    private var pendingAuthMethodOverride: MaxConnectionMethod? = null
+    private var pendingAuthUseSignedHandshake: Boolean? = null
     private var initialFoldersFetched: Boolean = false
     private var serverRedirectHost: String? = null
     private var serverRedirectPort: Int = MaxEndpoints.TCP_PORT
     private var activeRouteSummary: String = ""
     private var lastDisconnectSummary: String? = null
     private var apkHashesRefreshInFlight: Boolean = false
+
+    private fun effectiveUseLegacyWire(): Boolean =
+        pendingAuthUseSignedHandshake?.let { !it } ?: useSimpleTcpHandshake
+
+    private fun clearAuthMethodOverride() {
+        pendingAuthMethodOverride = null
+        pendingAuthUseSignedHandshake = null
+    }
 
     private fun isPostLoginQuietWindow(windowMs: Long = 12_000L): Boolean =
         lastLoginSuccessAtMs > 0L && (platformEpochMillis() - lastLoginSuccessAtMs) < windowMs
@@ -464,6 +474,7 @@ class MaxClientEngine {
             consecutiveHandshakeFailures = 0
             consecutiveLoginFailures = 0
             zombieProbeInFlight = false
+            clearAuthMethodOverride()
             useSimpleTcpHandshake = mode == MaxConnectionProtocolMode.LEGACY_V12
             skipLogin2ForSession = mode == MaxConnectionProtocolMode.LEGACY_V12
             initialFoldersFetched = false
@@ -711,7 +722,9 @@ class MaxClientEngine {
         if (transportMode != MaxTransportKind.TCP_BINARY) return null
         if (profile.deviceType == "WEB" || profile.deviceType == "DESKTOP") return null
         val seed = callsSeed ?: return null
-        val fp = ApkFingerprintCatalog.resolve(profile.appVersion)
+        // Only emit cryptographic `mode` bytes when we have the exact APK hash entry for `profile.appVersion`.
+        // Sending hashes from a different version triggers server rejection.
+        val fp = ApkFingerprintCatalog.resolveExact(profile.appVersion) ?: return null
         val arch = profile.arch.ifBlank { "arm64-v8a" }
         return fp.generateModeBytes(deviceId = deviceId(), callsSeed = seed, arch = arch)
     }
@@ -729,6 +742,7 @@ class MaxClientEngine {
         _connectionProtocolMode.value = savedProtocolMode
         useSimpleTcpHandshake = savedProtocolMode == MaxConnectionProtocolMode.LEGACY_V12
         skipLogin2ForSession = savedProtocolMode == MaxConnectionProtocolMode.LEGACY_V12
+        clearAuthMethodOverride()
         platformSetLegacyConnectionMode(savedProtocolMode == MaxConnectionProtocolMode.LEGACY_V12)
         strategyIndex = preferredInitialStrategyIndex()
         activeProfileOverride = null
@@ -737,31 +751,82 @@ class MaxClientEngine {
         restoreCachedSnapshot()
         platformSetNetworkChangeListener { onNetworkInterfaceChanged() }
         connectSocket()
+        maybeRefreshRemoteApkFingerprints(force = false)
     }
 
-    private fun maybeRefreshRemoteApkFingerprints() {
+    private suspend fun refreshRemoteApkFingerprintsSync(
+        force: Boolean = false,
+        timeoutMs: Long = 4_000L
+    ): Boolean {
+        val nowMs = platformEpochMillis()
+        val lastFetched = storage.getString(KEY_APK_HASHES_FETCHED_MS)?.toLongOrNull() ?: 0L
+        if (!force &&
+            ApkFingerprintCatalog.hasRemoteCatalogLoaded &&
+            lastFetched > 0L &&
+            (nowMs - lastFetched) < 6L * 60L * 60L * 1000L
+        ) {
+            return false
+        }
+        if (apkHashesRefreshInFlight) {
+            var waited = 0L
+            while (apkHashesRefreshInFlight && waited < timeoutMs) {
+                delay(100L)
+                waited += 100L
+            }
+            return false
+        }
+        apkHashesRefreshInFlight = true
+        val prevBuild = ApkFingerprintCatalog.latestEntry().buildNumber
+        return try {
+            val upgraded = withTimeoutOrNull(timeoutMs) {
+                for (url in MaxEndpoints.PYMAX_HASHES_URLS) {
+                    val raw = runCatching {
+                        platformHttpGetText(
+                            url = url,
+                            headers = mapOf("Accept" to "application/json")
+                        )
+                    }.getOrNull()
+                    if (!raw.isNullOrBlank()) {
+                        val count = ApkFingerprintCatalog.mergeFromVersionsJson(raw)
+                        if (count > 0) {
+                            storage.putString(KEY_APK_HASHES_JSON, raw)
+                            storage.putString(KEY_APK_HASHES_FETCHED_MS, platformEpochMillis().toString())
+                            return@withTimeoutOrNull ApkFingerprintCatalog.latestEntry().buildNumber > prevBuild
+                        }
+                    }
+                }
+                false
+            } ?: false
+            upgraded
+        } finally {
+            apkHashesRefreshInFlight = false
+        }
+    }
+
+    private fun maybeRefreshRemoteApkFingerprints(force: Boolean = false) {
         if (apkHashesRefreshInFlight) return
         val nowMs = platformEpochMillis()
         val lastFetched = storage.getString(KEY_APK_HASHES_FETCHED_MS)?.toLongOrNull() ?: 0L
-        if (lastFetched > 0L && (nowMs - lastFetched) < 12L * 60L * 60L * 1000L) return
-        apkHashesRefreshInFlight = true
+        if (!force &&
+            ApkFingerprintCatalog.hasRemoteCatalogLoaded &&
+            lastFetched > 0L &&
+            (nowMs - lastFetched) < 6L * 60L * 60L * 1000L
+        ) {
+            return
+        }
         scope.launch {
-            try {
-                val raw = runCatching {
-                    platformHttpGetText(
-                        url = MaxEndpoints.PYMAX_HASHES_URL,
-                        headers = mapOf("Accept" to "application/json")
-                    )
-                }.getOrNull()
-                if (!raw.isNullOrBlank()) {
-                    val count = ApkFingerprintCatalog.mergeFromVersionsJson(raw)
-                    if (count > 0) {
-                        storage.putString(KEY_APK_HASHES_JSON, raw)
-                        storage.putString(KEY_APK_HASHES_FETCHED_MS, platformEpochMillis().toString())
-                    }
+            val upgraded = refreshRemoteApkFingerprintsSync(force = force, timeoutMs = 6_000L)
+            if (upgraded &&
+                started &&
+                !sessionAuthenticated &&
+                pendingAuthMethodOverride == null &&
+                !pendingQrAuthOnOpen &&
+                _authStage.value == MaxAuthStage.WaitPhoneNumber
+            ) {
+                val activeBuild = activeProfileOverride?.buildNumber ?: 0
+                if (ApkFingerprintCatalog.latestEntry().buildNumber > activeBuild) {
+                    connectSocket()
                 }
-            } finally {
-                apkHashesRefreshInFlight = false
             }
         }
     }
@@ -784,6 +849,7 @@ class MaxClientEngine {
         reconnectJob?.cancel()
         connectWatchdogJob?.cancel()
         pendingQrAuthOnOpen = false
+        clearAuthMethodOverride()
         closeActiveSockets()
         isSocketOpen = false
         isConnecting = false
@@ -798,6 +864,7 @@ class MaxClientEngine {
         realtimeSyncJob?.cancel()
         reconnectJob?.cancel()
         pendingQrAuthOnOpen = false
+        clearAuthMethodOverride()
         activeSlotPrefix = accountSlotId
         strategyIndex = preferredInitialStrategyIndex()
         activeProfileOverride = null
@@ -1167,20 +1234,23 @@ class MaxClientEngine {
         seqCounter = 0
         clientSessionId = platformEpochMillis()
         val gen = connectionGeneration
-        val method = if (pendingQrAuthOnOpen) {
-            val qrMethods = qrNegotiationMethods()
-            qrMethods[qrStrategyIndex.coerceIn(0, qrMethods.lastIndex)]
-        } else {
-            currentMethod()
+        val method = when {
+            pendingQrAuthOnOpen -> {
+                val qrMethods = qrNegotiationMethods()
+                qrMethods[qrStrategyIndex.coerceIn(0, qrMethods.lastIndex)]
+            }
+            pendingAuthMethodOverride != null -> pendingAuthMethodOverride!!
+            else -> currentMethod()
         }
         transportMode = method.transportKind
-        val isLegacyWire = useSimpleTcpHandshake
-        activeProfileOverride = if (transportMode == MaxTransportKind.TCP_BINARY &&
+        val isLegacyWire = effectiveUseLegacyWire()
+        activeProfileOverride = if (pendingAuthMethodOverride == null &&
+            transportMode == MaxTransportKind.TCP_BINARY &&
             isLegacyWire &&
             _connectionProtocolMode.value != MaxConnectionProtocolMode.LEGACY_V12
         ) {
-            // When MODERN_V13 falls back to simplified handshake after rapid drops, use classic
-            // pre-attestation profile (25.12.13) so MAX doesn't enforce 26.37.x APK attestation.
+            // When MODERN_V13 falls back to simplified handshake after rapid drops, keep an
+            // up-to-date MAX version so the server does not reject it as outdated.
             MaxPacketCodec.legacyDeviceProfile(platformDeviceProfile())
         } else {
             method.profileOverride
@@ -1475,7 +1545,7 @@ class MaxClientEngine {
 
     private suspend fun sendHandshakeForMode(): Result<JsonObject> {
         val activeProfile = activeProfileForCurrentMode()
-        val useLegacyWire = useSimpleTcpHandshake
+        val useLegacyWire = effectiveUseLegacyWire()
         return if (transportMode == MaxTransportKind.TCP_BINARY &&
             !useLegacyWire &&
             activeProfile.deviceType != "WEB" &&
@@ -1509,6 +1579,9 @@ class MaxClientEngine {
             if (expectedGen != connectionGeneration) return
             if (helloRes.isFailure) {
                 val err = helloRes.exceptionOrNull()
+                if (isOutdatedVersionError(err)) {
+                    maybeRefreshRemoteApkFingerprints(force = true)
+                }
                 val errCode = (err as? MaxProtocolException)?.errorCode?.takeIf { it.isNotBlank() }
                 val reason = if (errCode != null) "SESSION_INIT: $errCode" else (err?.message ?: "Handshake failed")
                 lastConnectionError = reason
@@ -1559,6 +1632,9 @@ class MaxClientEngine {
                 if (expectedGen != connectionGeneration) return
                 if (loginRes.isFailure) {
                     val err = loginRes.exceptionOrNull()
+                    if (isOutdatedVersionError(err)) {
+                        maybeRefreshRemoteApkFingerprints(force = true)
+                    }
                     val errCode = (err as? MaxProtocolException)?.errorCode?.takeIf { it.isNotBlank() }
                     val errMsg = err?.message.orEmpty()
                     if (isAuthInvalidError(err)) {
@@ -2482,6 +2558,7 @@ class MaxClientEngine {
         consecutiveHandshakeFailures = 0
         consecutiveLoginFailures = 0
         zombieProbeInFlight = false
+        clearAuthMethodOverride()
         useSimpleTcpHandshake = _connectionProtocolMode.value == MaxConnectionProtocolMode.LEGACY_V12
         skipLogin2ForSession = _connectionProtocolMode.value == MaxConnectionProtocolMode.LEGACY_V12
         serverRedirectHost = null
@@ -2540,8 +2617,28 @@ class MaxClientEngine {
         return handshakeCompleted
     }
 
-    private fun shouldRetryWithAnotherMethod(errorMsg: String): Boolean {
-        val lower = errorMsg.lowercase()
+    private fun isOutdatedVersionError(err: Throwable?): Boolean {
+        if (err == null) return false
+        val code = (err as? MaxProtocolException)?.errorCode?.lowercase().orEmpty()
+        val msg = err.message?.lowercase().orEmpty()
+        val combined = "$code $msg"
+        return combined.contains("устарел") ||
+            combined.contains("обнов") ||
+            combined.contains("outdated") ||
+            combined.contains("app.update") ||
+            combined.contains("min_version") ||
+            combined.contains("old.version") ||
+            combined.contains("version.unsupported") ||
+            combined.contains("unsupported") ||
+            combined.contains("version")
+    }
+
+    private fun shouldRetryWithAnotherMethod(err: Throwable?): Boolean {
+        if (err == null) return false
+        if (isOutdatedVersionError(err)) return true
+        val code = (err as? MaxProtocolException)?.errorCode?.lowercase().orEmpty()
+        val msg = err.message?.lowercase().orEmpty()
+        val lower = "$code $msg"
         if (lower.contains("phone") && (lower.contains("wrong") || lower.contains("invalid"))) return false
         if (lower.contains("limit") || lower.contains("too many") || lower.contains("слишком часто")) return false
         return lower.contains("разорвано") ||
@@ -2549,13 +2646,11 @@ class MaxClientEngine {
             lower.contains("отправки") ||
             lower.contains("нет подключения") ||
             lower.contains("вовремя") ||
-            lower.contains("устарело") ||
-            lower.contains("unsupported") ||
-            lower.contains("version") ||
             lower.contains("captcha") ||
             lower.contains("капч") ||
             lower.contains("проверка") ||
             lower.contains("forbidden") ||
+            lower.contains("proto") ||
             lower.contains("eof") ||
             lower.contains("closed") ||
             lower.contains("reset") ||
@@ -2564,6 +2659,42 @@ class MaxClientEngine {
             lower.contains("handshake") ||
             lower.contains("ssl") ||
             lower.contains("закрыто")
+    }
+
+    private suspend fun connectForAuthMethod(
+        method: MaxConnectionMethod,
+        useSignedHandshake: Boolean,
+        maxWaitMs: Long = 10_000L
+    ): Boolean {
+        val targetProfile = method.profileOverride
+        val alreadyMatching = handshakeCompleted &&
+            isSocketOpen &&
+            transportMode == method.transportKind &&
+            activeBinaryVer == method.binaryProtocolVersion &&
+            effectiveUseLegacyWire() == !useSignedHandshake &&
+            activeProfileOverride?.deviceType == targetProfile?.deviceType &&
+            activeProfileOverride?.appVersion == targetProfile?.appVersion &&
+            activeProfileOverride?.buildNumber == targetProfile?.buildNumber
+        if (alreadyMatching) {
+            pendingAuthMethodOverride = method
+            pendingAuthUseSignedHandshake = useSignedHandshake
+            return true
+        }
+        pendingAuthMethodOverride = method
+        pendingAuthUseSignedHandshake = useSignedHandshake
+        handshakeCompleted = false
+        isSocketOpen = false
+        reconnectAttempt = 0
+        lastConnectionError = null
+        connectSocket()
+
+        var waitMs = 0L
+        while (!handshakeCompleted && waitMs < maxWaitMs) {
+            if (!isConnecting && !isSocketOpen) break
+            delay(120L)
+            waitMs += 120L
+        }
+        return handshakeCompleted && isSocketOpen
     }
 
     fun requestSmsCode(phoneNumber: String) {
@@ -2575,26 +2706,42 @@ class MaxClientEngine {
         qrPollJob?.cancel()
         pendingQrAuthOnOpen = false
         scope.launch {
-            if (!ensureHandshakeReady(preferMobileTcp = true, maxWaitMs = 22_000L)) {
-                val detail = lastConnectionError?.takeIf { it.isNotBlank() }
-                _errors.tryEmit(
-                    if (detail != null) "Не удалось подключиться к серверу MAX ($detail)"
-                    else "Не удалось установить соединение с сервером MAX"
-                )
-                return@launch
+            // Pull fresh MAX APK hashes/versions from hashes.pymax.org BEFORE SMS auth so
+            // AUTH_REQUEST always uses an accepted up-to-date build rather than an outdated one.
+            if (!ApkFingerprintCatalog.hasRemoteCatalogLoaded) {
+                refreshRemoteApkFingerprintsSync(force = false, timeoutMs = 4_000L)
             }
 
-            val methodsCount = negotiationMethods().size
+            var authMethods = MaxPacketCodec.buildAuthNegotiationMethods(platformDeviceProfile())
+            var forcedRemoteRefresh = false
             var lastRes: Result<JsonObject> = Result.failure(IllegalStateException("Не удалось отправить код"))
-            var tries = 0
+            var idx = 0
 
-            while (tries < methodsCount) {
-                tries++
-                if (!handshakeCompleted) {
-                    if (!ensureHandshakeReady(preferMobileTcp = false, maxWaitMs = 9_000L)) {
-                        break
-                    }
+            while (idx < authMethods.size) {
+                val method = authMethods[idx]
+                val profile = method.profileOverride
+                val hasExactFingerprint = profile != null &&
+                    profile.deviceType == "ANDROID" &&
+                    ApkFingerprintCatalog.resolveExact(profile.appVersion) != null
+                val useSigned = profile?.deviceType == "ANDROID" && hasExactFingerprint
+
+                val ready = connectForAuthMethod(
+                    method = method,
+                    useSignedHandshake = useSigned,
+                    maxWaitMs = 10_000L
+                )
+                if (!ready) {
+                    val detail = lastConnectionError?.takeIf { it.isNotBlank() }
+                    lastRes = Result.failure(
+                        IllegalStateException(
+                            if (detail != null) "Не удалось подключиться к серверу MAX ($detail)"
+                            else "Не удалось установить соединение с сервером MAX"
+                        )
+                    )
+                    idx++
+                    continue
                 }
+
                 val activeProfile = activeProfileForCurrentMode()
                 val modeBytes = computeModeFingerprint(activeProfile)
                 val authPayloadMap = MaxPacketCodec.buildRequestCodeMap(
@@ -2606,29 +2753,27 @@ class MaxClientEngine {
                 lastRes = res
                 if (res.isSuccess) break
 
-                val errMsg = res.exceptionOrNull()?.message.orEmpty()
-                if (!shouldRetryWithAnotherMethod(errMsg)) break
+                val err = res.exceptionOrNull()
+                if (!shouldRetryWithAnotherMethod(err)) break
 
-                val nextIdx = (strategyIndex + 1) % methodsCount
-                if (nextIdx == 0 && tries >= methodsCount) break
-
-                strategyIndex = nextIdx
-                handshakeCompleted = false
-                isSocketOpen = false
-                reconnectAttempt = 0
-                connectSocket()
-
-                var waitMs = 0L
-                while (!handshakeCompleted && waitMs < 9_000L) {
-                    if (!isConnecting && !isSocketOpen) break
-                    delay(120L)
-                    waitMs += 120L
+                // If MAX still reports an outdated app version, force-refresh the live remote
+                // catalog once (bypassing cache) and restart with the newly discovered build.
+                if (isOutdatedVersionError(err) && !forcedRemoteRefresh) {
+                    forcedRemoteRefresh = true
+                    val upgraded = refreshRemoteApkFingerprintsSync(force = true, timeoutMs = 4_500L)
+                    if (upgraded) {
+                        authMethods = MaxPacketCodec.buildAuthNegotiationMethods(platformDeviceProfile())
+                        idx = 0
+                        continue
+                    }
                 }
+                idx++
             }
 
             lastRes.onSuccess { p ->
                 val verifyToken = p.str("token").orEmpty()
                 if (verifyToken.isBlank()) {
+                    clearAuthMethodOverride()
                     _errors.tryEmit("Сервер не вернул токен подтверждения")
                     return@onSuccess
                 }
@@ -2647,6 +2792,7 @@ class MaxClientEngine {
                     attemptMillis = platformEpochMillis()
                 )
             }.onFailure { err ->
+                clearAuthMethodOverride()
                 val rawMsg = err.message ?: "Не удалось отправить код"
                 val msg = if (isTransientSocketDrop(rawMsg)) {
                     "Сервер MAX временно сбросил соединение. Проверьте обход VPN в настройках или попробуйте ещё раз."
@@ -2724,6 +2870,7 @@ class MaxClientEngine {
 
     fun startQrAuth() {
         qrPollJob?.cancel()
+        clearAuthMethodOverride()
         scope.launch {
             qrStrategyIndex = 0
             val desired = qrNegotiationMethods().first()
@@ -2947,6 +3094,7 @@ class MaxClientEngine {
     fun switchToPhoneAuth() {
         qrPollJob?.cancel()
         pendingQrAuthOnOpen = false
+        clearAuthMethodOverride()
         _authStage.value = MaxAuthStage.WaitPhoneNumber
         if (transportMode != MaxTransportKind.TCP_BINARY) {
             strategyIndex = 0
@@ -3049,7 +3197,7 @@ class MaxClientEngine {
         qrPollJob?.cancel()
         val activeProfile = activeProfileForCurrentMode()
         val configHash = storage.getString(slotKey(KEY_CONFIG_HASH)) ?: MaxEndpoints.DEFAULT_CONFIG_HASH
-        val useLegacyWire = useSimpleTcpHandshake
+        val useLegacyWire = effectiveUseLegacyWire()
         var res = if (transportMode == MaxTransportKind.TCP_BINARY &&
             !useLegacyWire &&
             activeProfile.deviceType != "WEB" &&
@@ -3120,6 +3268,7 @@ class MaxClientEngine {
             lastLoginSuccessAtMs = nowMs
             consecutiveLoginFailures = 0
             sessionAuthenticated = true
+            clearAuthMethodOverride()
             _authStage.value = MaxAuthStage.Ready
             _connectionStatus.value = MaxConnectionStatus.READY
             refreshConnectionDiagnostics(connected = true)
