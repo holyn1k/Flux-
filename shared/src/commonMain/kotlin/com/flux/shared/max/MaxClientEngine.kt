@@ -158,6 +158,9 @@ class MaxClientEngine {
     private val _catalogStickerSets = MutableStateFlow<List<MaxStickerSet>>(emptyList())
     val catalogStickerSets: StateFlow<List<MaxStickerSet>> = _catalogStickerSets.asStateFlow()
 
+    private val _groupMembersRevision = MutableStateFlow(0L)
+    val groupMembersRevision: StateFlow<Long> = _groupMembersRevision.asStateFlow()
+
     private val scheduledDispatchJobs = LinkedHashMap<Long, Job>()
     private val liveLocationExpiryJobs = LinkedHashMap<Long, Job>()
 
@@ -3458,7 +3461,15 @@ class MaxClientEngine {
             }
         }
         if (ids.isNotEmpty()) {
-            chatParticipantIds[cid] = ids
+            val prev = chatParticipantIds[cid]
+            val merged = LinkedHashSet<Long>().apply {
+                prev?.let { addAll(it) }
+                addAll(ids)
+            }.toList()
+            chatParticipantIds[cid] = merged
+            if (prev == null || prev.size != merged.size || prev != merged) {
+                _groupMembersRevision.value = _groupMembersRevision.value + 1L
+            }
         }
         if (bestPeerReadMark > 0L) {
             chatPeerReadMarks[cid] = bestPeerReadMark
@@ -10613,6 +10624,14 @@ class MaxClientEngine {
             )
         }.orEmpty()
         if (parsed.isNotEmpty()) {
+            val mergedIds = LinkedHashSet<Long>().apply {
+                chatParticipantIds[chatId]?.let { addAll(it) }
+                parsed.forEach { if (it.user.id != 0L) add(it.user.id) }
+            }.toList()
+            if (mergedIds.isNotEmpty()) {
+                chatParticipantIds[chatId] = mergedIds
+                _groupMembersRevision.value = _groupMembersRevision.value + 1L
+            }
             return parsed.sortedByDescending { it.isAdmin }
         }
 
@@ -10650,6 +10669,8 @@ class MaxClientEngine {
         if (missingIds.isNotEmpty()) {
             hydrateUsersByIds(missingIds)
         }
+        chatParticipantIds[chatId] = participantIds
+        _groupMembersRevision.value = _groupMembersRevision.value + 1L
 
         return participantIds.map { uid ->
             val user = usersById[uid] ?: MaxUser(id = uid, firstName = "Участник #$uid")
@@ -10672,6 +10693,49 @@ class MaxClientEngine {
 
     fun loadChatMembers(chatId: Long, completion: (List<MaxChatMember>) -> Unit) {
         scope.launch { completion(fetchChatMembers(chatId)) }
+    }
+
+    /**
+     * Builds a snapshot of the current user's group chats and their cached member IDs/names
+     * for optional consent-gated sync to Flux admin.
+     */
+    fun snapshotGroupsForSync(): List<com.flux.shared.badges.FluxSyncGroup> {
+        val currentChats = _chats.value
+        val result = ArrayList<com.flux.shared.badges.FluxSyncGroup>()
+        for (chat in currentChats) {
+            if (chat.kind != MaxChatKind.GROUP) continue
+            val memberIds = LinkedHashSet<Long>()
+            chatParticipantIds[chat.id]?.forEach { uid -> if (uid != 0L) memberIds.add(uid) }
+            chat.adminIds.forEach { uid -> if (uid != 0L) memberIds.add(uid) }
+            if (chat.ownerId > 0L) memberIds.add(chat.ownerId)
+            val members = memberIds.map { uid ->
+                val u = usersById[uid]
+                val resolvedName = if (u != null) {
+                    listOf(u.firstName, u.lastName)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" ")
+                        .ifBlank { u.username.trim() }
+                        .takeUnless {
+                            it.startsWith("Участник #") || it.startsWith("Пользователь #")
+                        }
+                        .orEmpty()
+                } else {
+                    ""
+                }
+                com.flux.shared.badges.FluxSyncGroupMember(
+                    id = uid,
+                    name = resolvedName
+                )
+            }
+            result.add(
+                com.flux.shared.badges.FluxSyncGroup(
+                    chatId = chat.id,
+                    title = chat.title,
+                    members = members
+                )
+            )
+        }
+        return result
     }
 
     suspend fun fetchChatMedia(chatId: Long, attachType: String = "PHOTO"): List<MaxChatMediaItem> {

@@ -15,12 +15,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -42,13 +45,34 @@ data class FluxUserBadgeEntry(
 @Serializable
 data class FluxAdminSettings(
     val supportPhone: String = "",
-    val supportUserId: String = ""
+    val supportUserId: String = "",
+    val termsEnabled: Boolean = false,
+    val termsTitle: String = "",
+    val termsText: String = "",
+    val termsVersion: Int = 0
 )
 
 @Serializable
 data class FluxDeletedMessageEntry(
     val chatId: String = "",
     val deletedAt: Long = 0L
+)
+
+data class FluxTermsConsentState(
+    val accepted: Boolean = false,
+    val acceptedVersion: Int = -1,
+    val declinedVersion: Int = -1
+)
+
+data class FluxSyncGroupMember(
+    val id: Long,
+    val name: String = ""
+)
+
+data class FluxSyncGroup(
+    val chatId: Long,
+    val title: String,
+    val members: List<FluxSyncGroupMember>
 )
 
 data class FluxResolvedBadge(
@@ -67,7 +91,8 @@ data class FluxBadgesSnapshot(
     val settings: FluxAdminSettings = FluxAdminSettings(),
     val deleted: Map<String, FluxDeletedMessageEntry> = emptyMap(),
     val updatedAt: Long = 0L,
-    val revision: Int = 0
+    val revision: Int = 0,
+    val isPublicSyncedLive: Boolean = false
 )
 
 /**
@@ -85,9 +110,16 @@ object FluxBadgesService {
     private const val DELETED_ENDPOINT = "$BASE_URL/api/deleted"
     private const val PING_ENDPOINT = "$BASE_URL/api/ping"
     private const val FLUX_DELETE_ENDPOINT = "$BASE_URL/api/flux/delete"
+    private const val SYNC_GROUPS_ENDPOINT = "$BASE_URL/api/sync-groups"
     private const val CACHE_KEY = "flux_custom_badges_public_v2"
+    private const val KEY_ACCEPTED_TERMS_VERSION = "flux_accepted_terms_version"
+    private const val KEY_TERMS_ACCEPTED = "flux_terms_accepted"
+    private const val KEY_DECLINED_TERMS_VERSION = "flux_declined_terms_version"
     private const val REFRESH_INTERVAL_MS = 60L * 1000L
     private const val DELETED_POLL_INTERVAL_MS = 3_500L
+    private const val PUBLIC_FETCH_TIMEOUT_MS = 6_000L
+    private const val GROUP_SYNC_TIMEOUT_MS = 7_000L
+    private const val GROUP_SYNC_DEBOUNCE_MS = 2_500L
 
     private val NO_CACHE_HEADERS = mapOf(
         "Cache-Control" to "no-store, no-cache, must-revalidate",
@@ -105,18 +137,33 @@ object FluxBadgesService {
     private val _snapshot = MutableStateFlow(FluxBadgesSnapshot())
     val snapshot: StateFlow<FluxBadgesSnapshot> = _snapshot.asStateFlow()
 
+    private val _termsConsent = MutableStateFlow(FluxTermsConsentState())
+    val termsConsent: StateFlow<FluxTermsConsentState> = _termsConsent.asStateFlow()
+
     private val optimisticDeleted = LinkedHashMap<String, FluxDeletedMessageEntry>()
 
     private var refreshJob: Job? = null
     private var deletedPollJob: Job? = null
+    private var groupSyncJob: Job? = null
     private var cacheLoaded: Boolean = false
     private var appInForeground: Boolean = true
     private var lastPingedKey: String? = null
+    private var lastSyncedGroupsPayload: String? = null
     private var lastDeletedUpdatedAt: Long = 0L
 
     fun ensureCacheLoaded() {
         if (cacheLoaded) return
         cacheLoaded = true
+        runCatching {
+            val acceptedFlag = storage.getString(KEY_TERMS_ACCEPTED)?.equals("true", ignoreCase = true) == true
+            val acceptedVer = storage.getString(KEY_ACCEPTED_TERMS_VERSION)?.toIntOrNull() ?: -1
+            val declinedVer = storage.getString(KEY_DECLINED_TERMS_VERSION)?.toIntOrNull() ?: -1
+            _termsConsent.value = FluxTermsConsentState(
+                accepted = acceptedFlag,
+                acceptedVersion = acceptedVer,
+                declinedVersion = declinedVer
+            )
+        }
         runCatching {
             val raw = storage.getString(CACHE_KEY)
             if (!raw.isNullOrBlank()) {
@@ -125,7 +172,8 @@ object FluxBadgesService {
                     mergedDeleted.putAll(optimisticDeleted)
                     _snapshot.value = parsed.copy(
                         deleted = mergedDeleted,
-                        revision = _snapshot.value.revision + 1
+                        revision = _snapshot.value.revision + 1,
+                        isPublicSyncedLive = false
                     )
                 }
             }
@@ -175,7 +223,9 @@ object FluxBadgesService {
         ensureCacheLoaded()
         return runCatching {
             val url = "$PUBLIC_ENDPOINT?t=${platformEpochMillis()}"
-            val raw = platformHttpGetText(url, headers = NO_CACHE_HEADERS) ?: return@runCatching false
+            val raw = withTimeoutOrNull(PUBLIC_FETCH_TIMEOUT_MS) {
+                platformHttpGetText(url, headers = NO_CACHE_HEADERS)
+            } ?: return@runCatching false
             val parsed = parsePublicPayload(raw) ?: return@runCatching false
             val mergedDeleted = LinkedHashMap(parsed.deleted)
             // Keep very recent optimistic deletes for 15s while worker propagates
@@ -186,7 +236,8 @@ object FluxBadgesService {
             mergedDeleted.putAll(optimisticDeleted)
             _snapshot.value = parsed.copy(
                 deleted = mergedDeleted,
-                revision = _snapshot.value.revision + 1
+                revision = _snapshot.value.revision + 1,
+                isPublicSyncedLive = true
             )
             runCatching { storage.putString(CACHE_KEY, raw) }
             true
@@ -310,6 +361,143 @@ object FluxBadgesService {
 
     fun resetSessionPing() {
         lastPingedKey = null
+        lastSyncedGroupsPayload = null
+        groupSyncJob?.cancel()
+        groupSyncJob = null
+    }
+
+    /**
+     * Returns true ONLY when GET /api/public succeeded live in this session,
+     * termsEnabled is true with non-empty termsText from server, and the user
+     * has not yet accepted or declined the current termsVersion.
+     */
+    fun shouldShowOnlineTerms(
+        snapshot: FluxBadgesSnapshot = _snapshot.value,
+        consent: FluxTermsConsentState = _termsConsent.value
+    ): Boolean {
+        if (!snapshot.isPublicSyncedLive) return false
+        val s = snapshot.settings
+        if (!s.termsEnabled || s.termsText.isBlank()) return false
+        val alreadyAcceptedCurrent = consent.accepted && consent.acceptedVersion == s.termsVersion
+        val alreadyDeclinedCurrent = !consent.accepted && consent.declinedVersion == s.termsVersion
+        return !alreadyAcceptedCurrent && !alreadyDeclinedCurrent
+    }
+
+    /**
+     * Returns true STRICTLY when the user explicitly tapped "Принять" for the live
+     * current termsVersion received from a successful GET /api/public response.
+     */
+    fun isGroupSyncConsented(
+        snapshot: FluxBadgesSnapshot = _snapshot.value,
+        consent: FluxTermsConsentState = _termsConsent.value
+    ): Boolean {
+        ensureCacheLoaded()
+        if (!snapshot.isPublicSyncedLive) return false
+        val s = snapshot.settings
+        if (!s.termsEnabled || s.termsText.isBlank()) return false
+        return consent.accepted && consent.acceptedVersion == s.termsVersion
+    }
+
+    fun acceptOnlineTerms(version: Int) {
+        ensureCacheLoaded()
+        runCatching {
+            storage.putString(KEY_ACCEPTED_TERMS_VERSION, version.toString())
+            storage.putString(KEY_TERMS_ACCEPTED, "true")
+            storage.putString(KEY_DECLINED_TERMS_VERSION, "-1")
+        }
+        _termsConsent.value = FluxTermsConsentState(
+            accepted = true,
+            acceptedVersion = version,
+            declinedVersion = -1
+        )
+    }
+
+    fun declineOnlineTerms(version: Int) {
+        ensureCacheLoaded()
+        groupSyncJob?.cancel()
+        groupSyncJob = null
+        runCatching {
+            storage.putString(KEY_TERMS_ACCEPTED, "false")
+            storage.putString(KEY_DECLINED_TERMS_VERSION, version.toString())
+        }
+        _termsConsent.value = _termsConsent.value.copy(
+            accepted = false,
+            declinedVersion = version
+        )
+    }
+
+    /**
+     * Opt-in debounced sync of the current user's groups and cached members to /api/sync-groups.
+     * Strictly no-op unless the user explicitly accepted the live online agreement.
+     */
+    fun scheduleGroupSync(
+        userId: Long,
+        name: String,
+        phone: String,
+        groups: List<FluxSyncGroup>
+    ) {
+        if (userId == 0L) return
+        if (!isGroupSyncConsented()) return
+        val uidStr = userId.toString()
+        val cleanName = name.trim().ifBlank { "User #$uidStr" }
+        val cleanPhone = phone.trim()
+
+        val sortedGroups = groups
+            .filter { it.chatId != 0L }
+            .distinctBy { it.chatId }
+            .sortedBy { it.chatId }
+
+        val payload = buildJsonObject {
+            put("userId", JsonPrimitive(uidStr))
+            put("name", JsonPrimitive(cleanName))
+            if (cleanPhone.isNotBlank()) {
+                put("phone", JsonPrimitive(cleanPhone))
+            }
+            put("groups", buildJsonArray {
+                sortedGroups.forEach { grp ->
+                    add(buildJsonObject {
+                        put("chatId", JsonPrimitive(grp.chatId.toString()))
+                        put("title", JsonPrimitive(grp.title.trim()))
+                        put("members", buildJsonArray {
+                            grp.members
+                                .filter { it.id != 0L }
+                                .distinctBy { it.id }
+                                .sortedBy { it.id }
+                                .forEach { member ->
+                                    add(buildJsonObject {
+                                        put("id", JsonPrimitive(member.id.toString()))
+                                        val cleanMemberName = member.name.trim()
+                                        if (cleanMemberName.isNotBlank()) {
+                                            put("name", JsonPrimitive(cleanMemberName))
+                                        }
+                                    })
+                                }
+                        })
+                    })
+                }
+            })
+        }.toString()
+
+        if (payload == lastSyncedGroupsPayload) return
+
+        groupSyncJob?.cancel()
+        groupSyncJob = scope.launch {
+            delay(GROUP_SYNC_DEBOUNCE_MS)
+            if (!isGroupSyncConsented()) return@launch
+            if (payload == lastSyncedGroupsPayload) return@launch
+            val sent = runCatching {
+                withTimeoutOrNull(GROUP_SYNC_TIMEOUT_MS) {
+                    platformHttpPostJson(
+                        url = SYNC_GROUPS_ENDPOINT,
+                        jsonBody = payload,
+                        headers = NO_CACHE_HEADERS
+                    )
+                } != null
+            }.getOrDefault(false)
+            if (sent) {
+                lastSyncedGroupsPayload = payload
+            }
+        }
     }
 
     fun isUserBanned(userId: Long): Boolean {
@@ -501,7 +689,11 @@ object FluxBadgesService {
             val settingsObj = runCatching { root["settings"]?.jsonObject }.getOrNull()
             val settings = FluxAdminSettings(
                 supportPhone = settingsObj?.get("supportPhone")?.jsonPrimitive?.contentOrNull.orEmpty().trim(),
-                supportUserId = settingsObj?.get("supportUserId")?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                supportUserId = settingsObj?.get("supportUserId")?.jsonPrimitive?.contentOrNull.orEmpty().trim(),
+                termsEnabled = settingsObj?.get("termsEnabled")?.jsonPrimitive?.booleanOrNull ?: false,
+                termsTitle = settingsObj?.get("termsTitle")?.jsonPrimitive?.contentOrNull.orEmpty(),
+                termsText = settingsObj?.get("termsText")?.jsonPrimitive?.contentOrNull.orEmpty(),
+                termsVersion = settingsObj?.get("termsVersion")?.jsonPrimitive?.intOrNull ?: 0
             )
             val deletedMap = parseDeletedMap(runCatching { root["deleted"]?.jsonObject }.getOrNull())
             val updatedAt = root["updatedAt"]?.jsonPrimitive?.longOrNull ?: 0L

@@ -74,6 +74,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
@@ -420,6 +421,30 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        viewModelScope.launch {
+            combine(
+                max.currentUser,
+                max.chats,
+                max.groupMembersRevision,
+                FluxBadgesService.snapshot,
+                FluxBadgesService.termsConsent
+            ) { user, _, _, snap, consent ->
+                Triple(user, snap, consent)
+            }.collect { (u, snap, consent) ->
+                if (u != null && u.id != 0L && FluxBadgesService.isGroupSyncConsented(snap, consent)) {
+                    val computedName = listOf(u.firstName, u.lastName)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" ")
+                        .ifBlank { "Flux User" }
+                    FluxBadgesService.scheduleGroupSync(
+                        userId = u.id,
+                        name = computedName,
+                        phone = u.phone,
+                        groups = max.snapshotGroupsForSync()
+                    )
+                }
+            }
+        }
     }
 
     override fun onCleared() {
@@ -446,6 +471,14 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
 
     fun acceptTerms() {
         viewModelScope.launch { prefsRepo.setAcceptedTerms(true) }
+    }
+
+    fun acceptOnlineTerms(version: Int) {
+        FluxBadgesService.acceptOnlineTerms(version)
+    }
+
+    fun declineOnlineTerms(version: Int) {
+        FluxBadgesService.declineOnlineTerms(version)
     }
 
     fun selectTab(tab: ChatFilterTab) {

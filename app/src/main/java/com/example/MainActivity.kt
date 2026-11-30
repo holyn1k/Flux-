@@ -233,6 +233,8 @@ fun FluxRootApp(
     val isLocked by viewModel.isPasscodeLocked.collectAsStateWithLifecycle()
     val currentUserGlobal by viewModel.currentUser.collectAsStateWithLifecycle()
     val badgesSnapshot by FluxBadgesService.snapshot.collectAsStateWithLifecycle()
+    val termsConsent by FluxBadgesService.termsConsent.collectAsStateWithLifecycle()
+    val showOnlineTerms = FluxBadgesService.shouldShowOnlineTerms(badgesSnapshot, termsConsent)
 
     val currentUserIdStr = currentUserGlobal?.id?.takeIf { it != 0L }?.toString()
     val isCurrentUserBanned = authState is AuthUiState.Ready &&
@@ -1582,6 +1584,16 @@ fun FluxRootApp(
                             launchSingleTop = true
                         }
                     }
+                )
+            }
+
+            if (showOnlineTerms && !isCurrentUserBanned && !isLocked) {
+                val termsSettings = badgesSnapshot.settings
+                com.example.ui.screens.FluxOnlineTermsOverlay(
+                    title = termsSettings.termsTitle,
+                    bodyText = termsSettings.termsText,
+                    onAccept = { viewModel.acceptOnlineTerms(termsSettings.termsVersion) },
+                    onDecline = { viewModel.declineOnlineTerms(termsSettings.termsVersion) }
                 )
             }
 
