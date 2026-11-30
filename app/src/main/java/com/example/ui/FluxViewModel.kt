@@ -535,7 +535,6 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeChatWatch(chatId: Long) {
-        max.markChatRead(chatId)
         max.setOpenChat(null)
     }
 
@@ -545,6 +544,12 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         senderId: Long
     ): com.flux.shared.max.MaxMessageReadStatus =
         max.fetchMessageReadStatus(chatId, messageTimestampMs, senderId)
+
+    suspend fun fetchMessageDetailedReactions(
+        chatId: Long,
+        messageId: Long
+    ): List<com.flux.shared.max.MaxMessageReactionUser> =
+        max.fetchMessageDetailedReactions(chatId, messageId)
 
     fun loadOlderMessages(chatId: Long, oldestMessageId: Long) {
         val list = max.messagesByChat.value[chatId].orEmpty()

@@ -153,6 +153,14 @@ data class MaxReaction(
 )
 
 @Serializable
+data class MaxMessageReactionUser(
+    val userId: Long,
+    val displayName: String,
+    val avatarUrl: String? = null,
+    val emoji: String
+)
+
+@Serializable
 data class MaxInlineButton(
     val text: String,
     val type: String = "CALLBACK",

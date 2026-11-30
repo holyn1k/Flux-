@@ -983,6 +983,9 @@ fun FluxRootApp(
                         onFetchMessageReadStatus = { cid, tsMs, sid ->
                             viewModel.fetchMessageReadStatus(cid, tsMs, sid)
                         },
+                        onFetchMessageReactions = { cid, mid ->
+                            viewModel.fetchMessageDetailedReactions(cid, mid)
+                        },
                         onOpenUserProfile = { uid ->
                             if (uid > 0L) {
                                 navController.navigate("user_profile/$uid") {

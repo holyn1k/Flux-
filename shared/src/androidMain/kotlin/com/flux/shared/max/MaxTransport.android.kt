@@ -50,9 +50,11 @@ import java.util.concurrent.TimeUnit
 import java.util.zip.Inflater
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLEngine
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509ExtendedTrustManager
 import javax.net.ssl.X509TrustManager
 
 /**
@@ -159,24 +161,10 @@ internal object MaxNetworkRouter {
             }
         }
 
-        // Live tracking of ALL physical non-VPN networks (Wi-Fi, Cellular, Ethernet)
-        // explicitly without requiring NET_CAPABILITY_VALIDATED, which VPNs often suppress on cellular!
+        // Live tracking of physical non-VPN networks (Wi-Fi / Cellular / Ethernet)
+        // without requiring NET_CAPABILITY_VALIDATED, which VPNs often suppress on cellular.
         registerDirectCallback(
             NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                .build()
-        )
-        registerDirectCallback(
-            NetworkRequest.Builder()
-                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                .build()
-        )
-        registerDirectCallback(
-            NetworkRequest.Builder()
-                .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 .build()
@@ -393,17 +381,19 @@ internal object MaxNetworkRouter {
             else -> emptyList()
         }
         val combined = LinkedHashMap<String, InetAddress>()
-        // Always try real OS/carrier DNS results first (IPv4 then IPv6/NAT64), and only fall back
-        // to hardcoded IPs AFTER real DNS addresses so IPv6-only 4G/VoLTE networks are never blocked.
+        // Always prefer live OS/carrier DNS results (IPv4 then IPv6/NAT64).
+        // Only fall back to hardcoded IPs when DNS returned nothing so we never waste connect budget on stale IPs.
         resolved.filterIsInstance<Inet4Address>().forEach { addr ->
             addr.hostAddress?.let { combined[it] = addr }
         }
         resolved.filterNot { it is Inet4Address }.forEach { addr ->
             addr.hostAddress?.let { combined.putIfAbsent(it, addr) }
         }
-        extraIps.forEach { ip ->
-            runCatching { InetAddress.getByName(ip) }.getOrNull()?.let { addr ->
-                addr.hostAddress?.let { combined.putIfAbsent(it, addr) }
+        if (combined.isEmpty()) {
+            extraIps.forEach { ip ->
+                runCatching { InetAddress.getByName(ip) }.getOrNull()?.let { addr ->
+                    addr.hostAddress?.let { combined.putIfAbsent(it, addr) }
+                }
             }
         }
         return combined.values.toList()
@@ -454,6 +444,69 @@ internal object MaxTlsTrust {
                 init(ks)
             }.trustManagers.filterIsInstance<X509TrustManager>().first()
         }.getOrNull() ?: return systemTm
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            val sysExt = systemTm as? X509ExtendedTrustManager
+            val customExt = customTm as? X509ExtendedTrustManager
+            return object : X509ExtendedTrustManager() {
+                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                    systemTm.checkClientTrusted(chain, authType)
+                }
+
+                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?, socket: Socket?) {
+                    if (sysExt != null) sysExt.checkClientTrusted(chain, authType, socket)
+                    else systemTm.checkClientTrusted(chain, authType)
+                }
+
+                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?, engine: SSLEngine?) {
+                    if (sysExt != null) sysExt.checkClientTrusted(chain, authType, engine)
+                    else systemTm.checkClientTrusted(chain, authType)
+                }
+
+                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                    try {
+                        systemTm.checkServerTrusted(chain, authType)
+                    } catch (sysErr: CertificateException) {
+                        try {
+                            customTm.checkServerTrusted(chain, authType)
+                        } catch (_: CertificateException) {
+                            throw sysErr
+                        }
+                    }
+                }
+
+                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?, socket: Socket?) {
+                    try {
+                        if (sysExt != null) sysExt.checkServerTrusted(chain, authType, socket)
+                        else systemTm.checkServerTrusted(chain, authType)
+                    } catch (sysErr: CertificateException) {
+                        try {
+                            if (customExt != null) customExt.checkServerTrusted(chain, authType, socket)
+                            else customTm.checkServerTrusted(chain, authType)
+                        } catch (_: CertificateException) {
+                            throw sysErr
+                        }
+                    }
+                }
+
+                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?, engine: SSLEngine?) {
+                    try {
+                        if (sysExt != null) sysExt.checkServerTrusted(chain, authType, engine)
+                        else systemTm.checkServerTrusted(chain, authType)
+                    } catch (sysErr: CertificateException) {
+                        try {
+                            if (customExt != null) customExt.checkServerTrusted(chain, authType, engine)
+                            else customTm.checkServerTrusted(chain, authType)
+                        } catch (_: CertificateException) {
+                            throw sysErr
+                        }
+                    }
+                }
+
+                override fun getAcceptedIssuers(): Array<X509Certificate> =
+                    systemTm.acceptedIssuers + customTm.acceptedIssuers
+            }
+        }
 
         return object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
@@ -641,6 +694,9 @@ actual class PlatformBinarySocket actual constructor() {
         var closedByClient: Boolean = false
 
         @Volatile
+        var rawPendingSocket: Socket? = null
+
+        @Volatile
         var sslSocket: SSLSocket? = null
 
         @Volatile
@@ -658,12 +714,15 @@ actual class PlatformBinarySocket actual constructor() {
             readerJob = null
             val out = outputStream
             val sock = sslSocket
+            val raw = rawPendingSocket
             outputStream = null
             sslSocket = null
+            rawPendingSocket = null
             runCatching { writeExecutor.shutdownNow() }
             Thread({
                 runCatching { out?.close() }
                 runCatching { sock?.close() }
+                if (raw !== sock) runCatching { raw?.close() }
             }, "max-bin-closer").apply { isDaemon = true }.start()
         }
     }
@@ -689,12 +748,13 @@ actual class PlatformBinarySocket actual constructor() {
         session.readerJob = ioScope.launch {
             var socket: SSLSocket? = null
             try {
-                socket = openTlsSocket(host, port)
+                socket = openTlsSocket(host, port, session)
                 if (session.closedByClient || currentSession !== session) {
                     runCatching { socket.close() }
                     return@launch
                 }
 
+                session.rawPendingSocket = null
                 session.sslSocket = socket
                 session.outputStream = socket.outputStream
                 listener.onOpen()
@@ -768,13 +828,17 @@ actual class PlatformBinarySocket actual constructor() {
         }
     }
 
-    private fun openTlsSocket(host: String, port: Int): SSLSocket {
+    private fun openTlsSocket(host: String, port: Int, session: BinarySession): SSLSocket {
         val factory = MaxTlsTrust.socketFactory
-        val rawSocket = openTcpWithFallback(host, port)
+        val rawSocket = openTcpWithFallback(host, port, session)
+        if (session.closedByClient || currentSession !== session) {
+            runCatching { rawSocket.close() }
+            throw IOException("Соединение отменено")
+        }
         val ssl = (factory.createSocket(rawSocket, host, port, true) as SSLSocket).apply {
             tcpNoDelay = true
             keepAlive = true
-            soTimeout = 20_000
+            soTimeout = 15_000
             runCatching {
                 val params = sslParameters
                 params.serverNames = listOf(SNIHostName(host))
@@ -782,13 +846,13 @@ actual class PlatformBinarySocket actual constructor() {
                 sslParameters = params
             }
         }
+        session.rawPendingSocket = ssl
         try {
             ssl.startHandshake()
-            // In classic 1.1/1.2 mode, keep blocking stream with no artificial idle read timeout.
-            // In modern mode, 90s read timeout (x2 tolerated in reader loop) detects half-open mobile sockets.
-            val postHandshakeTimeout = if (MaxNetworkRouter.legacyConnectionMode) 0 else 90_000
-            runCatching { rawSocket.soTimeout = postHandshakeTimeout }
-            ssl.soTimeout = postHandshakeTimeout
+            // Keep blocking stream with TCP keepalive; application-level 25s PING heartbeat
+            // detects dead sockets cleanly without false idle SocketTimeoutException drops.
+            runCatching { rawSocket.soTimeout = 0 }
+            ssl.soTimeout = 0
             return ssl
         } catch (t: Throwable) {
             runCatching { ssl.close() }
@@ -797,30 +861,40 @@ actual class PlatformBinarySocket actual constructor() {
         }
     }
 
-    private fun openTcpWithFallback(host: String, port: Int): Socket {
-        if (MaxNetworkRouter.legacyConnectionMode) {
-            // Classic 1.1 / 1.2 direct system socket: native OS DNS & routing, zero VPN bypass or IP shuffling.
-            val directSocket = Socket()
+    private fun openTcpWithFallback(host: String, port: Int, session: BinarySession): Socket {
+        fun checkNotCancelled() {
+            if (session.closedByClient || currentSession !== session) {
+                throw IOException("Соединение отменено")
+            }
+        }
+
+        fun connectDirectSystemHost(connectTimeoutMs: Int): Socket {
+            checkNotCancelled()
+            val s = Socket()
+            session.rawPendingSocket = s
             try {
-                directSocket.tcpNoDelay = true
-                directSocket.keepAlive = true
-                directSocket.soTimeout = 12_000
-                directSocket.connect(InetSocketAddress(host, port), 10_000)
-                return directSocket
+                s.tcpNoDelay = true
+                s.keepAlive = true
+                s.soTimeout = 12_000
+                s.connect(InetSocketAddress(host, port), connectTimeoutMs)
+                return s
             } catch (t: Throwable) {
-                runCatching { directSocket.close() }
+                runCatching { s.close() }
                 throw t
             }
         }
+
+        if (MaxNetworkRouter.legacyConnectionMode) {
+            // Classic 1.1 / 1.2 direct system socket: native OS DNS & routing, zero VPN bypass or IP shuffling.
+            return connectDirectSystemHost(connectTimeoutMs = 8_000)
+        }
         var lastError: Throwable? = null
 
-        // 1. Optional single fast direct bypass attempt when VPN is active and not in lockdown/cooldown.
-        val directNet = if (MaxNetworkRouter.vpnBypassEnabled && MaxNetworkRouter.isVpnActive()) {
-            MaxNetworkRouter.findDirectNonVpnNetwork()
-        } else {
-            null
-        }
+        // 1. Optional fast direct bypass attempt ONLY when VPN is actually active and not cooling down.
+        val vpnActive = MaxNetworkRouter.vpnBypassEnabled && MaxNetworkRouter.isVpnActive()
+        val directNet = if (vpnActive) MaxNetworkRouter.findDirectNonVpnNetwork() else null
         if (directNet != null) {
+            checkNotCancelled()
             val directAddr = MaxNetworkRouter.resolveHost(host, directNet).firstOrNull()
             if (directAddr != null) {
                 var candidate: Socket? = null
@@ -830,7 +904,8 @@ actual class PlatformBinarySocket actual constructor() {
                         keepAlive = true
                         soTimeout = 10_000
                     }
-                    candidate.connect(InetSocketAddress(directAddr, port), 1_800)
+                    session.rawPendingSocket = candidate
+                    candidate.connect(InetSocketAddress(directAddr, port), 2_500)
                     MaxNetworkRouter.markWorkingDirectNetwork(directNet)
                     return candidate
                 } catch (t: Throwable) {
@@ -841,25 +916,32 @@ actual class PlatformBinarySocket actual constructor() {
             }
         }
 
-        // 2. Standard system Socket() route: try up to 4 real DNS addresses (balancing IPv4 + IPv6/NAT64)
-        // before any hardcoded fallback IPs, so dual-stack and IPv6-only 4G carriers connect reliably.
-        val resolvedAll = MaxNetworkRouter.resolveHost(host, null)
-        val ipv4Candidates = resolvedAll.filterIsInstance<Inet4Address>()
-        val ipv6Candidates = resolvedAll.filterNot { it is Inet4Address }
-        val defaultAddrs = buildList {
-            ipv4Candidates.take(2).forEach { add(it) }
-            ipv6Candidates.take(2).forEach { add(it) }
-            resolvedAll.forEach { if (size < 4 && !contains(it)) add(it) }
+        // 2. Fast native OS Socket(host, port) first — matches v1.1/v1.2 behavior and lets Android
+        // pick the healthiest route (Wi-Fi / 4G / dual-stack) in one hop without 32s sequential IP loops.
+        try {
+            return connectDirectSystemHost(connectTimeoutMs = 6_000)
+        } catch (t: Throwable) {
+            lastError = t
         }
-        for (addr in defaultAddrs) {
+
+        // 3. Secondary explicit resolved IP fallback (max 2 addresses, tight 4s timeout each)
+        val resolvedAll = MaxNetworkRouter.resolveHost(host, null)
+        val fallbackAddrs = buildList {
+            resolvedAll.filterIsInstance<Inet4Address>().take(1).forEach { add(it) }
+            resolvedAll.filterNot { it is Inet4Address }.take(1).forEach { add(it) }
+            resolvedAll.forEach { if (size < 2 && !contains(it)) add(it) }
+        }
+        for (addr in fallbackAddrs) {
+            checkNotCancelled()
             var candidate: Socket? = null
             try {
                 candidate = Socket().apply {
                     tcpNoDelay = true
                     keepAlive = true
-                    soTimeout = 12_000
+                    soTimeout = 10_000
                 }
-                candidate.connect(InetSocketAddress(addr, port), 8_000)
+                session.rawPendingSocket = candidate
+                candidate.connect(InetSocketAddress(addr, port), 4_000)
                 return candidate
             } catch (t: Throwable) {
                 runCatching { candidate?.close() }
@@ -867,30 +949,33 @@ actual class PlatformBinarySocket actual constructor() {
             }
         }
 
-        // 3. System proxy fallback (only when VPN bypass is disabled or direct sockets were blocked)
+        // 4. System proxy fallback (only when an explicit HTTP/SOCKS proxy is configured on the device)
         val proxies = runCatching {
             ProxySelector.getDefault()?.select(URI("https://$host:$port")).orEmpty()
         }.getOrDefault(emptyList())
 
         for (proxy in proxies) {
+            checkNotCancelled()
             if (proxy.type() == Proxy.Type.HTTP) {
                 val proxyAddr = proxy.address() as? InetSocketAddress ?: continue
                 runCatching {
                     val s = Socket()
+                    session.rawPendingSocket = s
                     s.tcpNoDelay = true
                     s.keepAlive = true
                     s.soTimeout = 10_000
-                    s.connect(proxyAddr, 8_000)
+                    s.connect(proxyAddr, 5_000)
                     performHttpConnectTunnel(s, host, port)
                     return s
                 }.onFailure { lastError = it }
             } else if (proxy.type() == Proxy.Type.SOCKS) {
                 runCatching {
                     val s = Socket(proxy)
+                    session.rawPendingSocket = s
                     s.tcpNoDelay = true
                     s.keepAlive = true
                     s.soTimeout = 10_000
-                    s.connect(InetSocketAddress.createUnresolved(host, port), 8_000)
+                    s.connect(InetSocketAddress.createUnresolved(host, port), 5_000)
                     return s
                 }.onFailure { lastError = it }
             }

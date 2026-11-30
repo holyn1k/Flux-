@@ -338,7 +338,7 @@ enum class MaxConnectionProtocolMode(val id: String) {
 
     companion object {
         fun fromId(raw: String?): MaxConnectionProtocolMode =
-            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: MODERN_V13
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: LEGACY_V12
     }
 }
 
@@ -477,6 +477,7 @@ object MaxOpcode {
     const val MSG_REACTION_SET = 178
     const val MSG_REACTION_REMOVE = 179
     const val MSG_REACTIONS_GET = 180
+    const val MSG_GET_DETAILED_REACTIONS = 181
     const val BOT_CALLBACK = 181
     const val POLL_VOTE = 304
     const val POLL_VOTERS_LIST = 305
@@ -735,14 +736,19 @@ object MaxPacketCodec {
             appVersion = thirdFp?.appVersion ?: MaxEndpoints.LTS_MOBILE_APP_VERSION,
             buildNumber = thirdFp?.buildNumber ?: MaxEndpoints.LTS_MOBILE_BUILD_NUMBER
         )
-        val tcpApi2V10Primary = MaxConnectionMethod(
-            id = "tcp_api2_v10_primary",
-            transportKind = MaxTransportKind.TCP_BINARY,
-            label = "TCP v10 ${MaxEndpoints.TCP_HOST} (${primaryAndroid.appVersion})",
-            profileOverride = primaryAndroid,
-            host = MaxEndpoints.TCP_HOST,
-            binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
+        val highestVersion = if (latestFp.buildNumber >= MaxEndpoints.FALLBACK_LATEST_BUILD_NUMBER) {
+            latestFp.appVersion
+        } else {
+            MaxEndpoints.FALLBACK_LATEST_APP_VERSION
+        }
+        val highestBuild = maxOf(latestFp.buildNumber, MaxEndpoints.FALLBACK_LATEST_BUILD_NUMBER)
+        val bumpedAndroid = buildAndroidProfileForFingerprint(
+            nativeProfile = nativeProfile,
+            appVersion = highestVersion,
+            buildNumber = highestBuild
         )
+        // Always prioritize api.oneme.ru:443 with native TCP binary ver=10 (ver=11 is WebSocket JSON
+        // and causes disconnects on binary TCP), falling back to api2.oneme.ru:443 ver=10.
         val tcpApi1V10Primary = MaxConnectionMethod(
             id = "tcp_api1_v10_primary",
             transportKind = MaxTransportKind.TCP_BINARY,
@@ -751,21 +757,29 @@ object MaxPacketCodec {
             host = MaxEndpoints.ALT_TCP_HOST,
             binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
         )
-        val tcpApi2Primary = MaxConnectionMethod(
-            id = "tcp_api2_primary",
+        val tcpApi2V10Primary = MaxConnectionMethod(
+            id = "tcp_api2_v10_primary",
             transportKind = MaxTransportKind.TCP_BINARY,
-            label = "TCP v11 ${MaxEndpoints.TCP_HOST} (${primaryAndroid.appVersion})",
+            label = "TCP v10 ${MaxEndpoints.TCP_HOST} (${primaryAndroid.appVersion})",
             profileOverride = primaryAndroid,
             host = MaxEndpoints.TCP_HOST,
-            binaryProtocolVersion = MaxEndpoints.PROTOCOL_VERSION
+            binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
         )
-        val tcpApi1Primary = MaxConnectionMethod(
-            id = "tcp_api1_primary",
+        val tcpApi1V10Latest = MaxConnectionMethod(
+            id = "tcp_api1_v10_latest",
             transportKind = MaxTransportKind.TCP_BINARY,
-            label = "TCP v11 ${MaxEndpoints.ALT_TCP_HOST} (${primaryAndroid.appVersion})",
-            profileOverride = primaryAndroid,
+            label = "TCP v10 ${MaxEndpoints.ALT_TCP_HOST} (${bumpedAndroid.appVersion})",
+            profileOverride = bumpedAndroid,
             host = MaxEndpoints.ALT_TCP_HOST,
-            binaryProtocolVersion = MaxEndpoints.PROTOCOL_VERSION
+            binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
+        )
+        val tcpApi1V10Alt = MaxConnectionMethod(
+            id = "tcp_api1_v10_alt",
+            transportKind = MaxTransportKind.TCP_BINARY,
+            label = "TCP v10 ${MaxEndpoints.ALT_TCP_HOST} (${altAndroid.appVersion})",
+            profileOverride = altAndroid,
+            host = MaxEndpoints.ALT_TCP_HOST,
+            binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
         )
         val tcpApi2V10Alt = MaxConnectionMethod(
             id = "tcp_api2_v10",
@@ -783,18 +797,21 @@ object MaxPacketCodec {
             host = MaxEndpoints.ALT_TCP_HOST,
             binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
         )
-        return if (nativeProfile.deviceType == "IOS") {
-            listOf(tcpApi1V10Primary, tcpApi2V10Primary, tcpApi1Primary, tcpApi2Primary, tcpApi1V10Lts, tcpApi2V10Alt)
-        } else {
-            listOf(tcpApi2V10Primary, tcpApi1V10Primary, tcpApi2Primary, tcpApi1Primary, tcpApi2V10Alt, tcpApi1V10Lts)
-        }
+        return listOf(
+            tcpApi1V10Primary,
+            tcpApi2V10Primary,
+            tcpApi1V10Latest,
+            tcpApi1V10Alt,
+            tcpApi2V10Alt,
+            tcpApi1V10Lts
+        )
     }
 
     /**
      * Dedicated pure-TCP auth route sequence for SMS phone login (`AUTH_REQUEST`, opcode 17):
-     * tries the newest verified signed Android build first (including live `hashes.pymax.org` entries),
-     * then falls back to the higher unattested Android build (`26.41.0`) and Desktop TCP (`DESKTOP`)
-     * so login never gets stuck on "Приложение устарело, пожалуйста, обновитесь".
+     * tries api.oneme.ru first (global CA, zero MinTsifry TLS stalls), then api2.oneme.ru,
+     * followed by the higher Android build (`26.41.0`) and Desktop TCP (`DESKTOP`) so login
+     * never gets stuck on "Приложение устарело, пожалуйста, обновитесь".
      */
     fun buildAuthNegotiationMethods(nativeProfile: MaxDeviceProfile): List<MaxConnectionMethod> {
         val latestFp = ApkFingerprintCatalog.latestEntry()
@@ -818,14 +835,6 @@ object MaxPacketCodec {
 
         val methods = mutableListOf(
             MaxConnectionMethod(
-                id = "auth_tcp_api2_v10_signed",
-                transportKind = MaxTransportKind.TCP_BINARY,
-                label = "Auth TCP v10 ${MaxEndpoints.TCP_HOST} (${primaryAndroid.appVersion})",
-                profileOverride = primaryAndroid,
-                host = MaxEndpoints.TCP_HOST,
-                binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
-            ),
-            MaxConnectionMethod(
                 id = "auth_tcp_api1_v10_signed",
                 transportKind = MaxTransportKind.TCP_BINARY,
                 label = "Auth TCP v10 ${MaxEndpoints.ALT_TCP_HOST} (${primaryAndroid.appVersion})",
@@ -834,12 +843,12 @@ object MaxPacketCodec {
                 binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
             ),
             MaxConnectionMethod(
-                id = "auth_tcp_api2_v11_signed",
+                id = "auth_tcp_api2_v10_signed",
                 transportKind = MaxTransportKind.TCP_BINARY,
-                label = "Auth TCP v11 ${MaxEndpoints.TCP_HOST} (${primaryAndroid.appVersion})",
+                label = "Auth TCP v10 ${MaxEndpoints.TCP_HOST} (${primaryAndroid.appVersion})",
                 profileOverride = primaryAndroid,
                 host = MaxEndpoints.TCP_HOST,
-                binaryProtocolVersion = MaxEndpoints.PROTOCOL_VERSION
+                binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
             )
         )
         if (latestFp.buildNumber < MaxEndpoints.FALLBACK_LATEST_BUILD_NUMBER) {
@@ -847,6 +856,14 @@ object MaxPacketCodec {
                 nativeProfile = nativeProfile,
                 appVersion = MaxEndpoints.FALLBACK_LATEST_APP_VERSION,
                 buildNumber = MaxEndpoints.FALLBACK_LATEST_BUILD_NUMBER
+            )
+            methods += MaxConnectionMethod(
+                id = "auth_tcp_api1_v10_latest",
+                transportKind = MaxTransportKind.TCP_BINARY,
+                label = "Auth TCP v10 ${MaxEndpoints.ALT_TCP_HOST} (${bumpedAndroid.appVersion})",
+                profileOverride = bumpedAndroid,
+                host = MaxEndpoints.ALT_TCP_HOST,
+                binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
             )
             methods += MaxConnectionMethod(
                 id = "auth_tcp_api2_v10_latest",
@@ -858,14 +875,6 @@ object MaxPacketCodec {
             )
         }
         methods += MaxConnectionMethod(
-            id = "auth_tcp_desktop_v11",
-            transportKind = MaxTransportKind.TCP_BINARY,
-            label = "Auth TCP Desktop v11 ($highestVersion)",
-            profileOverride = desktopProfile,
-            host = MaxEndpoints.TCP_HOST,
-            binaryProtocolVersion = MaxEndpoints.PROTOCOL_VERSION
-        )
-        methods += MaxConnectionMethod(
             id = "auth_tcp_desktop_v10",
             transportKind = MaxTransportKind.TCP_BINARY,
             label = "Auth TCP Desktop v10 ($highestVersion)",
@@ -873,13 +882,21 @@ object MaxPacketCodec {
             host = MaxEndpoints.ALT_TCP_HOST,
             binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
         )
+        methods += MaxConnectionMethod(
+            id = "auth_tcp_desktop_v11",
+            transportKind = MaxTransportKind.TCP_BINARY,
+            label = "Auth TCP Desktop v11 ($highestVersion)",
+            profileOverride = desktopProfile,
+            host = MaxEndpoints.ALT_TCP_HOST,
+            binaryProtocolVersion = MaxEndpoints.PROTOCOL_VERSION
+        )
         return methods
     }
 
     /**
      * Classic 1.1 / 1.2 pure TCP wire protocol: clean simple `SESSION_INIT` & `LOGIN` (no `LOGIN2`,
-     * `exp`, or `chatCacheFingerprint`) on direct `api.oneme.ru` TCP v10 first, using a current
-     * accepted MAX version (never deprecated `25.12.13`) so the server does not reject it as outdated.
+     * `exp`, or `chatCacheFingerprint`) strictly on TCP v10 (`api.oneme.ru` first, `api2.oneme.ru`
+     * fallback), using a current accepted MAX version so the server never rejects it as outdated.
      */
     fun buildLegacyNegotiationMethods(nativeProfile: MaxDeviceProfile): List<MaxConnectionMethod> {
         val latestFp = ApkFingerprintCatalog.latestEntry()
@@ -907,13 +924,13 @@ object MaxPacketCodec {
             host = MaxEndpoints.ALT_TCP_HOST,
             binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
         )
-        val legacyTcpV11 = MaxConnectionMethod(
-            id = "legacy_tcp_api1_v11",
+        val legacyTcpClassic = MaxConnectionMethod(
+            id = "legacy_tcp_api1_classic",
             transportKind = MaxTransportKind.TCP_BINARY,
-            label = "Legacy TCP v11 ${MaxEndpoints.ALT_TCP_HOST} (${legacyAndroid.appVersion})",
-            profileOverride = legacyAndroid,
+            label = "Legacy TCP v10 ${MaxEndpoints.ALT_TCP_HOST} (${classicAndroid.appVersion})",
+            profileOverride = classicAndroid,
             host = MaxEndpoints.ALT_TCP_HOST,
-            binaryProtocolVersion = MaxEndpoints.PROTOCOL_VERSION
+            binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
         )
         val legacyTcpApi2V10 = MaxConnectionMethod(
             id = "legacy_tcp_api2_v10",
@@ -923,15 +940,7 @@ object MaxPacketCodec {
             host = MaxEndpoints.TCP_HOST,
             binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
         )
-        val legacyTcpClassic = MaxConnectionMethod(
-            id = "legacy_tcp_api1_classic",
-            transportKind = MaxTransportKind.TCP_BINARY,
-            label = "Legacy TCP v10 ${MaxEndpoints.ALT_TCP_HOST} (${classicAndroid.appVersion})",
-            profileOverride = classicAndroid,
-            host = MaxEndpoints.ALT_TCP_HOST,
-            binaryProtocolVersion = MaxEndpoints.TCP_PROTOCOL_VERSION
-        )
-        return listOf(legacyTcpV10, legacyTcpV11, legacyTcpApi2V10, legacyTcpClassic)
+        return listOf(legacyTcpV10, legacyTcpClassic, legacyTcpApi2V10)
     }
 
     fun encodeFrame(seq: Int, opcode: Int, payload: JsonObject, cmd: Int = MaxCmd.REQUEST): String {
@@ -1163,7 +1172,8 @@ object MaxPacketCodec {
         contactsSync: Long = 0L,
         draftsSync: Long = 0L,
         presenceSync: Long = 0L,
-        configHash: String = MaxEndpoints.DEFAULT_CONFIG_HASH
+        chatsCount: Int = 40,
+        configHash: String? = null
     ): Map<String, Any?> {
         val map = LinkedHashMap<String, Any?>()
         map["token"] = token
@@ -1175,8 +1185,10 @@ object MaxPacketCodec {
         map["draftsSync"] = draftsSync
         map["interactive"] = interactive
         map["presenceSync"] = presenceSync
-        map["exp"] = mapOf("chatsCountGroups" to byteArrayOf(0x0A, 0x32))
-        map["configHash"] = configHash
+        map["chatsCount"] = chatsCount
+        if (!configHash.isNullOrBlank() && configHash != MaxEndpoints.DEFAULT_CONFIG_HASH) {
+            map["configHash"] = configHash
+        }
         return map
     }
 

@@ -150,8 +150,20 @@ class MaxProtocolTest {
         assertEquals("tok", mobileSync["token"])
         assertEquals(0L, mobileSync["chatsSync"])
         assertEquals(0L, mobileSync["contactsSync"])
+        assertEquals(40, mobileSync["chatsCount"])
         assertTrue(!mobileSync.containsKey("userAgent"), "LOGIN payload must not duplicate userAgent from SESSION_INIT")
+        assertTrue(!mobileSync.containsKey("exp"), "LOGIN payload must not send synthetic exp blobs")
+        assertTrue(!mobileSync.containsKey("configHash"), "LOGIN payload must omit placeholder configHash")
         assertTrue(mobileSync["chatCacheFingerprint"] is ByteArray)
+
+        val mobileSyncWithHash = MaxPacketCodec.buildMobileSyncMap(
+            token = "tok",
+            profile = MaxDeviceProfile(),
+            chatCacheFingerprint = null,
+            configHash = "real-server-hash-123"
+        )
+        assertEquals("real-server-hash-123", mobileSyncWithHash["configHash"])
+        assertTrue(!mobileSyncWithHash.containsKey("chatCacheFingerprint"))
 
         val legacyLogin = MaxPacketCodec.buildLoginPayload(token = "tok")
         assertEquals(0, legacyLogin.intOrNull("chatsSync"))
@@ -287,18 +299,25 @@ class MaxProtocolTest {
 
     @Test
     fun negotiationMethodsOrderAndFallbackIpsAreConfigured() {
+        assertEquals(
+            com.flux.shared.max.MaxConnectionProtocolMode.LEGACY_V12,
+            com.flux.shared.max.MaxConnectionProtocolMode.fromId(null)
+        )
         val androidMethods = MaxPacketCodec.buildNegotiationMethods(MaxDeviceProfile(deviceType = "ANDROID"))
         assertEquals(6, androidMethods.size)
-        assertEquals("tcp_api2_v10_primary", androidMethods.first().id)
-        assertEquals(MaxEndpoints.TCP_PROTOCOL_VERSION, androidMethods.first().binaryProtocolVersion)
+        assertEquals("tcp_api1_v10_primary", androidMethods.first().id)
+        assertEquals(MaxEndpoints.ALT_TCP_HOST, androidMethods.first().host)
         assertTrue(androidMethods.all { it.transportKind == MaxTransportKind.TCP_BINARY })
-        assertTrue(androidMethods.any { it.binaryProtocolVersion == MaxEndpoints.PROTOCOL_VERSION })
+        assertTrue(androidMethods.all { it.binaryProtocolVersion == MaxEndpoints.TCP_PROTOCOL_VERSION })
+        assertTrue(androidMethods.any { it.host == MaxEndpoints.TCP_HOST })
         assertTrue(androidMethods.any { it.profileOverride?.appVersion == MaxEndpoints.ALT_MOBILE_APP_VERSION })
         assertTrue(androidMethods.any { it.profileOverride?.appVersion == MaxEndpoints.LTS_MOBILE_APP_VERSION })
 
         val legacyMethods = MaxPacketCodec.buildLegacyNegotiationMethods(MaxDeviceProfile(deviceType = "ANDROID"))
-        assertEquals(4, legacyMethods.size)
+        assertEquals(3, legacyMethods.size)
         assertEquals("legacy_tcp_api1_v10", legacyMethods.first().id)
+        assertEquals(MaxEndpoints.ALT_TCP_HOST, legacyMethods.first().host)
+        assertTrue(legacyMethods.all { it.binaryProtocolVersion == MaxEndpoints.TCP_PROTOCOL_VERSION })
         assertTrue((legacyMethods.first().profileOverride?.buildNumber ?: 0) >= MaxEndpoints.MOBILE_BUILD_NUMBER)
         assertEquals("", legacyMethods.first().profileOverride?.pushDeviceType)
         assertEquals("", legacyMethods.first().profileOverride?.arch)
@@ -306,7 +325,8 @@ class MaxProtocolTest {
 
         val authMethods = MaxPacketCodec.buildAuthNegotiationMethods(MaxDeviceProfile(deviceType = "ANDROID"))
         assertTrue(authMethods.size >= 5)
-        assertEquals("auth_tcp_api2_v10_signed", authMethods.first().id)
+        assertEquals("auth_tcp_api1_v10_signed", authMethods.first().id)
+        assertEquals(MaxEndpoints.ALT_TCP_HOST, authMethods.first().host)
         assertTrue(authMethods.all { it.transportKind == MaxTransportKind.TCP_BINARY })
         assertTrue(authMethods.any { it.profileOverride?.deviceType == "DESKTOP" })
 

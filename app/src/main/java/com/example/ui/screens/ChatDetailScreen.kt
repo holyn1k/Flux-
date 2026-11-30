@@ -336,6 +336,7 @@ fun ChatDetailScreen(
     onSaveDraft: (Long, String) -> Unit = { _, _ -> },
     onFetchChatMembers: suspend (Long) -> List<com.example.data.ChatMemberUi> = { emptyList() },
     onFetchMessageReadStatus: suspend (Long, Long, Long) -> com.flux.shared.max.MaxMessageReadStatus = { _, _, _ -> com.flux.shared.max.MaxMessageReadStatus() },
+    onFetchMessageReactions: suspend (Long, Long) -> List<com.flux.shared.max.MaxMessageReactionUser> = { _, _ -> emptyList() },
     onOpenUserProfile: suspend (Long) -> Unit = {},
     initialJumpMessageId: Long = 0L,
     isSupportOnlyBannedMode: Boolean = false,
@@ -485,6 +486,25 @@ fun ChatDetailScreen(
     var readStatusTargetMessage by remember(chatId) { mutableStateOf<MessageItemUi?>(null) }
     var readStatusResult by remember(chatId) { mutableStateOf<com.flux.shared.max.MaxMessageReadStatus?>(null) }
     var readStatusLoading by remember(chatId) { mutableStateOf(false) }
+    var reactionsTargetMessage by remember(chatId) { mutableStateOf<MessageItemUi?>(null) }
+    var reactionsFilterEmoji by remember(chatId) { mutableStateOf<String?>(null) }
+    var reactionsResult by remember(chatId) { mutableStateOf<List<com.flux.shared.max.MaxMessageReactionUser>>(emptyList()) }
+    var reactionsLoading by remember(chatId) { mutableStateOf(false) }
+    fun openReactionsSheet(msg: MessageItemUi, initialEmoji: String? = null) {
+        reactionsTargetMessage = msg
+        reactionsFilterEmoji = initialEmoji
+        reactionsResult = emptyList()
+        reactionsLoading = true
+        scope.launch {
+            val loaded = runCatching {
+                onFetchMessageReactions(chatId, msg.id)
+            }.getOrDefault(emptyList())
+            if (reactionsTargetMessage?.id == msg.id) {
+                reactionsResult = loaded
+                reactionsLoading = false
+            }
+        }
+    }
     var lastSeenNewestMsgId by remember(chatId) { mutableStateOf<Long?>(null) }
     val composerFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -1635,6 +1655,7 @@ fun ChatDetailScreen(
                                     }
                                 }
                             },
+                            onShowReactions = { emoji -> openReactionsSheet(msg, emoji) },
                             onShowEditHistory = { editHistoryDialogMessage = msg },
                             showChannelCommentsButton = chat?.kind == ChatKind.CHANNEL &&
                                 (chat.commentsEnabled || chat.linkedChatId != null),
@@ -3418,6 +3439,146 @@ fun ChatDetailScreen(
         }
     }
 
+    reactionsTargetMessage?.let { targetMsg ->
+        ModalBottomSheet(
+            onDismissRequest = { reactionsTargetMessage = null }
+        ) {
+            val allReactions = reactionsResult
+            val emojiOrder = remember(targetMsg.reactions, allReactions) {
+                val counts = LinkedHashMap<String, Int>()
+                targetMsg.reactions.forEach { r -> counts[r.emoji] = r.count }
+                allReactions.groupBy { it.emoji }.forEach { (e, list) ->
+                    if (e.isNotBlank()) counts[e] = maxOf(counts[e] ?: 0, list.size)
+                }
+                counts.entries.toList()
+            }
+            val totalReactionsCount = remember(emojiOrder, allReactions) {
+                val sumChips = emojiOrder.sumOf { it.value }
+                maxOf(sumChips, allReactions.size)
+            }
+            val filteredUsers = remember(allReactions, reactionsFilterEmoji) {
+                val f = reactionsFilterEmoji
+                if (f.isNullOrBlank()) allReactions else allReactions.filter { it.emoji == f }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.EmojiEmotions,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Кто поставил реакции",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                if (emojiOrder.isNotEmpty()) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        item(key = "react_filter_all") {
+                            FilterChip(
+                                selected = reactionsFilterEmoji == null,
+                                onClick = { reactionsFilterEmoji = null },
+                                label = { Text("Все ($totalReactionsCount)") },
+                                modifier = Modifier.testTag("reactions_filter_all")
+                            )
+                        }
+                        items(emojiOrder, key = { "react_filter_${it.key}" }) { (emoji, cnt) ->
+                            FilterChip(
+                                selected = reactionsFilterEmoji == emoji,
+                                onClick = {
+                                    reactionsFilterEmoji = if (reactionsFilterEmoji == emoji) null else emoji
+                                },
+                                label = { Text("$emoji $cnt") }
+                            )
+                        }
+                    }
+                }
+
+                if (reactionsLoading) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 28.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator()
+                    }
+                } else if (filteredUsers.isEmpty()) {
+                    Text(
+                        text = if (allReactions.isEmpty()) {
+                            "Список поставивших реакции недоступен для этого сообщения"
+                        } else {
+                            "Никто не поставил эту реакцию"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 18.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(
+                            items = filteredUsers,
+                            key = { "react_user_${it.userId}_${it.emoji}" }
+                        ) { entry ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        reactionsTargetMessage = null
+                                        if (entry.userId > 0L && !isSupportOnlyBannedMode) {
+                                            scope.launch { onOpenUserProfile(entry.userId) }
+                                        }
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                FluxAvatar(
+                                    title = entry.displayName,
+                                    localPath = entry.avatarUrl,
+                                    size = 38.dp
+                                )
+                                Text(
+                                    text = entry.displayName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = entry.emoji,
+                                    fontSize = 20.sp
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+        }
+    }
+
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -3449,6 +3610,7 @@ private fun MessageBubbleRow(
     onJumpToMessage: (Long) -> Unit = {},
     onOpenSenderProfile: (Long) -> Unit = {},
     onShowReadStatus: () -> Unit = {},
+    onShowReactions: (String?) -> Unit = {},
     onShowEditHistory: () -> Unit = {},
     showChannelCommentsButton: Boolean = false,
     onStickerClick: (MessageMediaUi.Sticker) -> Unit = {},
@@ -4493,18 +4655,50 @@ private fun MessageBubbleRow(
 
                     if (message.reactions.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
                             message.reactions.forEach { reaction ->
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = if (reaction.isChosen) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
                                     else MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
-                                    modifier = Modifier.clickable { onToggleReaction(reaction.emoji, reaction.isChosen) }
+                                    modifier = Modifier.combinedClickable(
+                                        onClick = { onToggleReaction(reaction.emoji, reaction.isChosen) },
+                                        onLongClick = { onShowReactions(reaction.emoji) }
+                                    )
                                 ) {
                                     Text(
                                         text = "${reaction.emoji} ${reaction.count}",
                                         style = MaterialTheme.typography.labelSmall,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+                                modifier = Modifier
+                                    .clickable { onShowReactions(null) }
+                                    .testTag("message_reactions_who_${message.id}")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Visibility,
+                                        contentDescription = "Кто поставил реакции",
+                                        tint = bubbleText.copy(alpha = 0.72f),
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = "Кто",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = bubbleText.copy(alpha = 0.78f)
                                     )
                                 }
                             }
@@ -4631,6 +4825,14 @@ private fun MessageBubbleRow(
                         leadingIcon = { Icon(Icons.Rounded.Undo, contentDescription = null) },
                         text = { Text("Отменить голос") },
                         onClick = { showMenu = false; onCancelPollVote() }
+                    )
+                }
+                if (message.reactions.isNotEmpty()) {
+                    val totalReacts = message.reactions.sumOf { it.count }
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.EmojiEmotions, contentDescription = null) },
+                        text = { Text("Кто поставил реакции ($totalReacts)") },
+                        onClick = { showMenu = false; onShowReactions(null) }
                     )
                 }
                 DropdownMenuItem(

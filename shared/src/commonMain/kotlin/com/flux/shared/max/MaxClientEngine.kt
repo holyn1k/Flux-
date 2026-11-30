@@ -7,6 +7,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -247,14 +250,20 @@ class MaxClientEngine {
     private var privacyKeepDeletedMessages: Boolean = false
     private var privacyKeepEditHistory: Boolean = false
     private var openChatId: Long? = null
+    private var subscribedChatId: Long? = null
     private var isAppInForeground: Boolean = true
     private var serverStoriesApiUrl: String? = null
     private var serverDigitalIdUrl: String? = null
     private var serverDigitalIdBotId: Long = 0L
     private var storiesFeedUnsupported: Boolean = false
+    private var storiesMarkUnsupported: Boolean = false
     private var lastStoriesRefreshMs: Long = 0L
     private var storiesRefreshInFlight: Boolean = false
     private var lastLoginSuccessAtMs: Long = 0L
+    private var lastChatsSyncedAtMs: Long = 0L
+    private var lastChatListBgSyncMs: Long = 0L
+    private var lastOpenChatPushMs: Long = 0L
+    private var disconnectedSinceMs: Long = 0L
     private var connectStartedAtMs: Long = 0L
     private var lastNetworkChangeHandledMs: Long = 0L
     private var rapidDisconnectStreak: Int = 0
@@ -698,8 +707,8 @@ class MaxClientEngine {
 
     private fun mtInstanceId(): String {
         val existing = storage.getString(slotKey(KEY_MT_INSTANCE_ID))
-        if (!existing.isNullOrBlank()) return existing
-        val generated = MaxSha256.randomHex(8)
+        if (!existing.isNullOrBlank() && existing.contains('-')) return existing
+        val generated = platformRandomUuid()
         storage.putString(slotKey(KEY_MT_INSTANCE_ID), generated)
         return generated
     }
@@ -819,6 +828,8 @@ class MaxClientEngine {
             if (upgraded &&
                 started &&
                 !sessionAuthenticated &&
+                !hasSavedAuthToken() &&
+                !isConnecting &&
                 pendingAuthMethodOverride == null &&
                 !pendingQrAuthOnOpen &&
                 _authStage.value == MaxAuthStage.WaitPhoneNumber
@@ -1285,9 +1296,11 @@ class MaxClientEngine {
         handshakeCompleted = false
         sessionAuthenticated = false
         val hasCachedReadyUi = _authStage.value == MaxAuthStage.Ready && _chats.value.isNotEmpty()
+        val nowForStatus = platformEpochMillis()
+        val downTooLong = disconnectedSinceMs > 0L && (nowForStatus - disconnectedSinceMs) >= 6_000L
         if (forceConnectingStatus) {
             _connectionStatus.value = MaxConnectionStatus.CONNECTING
-        } else if (!hasCachedReadyUi || reconnectAttempt >= 2 || _connectionStatus.value == MaxConnectionStatus.RECONNECTING) {
+        } else if (!hasCachedReadyUi || downTooLong || reconnectAttempt >= 4) {
             _connectionStatus.value = if (reconnectAttempt == 0) {
                 MaxConnectionStatus.CONNECTING
             } else {
@@ -1295,8 +1308,9 @@ class MaxClientEngine {
             }
         }
 
-        // Guard against silently hung TCP/TLS handshakes on flaky 4G towers
-        val watchdogMs = if (_connectionProtocolMode.value == MaxConnectionProtocolMode.LEGACY_V12) 20_000L else 14_000L
+        // Guard against silently hung TCP/TLS handshakes on flaky 4G towers; must exceed
+        // the full worst-case TCP + TLS connect budget so healthy slow handshakes are never killed.
+        val watchdogMs = 22_000L
         connectWatchdogJob = scope.launch {
             delay(watchdogMs)
             if (started && gen == connectionGeneration && isConnecting && !isSocketOpen) {
@@ -1417,6 +1431,12 @@ class MaxClientEngine {
         if (!isSocketOpen && !isConnecting && reconnectJob?.isActive == true) {
             return
         }
+        // Invalidate the dead connection generation immediately so any in-flight
+        // performHandshakeAndAutoLogin coroutine woken up by failAllPending() exits cleanly
+        // instead of calling closeActiveSockets() or double-rotating strategyIndex.
+        connectWatchdogJob?.cancel()
+        connectionGeneration++
+
         val wasHandshaked = handshakeCompleted
         val wasAuthenticated = sessionAuthenticated || _authStage.value is MaxAuthStage.Ready
         val wasTcpBinary = transportMode == MaxTransportKind.TCP_BINARY
@@ -1446,7 +1466,8 @@ class MaxClientEngine {
             else "Соединение разорвано: $reason"
         )
 
-        val isRapidDrop = wasAuthenticated && aliveMs in 0L..15_000L
+        val droppedDuringLogin = wasHandshaked && !sessionAuthenticated && hasSavedAuthToken()
+        val isRapidDrop = (wasAuthenticated && aliveMs in 0L..15_000L) || droppedDuringLogin
         if (isRapidDrop) {
             rapidDisconnectStreak++
             if (wasTcpBinary) {
@@ -1455,10 +1476,10 @@ class MaxClientEngine {
                     useSimpleTcpHandshake = true
                     skipLogin2ForSession = true
                 } else {
-                    // In MODERN_V13, try signed MAX APK routes first; after 3 consecutive rapid drops
-                    // fall back cleanly to classic pre-attestation profile until the connection stabilizes.
-                    useSimpleTcpHandshake = rapidDisconnectStreak >= 3
-                    skipLogin2ForSession = useSimpleTcpHandshake
+                    // If signed MODERN_V13 handshake/LOGIN drops immediately, switch cleanly to the
+                    // minimal TCP v10 handshake on the very next reconnect so the session stabilizes.
+                    useSimpleTcpHandshake = true
+                    skipLogin2ForSession = true
                 }
             }
         } else if (aliveMs >= 18_000L) {
@@ -1475,7 +1496,7 @@ class MaxClientEngine {
             if (consecutiveHandshakeFailures >= 6) {
                 storage.remove(slotKey(KEY_CONFIG_HASH))
                 storage.remove(slotKey(KEY_STABLE_STRATEGY_ID))
-                storage.putString(slotKey(KEY_MT_INSTANCE_ID), MaxSha256.randomHex(8))
+                storage.putString(slotKey(KEY_MT_INSTANCE_ID), platformRandomUuid())
                 consecutiveHandshakeFailures = 0
             }
         } else {
@@ -1499,11 +1520,15 @@ class MaxClientEngine {
         ) {
             _authStage.value = MaxAuthStage.WaitPhoneNumber
         }
+        if (disconnectedSinceMs == 0L) {
+            disconnectedSinceMs = nowMs
+        }
         val hasCachedReadyUi = wasAuthenticated && _chats.value.isNotEmpty()
-        if (!hasCachedReadyUi || reconnectAttempt >= 2 || rapidDisconnectStreak >= 2) {
+        val downTooLong = (nowMs - disconnectedSinceMs) >= 6_000L
+        if (!hasCachedReadyUi || downTooLong || reconnectAttempt >= 4) {
             _connectionStatus.value = MaxConnectionStatus.RECONNECTING
         }
-        scheduleReconnect(fastRetry = !wasHandshaked && consecutiveHandshakeFailures <= 4 && rapidDisconnectStreak == 0)
+        scheduleReconnect(fastRetry = !wasHandshaked && consecutiveHandshakeFailures <= 2 && rapidDisconnectStreak == 0)
     }
 
     private fun scheduleReconnect(fastRetry: Boolean = false) {
@@ -1512,14 +1537,14 @@ class MaxClientEngine {
         reconnectJob = scope.launch {
             val effectiveStep = maxOf(reconnectAttempt, rapidDisconnectStreak)
             val delayMs = if (fastRetry) {
-                500L
+                600L
             } else if (isAppInForeground) {
                 when (effectiveStep) {
-                    0 -> 700L
+                    0 -> 900L
                     1 -> 1500L
                     2 -> 2500L
                     3 -> 4000L
-                    else -> 5000L
+                    else -> 6000L
                 }
             } else {
                 when (effectiveStep) {
@@ -1591,7 +1616,9 @@ class MaxClientEngine {
                 isConnecting = false
                 handshakeCompleted = false
                 val hasCachedReadyUi = _authStage.value == MaxAuthStage.Ready && _chats.value.isNotEmpty()
-                if (!hasCachedReadyUi || reconnectAttempt >= 2) {
+                val nowHelloFail = platformEpochMillis()
+                if (disconnectedSinceMs == 0L) disconnectedSinceMs = nowHelloFail
+                if (!hasCachedReadyUi || (nowHelloFail - disconnectedSinceMs) >= 6_000L || reconnectAttempt >= 4) {
                     _connectionStatus.value = MaxConnectionStatus.RECONNECTING
                 }
                 refreshConnectionDiagnostics(connected = false)
@@ -1644,14 +1671,19 @@ class MaxClientEngine {
                         )
                     } else {
                         // CRITICAL: Never stay stuck in SYNCING forever!
-                        // Clear stale config hash, rotate transport/host strategy, close socket and reconnect.
+                        // Clear stale config hash, switch to clean handshake on first login failure,
+                        // rotate transport/host strategy, close socket and reconnect.
                         consecutiveLoginFailures++
                         storage.remove(slotKey(KEY_CONFIG_HASH))
+                        if (transportMode == MaxTransportKind.TCP_BINARY) {
+                            useSimpleTcpHandshake = true
+                            skipLogin2ForSession = true
+                        }
                         if (consecutiveLoginFailures >= 2) {
                             advanceConnectionStrategy()
                         }
                         if (consecutiveLoginFailures >= 3) {
-                            storage.putString(slotKey(KEY_MT_INSTANCE_ID), MaxSha256.randomHex(8))
+                            storage.putString(slotKey(KEY_MT_INSTANCE_ID), platformRandomUuid())
                             storage.remove(slotKey(KEY_AUTH_TRANSPORT))
                         }
                         closeActiveSockets()
@@ -1811,34 +1843,59 @@ class MaxClientEngine {
         }
     }
 
+    private fun subscribeToChatRealtime(chatId: Long, subscribe: Boolean) {
+        if (chatId == 0L || !isSocketOpen || !handshakeCompleted || !sessionAuthenticated) return
+        scope.launch {
+            runCatching {
+                sendRequest(
+                    MaxOpcode.CHAT_SUBSCRIBE,
+                    buildJsonObject {
+                        put("chatId", JsonPrimitive(chatId))
+                        put("subscribe", JsonPrimitive(subscribe))
+                    }
+                )
+            }
+        }
+    }
+
     private fun startRealtimeSyncLoop() {
         realtimeSyncJob?.cancel()
         realtimeSyncJob = scope.launch {
+            val myGen = connectionGeneration
             var tick = 0
-            while (started && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
-                delay(30_000L)
-                if (!started || !isSocketOpen || !handshakeCompleted || !sessionAuthenticated) break
+            while (started && isSocketOpen && handshakeCompleted && sessionAuthenticated && myGen == connectionGeneration) {
+                delay(1_000L)
+                if (!started || !isSocketOpen || !handshakeCompleted || !sessionAuthenticated || myGen != connectionGeneration) break
                 if (!isAppInForeground || _authStage.value != MaxAuthStage.Ready) continue
                 if (isRealtimeSyncInFlight) continue
                 isRealtimeSyncInFlight = true
                 try {
                     tick++
+                    val nowMs = platformEpochMillis()
                     val activeCid = openChatId
                     if (activeCid != null) {
-                        // Gentle read-mark sync every 30s (push NOTIF_MESSAGE/NOTIF_MARK handle live updates)
-                        runCatching { refreshSingleChatReadMarks(activeCid) }
-                        val latestChatMsgId = _chats.value.firstOrNull { it.id == activeCid }?.lastMessageId ?: 0L
-                        val msgChanged = latestChatMsgId != 0L && latestChatMsgId != lastOpenChatKnownMsgId
-                        if (msgChanged) {
-                            lastOpenChatKnownMsgId = latestChatMsgId
-                            runCatching { refreshChatHistory(activeCid) }
+                        // Instant push arrives via CHAT_SUBSCRIBE + NOTIF_MESSAGE (<100ms).
+                        // As a fast safety net for groups/channels, silently pull latest 20 messages
+                        // whenever no live push arrived in the last ~1.2s.
+                        val sincePushMs = nowMs - lastOpenChatPushMs
+                        if (sincePushMs >= 1_200L) {
+                            runCatching { refreshChatHistory(activeCid, backward = 20) }
                         }
-                        if (tick % 6 == 0) {
-                            runCatching { refreshChats() }
+                        if (tick % 8 == 0) {
+                            runCatching { refreshSingleChatReadMarks(activeCid) }
                         }
-                    } else if (tick % 6 == 0) {
-                        // Light reconciliation every 3 minutes when idle on chat list
-                        runCatching { refreshChats() }
+                        // Keep the chat list warm in background every 3s even while inside a chat
+                        // so exiting a chat shows instant up-to-date chats with ZERO reload flash!
+                        if (nowMs - lastChatListBgSyncMs >= 3_000L) {
+                            lastChatListBgSyncMs = nowMs
+                            runCatching { refreshChats(force = true) }
+                        }
+                    } else {
+                        // On chat list: keep every chat & group synced silently every 1.5s in background
+                        if (nowMs - lastChatListBgSyncMs >= 1_500L) {
+                            lastChatListBgSyncMs = nowMs
+                            runCatching { refreshChats(force = true) }
+                        }
                     }
                 } finally {
                     isRealtimeSyncInFlight = false
@@ -2151,6 +2208,9 @@ class MaxClientEngine {
                 upsertMessage(chatId, enriched)
                 scheduleSaveRecentMessages()
                 updateChatFromIncomingMessage(chatId, enriched)
+                if (chatId == openChatId) {
+                    lastOpenChatPushMs = platformEpochMillis()
+                }
                 if (!enriched.isOutgoing) {
                     lastSeenChatMsgId[chatId] = maxOf(lastSeenChatMsgId[chatId] ?: 0L, enriched.id)
                     if (isAppInForeground && openChatId == chatId) {
@@ -2267,9 +2327,12 @@ class MaxClientEngine {
                             if (newerThanLast.isNotEmpty()) {
                                 retainOrRemoveDeletedMessages(chatId, newerThanLast.map { it.id }.toSet())
                             }
-                            if (privacyKeepDeletedMessages && prevMsgs.none { it.id == parsedLast.id }) {
+                            if (prevMsgs.none { it.id == parsedLast.id }) {
                                 upsertMessage(chatId, parsedLast)
                                 scheduleSaveRecentMessages()
+                                if (chatId == openChatId) {
+                                    lastOpenChatPushMs = platformEpochMillis()
+                                }
                             }
                         }
                     }
@@ -3196,14 +3259,19 @@ class MaxClientEngine {
     private suspend fun performTokenLogin(token: String): Result<JsonObject> {
         qrPollJob?.cancel()
         val activeProfile = activeProfileForCurrentMode()
-        val configHash = storage.getString(slotKey(KEY_CONFIG_HASH)) ?: MaxEndpoints.DEFAULT_CONFIG_HASH
+        val savedConfigHash = storage.getString(slotKey(KEY_CONFIG_HASH))
+            ?.takeIf { it.isNotBlank() && it != MaxEndpoints.DEFAULT_CONFIG_HASH }
         val useLegacyWire = effectiveUseLegacyWire()
         var res = if (transportMode == MaxTransportKind.TCP_BINARY &&
             !useLegacyWire &&
             activeProfile.deviceType != "WEB" &&
             activeProfile.deviceType != "DESKTOP"
         ) {
-            val ccf = computeModeFingerprint(activeProfile)
+            val ccf = if (rapidDisconnectStreak == 0 && consecutiveLoginFailures == 0) {
+                computeModeFingerprint(activeProfile)
+            } else {
+                null
+            }
             sendMapRequest(
                 MaxOpcode.LOGIN,
                 MaxPacketCodec.buildMobileSyncMap(
@@ -3211,7 +3279,7 @@ class MaxClientEngine {
                     profile = activeProfile,
                     chatCacheFingerprint = ccf,
                     interactive = true,
-                    configHash = configHash
+                    configHash = savedConfigHash
                 )
             )
         } else if (transportMode == MaxTransportKind.TCP_BINARY) {
@@ -3265,7 +3333,10 @@ class MaxClientEngine {
 
             val nowMs = platformEpochMillis()
             reconnectAttempt = 0
+            disconnectedSinceMs = 0L
             lastLoginSuccessAtMs = nowMs
+            lastChatsSyncedAtMs = nowMs
+            lastChatListBgSyncMs = nowMs
             consecutiveLoginFailures = 0
             sessionAuthenticated = true
             clearAuthMethodOverride()
@@ -3274,17 +3345,26 @@ class MaxClientEngine {
             refreshConnectionDiagnostics(connected = true)
             startRealtimeSyncLoop()
 
+            // Re-subscribe immediately to active chat/group after reconnect so live pushes resume
+            openChatId?.let { activeCid ->
+                subscribedChatId = activeCid
+                subscribeToChatRealtime(activeCid, true)
+                scope.launch { runCatching { refreshChatHistory(activeCid, backward = 25) } }
+            }
+
             // Deliver any messages queued while the connection was recovering
             if (pendingTextOutbox.isNotEmpty()) {
                 scope.launch { flushPendingTextOutbox() }
             }
 
-            // Complete official MAX two-phase login (LOGIN2 / opcode 8) whenever the server
-            // returns login2Flags requesting profile/contacts/config sync — matching ru.oneme.app!
+            // Only perform two-phase LOGIN2 (opcode 8) when the server explicitly omitted `profile`
+            // from LOGIN and requested it via `login2Flags`; avoids redundant post-login RPCs.
             val login2Flags = payload.obj("login2Flags")
+            val missingProfileFromLogin = payload.obj("profile") == null
             if (transportMode == MaxTransportKind.TCP_BINARY &&
                 !useLegacyWire &&
                 !skipLogin2ForSession &&
+                missingProfileFromLogin &&
                 login2Flags != null
             ) {
                 val needProfile = login2Flags.boolOrNull("profileEnabled") ?: false
@@ -3293,7 +3373,7 @@ class MaxClientEngine {
                 if (needProfile || contactEnabled || configEnabled) {
                     val expectedGen = connectionGeneration
                     scope.launch {
-                        delay(250L)
+                        delay(350L)
                         if (expectedGen != connectionGeneration || !isSocketOpen || !handshakeCompleted || !sessionAuthenticated) return@launch
                         val savedHash = storage.getString(slotKey(KEY_CONFIG_HASH)) ?: MaxEndpoints.DEFAULT_CONFIG_HASH
                         val l2Res = runCatching {
@@ -3317,12 +3397,11 @@ class MaxClientEngine {
                 }
             }
 
-            // Keep the first ~10s after LOGIN completely quiet so no stray RPC burst triggers
-            // a server-side rate-limit or attestation disconnect on a freshly authenticated socket.
+            // Keep the first ~8s after LOGIN calm; then hydrate missing peers, folders, and sticker cache silently.
             val postLoginGen = connectionGeneration
             if (rapidDisconnectStreak == 0) {
                 scope.launch {
-                    delay(10_000L)
+                    delay(8_000L)
                     if (postLoginGen == connectionGeneration && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
                         hydrateMissingChatPeers()
                     }
@@ -3330,16 +3409,24 @@ class MaxClientEngine {
             }
             if (!initialFoldersFetched && _folders.value.isEmpty() && rapidDisconnectStreak == 0) {
                 scope.launch {
-                    delay(14_000L)
+                    delay(11_000L)
                     if (postLoginGen == connectionGeneration && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
                         initialFoldersFetched = true
                         fetchFolders()
                     }
                 }
             }
+            if (_stickerSets.value.isEmpty() && rapidDisconnectStreak == 0) {
+                scope.launch {
+                    delay(13_000L)
+                    if (postLoginGen == connectionGeneration && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
+                        runCatching { fetchStickerSets(forceRefresh = false) }
+                    }
+                }
+            }
             if (pendingServerReadMarks.isNotEmpty() && rapidDisconnectStreak == 0) {
                 scope.launch {
-                    delay(18_000L)
+                    delay(15_000L)
                     if (postLoginGen == connectionGeneration && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
                         flushPendingServerReadMarks()
                     }
@@ -3643,12 +3730,21 @@ class MaxClientEngine {
 
     fun setOpenChat(chatId: Long?) {
         val prevOpen = openChatId
-        if (prevOpen != null && prevOpen != chatId && !privacyGhostRead) {
-            // Ensure messages read while inside the chat are committed to MAX on exit too
-            markChatRead(prevOpen)
+        if (prevOpen != null && prevOpen != chatId) {
+            if (subscribedChatId == prevOpen) {
+                subscribeToChatRealtime(prevOpen, false)
+                subscribedChatId = null
+            }
+            if (!privacyGhostRead) {
+                // Ensure messages read while inside the chat are committed to MAX on exit
+                markChatRead(prevOpen)
+            }
         }
         openChatId = chatId
+        lastOpenChatPushMs = 0L
         if (chatId != null) {
+            subscribedChatId = chatId
+            subscribeToChatRealtime(chatId, true)
             if (!privacyGhostRead) {
                 _chats.value = _chats.value.map {
                     if (it.id == chatId) it.copy(unreadCount = 0) else it
@@ -3693,7 +3789,13 @@ class MaxClientEngine {
         }
     }
 
-    suspend fun refreshChats() {
+    suspend fun refreshChats(force: Boolean = false) {
+        val nowMs = platformEpochMillis()
+        // Prevent ChatsScreen LaunchedEffect(displayedChats.size) from blasting GET_CHATS +
+        // CONTACT_INFO_BATCH right inside the quiet window immediately after LOGIN.
+        if (!force && lastChatsSyncedAtMs > 0L && (nowMs - lastChatsSyncedAtMs) < 15_000L && _chats.value.isNotEmpty()) {
+            return
+        }
         val res = sendRequest(
             MaxOpcode.GET_CHATS,
             buildJsonObject {
@@ -3702,6 +3804,7 @@ class MaxClientEngine {
             }
         )
         res.onSuccess { p ->
+            lastChatsSyncedAtMs = platformEpochMillis()
             val myId = _currentUser.value?.id ?: 0L
             p.arr("contacts")?.forEach { el ->
                 el.asObjOrNull()?.let { uObj ->
@@ -3764,7 +3867,11 @@ class MaxClientEngine {
         }
     }
 
-    suspend fun refreshChatHistory(chatId: Long, fromMillis: Long = platformEpochMillis()) {
+    suspend fun refreshChatHistory(
+        chatId: Long,
+        fromMillis: Long = platformEpochMillis(),
+        backward: Int = 50
+    ) {
         val nowMs = platformEpochMillis()
         val isLatestPage = fromMillis >= nowMs - 60_000L
         val res = sendRequest(
@@ -3773,7 +3880,7 @@ class MaxClientEngine {
                 put("chatId", JsonPrimitive(chatId))
                 put("from", JsonPrimitive(fromMillis))
                 put("forward", JsonPrimitive(0))
-                put("backward", JsonPrimitive(50))
+                put("backward", JsonPrimitive(backward))
                 put("getMessages", JsonPrimitive(true))
             }
         )
@@ -5721,6 +5828,140 @@ class MaxClientEngine {
         _messagesByChat.value = map
     }
 
+    /**
+     * Fetches the detailed list of users who reacted to a message via MAX opcode 181
+     * (MSG_GET_DETAILED_REACTIONS), with user profile hydration.
+     */
+    suspend fun fetchMessageDetailedReactions(
+        chatId: Long,
+        messageId: Long
+    ): List<MaxMessageReactionUser> {
+        if (chatId == 0L || messageId <= 0L) return emptyList()
+        if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
+            if (!waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 4_000L)) return emptyList()
+        }
+        val startGen = connectionGeneration
+        var resp = sendRequest(
+            MaxOpcode.MSG_GET_DETAILED_REACTIONS,
+            buildJsonObject {
+                put("chatId", JsonPrimitive(chatId))
+                put("messageId", JsonPrimitive(messageId))
+                put("count", JsonPrimitive(100))
+            }
+        ).getOrNull()
+
+        if (resp == null && isSocketOpen && connectionGeneration == startGen) {
+            resp = sendRequest(
+                MaxOpcode.MSG_GET_DETAILED_REACTIONS,
+                buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
+                    put("msgId", JsonPrimitive(messageId))
+                    put("count", JsonPrimitive(100))
+                }
+            ).getOrNull()
+        }
+
+        val entriesByKey = LinkedHashMap<String, MaxMessageReactionUser>()
+        val missingUserIds = LinkedHashSet<Long>()
+
+        fun ingestUsers(p: JsonObject?) {
+            p?.arr("contacts")?.forEach { el ->
+                el.asObjOrNull()?.let { uObj ->
+                    MaxMappers.parseUser(uObj, usersById[uObj.longOrNull("id") ?: -1L])?.let { usersById[it.id] = it }
+                }
+            }
+            p?.arr("users")?.forEach { el ->
+                el.asObjOrNull()?.let { uObj ->
+                    MaxMappers.parseUser(uObj, usersById[uObj.longOrNull("id") ?: -1L])?.let { usersById[it.id] = it }
+                }
+            }
+        }
+        ingestUsers(resp)
+
+        fun ingestReactionList(arr: JsonArray?) {
+            arr?.forEach { el ->
+                val obj = el.asObjOrNull() ?: return@forEach
+                val contactObj = obj.obj("contact") ?: obj.obj("user")
+                val parsedUser = contactObj?.let { MaxMappers.parseUser(it, usersById[it.longOrNull("id") ?: -1L]) }
+                if (parsedUser != null) usersById[parsedUser.id] = parsedUser
+                val uid = parsedUser?.id
+                    ?: obj.longOrNull("userId")
+                    ?: obj.longOrNull("contactId")
+                    ?: obj.longOrNull("id")
+                    ?: return@forEach
+                if (uid <= 0L) return@forEach
+                val emoji = obj.obj("reaction")?.str("id")
+                    ?: obj.obj("reaction")?.str("emoji")
+                    ?: obj.str("reaction")
+                    ?: obj.str("emoji")
+                    ?: obj.str("reactionId")
+                    ?: ""
+                if (emoji.isBlank()) return@forEach
+                val u = parsedUser ?: usersById[uid]
+                if (u == null) missingUserIds.add(uid)
+                val key = "${uid}_$emoji"
+                entriesByKey[key] = MaxMessageReactionUser(
+                    userId = uid,
+                    displayName = u?.fullName ?: "Пользователь #$uid",
+                    avatarUrl = u?.avatarUrl,
+                    emoji = emoji
+                )
+            }
+        }
+
+        if (resp != null) {
+            listOfNotNull(
+                resp.arr("reactions"),
+                resp.arr("items"),
+                resp.arr("usersReactions"),
+                resp.obj("reactionInfo")?.arr("reactions"),
+                resp.obj("reactionInfo")?.arr("detailedReactions")
+            ).forEach { ingestReactionList(it) }
+        }
+
+        // Fallback: if 181 returned nothing but yourReaction is locally set, include self + peer for 1-to-1 chats
+        if (entriesByKey.isEmpty()) {
+            val msg = _messagesByChat.value[chatId]?.firstOrNull { it.id == messageId }
+            val myUser = _currentUser.value
+            val chat = _chats.value.firstOrNull { it.id == chatId }
+            if (msg != null && msg.reactions.isNotEmpty()) {
+                msg.reactions.forEach { r ->
+                    if (r.isChosen && myUser != null) {
+                        entriesByKey["${myUser.id}_${r.emoji}"] = MaxMessageReactionUser(
+                            userId = myUser.id,
+                            displayName = myUser.fullName,
+                            avatarUrl = myUser.avatarUrl,
+                            emoji = r.emoji
+                        )
+                    }
+                    val otherCount = if (r.isChosen) r.count - 1 else r.count
+                    if (otherCount > 0 && chat != null && chat.kind == MaxChatKind.DIALOG && chat.peerUserId != null && chat.peerUserId > 0L) {
+                        val peer = usersById[chat.peerUserId]
+                        entriesByKey["${chat.peerUserId}_${r.emoji}"] = MaxMessageReactionUser(
+                            userId = chat.peerUserId,
+                            displayName = peer?.fullName ?: chat.title,
+                            avatarUrl = peer?.avatarUrl ?: chat.avatarUrl,
+                            emoji = r.emoji
+                        )
+                    }
+                }
+            }
+        }
+
+        if (missingUserIds.isNotEmpty() && isSocketOpen && handshakeCompleted) {
+            hydrateUsersByIds(missingUserIds.toList())
+            for ((key, item) in entriesByKey.toMap()) {
+                val hydrated = usersById[item.userId] ?: continue
+                entriesByKey[key] = item.copy(
+                    displayName = hydrated.fullName,
+                    avatarUrl = hydrated.avatarUrl
+                )
+            }
+        }
+
+        return entriesByKey.values.toList()
+    }
+
     fun forwardMessage(fromChatId: Long, toChatId: Long, message: MaxMessage) {
         forwardMessage(fromChatId, toChatId, message, hideAuthor = false)
     }
@@ -6802,19 +7043,30 @@ class MaxClientEngine {
             if (it.id == storyId) it.copy(isViewed = true) else it
         }
         saveLocalStories(_stories.value)
-        if (target != null && target.authorId > 0L && isSocketOpen && handshakeCompleted) {
-            scope.launch {
-                runCatching {
-                    sendRequest(
-                        MaxOpcode.STORIES_MARK,
-                        buildJsonObject {
-                            put("owner", buildJsonObject {
-                                put("ownerId", JsonPrimitive(target.authorId))
-                                put("type", JsonPrimitive(target.ownerType))
-                            })
-                            put("storyId", JsonPrimitive(storyId))
-                        }
-                    )
+        if (storiesMarkUnsupported || storyId <= 0L || target == null || target.authorId <= 0L || !isSocketOpen || !handshakeCompleted) {
+            return
+        }
+        scope.launch {
+            val startGen = connectionGeneration
+            val res = runCatching {
+                sendRequest(
+                    MaxOpcode.STORIES_MARK,
+                    buildJsonObject {
+                        put("owner", buildJsonObject {
+                            put("ownerId", JsonPrimitive(target.authorId))
+                            put("type", JsonPrimitive(target.ownerType))
+                        })
+                        put("storyId", JsonPrimitive(storyId))
+                    }
+                )
+            }.getOrNull()
+            if (connectionGeneration != startGen) {
+                // Never allow STORIES_MARK to trigger socket disconnects while viewing stories
+                storiesMarkUnsupported = true
+            } else {
+                val errMsg = res?.exceptionOrNull()?.message.orEmpty().lowercase()
+                if (errMsg.contains("unsupported") || errMsg.contains("method.not.found") || errMsg.contains("proto.payload")) {
+                    storiesMarkUnsupported = true
                 }
             }
         }
@@ -6877,23 +7129,6 @@ class MaxClientEngine {
                     "video_plain",
                     MaxOpcode.VIDEO_UPLOAD,
                     buildJsonObject { put("count", JsonPrimitive(1)) }
-                ),
-                StoryUploadPlan(
-                    "video_komet_mobile",
-                    MaxOpcode.VIDEO_UPLOAD,
-                    buildJsonObject {
-                        put("uploaderType", JsonPrimitive(0))
-                        put("type", JsonPrimitive(0))
-                        put("count", JsonPrimitive(1))
-                    }
-                ),
-                StoryUploadPlan(
-                    "video_story_flag",
-                    MaxOpcode.VIDEO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("story", JsonPrimitive(true))
-                    }
                 )
             )
         } else {
@@ -6902,14 +7137,6 @@ class MaxClientEngine {
                     "photo_plain",
                     MaxOpcode.PHOTO_UPLOAD,
                     buildJsonObject { put("count", JsonPrimitive(1)) }
-                ),
-                StoryUploadPlan(
-                    "photo_story_flag",
-                    MaxOpcode.PHOTO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("story", JsonPrimitive(true))
-                    }
                 )
             )
         }
@@ -6991,27 +7218,27 @@ class MaxClientEngine {
             }
         }
 
-        fun buildMediaObj(useTypeKey: Boolean = false, useGenericTokenKey: Boolean = false): JsonObject = if (isVideo) {
+        fun buildMediaObj(): JsonObject = if (isVideo) {
             buildJsonObject {
-                put(if (useTypeKey) "type" else "_type", JsonPrimitive("VIDEO"))
+                put("_type", JsonPrimitive("VIDEO"))
                 if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
-                if (videoToken.isNotBlank()) put(if (useGenericTokenKey) "videoToken" else "token", JsonPrimitive(videoToken))
+                if (videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
                 if (durationSec > 0) put("duration", JsonPrimitive(durationSec * 1000L))
             }
         } else {
             buildJsonObject {
-                put(if (useTypeKey) "type" else "_type", JsonPrimitive("PHOTO"))
+                put("_type", JsonPrimitive("PHOTO"))
                 if (photoToken.isNotBlank()) {
-                    put(if (useGenericTokenKey) "token" else "photoToken", JsonPrimitive(photoToken))
+                    put("photoToken", JsonPrimitive(photoToken))
                 } else if (photoId > 0L) {
                     put("photoId", JsonPrimitive(photoId))
                 }
             }
         }
 
-        fun buildOwnerObj(stringType: Boolean = false): JsonObject = buildJsonObject {
+        fun buildOwnerObj(): JsonObject = buildJsonObject {
             put("ownerId", JsonPrimitive(myOwnerId))
-            put("type", if (stringType) JsonPrimitive("USER") else JsonPrimitive(0))
+            put("type", JsonPrimitive(0))
         }
 
         val cid = platformEpochMillis()
@@ -7028,85 +7255,33 @@ class MaxClientEngine {
         if (uploadedOk) {
             // Give MAX CDN time to index the uploaded media before STORIES_SEND
             delay(if (isVideo) 1_400L else 600L)
-            val mediaClean = buildMediaObj(useTypeKey = false, useGenericTokenKey = false)
-            val mediaGenericToken = buildMediaObj(useTypeKey = false, useGenericTokenKey = true)
-            val mediaTypeKey = buildMediaObj(useTypeKey = true, useGenericTokenKey = false)
+            val mediaClean = buildMediaObj()
             val trimmedCaption = caption.trim()
-            // Strict non-redundant OneMe/MAX STORIES_SEND (215) payload candidates matching STORIES_MARK/REACT/EDIT style
+            // Maximum 2 clean STORIES_SEND (215) attempts — NEVER brute-force 8 payloads or retry
+            // after a socket disconnect (which previously caused an endless reconnect storm!).
             val storyPayloads = listOf(
-                // 1. Flat owner (type 0) + cid + clean media (_type + photoToken/videoId)
                 buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = false))
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
                     put("cid", JsonPrimitive(cid))
                     put("media", mediaClean)
                     if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
                 },
-                // 2. Flat owner (type 0) + cid + clean media (_type + token)
                 buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = false))
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
                     put("cid", JsonPrimitive(cid + 1L))
-                    put("media", mediaGenericToken)
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                },
-                // 3. Owner (type 0) + singular story object with clean media
-                buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = false))
-                    put("story", buildJsonObject {
-                        put("cid", JsonPrimitive(cid + 2L))
-                        put("media", mediaClean)
-                        if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                    })
-                },
-                // 4. Flat owner (type 0) + cid + attaches array (mirrors MSG_SEND)
-                buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = false))
-                    put("cid", JsonPrimitive(cid + 3L))
                     put("attaches", buildJsonArray { add(mediaClean) })
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                },
-                // 5. Flat owner (type 0) + cid + media (type key) + privacy
-                buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = false))
-                    put("cid", JsonPrimitive(cid + 4L))
-                    put("media", mediaTypeKey)
-                    put("privacy", JsonPrimitive("ALL"))
-                    if (trimmedCaption.isNotEmpty()) put("caption", JsonPrimitive(trimmedCaption))
-                },
-                // 6. Owner (type 0) + stories array (clean, no redundant fields)
-                buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = false))
-                    put("stories", buildJsonArray {
-                        add(
-                            buildJsonObject {
-                                put("cid", JsonPrimitive(cid + 5L))
-                                put("media", mediaClean)
-                                if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                            }
-                        )
-                    })
-                },
-                // 7. Flat owner (type 0) + cid + attach
-                buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = false))
-                    put("cid", JsonPrimitive(cid + 6L))
-                    put("attach", mediaClean)
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                },
-                // 8. Flat owner (type 0) + cid + direct photoToken / videoId+token (no photoId conflict)
-                buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = false))
-                    put("cid", JsonPrimitive(cid + 7L))
-                    if (!isVideo && photoToken.isNotBlank()) put("photoToken", JsonPrimitive(photoToken))
-                    if (isVideo && videoId > 0L) put("videoId", JsonPrimitive(videoId))
-                    if (isVideo && videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
                     if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
                 }
             )
 
+            val sendGen = connectionGeneration
             for ((idx, payload) in storyPayloads.withIndex()) {
-                if (idx > 0) delay(120L)
-                if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
-                    waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 5_000L)
+                if (idx > 0) {
+                    // Only attempt the single fallback if the socket stayed cleanly open on the same generation
+                    if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated || connectionGeneration != sendGen) {
+                        break
+                    }
+                    delay(150L)
                 }
                 postRes = sendRequestWithNotReadyRetry(
                     opcode = MaxOpcode.STORIES_SEND,
@@ -7116,7 +7291,14 @@ class MaxClientEngine {
                 )
                 if (postRes.isSuccess) break
                 val errLow = postRes.exceptionOrNull()?.message.orEmpty().lowercase()
-                if (errLow.contains("feature.disabled") || errLow.contains("forbidden") || errLow.contains("denied")) {
+                if (connectionGeneration != sendGen ||
+                    errLow.contains("переподключается") ||
+                    errLow.contains("разорвано") ||
+                    errLow.contains("нет подключения") ||
+                    errLow.contains("feature.disabled") ||
+                    errLow.contains("forbidden") ||
+                    errLow.contains("denied")
+                ) {
                     break
                 }
             }
@@ -7347,192 +7529,162 @@ class MaxClientEngine {
                 }
             }
 
-            // 0. Komet-verified MAX sticker discovery: ASSETS_UPDATE (27) with sections + NEW_STICKER_SETS pagination
-            runCatching {
-                val favUpdate = sendRequest(
-                    MaxOpcode.ASSETS_UPDATE,
-                    buildJsonObject {
-                        put("type", JsonPrimitive("FAVORITE_STICKER"))
-                        put("sync", JsonPrimitive(0))
-                    }
-                ).getOrNull()
-                favUpdate?.let { resp ->
-                    ingestAssetResponse(resp, collectedSetIds, expectSets = true)
-                    resp.arr("sections")?.forEach { secEl ->
-                        val sec = secEl.asObjOrNull() ?: return@forEach
-                        val secId = sec.str("id").orEmpty()
-                        extractIdsAndInlineFromArray(sec.arr("stickerSets"), collectedSetIds, pendingStickerIds, expectSets = true)
-                        extractIdsAndInlineFromArray(sec.arr("stickers"), collectedFavIds, pendingStickerIds, expectSets = false)
-                        if (secId == "FAVORITE_STICKER_SETS") {
+            // 1. Fast parallel discovery of user's own sticker sets, favorites, recents & animoji sets
+            // (Eliminates the old 50-page public catalog crawl and 12 sequential pagination loops!)
+            val discoveryResponses = coroutineScope {
+                val favUpdateJob = async {
+                    runCatching {
+                        sendRequest(
+                            MaxOpcode.ASSETS_UPDATE,
+                            buildJsonObject {
+                                put("type", JsonPrimitive("FAVORITE_STICKER"))
+                                put("sync", JsonPrimitive(0))
+                            }
+                        ).getOrNull()
+                    }.getOrNull()
+                }
+                val stickerUpdateJob = async {
+                    runCatching {
+                        sendRequest(
+                            MaxOpcode.ASSETS_UPDATE,
+                            buildJsonObject {
+                                put("type", JsonPrimitive("STICKER"))
+                                put("sync", JsonPrimitive(0))
+                            }
+                        ).getOrNull()
+                    }.getOrNull()
+                }
+                val syncAllJob = async {
+                    runCatching {
+                        sendRequest(
+                            MaxOpcode.ASSETS_SYNC,
+                            buildJsonObject {
+                                put("sync", JsonPrimitive(0))
+                                put("types", buildJsonArray {
+                                    add(JsonPrimitive("STICKER_SET"))
+                                    add(JsonPrimitive("FAVORITE_STICKER_SET"))
+                                    add(JsonPrimitive("FAVORITE_STICKER"))
+                                    add(JsonPrimitive("RECENT"))
+                                    add(JsonPrimitive("ANIMOJI_SET"))
+                                })
+                            }
+                        ).getOrNull()
+                    }.getOrNull()
+                }
+                val getSetsJob = async {
+                    runCatching {
+                        sendRequest(
+                            MaxOpcode.ASSETS_GET,
+                            buildJsonObject {
+                                put("type", JsonPrimitive("STICKER_SET"))
+                                put("sync", JsonPrimitive(0))
+                            }
+                        ).getOrNull()
+                    }.getOrNull()
+                }
+                val getFavJob = async {
+                    runCatching {
+                        sendRequest(
+                            MaxOpcode.ASSETS_GET,
+                            buildJsonObject {
+                                put("type", JsonPrimitive("FAVORITE_STICKER"))
+                                put("sync", JsonPrimitive(0))
+                            }
+                        ).getOrNull()
+                    }.getOrNull()
+                }
+                val getRecentJob = async {
+                    runCatching {
+                        sendRequest(
+                            MaxOpcode.ASSETS_GET,
+                            buildJsonObject {
+                                put("type", JsonPrimitive("RECENT"))
+                                put("sync", JsonPrimitive(0))
+                            }
+                        ).getOrNull()
+                    }.getOrNull()
+                }
+                val getAnimojiSetsJob = async {
+                    runCatching {
+                        sendRequest(
+                            MaxOpcode.ASSETS_GET,
+                            buildJsonObject {
+                                put("type", JsonPrimitive("ANIMOJI_SET"))
+                                put("sync", JsonPrimitive(0))
+                            }
+                        ).getOrNull()
+                    }.getOrNull()
+                }
+                listOf(
+                    "favUpdate" to favUpdateJob.await(),
+                    "stickerUpdate" to stickerUpdateJob.await(),
+                    "syncAll" to syncAllJob.await(),
+                    "getSets" to getSetsJob.await(),
+                    "getFav" to getFavJob.await(),
+                    "getRecent" to getRecentJob.await(),
+                    "getAnimojiSets" to getAnimojiSetsJob.await()
+                )
+            }
+
+            for ((tag, resp) in discoveryResponses) {
+                if (resp == null) continue
+                when (tag) {
+                    "favUpdate" -> {
+                        ingestAssetResponse(resp, collectedSetIds, expectSets = true)
+                        resp.arr("sections")?.forEach { secEl ->
+                            val sec = secEl.asObjOrNull() ?: return@forEach
                             extractIdsAndInlineFromArray(sec.arr("stickerSets"), collectedSetIds, pendingStickerIds, expectSets = true)
+                            extractIdsAndInlineFromArray(sec.arr("stickers"), collectedFavIds, pendingStickerIds, expectSets = false)
                         }
                     }
-                }
-            }
-
-            runCatching {
-                val stickerUpdate = sendRequest(
-                    MaxOpcode.ASSETS_UPDATE,
-                    buildJsonObject {
-                        put("type", JsonPrimitive("STICKER"))
-                        put("sync", JsonPrimitive(0))
-                    }
-                ).getOrNull()
-                var newSetsMarker = 0L
-                stickerUpdate?.let { resp ->
-                    ingestAssetResponse(resp, collectedSetIds, expectSets = true)
-                    resp.arr("sections")?.forEach { secEl ->
-                        val sec = secEl.asObjOrNull() ?: return@forEach
-                        val secId = sec.str("id").orEmpty()
-                        val secType = sec.str("type").orEmpty().uppercase()
-                        extractIdsAndInlineFromArray(sec.arr("stickerSets"), collectedSetIds, pendingStickerIds, expectSets = true)
-                        extractIdsAndInlineFromArray(sec.arr("stickers"), collectedFavIds, pendingStickerIds, expectSets = false)
-                        if (secId == "NEW_STICKER_SETS") {
-                            newSetsMarker = sec.longOrNull("marker") ?: 0L
-                        }
-                        if (secType == "RECENTS" || sec.arr("recentsList") != null) {
-                            extractIdsAndInlineFromArray(sec.arr("recentsList"), collectedRecentIds, pendingStickerIds, expectSets = false)
-                        }
-                    }
-                }
-                // Paginate NEW_STICKER_SETS via ASSETS_GET (26) with sectionId="NEW_STICKER_SETS"
-                val seenSectionMarkers = HashSet<Long>()
-                var pages = 0
-                while (newSetsMarker != 0L && seenSectionMarkers.add(newSetsMarker) && pages < 50) {
-                    pages++
-                    val pageResp = sendRequest(
-                        MaxOpcode.ASSETS_GET,
-                        buildJsonObject {
-                            put("sectionId", JsonPrimitive("NEW_STICKER_SETS"))
-                            put("from", JsonPrimitive(newSetsMarker))
-                            put("count", JsonPrimitive(100))
-                        }
-                    ).getOrNull() ?: break
-                    extractIdsAndInlineFromArray(pageResp.arr("stickerSets"), collectedSetIds, pendingStickerIds, expectSets = true)
-                    ingestAssetResponse(pageResp, collectedSetIds, expectSets = true)
-                    newSetsMarker = pageResp.longOrNull("marker") ?: 0L
-                }
-            }
-
-            // 1. Official MAX ASSETS_GET (opcode 26) with clean {"type": ..., "sync": cursor} full cursor sweep
-            suspend fun fetchCleanSyncedAssets(assetType: String, targetIds: MutableSet<Long>, expectSets: Boolean) {
-                var syncCursor = 0L
-                val seenCursors = HashSet<Long>()
-                for (page in 0 until 24) {
-                    val req = buildJsonObject {
-                        put("type", JsonPrimitive(assetType))
-                        put("sync", JsonPrimitive(syncCursor))
-                    }
-                    val resp = sendRequest(MaxOpcode.ASSETS_GET, req).getOrNull() ?: break
-                    val beforeTotal = targetIds.size + rawSetInfosById.size + resolvedStickers.size
-                    ingestAssetResponse(resp, targetIds, expectSets)
-                    val afterTotal = targetIds.size + rawSetInfosById.size + resolvedStickers.size
-                    val nextMarker = resp.longOrNull("marker") ?: resp.longOrNull("sync") ?: 0L
-                    if (nextMarker > 0L && nextMarker != syncCursor && seenCursors.add(nextMarker) && (afterTotal > beforeTotal || page == 0)) {
-                        syncCursor = nextMarker
-                    } else {
-                        break
-                    }
-                }
-            }
-
-            // 2. Official MAX ASSETS_SYNC (opcode 27) across all sticker asset categories
-            val syncRes = sendRequest(
-                MaxOpcode.ASSETS_SYNC,
-                buildJsonObject {
-                    put("sync", JsonPrimitive(0))
-                    put("types", buildJsonArray {
-                        add(JsonPrimitive("STICKER_SET"))
-                        add(JsonPrimitive("FAVORITE_STICKER_SET"))
-                        add(JsonPrimitive("FAVORITE_STICKER"))
-                        add(JsonPrimitive("STICKER"))
-                        add(JsonPrimitive("RECENT"))
-                        add(JsonPrimitive("ANIMOJI_SET"))
-                    })
-                }
-            ).getOrNull()
-            if (syncRes != null) {
-                ingestAssetResponse(syncRes, collectedSetIds, expectSets = true)
-                syncRes.arr("assets")?.forEach { el ->
-                    val o = el.asObjOrNull()
-                    val t = o?.str("type")?.uppercase().orEmpty()
-                    val id = o?.longOrNull("id") ?: o?.longOrNull("setId") ?: o?.longOrNull("stickerId")
-                        ?: runCatching { el.jsonPrimitive.longOrNull }.getOrNull()
-                    if (id != null && id > 0L) {
-                        when {
-                            t.contains("ANIMOJI") -> collectedAnimojiSetIds.add(id)
-                            t.contains("SET") -> collectedSetIds.add(id)
-                            t.contains("FAV") -> collectedFavIds.add(id)
-                            t.contains("RECENT") -> collectedRecentIds.add(id)
-                            t.contains("STICKER") -> collectedFavIds.add(id)
-                            else -> collectedSetIds.add(id)
-                        }
-                    }
-                    if (o != null && t.contains("SET") && (o.arr("stickers") != null || o.arr("stickerIds") != null)) {
-                        ingestInlineSet(o, pendingStickerIds)
-                    } else if (o != null && t.contains("STICKER") && !t.contains("SET")) {
-                        ingestInlineSticker(o)
-                    }
-                }
-            }
-
-            // 3. Paginated ASSETS_GET (opcode 26) — clean sync=0 first, then marker/offset cursors so NO packs are missed!
-            suspend fun fetchPaginatedAssets(
-                assetType: String,
-                targetIds: MutableSet<Long>,
-                expectSets: Boolean,
-                includeFromOffset: Boolean
-            ) {
-                var marker = 0L
-                var offset = 0
-                val seenMarkers = HashSet<Long>()
-                for (page in 0 until 12) {
-                    val beforeCount = targetIds.size
-                    val req = buildJsonObject {
-                        put("type", JsonPrimitive(assetType))
-                        if (includeFromOffset) {
-                            put("from", JsonPrimitive(offset))
-                            put("count", JsonPrimitive(100))
-                        } else {
-                            put("count", JsonPrimitive(100))
-                            if (marker > 0L) {
-                                put("marker", JsonPrimitive(marker))
+                    "stickerUpdate" -> {
+                        ingestAssetResponse(resp, collectedSetIds, expectSets = true)
+                        resp.arr("sections")?.forEach { secEl ->
+                            val sec = secEl.asObjOrNull() ?: return@forEach
+                            val secId = sec.str("id").orEmpty()
+                            val secType = sec.str("type").orEmpty().uppercase()
+                            // Skip public NEW_STICKER_SETS catalog section during personal sync so it stays instant
+                            if (secId != "NEW_STICKER_SETS") {
+                                extractIdsAndInlineFromArray(sec.arr("stickerSets"), collectedSetIds, pendingStickerIds, expectSets = true)
+                                extractIdsAndInlineFromArray(sec.arr("stickers"), collectedFavIds, pendingStickerIds, expectSets = false)
+                            }
+                            if (secType == "RECENTS" || sec.arr("recentsList") != null) {
+                                extractIdsAndInlineFromArray(sec.arr("recentsList"), collectedRecentIds, pendingStickerIds, expectSets = false)
                             }
                         }
                     }
-                    val resp = sendRequest(MaxOpcode.ASSETS_GET, req).getOrNull() ?: break
-                    ingestAssetResponse(resp, targetIds, expectSets)
-
-                    val nextMarker = resp.longOrNull("marker") ?: resp.longOrNull("sync") ?: 0L
-                    val added = targetIds.size - beforeCount
-                    if (nextMarker > 0L && nextMarker != marker && seenMarkers.add(nextMarker)) {
-                        marker = nextMarker
-                        offset += 100
-                    } else if (includeFromOffset && added >= 40) {
-                        offset += added
-                    } else {
-                        break
+                    "syncAll" -> {
+                        ingestAssetResponse(resp, collectedSetIds, expectSets = true)
+                        resp.arr("assets")?.forEach { el ->
+                            val o = el.asObjOrNull()
+                            val t = o?.str("type")?.uppercase().orEmpty()
+                            val id = o?.longOrNull("id") ?: o?.longOrNull("setId") ?: o?.longOrNull("stickerId")
+                                ?: runCatching { el.jsonPrimitive.longOrNull }.getOrNull()
+                            if (id != null && id > 0L) {
+                                when {
+                                    t.contains("ANIMOJI") -> collectedAnimojiSetIds.add(id)
+                                    t.contains("SET") -> collectedSetIds.add(id)
+                                    t.contains("FAV") -> collectedFavIds.add(id)
+                                    t.contains("RECENT") -> collectedRecentIds.add(id)
+                                    t.contains("STICKER") -> collectedFavIds.add(id)
+                                    else -> collectedSetIds.add(id)
+                                }
+                            }
+                            if (o != null && t.contains("SET") && (o.arr("stickers") != null || o.arr("stickerIds") != null)) {
+                                ingestInlineSet(o, pendingStickerIds)
+                            } else if (o != null && t.contains("STICKER") && !t.contains("SET")) {
+                                ingestInlineSticker(o)
+                            }
+                        }
                     }
+                    "getSets" -> ingestAssetResponse(resp, collectedSetIds, expectSets = true)
+                    "getFav" -> ingestAssetResponse(resp, collectedFavIds, expectSets = false)
+                    "getRecent" -> ingestAssetResponse(resp, collectedRecentIds, expectSets = false)
+                    "getAnimojiSets" -> ingestAssetResponse(resp, collectedAnimojiSetIds, expectSets = true)
                 }
             }
 
-            // Clean sync=0 queries (primary OneMe/MAX protocol for user's installed & legacy sticker sets)
-            fetchCleanSyncedAssets("STICKER_SET", collectedSetIds, expectSets = true)
-            fetchCleanSyncedAssets("FAVORITE_STICKER_SET", collectedSetIds, expectSets = true)
-            fetchCleanSyncedAssets("FAVORITE_STICKER", collectedFavIds, expectSets = false)
-            fetchCleanSyncedAssets("STICKER", collectedFavIds, expectSets = false)
-            fetchCleanSyncedAssets("RECENT", collectedRecentIds, expectSets = false)
-            fetchCleanSyncedAssets("ANIMOJI_SET", collectedAnimojiSetIds, expectSets = true)
-
-            // Marker & legacy offset pagination sweeps to catch any remaining pages
-            fetchPaginatedAssets("STICKER_SET", collectedSetIds, expectSets = true, includeFromOffset = false)
-            fetchPaginatedAssets("STICKER_SET", collectedSetIds, expectSets = true, includeFromOffset = true)
-            fetchPaginatedAssets("FAVORITE_STICKER_SET", collectedSetIds, expectSets = true, includeFromOffset = false)
-            fetchPaginatedAssets("FAVORITE_STICKER", collectedFavIds, expectSets = false, includeFromOffset = false)
-            fetchPaginatedAssets("RECENT", collectedRecentIds, expectSets = false, includeFromOffset = false)
-            fetchPaginatedAssets("ANIMOJI_SET", collectedAnimojiSetIds, expectSets = true, includeFromOffset = false)
-
-            // 4. Also discover any sticker set IDs from the user's own recently sent stickers in synced chats
+            // 2. Also include sticker set IDs from the user's own recently sent stickers in synced chats
             for (msgs in _messagesByChat.value.values) {
                 for (msg in msgs) {
                     if (!msg.isOutgoing) continue
@@ -7557,175 +7709,163 @@ class MaxClientEngine {
             pendingStickerIds.addAll(collectedFavIds)
             pendingStickerIds.addAll(collectedRecentIds)
 
-            // 4. Resiliently resolve sticker sets in chunks (with smaller sub-chunk fallback so 1 deleted ID never drops a whole chunk)
-            suspend fun resolveSetIds(ids: Collection<Long>, assetType: String) {
+            fun buildCurrentStickerSetsSnapshot(): List<MaxStickerSet> {
+                val out = mutableListOf<MaxStickerSet>()
+                val favStickers = collectedFavIds.mapNotNull { resolvedStickers[it] }.distinctBy { it.id }
+                if (favStickers.isNotEmpty()) {
+                    out.add(MaxStickerSet(id = -1L, title = "Избранные", stickers = favStickers))
+                }
+                val recentStickers = collectedRecentIds.mapNotNull { resolvedStickers[it] }.distinctBy { it.id }
+                if (recentStickers.isNotEmpty()) {
+                    out.add(MaxStickerSet(id = -2L, title = "Недавние", stickers = recentStickers))
+                }
+                val orderedSetIds = LinkedHashSet<Long>().apply {
+                    addAll(collectedSetIds)
+                    addAll(collectedAnimojiSetIds)
+                    addAll(rawSetInfosById.keys)
+                }
+                for (sid in orderedSetIds) {
+                    val info = rawSetInfosById[sid] ?: continue
+                    val (title, entries) = info
+                    val stickers = entries.mapNotNull { entry ->
+                        when (entry) {
+                            is MaxSticker -> entry
+                            is Long -> resolvedStickers[entry]
+                            else -> null
+                        }
+                    }.distinctBy { it.id }
+                    if (stickers.isNotEmpty()) {
+                        out.add(
+                            MaxStickerSet(
+                                id = sid,
+                                title = title,
+                                stickers = stickers,
+                                isAnimated = stickers.any { it.isAnimated },
+                                isInstalled = true
+                            )
+                        )
+                    }
+                }
+                return out
+            }
+
+            // 3. Parallel batched resolution of sticker sets (chunks of 40, up to 4 concurrent)
+            suspend fun resolveSetIdsFast(ids: Collection<Long>, assetType: String) {
                 val missing = ids.filter { !rawSetInfosById.containsKey(it) }
                 if (missing.isEmpty()) return
-
-                suspend fun fetchSetChunk(chunk: List<Long>): Int {
-                    val detailsRes = sendRequest(
-                        MaxOpcode.ASSETS_GET_BY_IDS,
-                        buildJsonObject {
-                            put("type", JsonPrimitive(assetType))
-                            put("ids", buildJsonArray { chunk.forEach { add(JsonPrimitive(it)) } })
-                        }
-                    ).getOrNull() ?: return 0
-
-                    var parsedCount = 0
-                    val arrayCandidates = listOfNotNull(
-                        detailsRes.arr("stickerSets"),
-                        detailsRes.arr("sets"),
-                        detailsRes.arr("animojiSets"),
-                        detailsRes.arr("assets"),
-                        detailsRes.arr("items")
-                    )
-                    for (arr in arrayCandidates) {
-                        arr.forEach { el ->
-                            el.asObjOrNull()?.let { sObj ->
-                                ingestInlineSet(sObj, pendingStickerIds)
-                                parsedCount++
+                val batches = missing.chunked(40)
+                for (wave in batches.chunked(4)) {
+                    val responses = coroutineScope {
+                        wave.map { chunk ->
+                            async {
+                                runCatching {
+                                    sendRequest(
+                                        MaxOpcode.ASSETS_GET_BY_IDS,
+                                        buildJsonObject {
+                                            put("type", JsonPrimitive(assetType))
+                                            put("ids", buildJsonArray { chunk.forEach { add(JsonPrimitive(it)) } })
+                                        }
+                                    ).getOrNull()
+                                }.getOrNull()
+                            }
+                        }.awaitAll()
+                    }
+                    for (detailsRes in responses) {
+                        if (detailsRes == null) continue
+                        listOfNotNull(
+                            detailsRes.arr("stickerSets"),
+                            detailsRes.arr("sets"),
+                            detailsRes.arr("animojiSets"),
+                            detailsRes.arr("assets"),
+                            detailsRes.arr("items")
+                        ).forEach { arr ->
+                            arr.forEach { el ->
+                                el.asObjOrNull()?.let { ingestInlineSet(it, pendingStickerIds) }
                             }
                         }
-                    }
-                    // Some MAX endpoints return sets as a JSON map keyed by setId
-                    val mapCandidates = listOfNotNull(
-                        detailsRes.obj("stickerSets"),
-                        detailsRes.obj("sets"),
-                        detailsRes.obj("assets")
-                    )
-                    for (objMap in mapCandidates) {
-                        objMap.values.forEach { el ->
-                            el.asObjOrNull()?.let { sObj ->
-                                ingestInlineSet(sObj, pendingStickerIds)
-                                parsedCount++
-                            }
-                        }
-                    }
-                    return parsedCount
-                }
-
-                for (chunk in missing.chunked(15)) {
-                    fetchSetChunk(chunk)
-                    val stillMissingInChunk = chunk.filter { !rawSetInfosById.containsKey(it) }
-                    if (stillMissingInChunk.isNotEmpty() && chunk.size > 1) {
-                        for (sub in stillMissingInChunk.chunked(3)) {
-                            fetchSetChunk(sub)
-                        }
-                        val lastMissing = stillMissingInChunk.filter { !rawSetInfosById.containsKey(it) }
-                        if (lastMissing.size <= 12) {
-                            for (singleId in lastMissing) {
-                                fetchSetChunk(listOf(singleId))
+                        listOfNotNull(
+                            detailsRes.obj("stickerSets"),
+                            detailsRes.obj("sets"),
+                            detailsRes.obj("assets")
+                        ).forEach { objMap ->
+                            objMap.values.forEach { el ->
+                                el.asObjOrNull()?.let { ingestInlineSet(it, pendingStickerIds) }
                             }
                         }
                     }
                 }
             }
 
-            resolveSetIds(collectedSetIds, "STICKER_SET")
-            val stillMissingSets = collectedSetIds.filter { !rawSetInfosById.containsKey(it) }
-            if (stillMissingSets.isNotEmpty()) {
-                resolveSetIds(stillMissingSets, "FAVORITE_STICKER_SET")
-            }
+            resolveSetIdsFast(collectedSetIds, "STICKER_SET")
             if (collectedAnimojiSetIds.isNotEmpty()) {
-                resolveSetIds(collectedAnimojiSetIds, "ANIMOJI_SET")
-                val unresolvedAnimoji = collectedAnimojiSetIds.filter { !rawSetInfosById.containsKey(it) }
-                if (unresolvedAnimoji.isNotEmpty()) {
-                    resolveSetIds(unresolvedAnimoji, "STICKER_SET")
-                }
+                resolveSetIdsFast(collectedAnimojiSetIds, "ANIMOJI_SET")
             }
 
-            // 5. Resiliently resolve individual stickers & animoji in chunks (with partial-miss retry!)
-            suspend fun fetchStickerChunk(chunk: List<Long>, assetType: String = "STICKER"): Int {
-                val stRes = sendRequest(
-                    MaxOpcode.ASSETS_GET_BY_IDS,
-                    buildJsonObject {
-                        put("type", JsonPrimitive(assetType))
-                        put("ids", buildJsonArray { chunk.forEach { add(JsonPrimitive(it)) } })
-                    }
-                ).getOrNull() ?: return 0
+            // Progressive emit: show already-inline sets immediately before fetching remaining individual stickers!
+            val intermediate = buildCurrentStickerSetsSnapshot()
+            if (intermediate.isNotEmpty()) {
+                _stickerSets.value = intermediate
+            }
 
-                var parsedCount = 0
-                val stArrays = listOfNotNull(
-                    stRes.arr("stickers"),
-                    stRes.arr("animojis"),
-                    stRes.arr("assets"),
-                    stRes.arr("items")
-                )
-                for (stArr in stArrays) {
-                    stArr.forEach { el ->
-                        el.asObjOrNull()?.let { ingestInlineSticker(it) }?.let { parsedCount++ }
+            // 4. Parallel batched resolution of individual stickers (chunks of 60, up to 4 concurrent)
+            suspend fun resolveStickersFast(ids: List<Long>, assetType: String) {
+                if (ids.isEmpty()) return
+                for (wave in ids.chunked(60).chunked(4)) {
+                    val responses = coroutineScope {
+                        wave.map { chunk ->
+                            async {
+                                runCatching {
+                                    sendRequest(
+                                        MaxOpcode.ASSETS_GET_BY_IDS,
+                                        buildJsonObject {
+                                            put("type", JsonPrimitive(assetType))
+                                            put("ids", buildJsonArray { chunk.forEach { add(JsonPrimitive(it)) } })
+                                        }
+                                    ).getOrNull()
+                                }.getOrNull()
+                            }
+                        }.awaitAll()
+                    }
+                    for (stRes in responses) {
+                        if (stRes == null) continue
+                        listOfNotNull(
+                            stRes.arr("stickers"),
+                            stRes.arr("animojis"),
+                            stRes.arr("assets"),
+                            stRes.arr("items")
+                        ).forEach { stArr ->
+                            stArr.forEach { el -> el.asObjOrNull()?.let { ingestInlineSticker(it) } }
+                        }
+                        listOfNotNull(
+                            stRes.obj("stickers"),
+                            stRes.obj("animojis"),
+                            stRes.obj("assets")
+                        ).forEach { stMap ->
+                            stMap.values.forEach { el -> el.asObjOrNull()?.let { ingestInlineSticker(it) } }
+                        }
+                    }
+                    // Progressive UI update after each wave so sets appear smoothly in <1s
+                    val waveSnap = buildCurrentStickerSetsSnapshot()
+                    if (waveSnap.isNotEmpty()) {
+                        _stickerSets.value = waveSnap
                     }
                 }
-                val stMaps = listOfNotNull(
-                    stRes.obj("stickers"),
-                    stRes.obj("animojis"),
-                    stRes.obj("assets")
-                )
-                for (stMap in stMaps) {
-                    stMap.values.forEach { el ->
-                        el.asObjOrNull()?.let { ingestInlineSticker(it) }?.let { parsedCount++ }
-                    }
-                }
-                return parsedCount
             }
 
             val unresolvedStickerIds = pendingStickerIds.filter { !resolvedStickers.containsKey(it) }
             if (unresolvedStickerIds.isNotEmpty()) {
-                for (chunk in unresolvedStickerIds.chunked(30)) {
-                    fetchStickerChunk(chunk, "STICKER")
-                    val stillMissing = chunk.filter { !resolvedStickers.containsKey(it) }
-                    if (stillMissing.isNotEmpty() && chunk.size > 5) {
-                        for (sub in stillMissing.chunked(8)) {
-                            fetchStickerChunk(sub, "STICKER")
-                        }
-                    }
-                }
-                // Second pass: resolve any remaining animated/animoji stickers via ANIMOJI type
-                val stillUnresolvedForAnimoji = pendingStickerIds.filter { !resolvedStickers.containsKey(it) }
-                if (stillUnresolvedForAnimoji.isNotEmpty()) {
-                    for (chunk in stillUnresolvedForAnimoji.chunked(25)) {
-                        fetchStickerChunk(chunk, "ANIMOJI")
+                resolveStickersFast(unresolvedStickerIds, "STICKER")
+                if (collectedAnimojiSetIds.isNotEmpty()) {
+                    val animojiStickerIds = collectedAnimojiSetIds.flatMap { sid ->
+                        rawSetInfosById[sid]?.second?.filterIsInstance<Long>().orEmpty()
+                    }.filter { !resolvedStickers.containsKey(it) }.distinct()
+                    if (animojiStickerIds.isNotEmpty()) {
+                        resolveStickersFast(animojiStickerIds, "ANIMOJI")
                     }
                 }
             }
 
-            val favStickers = collectedFavIds.mapNotNull { resolvedStickers[it] }.distinctBy { it.id }
-            if (favStickers.isNotEmpty()) {
-                resultSets.add(MaxStickerSet(id = -1L, title = "Избранные", stickers = favStickers))
-            }
-            val recentStickers = collectedRecentIds.mapNotNull { resolvedStickers[it] }.distinctBy { it.id }
-            if (recentStickers.isNotEmpty()) {
-                resultSets.add(MaxStickerSet(id = -2L, title = "Недавние", stickers = recentStickers))
-            }
-
-            // Preserve user's set order first, then any extra discovered sets
-            val orderedSetIds = LinkedHashSet<Long>().apply {
-                addAll(collectedSetIds)
-                addAll(collectedAnimojiSetIds)
-                addAll(rawSetInfosById.keys)
-            }
-            for (sid in orderedSetIds) {
-                val info = rawSetInfosById[sid] ?: continue
-                val (title, entries) = info
-                val stickers = entries.mapNotNull { entry ->
-                    when (entry) {
-                        is MaxSticker -> entry
-                        is Long -> resolvedStickers[entry]
-                        else -> null
-                    }
-                }.distinctBy { it.id }
-                if (stickers.isNotEmpty()) {
-                    resultSets.add(
-                        MaxStickerSet(
-                            id = sid,
-                            title = title,
-                            stickers = stickers,
-                            isAnimated = stickers.any { it.isAnimated },
-                            isInstalled = true
-                        )
-                    )
-                }
-            }
+            resultSets.addAll(buildCurrentStickerSetsSnapshot())
         }
 
         if (resultSets.isNotEmpty()) {

@@ -148,7 +148,26 @@ import com.example.ui.components.TypingDotsIndicator
 import com.example.ui.theme.LocalFluxColors
 import com.example.ui.theme.LocalFluxVisualConfig
 import com.flux.shared.badges.FluxBadgesService
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImagePainter
+import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -243,7 +262,6 @@ fun ChatsScreen(
     var wizardContacts by remember { mutableStateOf<List<UserProfileUi>>(emptyList()) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var activeStory by remember { mutableStateOf<StoryStatusUi?>(null) }
-    var loadingStory by remember { mutableStateOf(false) }
     var storyEditorInput by remember { mutableStateOf<InAppMediaInput?>(null) }
 
     val storyMediaLauncher = rememberLauncherForActivityResult(
@@ -414,11 +432,14 @@ fun ChatsScreen(
                                 .width(56.dp)
                                 .clickable {
                                     val startStory = group.stories.firstOrNull { !it.isViewed } ?: group.stories.first()
+                                    activeStory = startStory
                                     scope.launch {
-                                        loadingStory = true
-                                        val loaded = onLoadStory(startStory.senderChatId, startStory.storyId)
-                                        loadingStory = false
-                                        activeStory = if (loaded != null) startStory.copy(content = loaded) else startStory
+                                        val loaded = runCatching {
+                                            onLoadStory(startStory.senderChatId, startStory.storyId)
+                                        }.getOrNull()
+                                        if (loaded != null && activeStory?.storyId == startStory.storyId) {
+                                            activeStory = activeStory?.copy(content = loaded)
+                                        }
                                     }
                                 }
                         ) {
@@ -763,15 +784,7 @@ fun ChatsScreen(
                                 }
                             }
                         }
-                        if (searchQuery.isBlank()) {
-                            item(key = "load_more_trigger") {
-                                LaunchedEffect(displayedChats.size) {
-                                    if (displayedChats.size >= 25) {
-                                        onLoadMoreChats()
-                                    }
-                                }
-                            }
-                        }
+                        // Background chat sync runs silently in MaxClientEngine without reloading on chat exit
                     }
                 }
 
@@ -825,7 +838,24 @@ fun ChatsScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             var showProtocolDialog by remember { mutableStateOf(false) }
-                            if (connectionState != ConnectionUiState.READY) {
+                            var showStatusPill by remember { mutableStateOf(false) }
+                            val hasCachedChats = chats.isNotEmpty()
+                            val shouldDisplayStatus = when {
+                                connectionState == ConnectionUiState.READY -> false
+                                hasCachedChats && connectionState == ConnectionUiState.UPDATING -> false
+                                else -> true
+                            }
+                            LaunchedEffect(shouldDisplayStatus, hasCachedChats, connectionState) {
+                                if (!shouldDisplayStatus) {
+                                    showStatusPill = false
+                                } else if (!hasCachedChats) {
+                                    showStatusPill = true
+                                } else {
+                                    delay(4_000L)
+                                    showStatusPill = true
+                                }
+                            }
+                            if (showStatusPill && shouldDisplayStatus) {
                                 val statusText = when (connectionState) {
                                     ConnectionUiState.CONNECTING -> strings.connecting
                                     ConnectionUiState.UPDATING -> strings.updating
@@ -1031,16 +1061,6 @@ fun ChatsScreen(
         )
     }
 
-    if (loadingStory) {
-        Dialog(onDismissRequest = { loadingStory = false }) {
-            Surface(shape = RoundedCornerShape(20.dp)) {
-                Box(modifier = Modifier.padding(24.dp)) {
-                    CircularProgressIndicator()
-                }
-            }
-        }
-    }
-
     activeStory?.let { story ->
         val selectedOwnerKey = story.normalizedAuthorKey()
         val authorStories = storyStatuses
@@ -1063,18 +1083,28 @@ fun ChatsScreen(
             onPrev = if (hasPrev) {
                 {
                     val prev = authorStories[currentIdx - 1]
+                    activeStory = prev
                     scope.launch {
-                        val loaded = onLoadStory(prev.senderChatId, prev.storyId)
-                        activeStory = if (loaded != null) prev.copy(content = loaded) else prev
+                        val loaded = runCatching {
+                            onLoadStory(prev.senderChatId, prev.storyId)
+                        }.getOrNull()
+                        if (loaded != null && activeStory?.storyId == prev.storyId) {
+                            activeStory = activeStory?.copy(content = loaded)
+                        }
                     }
                 }
             } else null,
             onNext = if (hasNext) {
                 {
                     val next = authorStories[currentIdx + 1]
+                    activeStory = next
                     scope.launch {
-                        val loaded = onLoadStory(next.senderChatId, next.storyId)
-                        activeStory = if (loaded != null) next.copy(content = loaded) else next
+                        val loaded = runCatching {
+                            onLoadStory(next.senderChatId, next.storyId)
+                        }.getOrNull()
+                        if (loaded != null && activeStory?.storyId == next.storyId) {
+                            activeStory = activeStory?.copy(content = loaded)
+                        }
                     }
                 }
             } else null,
@@ -1793,6 +1823,7 @@ private fun NewChatBottomSheet(
     }
 }
 
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 private fun StoryViewerDialog(
     story: StoryStatusUi,
@@ -1809,14 +1840,37 @@ private fun StoryViewerDialog(
     onEditCaption: (suspend (String) -> Boolean)? = null,
     onDelete: (() -> Unit)? = null
 ) {
+    val context = LocalContext.current
     val isVideo = story.content is StoryContentUi.Video
-    val durationMs = if (isVideo) 15000 else 6500
+    val mediaSrc = remember(story.storyId, story.content) {
+        when (val content = story.content) {
+            is StoryContentUi.Photo -> content.localPath?.takeIf { File(it).exists() } ?: content.remoteUrl
+            is StoryContentUi.Video -> content.localPath?.takeIf { File(it).exists() } ?: content.remoteUrl
+        }
+    }
+    var videoDurationMs by remember(story.storyId) { mutableLongStateOf(15_000L) }
+    val durationMs = if (isVideo) videoDurationMs.toInt().coerceIn(4_000, 60_000) else 6_500
     val progress = remember(story.storyId) { Animatable(0f) }
     var showStatsSheet by remember(story.storyId) { mutableStateOf(false) }
     var showEditDialog by remember(story.storyId) { mutableStateOf(false) }
-    val paused = showStatsSheet || showEditDialog
+    var isHolding by remember(story.storyId) { mutableStateOf(false) }
+    var isMediaReady by remember(story.storyId, mediaSrc) { mutableStateOf(false) }
+    var mediaError by remember(story.storyId, mediaSrc) { mutableStateOf(false) }
+    var reloadNonce by remember(story.storyId) { mutableIntStateOf(0) }
+    var isMuted by remember { mutableStateOf(false) }
+    var emptySrcTimedOut by remember(story.storyId, mediaSrc) { mutableStateOf(false) }
 
-    LaunchedEffect(story.storyId, paused) {
+    LaunchedEffect(story.storyId, mediaSrc) {
+        emptySrcTimedOut = false
+        if (mediaSrc.isNullOrBlank()) {
+            delay(5_000L)
+            emptySrcTimedOut = true
+        }
+    }
+
+    val paused = showStatsSheet || showEditDialog || isHolding || !isMediaReady || mediaError
+
+    LaunchedEffect(story.storyId, paused, durationMs) {
         if (paused) return@LaunchedEffect
         val remaining = ((1f - progress.value).coerceIn(0f, 1f) * durationMs).toInt().coerceAtLeast(150)
         progress.animateTo(1f, animationSpec = tween(durationMillis = remaining, easing = LinearEasing))
@@ -1834,54 +1888,183 @@ private fun StoryViewerDialog(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // Fullscreen media content
+            // Fullscreen media content with proper Fit scaling, loading spinner, and error retry
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
-                when (val content = story.content) {
+                when (story.content) {
                     is StoryContentUi.Photo -> {
-                        val src = content.localPath?.takeIf { File(it).exists() } ?: content.remoteUrl
-                        if (!src.isNullOrBlank()) {
+                        if (!mediaSrc.isNullOrBlank()) {
+                            val imageRequest = remember(mediaSrc, reloadNonce) {
+                                ImageRequest.Builder(context)
+                                    .data(if (mediaSrc.startsWith("http")) mediaSrc else File(mediaSrc))
+                                    .crossfade(true)
+                                    .setParameter("story_retry", reloadNonce)
+                                    .build()
+                            }
+                            val painter = rememberAsyncImagePainter(model = imageRequest)
+                            val painterState = painter.state
+                            LaunchedEffect(painterState) {
+                                when (painterState) {
+                                    is AsyncImagePainter.State.Success -> {
+                                        isMediaReady = true
+                                        mediaError = false
+                                    }
+                                    is AsyncImagePainter.State.Error -> {
+                                        isMediaReady = false
+                                        mediaError = true
+                                    }
+                                    else -> {
+                                        isMediaReady = false
+                                        mediaError = false
+                                    }
+                                }
+                            }
                             Image(
-                                painter = rememberAsyncImagePainter(model = if (src.startsWith("http")) src else File(src)),
+                                painter = painter,
                                 contentDescription = story.senderName,
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize()
                             )
-                        } else {
-                            Text(strings.photoLabel, style = MaterialTheme.typography.bodyLarge, color = Color.White)
                         }
                     }
                     is StoryContentUi.Video -> {
-                        val src = content.localPath?.takeIf { File(it).exists() } ?: content.remoteUrl
-                        if (!src.isNullOrBlank()) {
-                            com.example.ui.components.InlineLoopingVideoBox(
-                                path = src,
-                                muted = false,
+                        if (!mediaSrc.isNullOrBlank()) {
+                            val videoUri = remember(mediaSrc) {
+                                if (mediaSrc.startsWith("http") || mediaSrc.startsWith("content://") || mediaSrc.startsWith("file://")) {
+                                    Uri.parse(mediaSrc)
+                                } else {
+                                    Uri.fromFile(File(mediaSrc))
+                                }
+                            }
+                            val exoPlayer = remember(story.storyId, mediaSrc, reloadNonce) {
+                                ExoPlayer.Builder(context).build().apply {
+                                    repeatMode = Player.REPEAT_MODE_ONE
+                                    setMediaItem(MediaItem.fromUri(videoUri))
+                                    prepare()
+                                }
+                            }
+                            DisposableEffect(exoPlayer) {
+                                val listener = object : Player.Listener {
+                                    override fun onPlaybackStateChanged(state: Int) {
+                                        when (state) {
+                                            Player.STATE_READY -> {
+                                                val dur = exoPlayer.duration
+                                                if (dur in 2_000L..120_000L) {
+                                                    videoDurationMs = dur.coerceIn(4_000L, 60_000L)
+                                                }
+                                                isMediaReady = true
+                                                mediaError = false
+                                            }
+                                            Player.STATE_BUFFERING -> {
+                                                isMediaReady = false
+                                            }
+                                            else -> Unit
+                                        }
+                                    }
+                                    override fun onPlayerError(error: PlaybackException) {
+                                        isMediaReady = false
+                                        mediaError = true
+                                    }
+                                }
+                                exoPlayer.addListener(listener)
+                                onDispose {
+                                    exoPlayer.removeListener(listener)
+                                    exoPlayer.release()
+                                }
+                            }
+                            LaunchedEffect(exoPlayer, showStatsSheet, showEditDialog, isHolding, mediaError, isMuted) {
+                                exoPlayer.volume = if (isMuted) 0f else 1f
+                                exoPlayer.playWhenReady = !showStatsSheet && !showEditDialog && !isHolding && !mediaError
+                            }
+                            AndroidView(
+                                factory = { ctx ->
+                                    PlayerView(ctx).apply {
+                                        useController = false
+                                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                        setShutterBackgroundColor(android.graphics.Color.BLACK)
+                                        layoutParams = FrameLayout.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        )
+                                        player = exoPlayer
+                                    }
+                                },
+                                update = { view ->
+                                    if (view.player !== exoPlayer) {
+                                        view.player = exoPlayer
+                                    }
+                                },
                                 modifier = Modifier.fillMaxSize()
                             )
-                        } else {
-                            Text(strings.videoLabel, style = MaterialTheme.typography.bodyLarge, color = Color.White)
                         }
                     }
                 }
+
+                if ((mediaSrc.isNullOrBlank() && !emptySrcTimedOut) || (!mediaSrc.isNullOrBlank() && !isMediaReady && !mediaError)) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(40.dp)
+                    )
+                }
             }
 
-            // Left / Right tap zones
-            Row(modifier = Modifier.fillMaxSize()) {
-                Box(
+            // Gesture layer: press-and-hold to pause, tap left 1/3 for prev, tap right 2/3 for next/close
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(story.storyId, onPrev, onNext) {
+                        detectTapGestures(
+                            onPress = {
+                                isHolding = true
+                                try {
+                                    tryAwaitRelease()
+                                } finally {
+                                    isHolding = false
+                                }
+                            },
+                            onTap = { offset ->
+                                if (offset.x < size.width * 0.35f) {
+                                    onPrev?.invoke()
+                                } else {
+                                    if (onNext != null) onNext() else onDismiss()
+                                }
+                            }
+                        )
+                    }
+            )
+
+            // Error / Retry overlay above gesture layer so retry button is directly clickable
+            if (mediaError || (mediaSrc.isNullOrBlank() && emptySrcTimedOut)) {
+                Column(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clickable(enabled = onPrev != null) { onPrev?.invoke() }
-                )
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clickable { if (onNext != null) onNext() else onDismiss() }
-                )
+                        .align(Alignment.Center)
+                        .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 24.dp, vertical = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = if (isVideo) "Не удалось загрузить видео истории" else "Не удалось загрузить фото истории",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White,
+                        textAlign = TextAlign.Center
+                    )
+                    Button(
+                        onClick = {
+                            mediaError = false
+                            isMediaReady = false
+                            reloadNonce += 1
+                        },
+                        modifier = Modifier.testTag("story_media_retry_button")
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Повторить")
+                    }
+                }
             }
 
             // Top segmented progress + header
@@ -1952,6 +2135,18 @@ private fun StoryViewerDialog(
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (isVideo) {
+                            IconButton(
+                                onClick = { isMuted = !isMuted },
+                                modifier = Modifier.testTag("story_mute_toggle_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                    contentDescription = if (isMuted) "Включить звук" else "Выключить звук",
+                                    tint = Color.White
+                                )
+                            }
+                        }
                         if (isOwnStory && onEditCaption != null) {
                             IconButton(
                                 onClick = { showEditDialog = true },
