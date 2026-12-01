@@ -47,11 +47,14 @@ import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GroupAdd
+import androidx.compose.material.icons.rounded.People
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
@@ -209,6 +212,7 @@ fun ChatsScreen(
     selectedTab: ChatFilterTab,
     searchQuery: String,
     globalSearchResults: List<ChatItemUi>?,
+    isGlobalSearching: Boolean = false,
     messageSearchResults: List<MessageItemUi> = emptyList(),
     showEdgeRail: Boolean = true,
     onSelectTab: (ChatFilterTab) -> Unit,
@@ -227,6 +231,7 @@ fun ChatsScreen(
     onOpenSearchResult: (ChatItemUi) -> Unit = { onOpenChat(it.id) },
     onOpenChatAtMessage: (Long, Long) -> Unit = { cid, _ -> onOpenChat(cid) },
     onOpenSettings: () -> Unit,
+    onOpenContacts: () -> Unit = {},
     onOpenCalls: () -> Unit = {},
     onOpenDiscovery: () -> Unit = {},
     onTogglePin: (Long, Boolean) -> Unit,
@@ -285,15 +290,18 @@ fun ChatsScreen(
         }
     }
 
-    val displayedChats = remember(chats, chatFolders, selectedTab, selectedFolderId, searchQuery, globalSearchResults) {
+    val localChatIdsSet = remember(chats) { chats.map { it.id }.toSet() }
+    val localPeerIdsSet = remember(chats) { chats.mapNotNull { it.peerUserId }.filter { it > 0L }.toSet() }
+
+    val displayedChats = remember(chats, chatFolders, selectedTab, selectedFolderId, searchQuery) {
         val base = if (searchQuery.isNotBlank()) {
             val q = searchQuery.trim()
-            val localMatches = chats.filter { c ->
+            val cleanQ = q.removePrefix("@").trim()
+            chats.filter { c ->
                 c.title.contains(q, ignoreCase = true) ||
+                    (cleanQ.isNotBlank() && c.title.contains(cleanQ, ignoreCase = true)) ||
                     c.lastMessagePreview.contains(q, ignoreCase = true)
             }
-            val remoteMatches = globalSearchResults.orEmpty()
-            (localMatches + remoteMatches).distinctBy { it.id }
         } else {
             chats
         }
@@ -311,6 +319,19 @@ fun ChatsScreen(
                 ChatFilterTab.CHANNELS -> folderFiltered.filter { it.kind == ChatKind.CHANNEL }
                 ChatFilterTab.UNREAD -> folderFiltered.filter { it.unreadCount > 0 }
             }
+        }
+    }
+
+    val remoteGlobalResults = remember(searchQuery, globalSearchResults, localChatIdsSet, localPeerIdsSet) {
+        if (searchQuery.isBlank()) {
+            emptyList()
+        } else {
+            globalSearchResults.orEmpty()
+                .filter { res ->
+                    res.id !in localChatIdsSet &&
+                        (res.peerUserId == null || res.peerUserId !in localPeerIdsSet)
+                }
+                .distinctBy { res -> res.peerUserId?.takeIf { it > 0L } ?: res.id }
         }
     }
 
@@ -629,7 +650,7 @@ fun ChatsScreen(
                         }
                     }
 
-                    if (displayedChats.isEmpty() && messageSearchResults.isEmpty()) {
+                    if (searchQuery.isBlank() && displayedChats.isEmpty()) {
                         item(key = "empty_state") {
                             Column(
                                 modifier = Modifier
@@ -646,16 +667,14 @@ fun ChatsScreen(
                                 )
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Text(
-                                    text = if (searchQuery.isNotBlank()) "Ничего не найдено" else strings.noChatsTitle,
+                                    text = strings.noChatsTitle,
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     textAlign = TextAlign.Center
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = if (searchQuery.isNotBlank()) {
-                                        "Попробуйте ввести имя, @username, номер телефона или текст сообщения"
-                                    } else when (selectedTab) {
+                                    text = when (selectedTab) {
                                         ChatFilterTab.UNREAD -> strings.noUnreadSubtitle
                                         ChatFilterTab.CHANNELS -> strings.noChannelsSubtitle
                                         ChatFilterTab.ALL -> strings.noChatsSubtitle
@@ -670,7 +689,7 @@ fun ChatsScreen(
                         if (searchQuery.isNotBlank() && displayedChats.isNotEmpty()) {
                             item(key = "search_chats_header") {
                                 Text(
-                                    text = "Чаты и пользователи",
+                                    text = "Ваши чаты",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary,
@@ -784,11 +803,169 @@ fun ChatsScreen(
                                 }
                             }
                         }
+
+                        // Dedicated Global Search section at the bottom — finds new users, bots, channels & groups across MAX
+                        if (searchQuery.isNotBlank()) {
+                            item(key = "global_search_header") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 6.dp)
+                                        .testTag("global_search_section_header"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Public,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Глобальный поиск",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (isGlobalSearching) {
+                                        CircularProgressIndicator(
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (isGlobalSearching && remoteGlobalResults.isEmpty()) {
+                                item(key = "global_search_loading") {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                            Text(
+                                                text = "Ищем людей, ботов, группы и каналы в MAX…",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            } else if (remoteGlobalResults.isEmpty()) {
+                                item(key = "global_search_empty") {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = if (searchQuery.trim().length < 2) {
+                                                "Введите минимум 2 символа — имя, @username, номер телефона, ID или ссылку max.ru"
+                                            } else {
+                                                "В глобальном поиске MAX новых результатов по запросу «${searchQuery.trim()}» не найдено"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)
+                                        )
+                                    }
+                                }
+                            } else {
+                                items(
+                                    items = remoteGlobalResults,
+                                    key = { "global_${it.id}_${it.peerUserId ?: 0L}" }
+                                ) { gChat ->
+                                    val kindBadge = when {
+                                        gChat.kind == ChatKind.CHANNEL -> "Канал"
+                                        gChat.kind == ChatKind.GROUP || gChat.kind == ChatKind.SUPERGROUP -> "Группа"
+                                        gChat.isBot -> "Бот"
+                                        else -> "Пользователь MAX"
+                                    }
+                                    val subtitleText = gChat.lastMessagePreview.takeIf { it.isNotBlank() }?.let { prev ->
+                                        if (prev.equals(kindBadge, ignoreCase = true)) kindBadge else "$kindBadge • $prev"
+                                    } ?: kindBadge
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                                            .clickable { onOpenSearchResult(gChat) }
+                                            .testTag("global_search_result_${gChat.id}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            FluxAvatar(
+                                                title = gChat.title,
+                                                localPath = gChat.avatarLocalPath,
+                                                size = 46.dp,
+                                                isOnline = gChat.isOnline
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = gChat.title,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false)
+                                                    )
+                                                    if (gChat.isVerified) {
+                                                        FluxVerifiedBadge(size = 15.dp)
+                                                    }
+                                                }
+                                                Text(
+                                                    text = subtitleText,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.primaryContainer
+                                            ) {
+                                                Text(
+                                                    text = if (gChat.kind == ChatKind.PRIVATE) "Написать" else "Открыть",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         // Background chat sync runs silently in MaxClientEngine without reloading on chat exit
                     }
                 }
 
-                // Bottom search bar (labeled simply "Поиск")
+                // Bottom global search bar
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -802,7 +979,7 @@ fun ChatsScreen(
                     FluxSearchBar(
                         query = searchQuery,
                         onQueryChange = onSearchQueryChange,
-                        placeholder = "Поиск по чатам, @нику или ID",
+                        placeholder = "Глобальный поиск",
                         testTag = "chats_search_bar"
                     )
                 }
@@ -915,63 +1092,22 @@ fun ChatsScreen(
                             }
                         }
 
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                            modifier = Modifier.size(48.dp)
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                                modifier = Modifier.size(48.dp)
+                            IconButton(
+                                onClick = onOpenContacts,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("open_contacts_button")
                             ) {
-                                IconButton(
-                                    onClick = onOpenCalls,
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("open_calls_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Call,
-                                        contentDescription = strings.callsHistoryTitle,
-                                        tint = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                IconButton(
-                                    onClick = onOpenDiscovery,
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("open_discovery_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.QrCodeScanner,
-                                        contentDescription = strings.discoveryTitle,
-                                        tint = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                IconButton(
-                                    onClick = { showNewChatSheet = true },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("new_chat_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Add,
-                                        contentDescription = strings.newChat,
-                                        tint = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.People,
+                                    contentDescription = "Контакты",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
                             }
                         }
                     }

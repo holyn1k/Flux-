@@ -566,6 +566,19 @@ fun PermissionsSettingsScreen(
             )
             add(
                 FluxPermissionEntry(
+                    id = "lockscreen_calls",
+                    title = "Звонки на экране блокировки",
+                    description = "Показ входящего звонка поверх заблокированного экрана",
+                    icon = Icons.Rounded.Notifications,
+                    iconBg = Color(0xFF00ACC1),
+                    manifestPermission = null,
+                    alwaysGrantedNote = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        "Разрешено системой"
+                    } else null
+                )
+            )
+            add(
+                FluxPermissionEntry(
                     id = "photo_picker",
                     title = "Фото и видео",
                     description = "Безопасный системный выбор медиа (не требует доступа ко всей галерее)",
@@ -579,6 +592,9 @@ fun PermissionsSettingsScreen(
     }
 
     fun isGranted(entry: FluxPermissionEntry): Boolean {
+        if (entry.id == "lockscreen_calls") {
+            return com.example.notifications.FluxNotificationHelper.canUseFullScreenCallIntent(context)
+        }
         val perm = entry.manifestPermission ?: return true
         return ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
     }
@@ -660,7 +676,15 @@ fun PermissionsSettingsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(enabled = entry.manifestPermission != null) {
+                                .clickable(enabled = entry.manifestPermission != null || entry.id == "lockscreen_calls") {
+                                    if (entry.id == "lockscreen_calls") {
+                                        runCatching {
+                                            context.startActivity(
+                                                com.example.notifications.FluxNotificationHelper.createFullScreenIntentSettingsIntent(context)
+                                            )
+                                        }
+                                        return@clickable
+                                    }
                                     val perm = entry.manifestPermission ?: return@clickable
                                     if (!granted) {
                                         singlePermLauncher.launch(perm)
@@ -726,7 +750,15 @@ fun PermissionsSettingsScreen(
                             } else {
                                 FilledTonalButton(
                                     onClick = {
-                                        entry.manifestPermission?.let { singlePermLauncher.launch(it) }
+                                        if (entry.id == "lockscreen_calls") {
+                                            runCatching {
+                                                context.startActivity(
+                                                    com.example.notifications.FluxNotificationHelper.createFullScreenIntentSettingsIntent(context)
+                                                )
+                                            }
+                                        } else {
+                                            entry.manifestPermission?.let { singlePermLauncher.launch(it) }
+                                        }
                                     },
                                     modifier = Modifier.testTag("permission_request_${entry.id}")
                                 ) {

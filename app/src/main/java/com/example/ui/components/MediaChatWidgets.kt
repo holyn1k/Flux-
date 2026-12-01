@@ -15,12 +15,14 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.JsResult
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -28,6 +30,12 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -178,13 +186,36 @@ import java.io.File
 import java.io.FileInputStream
 import java.util.zip.GZIPInputStream
 
-private val FLUX_URL_REGEX = Regex("""(https?://[^\s]+|max://[^\s]+|flux://[^\s]+)""", RegexOption.IGNORE_CASE)
+@Composable
+fun KeepScreenOnEffect(enabled: Boolean) {
+    val view = LocalView.current
+    DisposableEffect(view, enabled) {
+        if (enabled) {
+            val prev = view.keepScreenOn
+            view.keepScreenOn = true
+            onDispose {
+                view.keepScreenOn = prev
+            }
+        } else {
+            onDispose { }
+        }
+    }
+}
+
+private val FLUX_URL_REGEX = Regex("""(https?://[^\s]+|max://[^\s]+|oneme://[^\s]+|flux://[^\s]+)""", RegexOption.IGNORE_CASE)
 
 private fun isFluxInAppMaxLink(url: String): Boolean {
-    val lower = url.lowercase()
+    val lower = url.trim().lowercase()
     return lower.contains("://max.ru/") ||
+        lower.contains("://www.max.ru/") ||
         lower.contains("://web.max.ru/") ||
+        lower.contains("://m.max.ru/") ||
+        lower.contains("://app.max.ru/") ||
+        lower.contains("://calls.max.ru/") ||
+        lower.startsWith("max.ru/") ||
+        lower.startsWith("www.max.ru/") ||
         lower.startsWith("max://") ||
+        lower.startsWith("oneme://") ||
         lower.startsWith("flux://") ||
         lower == "https://max.ru" ||
         lower == "http://max.ru"
@@ -292,7 +323,7 @@ fun RichFormattedMessageText(
                         if (urlAnn != null) {
                             val target = urlAnn.item
                             val openInApp = currentOpenLink
-                            if (openInApp != null && isFluxInAppMaxLink(target)) {
+                            if (openInApp != null) {
                                 openInApp(target)
                             } else {
                                 runCatching {
@@ -316,17 +347,44 @@ private fun startAnimatedStickerDrawable(drawable: Drawable?) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && cur is AnimatedImageDrawable) {
             runCatching {
                 cur.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
-                cur.setVisible(true, true)
-                cur.stop()
-                cur.start()
+                cur.setVisible(true, false)
+                if (!cur.isRunning) {
+                    cur.start()
+                }
             }
             return
         }
         if (cur is Animatable) {
             runCatching {
-                cur.setVisible(true, true)
-                cur.stop()
-                cur.start()
+                cur.setVisible(true, false)
+                if (!cur.isRunning) {
+                    cur.start()
+                }
+            }
+            return
+        }
+        cur = when {
+            cur is coil.drawable.ScaleDrawable -> cur.child
+            cur is DrawableWrapper -> cur.drawable
+            else -> null
+        }
+        depth++
+    }
+}
+
+private fun stopAnimatedStickerDrawable(drawable: Drawable?) {
+    var cur: Drawable? = drawable
+    var depth = 0
+    while (cur != null && depth < 5) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && cur is AnimatedImageDrawable) {
+            runCatching {
+                if (cur.isRunning) cur.stop()
+            }
+            return
+        }
+        if (cur is Animatable) {
+            runCatching {
+                if (cur.isRunning) cur.stop()
             }
             return
         }
@@ -340,17 +398,56 @@ private fun startAnimatedStickerDrawable(drawable: Drawable?) {
 }
 
 @Composable
+private fun rememberStickerViewportVisible(): Pair<Boolean, Modifier> {
+    val view = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isInViewport by remember { mutableStateOf(true) }
+    var isLifecycleResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME, Lifecycle.Event.ON_START -> isLifecycleResumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isLifecycleResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val trackMod = Modifier.onGloballyPositioned { coords ->
+        if (!coords.isAttached) {
+            if (isInViewport) isInViewport = false
+            return@onGloballyPositioned
+        }
+        val b = coords.boundsInWindow()
+        val vw = view.width.toFloat().coerceAtLeast(1f)
+        val vh = view.height.toFloat().coerceAtLeast(1f)
+        val visible = b.width > 1f &&
+            b.height > 1f &&
+            b.right > 0f &&
+            b.left < vw &&
+            b.bottom > 0f &&
+            b.top < vh
+        if (visible != isInViewport) {
+            isInViewport = visible
+        }
+    }
+    return (isInViewport && isLifecycleResumed) to trackMod
+}
+
+@Composable
 private fun AnimatedStickerImage(
     data: Any,
     contentDescription: String,
     size: Dp,
+    isVisible: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val isUltraLite = com.example.ui.theme.LocalFluxVisualConfig.current.isUltraLite
-    // Unique mount key ensures fresh animated drawable every time a chat is closed & reopened
-    val mountNonce = remember { System.nanoTime() }
-    val req = remember(data, mountNonce, isUltraLite) {
+    val req = remember(data, isUltraLite) {
         coil.request.ImageRequest.Builder(context)
             .data(data)
             .apply {
@@ -372,16 +469,30 @@ private fun AnimatedStickerImage(
     }
     val painter = rememberAsyncImagePainter(model = req)
     val painterState = painter.state
-    LaunchedEffect(painterState, mountNonce, isUltraLite) {
-        if (!isUltraLite && painterState is AsyncImagePainter.State.Success) {
-            startAnimatedStickerDrawable(painterState.result.drawable)
+    val shouldAnimate = !isUltraLite && isVisible
+    LaunchedEffect(painterState, shouldAnimate) {
+        if (painterState is AsyncImagePainter.State.Success) {
+            if (shouldAnimate) {
+                startAnimatedStickerDrawable(painterState.result.drawable)
+            } else {
+                stopAnimatedStickerDrawable(painterState.result.drawable)
+            }
         }
     }
-    DisposableEffect(painterState, isUltraLite) {
-        if (!isUltraLite && painterState is AsyncImagePainter.State.Success) {
-            startAnimatedStickerDrawable(painterState.result.drawable)
+    DisposableEffect(painterState, shouldAnimate) {
+        val drawable = (painterState as? AsyncImagePainter.State.Success)?.result?.drawable
+        if (drawable != null) {
+            if (shouldAnimate) {
+                startAnimatedStickerDrawable(drawable)
+            } else {
+                stopAnimatedStickerDrawable(drawable)
+            }
         }
-        onDispose { }
+        onDispose {
+            if (drawable != null) {
+                stopAnimatedStickerDrawable(drawable)
+            }
+        }
     }
     Image(
         painter = painter,
@@ -402,6 +513,7 @@ fun StickerBubbleView(
     onClick: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val (isVisibleOnScreen, visibilityMod) = rememberStickerViewportVisible()
     val localPath = sticker.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
     val remoteUrl = sticker.remoteUrl?.takeIf { it.isNotBlank() }
     val lottieRemoteUrl = sticker.lottieUrl?.takeIf { it.isNotBlank() }
@@ -419,12 +531,13 @@ fun StickerBubbleView(
         !low.endsWith(".json") && !low.endsWith(".tgs") && !low.endsWith(".lottie")
     }
 
-    val clickMod = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
+    val clickMod = visibilityMod.then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
 
-    // 1. Remote Lottie / TGS animated sticker (downloaded via MAX OkHttp client + disk cache + fresh playback on every mount)
+    // 1. Remote Lottie / TGS animated sticker (downloaded via MAX OkHttp client + disk cache; plays while visible, pauses offscreen)
     if (localPath == null && lottieRemoteUrl != null) {
         var loadedJson by remember(lottieRemoteUrl) { mutableStateOf<String?>(null) }
-        LaunchedEffect(lottieRemoteUrl) {
+        LaunchedEffect(lottieRemoteUrl, isVisibleOnScreen) {
+            if (loadedJson != null || !isVisibleOnScreen) return@LaunchedEffect
             loadedJson = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching {
                     val cacheDir = File(context.cacheDir, "lottie_stickers").apply { mkdirs() }
@@ -457,13 +570,13 @@ fun StickerBubbleView(
             val isUltraLite = com.example.ui.theme.LocalFluxVisualConfig.current.isUltraLite
             val composition by rememberLottieComposition(
                 spec = LottieCompositionSpec.JsonString(loadedJson!!),
-                cacheKey = null
+                cacheKey = lottieRemoteUrl
             )
             if (composition != null) {
                 val progress by com.airbnb.lottie.compose.animateLottieCompositionAsState(
                     composition = composition,
-                    isPlaying = !isUltraLite,
-                    restartOnPlay = !isUltraLite,
+                    isPlaying = !isUltraLite && isVisibleOnScreen,
+                    restartOnPlay = false,
                     iterations = if (isUltraLite) 1 else LottieConstants.IterateForever
                 )
                 LottieAnimation(
@@ -482,6 +595,7 @@ fun StickerBubbleView(
                 data = remoteUrl,
                 contentDescription = sticker.emoji.ifBlank { "Sticker" },
                 size = size,
+                isVisible = isVisibleOnScreen,
                 modifier = clickMod
             )
             return
@@ -493,6 +607,7 @@ fun StickerBubbleView(
             path = videoRemoteUrl,
             muted = true,
             fillCrop = false,
+            isVisible = isVisibleOnScreen,
             modifier = Modifier
                 .size(size)
                 .clip(RoundedCornerShape(14.dp))
@@ -506,6 +621,7 @@ fun StickerBubbleView(
             data = remoteUrl,
             contentDescription = sticker.emoji.ifBlank { "Sticker" },
             size = size,
+            isVisible = isVisibleOnScreen,
             modifier = clickMod
         )
         return
@@ -515,6 +631,7 @@ fun StickerBubbleView(
         Box(
             modifier = Modifier
                 .size(size)
+                .then(visibilityMod)
                 .clickable { onClick?.invoke() ?: onDownloadFile(sticker.fileId) },
             contentAlignment = Alignment.Center
         ) {
@@ -539,12 +656,12 @@ fun StickerBubbleView(
                 val isUltraLite = com.example.ui.theme.LocalFluxVisualConfig.current.isUltraLite
                 val composition by rememberLottieComposition(
                     spec = LottieCompositionSpec.JsonString(lottieJson),
-                    cacheKey = null
+                    cacheKey = localPath
                 )
                 val progress by com.airbnb.lottie.compose.animateLottieCompositionAsState(
                     composition = composition,
-                    isPlaying = !isUltraLite,
-                    restartOnPlay = !isUltraLite,
+                    isPlaying = !isUltraLite && isVisibleOnScreen,
+                    restartOnPlay = false,
                     iterations = if (isUltraLite) 1 else LottieConstants.IterateForever
                 )
                 LottieAnimation(
@@ -561,6 +678,7 @@ fun StickerBubbleView(
                 path = localPath,
                 muted = true,
                 fillCrop = false,
+                isVisible = isVisibleOnScreen,
                 modifier = Modifier
                     .size(size)
                     .clip(RoundedCornerShape(14.dp))
@@ -572,6 +690,7 @@ fun StickerBubbleView(
                 data = File(localPath),
                 contentDescription = sticker.emoji.ifBlank { "Sticker" },
                 size = size,
+                isVisible = isVisibleOnScreen,
                 modifier = clickMod
             )
         }
@@ -814,7 +933,8 @@ fun InlineLoopingVideoBox(
     path: String,
     muted: Boolean,
     modifier: Modifier = Modifier,
-    fillCrop: Boolean = true
+    fillCrop: Boolean = true,
+    isVisible: Boolean = true
 ) {
     val context = LocalContext.current
     val isUltraLite = com.example.ui.theme.LocalFluxVisualConfig.current.isUltraLite
@@ -846,8 +966,11 @@ fun InlineLoopingVideoBox(
             repeatMode = Player.REPEAT_MODE_ALL
             volume = if (muted) 0f else 1f
             prepare()
-            playWhenReady = true
+            playWhenReady = isVisible
         }
+    }
+    LaunchedEffect(player, isVisible) {
+        player.playWhenReady = isVisible
     }
     DisposableEffect(player) {
         onDispose { player.release() }
@@ -2041,14 +2164,8 @@ fun InlineKeyboardMarkupView(
                             when (btn.kind) {
                                 InlineButtonTypeKind.CALLBACK -> onCallbackClick(btn.callbackData)
                                 InlineButtonTypeKind.URL -> {
-                                    if (isFluxInAppMaxLink(btn.url)) {
-                                        onUrlClick(btn.url)
-                                    } else {
-                                        onUrlClick(btn.url)
-                                        runCatching {
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(btn.url)))
-                                        }
-                                    }
+                                    // Always route URL buttons through Flux in-app link handler (max.ru opens natively, web opens in Flux WebView)
+                                    onUrlClick(btn.url)
                                 }
                                 InlineButtonTypeKind.WEB_APP -> onWebAppClick(btn)
                             }
@@ -2296,6 +2413,8 @@ fun MiniAppWebViewDialog(
     var pendingJsConfirm by remember { mutableStateOf<Pair<String, JsResult>?>(null) }
     var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     var mainFrameError by remember(url) { mutableStateOf<String?>(null) }
+    val openedAtElapsedMs = remember(url) { SystemClock.elapsedRealtime() }
+    var hasLoadedMainPage by remember(url) { mutableStateOf(false) }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -2509,9 +2628,17 @@ fun MiniAppWebViewDialog(
                                     useWideViewPort = true
                                     loadWithOverviewMode = true
                                     mediaPlaybackRequiresUserGesture = false
+                                    runCatching {
+                                        val baseUa = userAgentString.orEmpty()
+                                        if (!baseUa.contains("Max/", ignoreCase = true)) {
+                                            userAgentString = "$baseUa Max/26.37.1"
+                                        }
+                                    }
                                 }
-                                CookieManager.getInstance().setAcceptCookie(true)
-                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                runCatching {
+                                    CookieManager.getInstance().setAcceptCookie(true)
+                                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                }
 
                                 val wvInstance = this
                                 val parsedConfig = runCatching { org.json.JSONObject(bridgeConfigJson) }.getOrNull()
@@ -2590,7 +2717,13 @@ fun MiniAppWebViewDialog(
                                                     echoRequestId(parsed, out)
                                                     dispatchWebViewEvent(wvInstance, "content_safe_area_changed", out)
                                                 }
-                                                "WebAppClose", "web_app_close" -> onDismiss()
+                                                "WebAppClose", "web_app_close" -> {
+                                                    // Prevent premature auto-close during the first 1.2s while channel Mini App initializes
+                                                    val elapsed = SystemClock.elapsedRealtime() - openedAtElapsedMs
+                                                    if (hasLoadedMainPage || elapsed > 1_200L) {
+                                                        onDismiss()
+                                                    }
+                                                }
                                                 "WebAppSetupBackButton", "web_app_setup_back_button" -> {
                                                     jsBackButtonVisible = parsed?.optBoolean("is_visible", false)
                                                         ?: (dataStr.contains("\"is_visible\":true") || dataStr.contains("\"is_visible\": true"))
@@ -2745,7 +2878,12 @@ fun MiniAppWebViewDialog(
                                     ): Boolean {
                                         val targetUri = request?.url ?: return true
                                         val targetStr = targetUri.toString()
-                                        if (isFluxInAppMaxLink(targetStr) && !isMiniAppInternalAuthOrServiceUrl(targetStr)) {
+                                        val isMainFrame = request.isForMainFrame
+                                        val isMaxDeepLink = isFluxInAppMaxLink(targetStr) &&
+                                            !isMiniAppInternalAuthOrServiceUrl(targetStr) &&
+                                            !targetStr.contains("WebAppData=", ignoreCase = true) &&
+                                            !targetStr.contains("startapp=", ignoreCase = true)
+                                        if (isMainFrame && isMaxDeepLink && (request.hasGesture() || hasLoadedMainPage)) {
                                             onDismiss()
                                             onOpenInAppLink?.invoke(targetStr)
                                             return true
@@ -2755,12 +2893,12 @@ fun MiniAppWebViewDialog(
                                             "https" -> false // Stay inside Mini App
                                             "http" -> {
                                                 val upgraded = "https://" + targetStr.substring(7)
-                                                view?.loadUrl(upgraded)
+                                                if (isMainFrame) view?.loadUrl(upgraded)
                                                 true
                                             }
                                             "max", "oneme" -> {
                                                 // Keep MAX deep links inside Flux instead of bouncing out to ru.oneme.app
-                                                if (onOpenInAppLink != null) {
+                                                if (isMainFrame && onOpenInAppLink != null && (request.hasGesture() || hasLoadedMainPage)) {
                                                     onDismiss()
                                                     onOpenInAppLink.invoke(targetStr)
                                                 }
@@ -2782,10 +2920,12 @@ fun MiniAppWebViewDialog(
                                         if (!pageUrl.isNullOrBlank()) currentUrl = pageUrl
                                         canGoBack = view?.canGoBack() == true
                                         view?.evaluateJavascript(MAX_WEBVIEW_EVENT_DISPATCHER_JS, null)
+                                        view?.evaluateJavascript(MAX_WEBAPP_FALLBACK_SHIM_JS, null)
                                     }
 
                                     override fun onPageFinished(view: WebView?, pageUrl: String?) {
                                         super.onPageFinished(view, pageUrl)
+                                        hasLoadedMainPage = true
                                         if (!pageUrl.isNullOrBlank()) currentUrl = pageUrl
                                         canGoBack = view?.canGoBack() == true
                                         view?.evaluateJavascript(MAX_WEBVIEW_EVENT_DISPATCHER_JS, null)
@@ -2802,6 +2942,14 @@ fun MiniAppWebViewDialog(
                                             val desc = error?.description?.toString()?.takeIf { it.isNotBlank() }
                                             mainFrameError = desc ?: "Не удалось загрузить страницу"
                                         }
+                                    }
+
+                                    override fun onRenderProcessGone(
+                                        view: WebView?,
+                                        detail: RenderProcessGoneDetail?
+                                    ): Boolean {
+                                        mainFrameError = "Страница мини-приложения была перезагружена системой"
+                                        return true
                                     }
                                 }
 

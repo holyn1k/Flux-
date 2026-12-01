@@ -870,6 +870,8 @@ fun InlineVideoNoteRecorderOverlay(
     var dropResult by remember { mutableStateOf(false) }
     var pendingEarlyStop by remember { mutableStateOf(false) }
 
+    com.example.ui.components.KeepScreenOnEffect(enabled = true)
+
     val previewView = remember { PreviewView(context) }
 
     LaunchedEffect(hasPermissions, lensFacing) {

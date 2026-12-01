@@ -105,6 +105,8 @@ fun VideoNoteRecorderDialog(
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
     var pendingOutPath by remember { mutableStateOf<String?>(null) }
 
+    com.example.ui.components.KeepScreenOnEffect(enabled = true)
+
     val previewView = remember { PreviewView(context) }
 
     LaunchedEffect(hasPermissions, lensFacing) {

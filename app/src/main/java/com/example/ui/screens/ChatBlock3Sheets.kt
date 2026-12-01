@@ -518,26 +518,31 @@ fun StickerCatalogModalSheet(
                                     }
                                 }
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(set.stickers.take(10), key = { "${set.id}_${it.stickerId}_${it.fileId}" }) { sticker ->
-                                        val src = sticker.thumbPath ?: sticker.remoteUrl
+                                    items(set.stickers.take(12), key = { "${set.id}_${it.stickerId}_${it.fileId}" }) { sticker ->
                                         Box(
                                             modifier = Modifier
-                                                .size(64.dp)
+                                                .size(66.dp)
                                                 .clip(RoundedCornerShape(12.dp))
                                                 .background(MaterialTheme.colorScheme.surface)
                                                 .clickable { onSelectSticker(sticker) },
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            if (!src.isNullOrBlank()) {
-                                                Image(
-                                                    painter = rememberAsyncImagePainter(model = src),
-                                                    contentDescription = sticker.emoji,
-                                                    contentScale = ContentScale.Fit,
-                                                    modifier = Modifier.fillMaxSize().padding(4.dp)
-                                                )
-                                            } else {
-                                                Text(sticker.emoji.ifBlank { "✨" }, style = MaterialTheme.typography.headlineSmall)
-                                            }
+                                            com.example.ui.components.StickerBubbleView(
+                                                sticker = com.example.data.MessageMediaUi.Sticker(
+                                                    fileId = sticker.fileId,
+                                                    localPath = sticker.localPath,
+                                                    remoteUrl = sticker.remoteUrl ?: sticker.thumbPath,
+                                                    emoji = sticker.emoji,
+                                                    format = sticker.format,
+                                                    stickerId = sticker.stickerId,
+                                                    setId = set.id,
+                                                    lottieUrl = sticker.lottieUrl,
+                                                    isAnimated = sticker.isAnimated || set.isAnimated
+                                                ),
+                                                size = 58.dp,
+                                                onDownloadFile = {},
+                                                onClick = { onSelectSticker(sticker) }
+                                            )
                                         }
                                     }
                                 }

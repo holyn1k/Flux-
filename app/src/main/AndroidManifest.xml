@@ -20,6 +20,7 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
@@ -59,10 +60,20 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="max.ru" />
                 <data android:scheme="http" android:host="max.ru" />
+                <data android:scheme="https" android:host="www.max.ru" />
+                <data android:scheme="http" android:host="www.max.ru" />
+                <data android:scheme="https" android:host="m.max.ru" />
+                <data android:scheme="http" android:host="m.max.ru" />
+                <data android:scheme="https" android:host="app.max.ru" />
+                <data android:scheme="http" android:host="app.max.ru" />
                 <data android:scheme="https" android:host="web.max.ru" />
                 <data android:scheme="http" android:host="web.max.ru" />
                 <data android:scheme="https" android:host="calls.max.ru" />
                 <data android:scheme="http" android:host="calls.max.ru" />
+                <data android:scheme="https" android:host="oneme.ru" />
+                <data android:scheme="http" android:host="oneme.ru" />
+                <data android:scheme="https" android:host="www.oneme.ru" />
+                <data android:scheme="http" android:host="www.oneme.ru" />
             </intent-filter>
 
             <intent-filter>
@@ -70,6 +81,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="max" />
+                <data android:scheme="oneme" />
                 <data android:scheme="flux" />
             </intent-filter>
 

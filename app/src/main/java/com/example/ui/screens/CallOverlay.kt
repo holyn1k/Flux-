@@ -155,6 +155,11 @@ fun CallOverlay(
     var permissionWarning by remember(call.callId) { mutableStateOf<String?>(null) }
     var showE2eDialog by remember(call.callId) { mutableStateOf(false) }
 
+    com.example.ui.components.KeepScreenOnEffect(
+        enabled = call.phase != CallUiPhase.ENDED &&
+            (speakerOn || videoEnabled || call.isVideo || call.phase == CallUiPhase.INCOMING_RINGING)
+    )
+
     val latestCall by rememberUpdatedState(call)
     val latestVideoEnabled by rememberUpdatedState(videoEnabled)
 

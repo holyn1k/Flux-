@@ -456,6 +456,7 @@ object MaxOpcode {
     const val NOTIF_CHAT = 135
     const val NOTIF_CALL = 137
     const val NOTIF_MSG_DELETE = 142
+    const val NOTIF_CALLBACK_ANSWER = 143
     const val NOTIF_ASSETS_UPDATE = 150
     const val NOTIF_DRAFT = 152
     const val NOTIF_DRAFT_DISCARD = 153
@@ -478,7 +479,8 @@ object MaxOpcode {
     const val MSG_REACTION_REMOVE = 179
     const val MSG_REACTIONS_GET = 180
     const val MSG_GET_DETAILED_REACTIONS = 181
-    const val BOT_CALLBACK = 181
+    const val BOT_CALLBACK = 118
+    const val MSG_SEND_CALLBACK = 118
     const val POLL_VOTE = 304
     const val POLL_VOTERS_LIST = 305
     const val POLL_GET_UPDATES = 306

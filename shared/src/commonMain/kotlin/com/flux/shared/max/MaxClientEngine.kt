@@ -2483,6 +2483,19 @@ class MaxClientEngine {
                     if (c.id == chatId) c.copy(draftText = "") else c
                 }
             }
+            MaxOpcode.NOTIF_CALLBACK_ANSWER -> {
+                val chatId = payload.longOrNull("chatId")
+                val answerText = payload.str("text")
+                    ?: payload.str("message")
+                    ?: payload.str("notification")
+                    ?: payload.str("toast")
+                if (!answerText.isNullOrBlank()) {
+                    _errors.tryEmit(answerText)
+                }
+                if (chatId != null && chatId != 0L) {
+                    scope.launch { refreshChatHistory(chatId) }
+                }
+            }
             MaxOpcode.NOTIF_STORIES_UPDATE, MaxOpcode.NOTIF_STORY -> {
                 val preview = payload.obj("storiesPreview")
                 val ownerObj = preview?.obj("owner")
@@ -3795,6 +3808,18 @@ class MaxClientEngine {
         saveCachedSnapshot()
     }
 
+    private fun resolveCandidateDialogPeerId(chat: MaxChat, myId: Long): Long? {
+        if (chat.kind != MaxChatKind.DIALOG && chat.kind != MaxChatKind.BOT) return chat.peerUserId
+        chat.peerUserId?.takeIf { it > 0L && (myId == 0L || it != myId) }?.let { return it }
+        chatParticipantIds[chat.id]?.firstOrNull { it > 0L && (myId == 0L || it != myId) }?.let { return it }
+        _messagesByChat.value[chat.id]?.lastOrNull { it.senderId > 0L && (myId == 0L || it.senderId != myId) }?.senderId?.let { return it }
+        if (myId > 0L && chat.id > 0L) {
+            val xorPeer = chat.id xor myId
+            if (xorPeer > 0L && xorPeer != myId) return xorPeer
+        }
+        return null
+    }
+
     private fun applyHydratedUsersToChats() {
         val myId = _currentUser.value?.id ?: inferSelfUserIdFromLocalChats()
         if (myId > 0L) {
@@ -3809,10 +3834,8 @@ class MaxClientEngine {
         _contacts.value = usersById.values.filter { it.id != myId && it.isContact }
         var changed = false
         val updated = _chats.value.map { chat ->
-            val peerId = chat.peerUserId?.takeIf { myId == 0L || it != myId }
-                ?: if (chat.kind == MaxChatKind.DIALOG || chat.kind == MaxChatKind.BOT) {
-                    chatParticipantIds[chat.id]?.firstOrNull { it != myId && it > 0L }
-                } else null
+            val peerId = resolveCandidateDialogPeerId(chat, myId)
+                ?: chat.id.takeIf { it > 0L && (chat.kind == MaxChatKind.DIALOG || chat.kind == MaxChatKind.BOT) && usersById[it] != null }
             val peer = peerId?.let { usersById[it] }
             if (peer != null) {
                 val needsTitle = chat.title.isBlank() ||
@@ -3821,9 +3844,15 @@ class MaxClientEngine {
                     chat.peerUserId == myId ||
                     chat.peerUserId == null
                 val newTitle = if (needsTitle) peer.fullName else chat.title
-                val newAvatar = if (chat.peerUserId == myId || chat.peerUserId == null) peer.avatarUrl else (chat.avatarUrl ?: peer.avatarUrl)
+                val newAvatar = if (chat.peerUserId == myId || chat.peerUserId == null || chat.avatarUrl.isNullOrBlank()) {
+                    peer.avatarUrl ?: chat.avatarUrl
+                } else {
+                    chat.avatarUrl
+                }
                 val newKind = if (chat.kind == MaxChatKind.DIALOG && peer.isBot) MaxChatKind.BOT else chat.kind
-                val newWebAppUrl = chat.webAppUrl ?: peer.webAppUrl
+                val newWebAppUrl = if (newKind == MaxChatKind.BOT || newKind == MaxChatKind.DIALOG) {
+                    chat.webAppUrl ?: peer.webAppUrl
+                } else null
                 if (peerId != chat.peerUserId ||
                     newTitle != chat.title ||
                     newAvatar != chat.avatarUrl ||
@@ -3891,24 +3920,61 @@ class MaxClientEngine {
     suspend fun hydrateMissingChatPeers(extraUserIds: Collection<Long> = emptyList()) {
         val myId = _currentUser.value?.id ?: inferSelfUserIdFromLocalChats()
         val needed = LinkedHashSet<Long>()
+        val missingInfoChatIds = LinkedHashSet<Long>()
         if (myId > 0L && (_currentUser.value == null || _currentUser.value?.firstName.isNullOrBlank())) {
             needed.add(myId)
         }
         for (chat in _chats.value) {
-            val peerId = chat.peerUserId?.takeIf { myId == 0L || it != myId }
-                ?: if (chat.kind == MaxChatKind.DIALOG || chat.kind == MaxChatKind.BOT) {
-                    chatParticipantIds[chat.id]?.firstOrNull { it != myId && it > 0L }
-                } else null
+            val isPlaceholderTitle = chat.title.startsWith("Чат #") || chat.title.isBlank() || chat.title == "Чат MAX"
+            val peerId = resolveCandidateDialogPeerId(chat, myId)
             if (peerId != null && peerId > 0L && peerId != myId) {
                 val cached = usersById[peerId]
-                if (cached == null || chat.title.startsWith("Чат #") || chat.title.isBlank() || chat.peerUserId == myId || chat.peerUserId == null) {
+                if (cached == null || isPlaceholderTitle || chat.peerUserId == myId || chat.peerUserId == null) {
                     needed.add(peerId)
+                }
+            }
+            if (isPlaceholderTitle) {
+                missingInfoChatIds.add(chat.id)
+                if (chat.id > 0L && chat.id != myId) {
+                    if (usersById[chat.id] == null) needed.add(chat.id)
+                    if (myId > 0L) {
+                        val xorPeer = chat.id xor myId
+                        if (xorPeer > 0L && xorPeer != myId && usersById[xorPeer] == null) {
+                            needed.add(xorPeer)
+                        }
+                    }
+                }
+            }
+        }
+        if (missingInfoChatIds.isNotEmpty() && isSocketOpen && handshakeCompleted) {
+            for (chunk in missingInfoChatIds.chunked(25)) {
+                val infoRes = runCatching {
+                    sendRequest(
+                        MaxOpcode.CHAT_INFO,
+                        buildJsonObject { put("chatIds", buildJsonArray { chunk.forEach { add(JsonPrimitive(it)) } }) }
+                    ).getOrNull()
+                }.getOrNull() ?: continue
+                infoRes.arr("chats")?.forEach { el ->
+                    val cObj = el.asObjOrNull() ?: return@forEach
+                    val cid = cObj.longOrNull("id") ?: return@forEach
+                    val parts = cObj.obj("participants")?.keys?.mapNotNull { it.toLongOrNull() }.orEmpty()
+                    if (parts.isNotEmpty()) {
+                        chatParticipantIds[cid] = parts
+                        parts.filter { it > 0L && it != myId }.forEach { needed.add(it) }
+                    }
+                    MaxMappers.parseChat(cObj, myId, usersById)?.let { parsedChat ->
+                        if (!parsedChat.title.startsWith("Чат #") && parsedChat.title.isNotBlank()) {
+                            upsertChat(parsedChat)
+                        }
+                    }
                 }
             }
         }
         extraUserIds.filter { it > 0L && (usersById[it] == null || usersById[it]?.firstName.isNullOrBlank()) }.forEach { needed.add(it) }
         if (needed.isNotEmpty()) {
             hydrateUsersByIds(needed)
+        } else if (missingInfoChatIds.isNotEmpty()) {
+            applyHydratedUsersToChats()
         }
     }
 
@@ -4251,6 +4317,17 @@ class MaxClientEngine {
             }
             if (pollRefs.isNotEmpty()) {
                 scope.launch { fetchPollUpdates(chatId, pollRefs) }
+            }
+
+            val unknownSenders = sortedMessages
+                .map { it.senderId }
+                .filter { it > 0L && it != myId && (usersById[it] == null || usersById[it]?.firstName.isNullOrBlank()) }
+                .distinct()
+            val chatNeedsIdentity = _chats.value.firstOrNull { it.id == chatId }?.let { c ->
+                c.title.startsWith("Чат #") || c.title.isBlank() || c.title == "Чат MAX"
+            } == true
+            if (unknownSenders.isNotEmpty() || chatNeedsIdentity) {
+                scope.launch { hydrateMissingChatPeers(unknownSenders) }
             }
         }
     }
@@ -6688,17 +6765,28 @@ class MaxClientEngine {
         val q = query.trim()
         if (q.isEmpty()) return emptyList()
         val myId = _currentUser.value?.id ?: 0L
-        val cleanHandle = q.removePrefix("@").removePrefix("https://max.ru/").removePrefix("http://max.ru/").removePrefix("max.ru/").trim()
+        val cleanHandle = q
+            .removePrefix("@")
+            .removePrefix("https://max.ru/")
+            .removePrefix("http://max.ru/")
+            .removePrefix("https://www.max.ru/")
+            .removePrefix("https://oneme.ru/")
+            .removePrefix("max.ru/")
+            .removePrefix("oneme.ru/")
+            .substringBefore("?")
+            .substringBefore("#")
+            .trim('/')
+            .trim()
 
         // 1. Always match local chats and known contacts immediately (case-insensitive)
         val localChats = _chats.value.filter { chat ->
             chat.title.contains(q, ignoreCase = true) ||
-                chat.title.contains(cleanHandle, ignoreCase = true) ||
+                (cleanHandle.isNotBlank() && chat.title.contains(cleanHandle, ignoreCase = true)) ||
                 chat.peerUserId?.let { uid ->
                     val u = usersById[uid]
                     u != null && (
                         u.fullName.contains(q, ignoreCase = true) ||
-                            u.username.contains(cleanHandle, ignoreCase = true) ||
+                            (cleanHandle.isNotBlank() && u.username.contains(cleanHandle, ignoreCase = true)) ||
                             u.phone.contains(q, ignoreCase = true)
                         )
                 } == true
@@ -6709,7 +6797,7 @@ class MaxClientEngine {
                 u.id !in localChatPeerIds &&
                 (
                     u.fullName.contains(q, ignoreCase = true) ||
-                        u.username.contains(cleanHandle, ignoreCase = true) ||
+                        (cleanHandle.isNotBlank() && u.username.contains(cleanHandle, ignoreCase = true)) ||
                         u.phone.contains(q, ignoreCase = true)
                     )
         }.map { u ->
@@ -6720,38 +6808,53 @@ class MaxClientEngine {
                 avatarUrl = u.avatarUrl,
                 peerUserId = u.id,
                 isOnline = u.isOnline,
-                isVerified = u.isVerified
+                isVerified = u.isVerified,
+                lastMessagePreview = u.username.takeIf { it.isNotBlank() }?.let { "@$it" } ?: u.phone
             )
         }
 
         val remoteResults = mutableListOf<MaxChat>()
 
-        fun parseRemoteSearchPayload(payload: JsonObject?) {
-            if (payload == null) return
+        fun addParsedUser(uObj: JsonObject) {
+            val u = MaxMappers.parseUser(uObj, usersById[uObj.longOrNull("id") ?: -1L])
+            if (u != null && u.id > 0L && u.id != myId) {
+                usersById[u.id] = u
+                remoteResults.add(
+                    MaxChat(
+                        id = u.id,
+                        title = u.fullName,
+                        kind = if (u.isBot) MaxChatKind.BOT else MaxChatKind.DIALOG,
+                        avatarUrl = u.avatarUrl,
+                        peerUserId = u.id,
+                        isOnline = u.isOnline,
+                        isVerified = u.isVerified,
+                        webAppUrl = u.webAppUrl,
+                        lastMessagePreview = u.username.takeIf { it.isNotBlank() }?.let { "@$it" }
+                            ?: u.phone.takeIf { it.isNotBlank() }
+                            ?: if (u.isBot) "Бот MAX" else ""
+                    )
+                )
+            }
+        }
+
+        fun parseRemoteSearchPayload(payload: JsonObject?, depth: Int = 0) {
+            if (payload == null || depth > 3) return
+            // Recurse if wrapped in an object container
+            payload.obj("result")?.let { parseRemoteSearchPayload(it, depth + 1) }
+            payload.obj("data")?.let { parseRemoteSearchPayload(it, depth + 1) }
+
             // Parse contacts / users first so chat titles resolve properly
             val userArrays = listOfNotNull(
                 payload.arr("contacts"),
-                payload.arr("users")
+                payload.arr("users"),
+                payload.arr("globalContacts"),
+                payload.arr("bots")
             )
             userArrays.forEach { arr ->
                 arr.forEach { el ->
                     el.asObjOrNull()?.let { uObj ->
-                        val u = MaxMappers.parseUser(uObj, usersById[uObj.longOrNull("id") ?: -1L])
-                        if (u != null && u.id != myId) {
-                            usersById[u.id] = u
-                            remoteResults.add(
-                                MaxChat(
-                                    id = u.id,
-                                    title = u.fullName,
-                                    kind = if (u.isBot) MaxChatKind.BOT else MaxChatKind.DIALOG,
-                                    avatarUrl = u.avatarUrl,
-                                    peerUserId = u.id,
-                                    isOnline = u.isOnline,
-                                    isVerified = u.isVerified,
-                                    lastMessagePreview = u.username.takeIf { it.isNotBlank() }?.let { "@$it" } ?: u.phone
-                                )
-                            )
-                        }
+                        val innerContact = uObj.obj("contact") ?: uObj.obj("user") ?: uObj.obj("contactInfo")
+                        addParsedUser(innerContact ?: uObj)
                     }
                 }
             }
@@ -6760,107 +6863,107 @@ class MaxClientEngine {
                 payload.arr("chats"),
                 payload.arr("channels"),
                 payload.arr("groups"),
+                payload.arr("publicChats"),
+                payload.arr("publicChannels"),
+                payload.arr("globalChats"),
                 payload.arr("result"),
-                payload.arr("items")
+                payload.arr("results"),
+                payload.arr("items"),
+                payload.arr("searchResults"),
+                payload.arr("hits"),
+                payload.arr("found")
             )
             chatArrays.forEach { arr ->
                 arr.forEach { el ->
                     val obj = el.asObjOrNull() ?: return@forEach
-                    val nestedChat = obj.obj("chat")
-                    val nestedContact = obj.obj("contact") ?: obj.obj("user")
+                    val nestedChat = obj.obj("chat") ?: obj.obj("chatInfo") ?: obj.obj("channel") ?: obj.obj("group")
+                    val nestedContact = obj.obj("contact") ?: obj.obj("user") ?: obj.obj("bot") ?: obj.obj("contactInfo")
                     if (nestedChat != null) {
                         MaxMappers.parseChat(nestedChat, myId, usersById)?.let { remoteResults.add(it) }
                     } else if (nestedContact != null) {
-                        val u = MaxMappers.parseUser(nestedContact)
-                        if (u != null && u.id != myId) {
-                            usersById[u.id] = u
-                            remoteResults.add(
-                                MaxChat(
-                                    id = u.id,
-                                    title = u.fullName,
-                                    kind = if (u.isBot) MaxChatKind.BOT else MaxChatKind.DIALOG,
-                                    avatarUrl = u.avatarUrl,
-                                    peerUserId = u.id,
-                                    isOnline = u.isOnline,
-                                    isVerified = u.isVerified,
-                                    lastMessagePreview = u.username.takeIf { it.isNotBlank() }?.let { "@$it" } ?: u.phone
-                                )
-                            )
-                        }
+                        addParsedUser(nestedContact)
                     } else if (obj.str("type") != null || obj.str("title") != null || obj.obj("participants") != null) {
                         MaxMappers.parseChat(obj, myId, usersById)?.let { remoteResults.add(it) }
-                    } else if (obj.str("firstName") != null || obj.arr("names") != null || obj.str("phone") != null) {
-                        val u = MaxMappers.parseUser(obj)
-                        if (u != null && u.id != myId) {
-                            usersById[u.id] = u
-                            remoteResults.add(
-                                MaxChat(
-                                    id = u.id,
-                                    title = u.fullName,
-                                    kind = if (u.isBot) MaxChatKind.BOT else MaxChatKind.DIALOG,
-                                    avatarUrl = u.avatarUrl,
-                                    peerUserId = u.id,
-                                    isOnline = u.isOnline,
-                                    isVerified = u.isVerified
-                                )
-                            )
-                        }
+                    } else if (obj.str("firstName") != null || obj.arr("names") != null || obj.str("phone") != null || obj.str("link") != null) {
+                        addParsedUser(obj)
                     }
                 }
             }
             payload.obj("chat")?.let { cObj ->
                 MaxMappers.parseChat(cObj, myId, usersById)?.let { remoteResults.add(it) }
             }
-            payload.obj("contact")?.let { uObj ->
-                val u = MaxMappers.parseUser(uObj)
-                if (u != null && u.id != myId) {
-                    usersById[u.id] = u
-                    remoteResults.add(
-                        MaxChat(
-                            id = u.id,
-                            title = u.fullName,
-                            kind = if (u.isBot) MaxChatKind.BOT else MaxChatKind.DIALOG,
-                            avatarUrl = u.avatarUrl,
-                            peerUserId = u.id,
-                            isOnline = u.isOnline,
-                            isVerified = u.isVerified
-                        )
-                    )
-                }
+            (payload.obj("contact") ?: payload.obj("user") ?: payload.obj("bot"))?.let { uObj ->
+                addParsedUser(uObj)
             }
         }
 
+        if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
+            waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 3_500L)
+        }
+
         // 2. Remote MAX PUBLIC_SEARCH (60) across all users, channels, groups, bots
-        if (q.length >= 2) {
-            val res = runCatching {
-                sendRequest(
-                    MaxOpcode.PUBLIC_SEARCH,
-                    buildJsonObject {
-                        put("query", JsonPrimitive(cleanHandle.ifBlank { q }))
-                        put("count", JsonPrimitive(30))
+        if (q.length >= 2 && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
+            val primaryTerm = cleanHandle.ifBlank { q }
+            val startGen = connectionGeneration
+            val searchPayloads = buildList {
+                // Official MAX PUBLIC_SEARCH (60) payload ("query" + "count" + "type": "ALL")
+                add(buildJsonObject {
+                    put("query", JsonPrimitive(primaryTerm))
+                    put("count", JsonPrimitive(20))
+                    put("type", JsonPrimitive("ALL"))
+                })
+                // Alternate MAX payload ("search" + "count" + "type": "ALL")
+                add(buildJsonObject {
+                    put("search", JsonPrimitive(primaryTerm))
+                    put("count", JsonPrimitive(20))
+                    put("type", JsonPrimitive("ALL"))
+                })
+                // Fallback without "type" for older protocol variants
+                add(buildJsonObject {
+                    put("query", JsonPrimitive(primaryTerm))
+                    put("count", JsonPrimitive(20))
+                })
+                add(buildJsonObject {
+                    put("search", JsonPrimitive(primaryTerm))
+                    put("count", JsonPrimitive(20))
+                })
+                if (cleanHandle.isNotBlank() && !cleanHandle.equals(q, ignoreCase = true)) {
+                    add(buildJsonObject {
+                        put("query", JsonPrimitive(q))
+                        put("count", JsonPrimitive(20))
+                        put("type", JsonPrimitive("ALL"))
+                    })
+                }
+            }
+            var acceptedEmptySchemas = 0
+            for ((idx, reqBody) in searchPayloads.withIndex()) {
+                if (idx > 0 && (!isSocketOpen || connectionGeneration != startGen)) break
+                val res = withTimeoutOrNull(3_000L) {
+                    runCatching {
+                        sendRequest(MaxOpcode.PUBLIC_SEARCH, reqBody)
+                    }.getOrNull()
+                }
+                val body = res?.getOrNull()
+                if (body != null) {
+                    val beforeSize = remoteResults.size
+                    parseRemoteSearchPayload(body)
+                    if (remoteResults.size > beforeSize) {
+                        break
                     }
-                )
-            }.getOrNull()
-            parseRemoteSearchPayload(res?.getOrNull())
-            if (remoteResults.isEmpty() && cleanHandle != q) {
-                val res2 = runCatching {
-                    sendRequest(
-                        MaxOpcode.PUBLIC_SEARCH,
-                        buildJsonObject {
-                            put("query", JsonPrimitive(q))
-                            put("count", JsonPrimitive(30))
-                        }
-                    )
-                }.getOrNull()
-                parseRemoteSearchPayload(res2?.getOrNull())
+                    // Server accepted the request cleanly with 0 results; try at most 1 alternate key ("search" vs "query") then stop
+                    acceptedEmptySchemas++
+                    if (acceptedEmptySchemas >= 2) break
+                }
             }
         }
 
         // 2.5 Direct numeric Digital ID lookup (supports 12345678, id12345678, id:12345678, #12345678, flux://id/12345678, max://user/12345678)
         val parsedTargetId = parseSearchUserId(q)
-        if (parsedTargetId != null && parsedTargetId > 0L) {
-            val byId = runCatching { findUserById(parsedTargetId) }.getOrNull()
-            if (byId != null) {
+        if (parsedTargetId != null && parsedTargetId > 0L && isSocketOpen && handshakeCompleted) {
+            val byId = withTimeoutOrNull(2_500L) {
+                runCatching { findUserById(parsedTargetId) }.getOrNull()
+            }
+            if (byId != null && byId.id != myId) {
                 remoteResults.add(
                     0,
                     MaxChat(
@@ -6871,7 +6974,7 @@ class MaxClientEngine {
                         peerUserId = byId.id,
                         isOnline = byId.isOnline,
                         isVerified = byId.isVerified,
-                        lastMessagePreview = "ID: ${byId.id}" + (byId.username?.takeIf { it.isNotBlank() }?.let { " • @$it" } ?: "")
+                        lastMessagePreview = "ID: ${byId.id}" + (byId.username.takeIf { it.isNotBlank() }?.let { " • @$it" } ?: "")
                     )
                 )
             }
@@ -6879,8 +6982,10 @@ class MaxClientEngine {
 
         // 3. Phone number global lookup via CONTACT_INFO_BY_PHONE (46)
         val digits = SharedFormatting.sanitizePhoneDigits(q)
-        if (digits.length >= 7) {
-            val byPhone = runCatching { findUserByPhone(digits) }.getOrNull()
+        if (digits.length >= 7 && isSocketOpen && handshakeCompleted) {
+            val byPhone = withTimeoutOrNull(2_500L) {
+                runCatching { findUserByPhone(digits) }.getOrNull()
+            }
             if (byPhone != null && byPhone.id != myId) {
                 remoteResults.add(
                     MaxChat(
@@ -6897,16 +7002,53 @@ class MaxClientEngine {
             }
         }
 
-        // 4. Direct @username / max.ru/ link lookup via LINK_INFO (89)
-        if (q.startsWith("@") || q.contains("max.ru/", ignoreCase = true) || (cleanHandle.length >= 3 && !cleanHandle.contains(' '))) {
-            val linkCandidate = if (q.startsWith("http", ignoreCase = true)) q else "https://max.ru/$cleanHandle"
-            val linkRes = runCatching {
-                sendRequest(
-                    MaxOpcode.LINK_INFO,
-                    buildJsonObject { put("link", JsonPrimitive(linkCandidate)) }
-                )
-            }.getOrNull()
-            parseRemoteSearchPayload(linkRes?.getOrNull())
+        // 4. Direct @username / channel / bot / max.ru link lookup via LINK_INFO (89)
+        val looksLikeAsciiHandle = cleanHandle.length >= 3 &&
+            cleanHandle.all { it.isLetterOrDigit() && it.code < 128 || it == '_' || it == '-' || it == '.' || it == '/' }
+        if (isSocketOpen && handshakeCompleted && sessionAuthenticated &&
+            (q.startsWith("@") ||
+                q.contains("max.ru/", ignoreCase = true) ||
+                q.contains("oneme.ru/", ignoreCase = true) ||
+                looksLikeAsciiHandle)
+        ) {
+            val linkCandidate = when {
+                q.startsWith("http://", ignoreCase = true) || q.startsWith("https://", ignoreCase = true) -> q
+                else -> "https://max.ru/$cleanHandle"
+            }
+            val linkBody = withTimeoutOrNull(2_500L) {
+                runCatching {
+                    sendRequest(
+                        MaxOpcode.LINK_INFO,
+                        buildJsonObject { put("link", JsonPrimitive(linkCandidate)) }
+                    )
+                }.getOrNull()?.getOrNull()
+            }
+            if (linkBody != null) {
+                val beforeSize = remoteResults.size
+                parseRemoteSearchPayload(linkBody)
+                if (remoteResults.size == beforeSize) {
+                    val fallbackUid = linkBody.longOrNull("botId") ?: linkBody.longOrNull("contactId") ?: 0L
+                    if (fallbackUid > 0L && fallbackUid != myId) {
+                        val u = withTimeoutOrNull(2_000L) { runCatching { findUserById(fallbackUid) }.getOrNull() }
+                        if (u != null) {
+                            remoteResults.add(
+                                MaxChat(
+                                    id = u.id,
+                                    title = u.fullName,
+                                    kind = if (u.isBot) MaxChatKind.BOT else MaxChatKind.DIALOG,
+                                    avatarUrl = u.avatarUrl,
+                                    peerUserId = u.id,
+                                    isOnline = u.isOnline,
+                                    isVerified = u.isVerified,
+                                    webAppUrl = u.webAppUrl,
+                                    lastMessagePreview = u.username.takeIf { it.isNotBlank() }?.let { "@$it" }
+                                        ?: if (u.isBot) "Бот MAX" else ""
+                                )
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         // Deduplicate: prefer existing local chat over synthetic user card for the same peerUserId
@@ -6920,6 +7062,61 @@ class MaxClientEngine {
             merged.add(c)
         }
         return merged
+    }
+
+    suspend fun openGlobalSearchChat(
+        chatId: Long,
+        title: String,
+        kind: MaxChatKind,
+        avatarUrl: String?,
+        peerUserId: Long?,
+        inviteLink: String = "",
+        isVerified: Boolean = false
+    ): Long? {
+        return openGlobalSearchChat(
+            MaxChat(
+                id = chatId,
+                title = title,
+                kind = kind,
+                avatarUrl = avatarUrl,
+                peerUserId = peerUserId,
+                inviteLink = inviteLink,
+                isVerified = isVerified
+            )
+        )
+    }
+
+    suspend fun openGlobalSearchChat(chat: MaxChat): Long? {
+        val existing = _chats.value.firstOrNull {
+            it.id == chat.id || (chat.peerUserId != null && chat.peerUserId > 0L && it.peerUserId == chat.peerUserId)
+        }
+        if (existing != null) return existing.id
+
+        val peerUid = chat.peerUserId
+        if ((chat.kind == MaxChatKind.DIALOG || chat.kind == MaxChatKind.BOT) && peerUid != null && peerUid > 0L) {
+            val opened = openOrCreateDialog(peerUid)
+            if (opened != null && opened != 0L) return opened
+        }
+
+        // Public channel or group from global search: upsert into local cache & fetch metadata/history
+        if (chat.id != 0L) {
+            upsertChat(chat)
+            if (isSocketOpen && handshakeCompleted && sessionAuthenticated) {
+                runCatching {
+                    val infoRes = sendRequest(
+                        MaxOpcode.CHAT_INFO,
+                        buildJsonObject { put("chatIds", buildJsonArray { add(JsonPrimitive(chat.id)) }) }
+                    ).getOrNull()
+                    val myId = _currentUser.value?.id ?: 0L
+                    infoRes?.arr("chats")?.firstOrNull()?.asObjOrNull()?.let { cObj ->
+                        MaxMappers.parseChat(cObj, myId, usersById)?.let { upsertChat(it) }
+                    }
+                }
+                scope.launch { refreshChatHistory(chat.id) }
+            }
+            return chat.id
+        }
+        return null
     }
 
     suspend fun searchMessagesGlobal(query: String): List<MaxMessage> {
@@ -7473,30 +7670,56 @@ class MaxClientEngine {
             // Give MAX CDN time to index the uploaded media before STORIES_SEND
             delay(if (isVideo) 1_400L else 600L)
             val mediaTokenOnly = buildMediaObj(includePhotoId = false)
-            val mediaFull = buildMediaObj(includePhotoId = true)
             val trimmedCaption = caption.trim()
-            // Up to 3 clean STORIES_SEND (215) payload variants; NEVER retry if socket drops or reconnects.
+            // Clean STORIES_SEND (215) payload variants without invalid privacy/dual-id fields;
+            // NEVER retry if socket drops or reconnects.
             val storyPayloads = listOf(
+                // 1. Direct media without owner/privacy (standard self-story schema)
                 buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
                     put("cid", JsonPrimitive(cid))
                     put("media", mediaTokenOnly)
-                    put("privacy", JsonPrimitive("ALL"))
                     if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
                 },
+                // 2. Media with explicit owner object (no privacy string)
                 buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
                     put("cid", JsonPrimitive(cid + 1L))
-                    put("attach", mediaFull)
+                    put("media", mediaTokenOnly)
                     if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
                 },
+                // 3. Standard MAX attaches array (mirrors MSG_SEND)
+                buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("cid", JsonPrimitive(cid + 2L))
+                    put("attaches", buildJsonArray { add(mediaTokenOnly) })
+                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
+                },
+                // 4. Flat attaches array without owner
+                buildJsonObject {
+                    put("cid", JsonPrimitive(cid + 3L))
+                    put("attaches", buildJsonArray { add(mediaTokenOnly) })
+                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
+                },
+                // 5. Nested story object with clean token-only media
                 buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
                     put("story", buildJsonObject {
-                        put("cid", JsonPrimitive(cid + 2L))
-                        put("media", mediaFull)
+                        put("cid", JsonPrimitive(cid + 4L))
+                        put("media", mediaTokenOnly)
                         if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
                     })
+                },
+                // 6. Flat token payload
+                buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("cid", JsonPrimitive(cid + 5L))
+                    if (isVideo) {
+                        if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
+                        if (videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
+                    } else {
+                        if (photoToken.isNotBlank()) put("photoToken", JsonPrimitive(photoToken))
+                    }
+                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
                 }
             )
 
@@ -7506,13 +7729,13 @@ class MaxClientEngine {
                     if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated || connectionGeneration != sendGen) {
                         break
                     }
-                    delay(150L)
+                    delay(120L)
                 }
                 postRes = sendRequestWithNotReadyRetry(
                     opcode = MaxOpcode.STORIES_SEND,
                     payload = payload,
-                    maxAttempts = if (idx == 0) 3 else 1,
-                    retryDelayMs = 900L
+                    maxAttempts = if (idx == 0) 2 else 1,
+                    retryDelayMs = 800L
                 )
                 if (postRes.isSuccess) break
                 val errLow = postRes.exceptionOrNull()?.message.orEmpty().lowercase()
@@ -8540,39 +8763,46 @@ class MaxClientEngine {
     private fun parseStickerObj(obj: JsonObject): MaxSticker? {
         val id = obj.longOrNull("id") ?: obj.longOrNull("stickerId") ?: return null
         val lottieCandidate = obj.str("lottieUrl")?.takeIf { it.isNotBlank() }
+            ?: obj.str("animationUrl")?.takeIf { it.isNotBlank() }
+            ?: obj.str("tgsUrl")?.takeIf { it.isNotBlank() }
+            ?: obj.str("animUrl")?.takeIf { it.isNotBlank() }
             ?: listOfNotNull(obj.str("url"), obj.str("baseUrl")).firstOrNull { cand ->
                 val low = cand.substringBefore("?").lowercase()
-                low.endsWith(".json") || low.endsWith(".tgs") || low.endsWith(".lottie")
+                low.endsWith(".json") || low.endsWith(".tgs") || low.endsWith(".lottie") || low.contains("lottie")
             }
+        // Prefer animated webp/url/baseUrl over staticUrl/previewUrl so animated stickers play in pickers & catalogs
         val candidates = listOfNotNull(
-            obj.str("staticUrl"),
             obj.str("webpUrl"),
+            obj.str("url"),
+            obj.str("baseUrl"),
+            obj.str("mp4Url"),
+            obj.str("webmUrl"),
+            obj.str("videoUrl"),
             obj.str("imageUrl"),
+            obj.str("staticUrl"),
             obj.str("previewUrl"),
             obj.str("thumbnailUrl"),
             obj.str("preview"),
             obj.str("thumbnail"),
             obj.str("iconUrl"),
-            obj.str("baseUrl"),
-            obj.str("url"),
             obj.obj("photo")?.str("baseUrl"),
             obj.obj("photo")?.str("url"),
             obj.obj("image")?.str("url"),
-            obj.str("mp4Url"),
-            obj.str("webmUrl"),
             obj.str("lottieUrl")
         ).filter { it.isNotBlank() }
-        val rasterUrl = candidates.firstOrNull { cand ->
+        val nonLottieUrl = candidates.firstOrNull { cand ->
             val low = cand.substringBefore("?").lowercase()
-            !low.endsWith(".json") && !low.endsWith(".tgs") && !low.endsWith(".lottie") && !low.endsWith(".mp4") && !low.endsWith(".webm")
+            !low.endsWith(".json") && !low.endsWith(".tgs") && !low.endsWith(".lottie")
         }
-        val url = rasterUrl ?: candidates.firstOrNull()
+        val url = nonLottieUrl ?: candidates.firstOrNull()
         val emoji = obj.str("emoji")
             ?: obj.arr("tags")?.firstOrNull()?.let { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }
             ?: ""
         val isAnimated = !lottieCandidate.isNullOrBlank() ||
+            !obj.str("mp4Url").isNullOrBlank() ||
+            !obj.str("webmUrl").isNullOrBlank() ||
             (obj.boolOrNull("animated") == true) ||
-            (obj.str("stickerType")?.uppercase() in setOf("LOTTIE", "TGS", "ANIMATED", "ANIMOJI"))
+            (obj.str("stickerType")?.uppercase() in setOf("LOTTIE", "TGS", "ANIMATED", "ANIMOJI", "VIDEO", "WEBP"))
         return MaxSticker(
             id = id,
             emoji = emoji,
@@ -8697,17 +8927,45 @@ class MaxClientEngine {
 
     fun sendBotCallback(chatId: Long, messageId: Long, callbackPayload: String) {
         scope.launch {
-            val res = sendRequest(
-                MaxOpcode.BOT_CALLBACK,
+            if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
+                waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 4_000L)
+            }
+            val startGen = connectionGeneration
+            val cbTs = platformEpochMillis()
+            val variants = listOf(
                 buildJsonObject {
                     put("chatId", JsonPrimitive(chatId))
                     put("messageId", JsonPrimitive(messageId.toString()))
                     put("payload", JsonPrimitive(callbackPayload))
-                    put("callbackId", JsonPrimitive("${platformEpochMillis()}"))
+                    put("callbackId", JsonPrimitive(cbTs.toString()))
+                    put("intent", JsonPrimitive("DEFAULT"))
+                },
+                buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
+                    put("messageId", JsonPrimitive(messageId))
+                    put("payload", JsonPrimitive(callbackPayload))
+                    put("callbackId", JsonPrimitive(cbTs.toString()))
+                },
+                buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
+                    put("messageId", JsonPrimitive(messageId.toString()))
+                    put("payload", JsonPrimitive(callbackPayload))
+                    put("callbackId", JsonPrimitive(cbTs))
                 }
             )
+            var res: Result<JsonObject> = Result.failure(IllegalStateException("Бот не ответил на действие"))
+            for ((idx, req) in variants.withIndex()) {
+                if (idx > 0 && (!isSocketOpen || connectionGeneration != startGen)) break
+                res = sendRequest(MaxOpcode.BOT_CALLBACK, req)
+                if (res.isSuccess) break
+                val errMsg = res.exceptionOrNull()?.message.orEmpty().lowercase()
+                val errCode = (res.exceptionOrNull() as? MaxProtocolException)?.errorCode.orEmpty().lowercase()
+                if (!errCode.contains("proto.payload") && !errMsg.contains("валидации") && !errMsg.contains("payload")) {
+                    break
+                }
+            }
             res.onSuccess { p ->
-                val alertText = p.str("text") ?: p.str("message") ?: p.str("toast")
+                val alertText = p.str("text") ?: p.str("message") ?: p.str("notification") ?: p.str("toast")
                 if (!alertText.isNullOrBlank()) {
                     _errors.tryEmit(alertText)
                 }
@@ -8753,7 +9011,9 @@ class MaxClientEngine {
         }
         var changed = false
         val updated = _chats.value.map { c ->
-            if ((chatId != 0L && c.id == chatId) || (botUserId > 0L && c.peerUserId == botUserId)) {
+            // Only stamp verified Mini App URL onto BOT/DIALOG chats — never onto a CHANNEL or GROUP
+            val isBotOrDialog = c.kind == MaxChatKind.BOT || c.kind == MaxChatKind.DIALOG
+            if (isBotOrDialog && ((chatId != 0L && c.id == chatId) || (botUserId > 0L && c.peerUserId == botUserId))) {
                 if (c.webAppUrl != verifiedUrl) {
                     changed = true
                     c.copy(webAppUrl = verifiedUrl)
@@ -9278,12 +9538,32 @@ class MaxClientEngine {
             lower.startsWith("http://www.max.ru/") -> trimmed.substringAfter("www.max.ru/")
             lower.startsWith("https://web.max.ru/") -> trimmed.substringAfter("web.max.ru/")
             lower.startsWith("http://web.max.ru/") -> trimmed.substringAfter("web.max.ru/")
+            lower.startsWith("https://m.max.ru/") -> trimmed.substringAfter("m.max.ru/")
+            lower.startsWith("http://m.max.ru/") -> trimmed.substringAfter("m.max.ru/")
+            lower.startsWith("https://app.max.ru/") -> trimmed.substringAfter("app.max.ru/")
+            lower.startsWith("http://app.max.ru/") -> trimmed.substringAfter("app.max.ru/")
+            lower.startsWith("https://oneme.ru/") -> trimmed.substringAfter("oneme.ru/")
+            lower.startsWith("http://oneme.ru/") -> trimmed.substringAfter("oneme.ru/")
+            lower.startsWith("https://www.oneme.ru/") -> trimmed.substringAfter("www.oneme.ru/")
+            lower.startsWith("http://www.oneme.ru/") -> trimmed.substringAfter("www.oneme.ru/")
+            lower.startsWith("max.ru/") -> trimmed.substringAfter("max.ru/")
+            lower.startsWith("www.max.ru/") -> trimmed.substringAfter("www.max.ru/")
+            lower.startsWith("oneme.ru/") -> trimmed.substringAfter("oneme.ru/")
             lower.startsWith("max://") -> trimmed.substringAfter("max://")
+            lower.startsWith("oneme://") -> trimmed.substringAfter("oneme://")
             lower.startsWith("flux://") -> trimmed.substringAfter("flux://")
             else -> return MaxResolvedLink(kind = "EXTERNAL", url = trimmed)
         }.trimStart('/').substringBefore("#")
 
         if (normalizedPath.isEmpty()) return null
+        if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
+            waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 4_000L)
+        }
+        val canonicalHttpsUrl = if (lower.startsWith("http://") || lower.startsWith("https://")) {
+            trimmed
+        } else {
+            "https://max.ru/$normalizedPath"
+        }
         val pathOnly = normalizedPath.substringBefore("?").trimEnd('/')
         val queryPart = normalizedPath.substringAfter("?", "")
         val hasStartApp = queryPart.split("&").any { it.startsWith("startapp", ignoreCase = true) }
@@ -9296,17 +9576,17 @@ class MaxClientEngine {
         if (pathOnly.startsWith("join/", ignoreCase = true) || pathOnly.startsWith("+")) {
             val joinRes = sendRequest(
                 MaxOpcode.CHAT_JOIN,
-                buildJsonObject { put("link", JsonPrimitive(trimmed)) }
+                buildJsonObject { put("link", JsonPrimitive(canonicalHttpsUrl)) }
             )
             val myId = _currentUser.value?.id ?: 0L
             val chat = joinRes.getOrNull()?.obj("chat")?.let { MaxMappers.parseChat(it, myId, usersById) }
             if (chat != null) {
                 upsertChat(chat)
-                return MaxResolvedLink(kind = "CHAT", chatId = chat.id, title = chat.title, url = trimmed)
+                return MaxResolvedLink(kind = "CHAT", chatId = chat.id, title = chat.title, url = canonicalHttpsUrl)
             }
         }
 
-        // Direct user id: max.ru/u/<id>, max.ru/id<id>, flux://id/<id>, max://user/<id>, max.ru/chat/<id>
+        // Direct user/chat id: max.ru/u/<id>, max.ru/id<id>, flux://id/<id>, max://user/<id>, max.ru/chat/<id>
         val directId = when {
             pathOnly.startsWith("u/", ignoreCase = true) -> pathOnly.substringAfter("u/").substringBefore("/").toLongOrNull()
             pathOnly.startsWith("user/", ignoreCase = true) -> pathOnly.substringAfter("user/").substringBefore("/").toLongOrNull()
@@ -9318,12 +9598,24 @@ class MaxClientEngine {
         if (directId != null && directId != 0L) {
             val existingChat = _chats.value.firstOrNull { it.id == directId || it.peerUserId == directId }
             val openedId = existingChat?.id ?: openOrCreateDialog(directId)
-            return MaxResolvedLink(kind = "CHAT", chatId = openedId, userId = directId, title = existingChat?.title ?: "", url = trimmed)
+            if (openedId != null && openedId != 0L) {
+                if (hasStartApp) {
+                    val realAppUrl = requestBotMiniAppUrl(directId, openedId, canonicalHttpsUrl, startAppParam)
+                    if (realAppUrl.isNotBlank()) {
+                        return MaxResolvedLink(kind = "WEB_APP", chatId = openedId, userId = directId, title = existingChat?.title ?: "", url = realAppUrl)
+                    }
+                }
+                return MaxResolvedLink(kind = "CHAT", chatId = openedId, userId = directId, title = existingChat?.title ?: "", url = canonicalHttpsUrl)
+            }
         }
 
-        // Username / channel / bot slug: max.ru/<slug> — ALWAYS resolve to native Flux chat!
-        // Only launch Mini App if ?startapp is present AND the bot actually has a verified real Mini App URL.
-        val slug = pathOnly.substringBefore("/").removePrefix("@")
+        // Username / channel / bot slug: max.ru/<slug> — ALWAYS resolve inside Flux!
+        val firstSegment = pathOnly.substringBefore("/").removePrefix("@")
+        val slug = if (firstSegment.equals("app", ignoreCase = true) && pathOnly.contains("/")) {
+            pathOnly.substringAfter("/").substringBefore("/").removePrefix("@")
+        } else {
+            firstSegment
+        }
         if (slug.isNotEmpty() && !slug.equals("app", ignoreCase = true)) {
             val localMatch = _chats.value.firstOrNull { chat ->
                 val peerUsername = chat.peerUserId?.let { usersById[it]?.username }
@@ -9333,13 +9625,65 @@ class MaxClientEngine {
             }
             if (localMatch != null) {
                 if (hasStartApp && (localMatch.kind == MaxChatKind.BOT || localMatch.kind == MaxChatKind.DIALOG)) {
-                    val realAppUrl = requestBotMiniAppUrl(localMatch.peerUserId ?: 0L, localMatch.id, trimmed, startAppParam)
+                    val realAppUrl = requestBotMiniAppUrl(localMatch.peerUserId ?: 0L, localMatch.id, canonicalHttpsUrl, startAppParam)
                     if (realAppUrl.isNotBlank()) {
                         return MaxResolvedLink(kind = "WEB_APP", chatId = localMatch.id, userId = localMatch.peerUserId, title = localMatch.title, url = realAppUrl)
                     }
                 }
-                return MaxResolvedLink(kind = "CHAT", chatId = localMatch.id, title = localMatch.title, url = trimmed)
+                return MaxResolvedLink(kind = "CHAT", chatId = localMatch.id, title = localMatch.title, url = canonicalHttpsUrl)
             }
+
+            // 1. Official MAX LINK_INFO (89) resolves bots, channels, groups, and users even when not in PUBLIC_SEARCH
+            if (isSocketOpen && handshakeCompleted && sessionAuthenticated) {
+                val linkRes = runCatching {
+                    sendRequest(
+                        MaxOpcode.LINK_INFO,
+                        buildJsonObject { put("link", JsonPrimitive(canonicalHttpsUrl)) }
+                    ).getOrNull()
+                }.getOrNull()
+                if (linkRes != null) {
+                    val myId = _currentUser.value?.id ?: 0L
+                    val linkContactObj = linkRes.obj("contact") ?: linkRes.obj("user") ?: linkRes.obj("bot")
+                    if (linkContactObj != null) {
+                        MaxMappers.parseUser(linkContactObj)?.let { u ->
+                            usersById[u.id] = u
+                            val targetChatId = openOrCreateDialog(u.id) ?: 0L
+                            if (hasStartApp) {
+                                val realAppUrl = requestBotMiniAppUrl(u.id, targetChatId, canonicalHttpsUrl, startAppParam)
+                                if (realAppUrl.isNotBlank()) {
+                                    return MaxResolvedLink(kind = "WEB_APP", chatId = targetChatId.takeIf { it != 0L }, userId = u.id, title = u.fullName, url = realAppUrl)
+                                }
+                            }
+                            if (targetChatId != 0L) {
+                                return MaxResolvedLink(kind = "CHAT", chatId = targetChatId, userId = u.id, title = u.fullName, url = canonicalHttpsUrl)
+                            }
+                        }
+                    }
+                    val linkChatObj = linkRes.obj("chat")
+                    if (linkChatObj != null) {
+                        val parsedChat = MaxMappers.parseChat(linkChatObj, myId, usersById)
+                        if (parsedChat != null) {
+                            upsertChat(parsedChat)
+                            return MaxResolvedLink(kind = "CHAT", chatId = parsedChat.id, title = parsedChat.title, url = canonicalHttpsUrl)
+                        }
+                    }
+                    val linkBotId = linkRes.longOrNull("botId") ?: linkRes.longOrNull("contactId") ?: 0L
+                    if (linkBotId > 0L) {
+                        val targetChatId = openOrCreateDialog(linkBotId) ?: 0L
+                        if (hasStartApp) {
+                            val realAppUrl = requestBotMiniAppUrl(linkBotId, targetChatId, canonicalHttpsUrl, startAppParam)
+                            if (realAppUrl.isNotBlank()) {
+                                return MaxResolvedLink(kind = "WEB_APP", chatId = targetChatId.takeIf { it != 0L }, userId = linkBotId, title = usersById[linkBotId]?.fullName ?: slug, url = realAppUrl)
+                            }
+                        }
+                        if (targetChatId != 0L) {
+                            return MaxResolvedLink(kind = "CHAT", chatId = targetChatId, userId = linkBotId, title = usersById[linkBotId]?.fullName ?: slug, url = canonicalHttpsUrl)
+                        }
+                    }
+                }
+            }
+
+            // 2. Fallback to PUBLIC_SEARCH (60)
             val found = searchChatsAndUsers(slug).firstOrNull()
             if (found != null) {
                 val targetChatId = if (found.kind == MaxChatKind.DIALOG || found.kind == MaxChatKind.BOT) {
@@ -9349,16 +9693,16 @@ class MaxClientEngine {
                     found.id
                 }
                 if (hasStartApp && (found.kind == MaxChatKind.BOT || found.kind == MaxChatKind.DIALOG)) {
-                    val realAppUrl = requestBotMiniAppUrl(found.peerUserId ?: found.id, targetChatId, trimmed, startAppParam)
+                    val realAppUrl = requestBotMiniAppUrl(found.peerUserId ?: found.id, targetChatId, canonicalHttpsUrl, startAppParam)
                     if (realAppUrl.isNotBlank()) {
                         return MaxResolvedLink(kind = "WEB_APP", chatId = targetChatId, userId = found.peerUserId, title = found.title, url = realAppUrl)
                     }
                 }
-                return MaxResolvedLink(kind = "CHAT", chatId = targetChatId, title = found.title, url = trimmed)
+                return MaxResolvedLink(kind = "CHAT", chatId = targetChatId, title = found.title, url = canonicalHttpsUrl)
             }
         }
 
-        return MaxResolvedLink(kind = "EXTERNAL", url = trimmed)
+        return MaxResolvedLink(kind = "MAX_UNRESOLVED", url = canonicalHttpsUrl)
     }
 
     fun resolveMaxDeepLinkAsync(rawUrl: String, completion: (MaxResolvedLink?) -> Unit) {

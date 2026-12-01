@@ -257,6 +257,9 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     private val _globalSearchResults = MutableStateFlow<List<ChatItemUi>?>(null)
     val globalSearchResults: StateFlow<List<ChatItemUi>?> = _globalSearchResults.asStateFlow()
 
+    private val _isGlobalSearching = MutableStateFlow(false)
+    val isGlobalSearching: StateFlow<Boolean> = _isGlobalSearching.asStateFlow()
+
     private val _messageSearchResults = MutableStateFlow<List<MessageItemUi>>(emptyList())
     val messageSearchResults: StateFlow<List<MessageItemUi>> = _messageSearchResults.asStateFlow()
 
@@ -494,22 +497,45 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     fun updateSearchQuery(query: String) {
         _searchQuery.value = query
         searchJob?.cancel()
-        if (query.isBlank()) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
             _globalSearchResults.value = null
             _messageSearchResults.value = emptyList()
+            _isGlobalSearching.value = false
             return
         }
+        _isGlobalSearching.value = trimmed.length >= 2
         searchJob = viewModelScope.launch {
             delay(260)
-            val chatsJob = launch {
-                _globalSearchResults.value = max.searchChatsAndUsers(query).map { it.toUi() }
+            try {
+                val chatsJob = launch {
+                    _globalSearchResults.value = max.searchChatsAndUsers(trimmed).map { it.toUi() }
+                }
+                val msgsJob = launch {
+                    _messageSearchResults.value = max.searchMessagesGlobal(trimmed).map { it.toUi() }
+                }
+                chatsJob.join()
+                msgsJob.join()
+            } finally {
+                _isGlobalSearching.value = false
             }
-            val msgsJob = launch {
-                _messageSearchResults.value = max.searchMessagesGlobal(query).map { it.toUi() }
-            }
-            chatsJob.join()
-            msgsJob.join()
         }
+    }
+
+    suspend fun openGlobalSearchResult(resultChat: ChatItemUi): Long? {
+        val kind = when (resultChat.kind) {
+            ChatKind.CHANNEL -> com.flux.shared.max.MaxChatKind.CHANNEL
+            ChatKind.GROUP, ChatKind.SUPERGROUP -> com.flux.shared.max.MaxChatKind.GROUP
+            ChatKind.PRIVATE, ChatKind.SAVED_MESSAGES -> if (resultChat.isBot) com.flux.shared.max.MaxChatKind.BOT else com.flux.shared.max.MaxChatKind.DIALOG
+        }
+        return max.openGlobalSearchChat(
+            chatId = resultChat.id,
+            title = resultChat.title,
+            kind = kind,
+            avatarUrl = resultChat.avatarLocalPath,
+            peerUserId = resultChat.peerUserId,
+            isVerified = resultChat.isVerified
+        )
     }
 
     fun clearAuthError() {

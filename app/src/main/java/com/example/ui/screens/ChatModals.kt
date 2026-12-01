@@ -300,9 +300,6 @@ fun StickerSetPreviewSheet(
                         modifier = Modifier.height(270.dp)
                     ) {
                         items(pack.stickers, key = { "${pack.id}_${it.stickerId}_${it.fileId}" }) { st ->
-                            val imgModel: Any? = st.remoteUrl?.takeIf { it.isNotBlank() }
-                                ?: st.localPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let { File(it) }
-                                ?: st.thumbPath?.takeIf { it.isNotBlank() }
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -314,23 +311,25 @@ fun StickerSetPreviewSheet(
                                     }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    if (imgModel != null) {
-                                        val req = remember(imgModel) {
-                                            coil.request.ImageRequest.Builder(context)
-                                                .data(imgModel)
-                                                .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
-                                                .diskCachePolicy(coil.request.CachePolicy.ENABLED)
-                                                .crossfade(false)
-                                                .build()
+                                    com.example.ui.components.StickerBubbleView(
+                                        sticker = com.example.data.MessageMediaUi.Sticker(
+                                            fileId = st.fileId,
+                                            localPath = st.localPath,
+                                            remoteUrl = st.remoteUrl ?: st.thumbPath,
+                                            emoji = st.emoji,
+                                            format = st.format,
+                                            stickerId = st.stickerId,
+                                            setId = pack.id,
+                                            lottieUrl = st.lottieUrl,
+                                            isAnimated = st.isAnimated || pack.isAnimated
+                                        ),
+                                        size = 62.dp,
+                                        onDownloadFile = {},
+                                        onClick = {
+                                            onSendSticker(st)
+                                            onDismiss()
                                         }
-                                        Image(
-                                            painter = rememberAsyncImagePainter(model = req),
-                                            contentDescription = st.emoji.ifBlank { "Стикер" },
-                                            modifier = Modifier.size(62.dp)
-                                        )
-                                    } else {
-                                        Text(st.emoji.ifBlank { "🙂" }, fontSize = 30.sp)
-                                    }
+                                    )
                                 }
                             }
                         }

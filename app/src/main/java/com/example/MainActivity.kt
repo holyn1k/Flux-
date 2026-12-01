@@ -164,8 +164,32 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
     }
 
+    fun applyCallLockScreenFlags(enabled: Boolean) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                setShowWhenLocked(enabled)
+                setTurnScreenOn(enabled)
+            } else {
+                @Suppress("DEPRECATION")
+                val flags = android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                if (enabled) window.addFlags(flags) else window.clearFlags(flags)
+            }
+            if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val km = getSystemService(android.content.Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+                if (km?.isKeyguardLocked == true) {
+                    km.requestDismissKeyguard(this, null)
+                }
+            }
+        }
+    }
+
     @Suppress("DEPRECATION")
     private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(FluxNotificationHelper.EXTRA_INCOMING_CALL, false) == true) {
+            applyCallLockScreenFlags(true)
+            intent.removeExtra(FluxNotificationHelper.EXTRA_INCOMING_CALL)
+        }
         val cid = intent?.getLongExtra(FluxNotificationHelper.EXTRA_OPEN_CHAT_ID, 0L) ?: 0L
         if (cid != 0L) {
             openChatIdState.value = cid
@@ -362,13 +386,14 @@ fun FluxRootApp(
     val openLinkInFlux: (String) -> Unit = remember(navController, context) {
         { rawUrl ->
             scope.launch {
-                val resolved = viewModel.handleIncomingDeepLink(rawUrl)
+                val trimmedUrl = rawUrl.trim()
+                val resolved = viewModel.handleIncomingDeepLink(trimmedUrl)
                 when {
                     resolved?.kind == "CHAT" && resolved.chatId != null -> {
                         navController.navigate("chat/${resolved.chatId}") { launchSingleTop = true }
                     }
                     resolved?.kind == "QR" -> {
-                        val err = viewModel.approveQrLogin(resolved.url.ifBlank { rawUrl })
+                        val err = viewModel.approveQrLogin(resolved.url.ifBlank { trimmedUrl })
                         Toast.makeText(
                             context,
                             err ?: strings.qrApprovedSuccess,
@@ -376,17 +401,36 @@ fun FluxRootApp(
                         ).show()
                     }
                     resolved?.kind == "CALL_LINK" -> {
-                        val callUrl = resolved.url.ifBlank { rawUrl }
+                        val callUrl = resolved.url.ifBlank { trimmedUrl }
                         viewModel.joinCallByLink(callUrl, isVideo = true)
                         showGroupCallSheet = true
                     }
                     resolved?.kind == "WEB_APP" -> {
-                        val targetUrl = resolved.url.ifBlank { rawUrl }
+                        val targetUrl = resolved.url.ifBlank { trimmedUrl }
                         globalMiniAppState = (resolved.title.ifBlank { strings.openMiniApp }) to targetUrl
                     }
+                    resolved?.kind == "MAX_UNRESOLVED" -> {
+                        val targetUrl = resolved.url.ifBlank { trimmedUrl }
+                        if (targetUrl.startsWith("https://", ignoreCase = true) || targetUrl.startsWith("http://", ignoreCase = true)) {
+                            val host = runCatching { Uri.parse(targetUrl).host.orEmpty() }.getOrDefault("MAX")
+                            globalMiniAppState = host.ifBlank { "MAX" } to targetUrl
+                        } else {
+                            Toast.makeText(context, "Не удалось открыть ссылку MAX", Toast.LENGTH_SHORT).show()
+                        }
+                    }
                     else -> {
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl)))
+                        val normalized = when {
+                            trimmedUrl.startsWith("https://", ignoreCase = true) -> trimmedUrl
+                            trimmedUrl.startsWith("http://", ignoreCase = true) -> "https://" + trimmedUrl.substring(7)
+                            else -> trimmedUrl
+                        }
+                        if (normalized.startsWith("https://", ignoreCase = true)) {
+                            val host = runCatching { Uri.parse(normalized).host.orEmpty() }.getOrDefault("")
+                            globalMiniAppState = host.ifBlank { "Браузер Flux" } to normalized
+                        } else {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trimmedUrl)))
+                            }
                         }
                     }
                 }
@@ -572,7 +616,7 @@ fun FluxRootApp(
 
                 composable(route = ROUTE_CHATS) {
                     val useBottomBar = prefs.navigationBarStyle == NavigationBarStyle.BOTTOM_BAR
-                    val railPagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
+                    val railPagerState = rememberPagerState(initialPage = 0, pageCount = { 3 })
                     val bottomPagerState = rememberPagerState(initialPage = 0, pageCount = { 3 })
                     val chats by viewModel.chats.collectAsStateWithLifecycle()
                     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
@@ -585,13 +629,14 @@ fun FluxRootApp(
                     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
                     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
                     val globalSearchResults by viewModel.globalSearchResults.collectAsStateWithLifecycle()
+                    val isGlobalSearching by viewModel.isGlobalSearching.collectAsStateWithLifecycle()
                     val messageSearchResults by viewModel.messageSearchResults.collectAsStateWithLifecycle()
                     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
                     val totalUnread = remember(chats) { chats.sumOf { if (it.isMuted) 0 else it.unreadCount } }
 
-                    // Preload contacts in background immediately on entry in "Без полоски" mode so all 3 screens are ready for instant swiping
-                    LaunchedEffect(useBottomBar, authState) {
-                        if (useBottomBar && authState is AuthUiState.Ready) {
+                    // Preload contacts in background immediately on entry so all 3 united screens are ready for instant swiping
+                    LaunchedEffect(authState) {
+                        if (authState is AuthUiState.Ready) {
                             viewModel.ensureContactsLoaded()
                         }
                     }
@@ -631,6 +676,7 @@ fun FluxRootApp(
                             selectedTab = selectedTab,
                             searchQuery = searchQuery,
                             globalSearchResults = globalSearchResults,
+                            isGlobalSearching = isGlobalSearching,
                             messageSearchResults = messageSearchResults,
                             showEdgeRail = !useBottomBar,
                             onSelectTab = { viewModel.selectTab(it) },
@@ -647,27 +693,35 @@ fun FluxRootApp(
                             onSearchQueryChange = { viewModel.updateSearchQuery(it) },
                             onOpenChat = { chatId -> navController.navigate("chat/$chatId") },
                             onOpenSearchResult = { resultChat ->
-                                val existing = chats.firstOrNull { it.id == resultChat.id }
-                                if (existing != null) {
-                                    navController.navigate("chat/${existing.id}")
-                                } else {
-                                    val peerUid = resultChat.peerUserId
-                                    if (peerUid != null && peerUid > 0L) {
-                                        scope.launch {
-                                            val opened = viewModel.openPrivateChat(peerUid)
-                                            if (opened != null) {
-                                                navController.navigate("chat/$opened")
-                                            } else {
-                                                navController.navigate("user_profile/$peerUid")
-                                            }
+                                scope.launch {
+                                    val openedId = viewModel.openGlobalSearchResult(resultChat)
+                                    if (openedId != null && openedId != 0L) {
+                                        navController.navigate("chat/$openedId")
+                                    } else {
+                                        val peerUid = resultChat.peerUserId
+                                        if (peerUid != null && peerUid > 0L) {
+                                            navController.navigate("user_profile/$peerUid")
                                         }
-                                    } else if (resultChat.id != 0L) {
-                                        navController.navigate("chat/${resultChat.id}")
                                     }
                                 }
                             },
                             onOpenChatAtMessage = { cid, mid ->
                                 navController.navigate("chat/$cid?jumpMsgId=$mid")
+                            },
+                            onOpenContacts = {
+                                scope.launch {
+                                    if (useBottomBar) {
+                                        bottomPagerState.animateScrollToPage(
+                                            1,
+                                            animationSpec = tween(navAnimMs.coerceIn(180, 280), easing = FastOutSlowInEasing)
+                                        )
+                                    } else {
+                                        railPagerState.animateScrollToPage(
+                                            1,
+                                            animationSpec = tween(navAnimMs.coerceIn(180, 260), easing = FastOutSlowInEasing)
+                                        )
+                                    }
+                                }
                             },
                             onOpenSettings = {
                                 scope.launch {
@@ -678,7 +732,7 @@ fun FluxRootApp(
                                         )
                                     } else {
                                         railPagerState.animateScrollToPage(
-                                            1,
+                                            2,
                                             animationSpec = tween(navAnimMs.coerceIn(180, 260), easing = FastOutSlowInEasing)
                                         )
                                     }
@@ -795,11 +849,33 @@ fun FluxRootApp(
                         } else {
                             HorizontalPager(
                                 state = railPagerState,
-                                beyondViewportPageCount = if (visualConfig.isUltraLite) 0 else 1,
+                                beyondViewportPageCount = 2,
                                 userScrollEnabled = true,
+                                key = { it },
                                 modifier = Modifier.fillMaxSize()
                             ) { page ->
-                                if (page == 0) openChatsContent() else openSettingsContent()
+                                when (page) {
+                                    0 -> openChatsContent()
+                                    1 -> FluxContactsTabScreen(
+                                        contacts = contacts,
+                                        onEnsureContactsLoaded = { viewModel.ensureContactsLoaded() },
+                                        onFindUserById = { q -> viewModel.findUserByIdQuery(q) },
+                                        onOpenUserChat = { uid ->
+                                            val cid = viewModel.openPrivateChat(uid)
+                                            if (cid != null) {
+                                                navController.navigate("chat/$cid")
+                                            } else {
+                                                navController.navigate("user_profile/$uid")
+                                            }
+                                        },
+                                        onOpenUserProfile = { uid ->
+                                            navController.navigate("user_profile/$uid") {
+                                                launchSingleTop = true
+                                            }
+                                        }
+                                    )
+                                    else -> openSettingsContent()
+                                }
                             }
                         }
                     }
@@ -1642,7 +1718,71 @@ private fun FluxCallOverlaysHost(
         }
     }
 
+    val context = LocalContext.current
     val activeCall by viewModel.activeCall.collectAsStateWithLifecycle()
+    var hadCallSession by remember { mutableStateOf(false) }
+    var showLockScreenCallPermDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(activeCall?.callId, activeCall?.phase) {
+        val call = activeCall
+        val mainAct = context as? MainActivity
+        if (call != null && call.phase != com.example.data.CallUiPhase.ENDED) {
+            hadCallSession = true
+            mainAct?.applyCallLockScreenFlags(true)
+            if (call.phase != com.example.data.CallUiPhase.INCOMING_RINGING) {
+                FluxNotificationHelper.cancelIncomingCallNotification(context)
+            }
+        } else {
+            mainAct?.applyCallLockScreenFlags(false)
+            FluxNotificationHelper.cancelIncomingCallNotification(context)
+            if (hadCallSession && !FluxNotificationHelper.canUseFullScreenCallIntent(context)) {
+                hadCallSession = false
+                showLockScreenCallPermDialog = true
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val prefs = context.getSharedPreferences("flux_call_perms", android.content.Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("asked_full_screen_call_v1", false) &&
+            !FluxNotificationHelper.canUseFullScreenCallIntent(context)
+        ) {
+            prefs.edit().putBoolean("asked_full_screen_call_v1", true).apply()
+            showLockScreenCallPermDialog = true
+        }
+    }
+
+    if (showLockScreenCallPermDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showLockScreenCallPermDialog = false },
+            title = { androidx.compose.material3.Text("Звонки на экране блокировки") },
+            text = {
+                androidx.compose.material3.Text(
+                    "Разрешите Flux показывать входящие звонки поверх заблокированного экрана, чтобы вы сразу видели звонок и могли ответить."
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.Button(
+                    onClick = {
+                        showLockScreenCallPermDialog = false
+                        runCatching {
+                            context.startActivity(FluxNotificationHelper.createFullScreenIntentSettingsIntent(context))
+                        }
+                    }
+                ) {
+                    androidx.compose.material3.Text("Разрешить")
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { showLockScreenCallPermDialog = false }
+                ) {
+                    androidx.compose.material3.Text("Позже")
+                }
+            }
+        )
+    }
+
     activeCall?.let { call ->
         val callMediaConnected by viewModel.callMediaConnected.collectAsStateWithLifecycle()
         val callHasRemoteVideo by viewModel.callHasRemoteVideo.collectAsStateWithLifecycle()

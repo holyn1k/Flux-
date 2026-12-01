@@ -535,6 +535,7 @@ fun ChatDetailScreen(
 
     // Voice recording state
     var isRecording by remember { mutableStateOf(false) }
+    com.example.ui.components.KeepScreenOnEffect(enabled = isRecording)
     var recordSeconds by remember { mutableIntStateOf(0) }
     var recordStartedAtMs by remember { mutableStateOf(0L) }
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
@@ -1118,11 +1119,11 @@ fun ChatDetailScreen(
                     } else {
                         if (!chat?.webAppUrl.isNullOrBlank()) {
                             Surface(
-                                shape = RoundedCornerShape(18.dp),
+                                shape = CircleShape,
                                 color = MaterialTheme.colorScheme.primaryContainer,
                                 modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(18.dp))
+                                    .size(44.dp)
+                                    .clip(CircleShape)
                                     .clickable {
                                         scope.launch {
                                             val resolvedUrl = onOpenMiniApp(
@@ -1137,22 +1138,12 @@ fun ChatDetailScreen(
                                     }
                                     .testTag("bot_composer_miniapp_button")
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
+                                Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.Rounded.Widgets,
                                         contentDescription = strings.openMiniApp,
                                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = "App",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                             }
@@ -1160,7 +1151,7 @@ fun ChatDetailScreen(
                         IconButton(
                             onClick = { showAttachMenu = true },
                             modifier = Modifier
-                                .minimumInteractiveComponentSize()
+                                .size(44.dp)
                                 .testTag("attach_button")
                         ) {
                             Icon(
@@ -1168,41 +1159,6 @@ fun ChatDetailScreen(
                                 contentDescription = strings.sendFile,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        }
-
-                        IconButton(
-                            onClick = { showEmojiSheet = true },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("emoji_stickers_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.EmojiEmotions,
-                                contentDescription = strings.emojiTab,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        if (botCommands.isNotEmpty() || chat?.isBot == true) {
-                            IconButton(
-                                onClick = { showBotCommandsSheet = true },
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("bot_commands_menu_button")
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                ) {
-                                    Text(
-                                        text = "/",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
                         }
 
                         if (scheduledMessages.isNotEmpty()) {
@@ -1429,7 +1385,46 @@ fun ChatDetailScreen(
                                 }
                             },
                             visualTransformation = composerTransformation,
-                            placeholder = { Text(strings.messagePlaceholder) },
+                            placeholder = {
+                                Text(
+                                    text = strings.messagePlaceholder,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            leadingIcon = {
+                                IconButton(
+                                    onClick = { showEmojiSheet = true },
+                                    modifier = Modifier.testTag("emoji_stickers_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.EmojiEmotions,
+                                        contentDescription = strings.emojiTab,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            },
+                            trailingIcon = if (botCommands.isNotEmpty() || chat?.isBot == true) {
+                                {
+                                    IconButton(
+                                        onClick = { showBotCommandsSheet = true },
+                                        modifier = Modifier.testTag("bot_commands_menu_button")
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                        ) {
+                                            Text(
+                                                text = "/",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            } else null,
                             keyboardOptions = KeyboardOptions(
                                 capitalization = KeyboardCapitalization.Sentences,
                                 autoCorrectEnabled = true,

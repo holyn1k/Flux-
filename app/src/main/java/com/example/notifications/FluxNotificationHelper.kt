@@ -292,6 +292,29 @@ object FluxNotificationHelper {
         }
     }
 
+    const val EXTRA_INCOMING_CALL = "flux_incoming_call"
+    const val NOTIFICATION_ID_INCOMING_CALL = 4002
+
+    fun canUseFullScreenCallIntent(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        return runCatching { nm?.canUseFullScreenIntent() != false }.getOrDefault(true)
+    }
+
+    fun createFullScreenIntentSettingsIntent(context: Context): Intent {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                data = android.net.Uri.parse("package:${context.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+    }
+
     fun showIncomingCallNotification(context: Context, callerName: String, isVideo: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -302,27 +325,36 @@ object FluxNotificationHelper {
         }
         ensureChannels(context)
         val openIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_INCOMING_CALL, true)
         }
         val pi = PendingIntent.getActivity(
             context,
-            4002,
+            NOTIFICATION_ID_INCOMING_CALL,
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val title = if (isVideo) "Входящий видеозвонок MAX" else "Входящий звонок MAX"
-        val notification = NotificationCompat.Builder(context, CHANNEL_CALLS)
+        val builder = NotificationCompat.Builder(context, CHANNEL_CALLS)
             .setSmallIcon(R.drawable.ic_stat_flux)
             .setContentTitle(title)
             .setContentText(callerName.ifBlank { "Абонент MAX" })
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
             .setAutoCancel(true)
             .setContentIntent(pi)
-            .build()
+            .setFullScreenIntent(pi, true)
 
         runCatching {
-            NotificationManagerCompat.from(context).notify(4002, notification)
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_INCOMING_CALL, builder.build())
+        }
+    }
+
+    fun cancelIncomingCallNotification(context: Context) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID_INCOMING_CALL)
         }
     }
 
