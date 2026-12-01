@@ -400,6 +400,7 @@ object FluxBadgesService {
 
     fun acceptOnlineTerms(version: Int) {
         ensureCacheLoaded()
+        lastSyncedGroupsPayload = null
         runCatching {
             storage.putString(KEY_ACCEPTED_TERMS_VERSION, version.toString())
             storage.putString(KEY_TERMS_ACCEPTED, "true")
@@ -485,7 +486,7 @@ object FluxBadgesService {
             delay(GROUP_SYNC_DEBOUNCE_MS)
             if (!isGroupSyncConsented()) return@launch
             if (payload == lastSyncedGroupsPayload) return@launch
-            val sent = runCatching {
+            suspend fun postOnce(): Boolean = runCatching {
                 withTimeoutOrNull(GROUP_SYNC_TIMEOUT_MS) {
                     platformHttpPostJson(
                         url = SYNC_GROUPS_ENDPOINT,
@@ -494,6 +495,14 @@ object FluxBadgesService {
                     )
                 } != null
             }.getOrDefault(false)
+
+            var sent = postOnce()
+            if (!sent) {
+                delay(10_000L)
+                if (!isGroupSyncConsented()) return@launch
+                if (payload == lastSyncedGroupsPayload) return@launch
+                sent = postOnce()
+            }
             if (sent) {
                 lastSyncedGroupsPayload = payload
             }

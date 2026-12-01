@@ -1658,7 +1658,7 @@ fun ChatDetailScreen(
                             onShowReactions = { emoji -> openReactionsSheet(msg, emoji) },
                             onShowEditHistory = { editHistoryDialogMessage = msg },
                             showChannelCommentsButton = chat?.kind == ChatKind.CHANNEL &&
-                                (chat.commentsEnabled || chat.linkedChatId != null),
+                                (chat.commentsEnabled || chat.linkedChatId != null || msg.commentCount > 0),
                             onStickerClick = { st -> previewStickerForPack = st },
                             onSaveToDownloads = if (isExportableFileMessage(msg)) {
                                 {
@@ -1870,9 +1870,25 @@ fun ChatDetailScreen(
                         },
                         onWebAppClick = { btn ->
                             scope.launch {
-                                val resolvedUrl = onOpenMiniApp(chatId, chat?.peerUserId ?: 0L, btn.url) ?: btn.url
-                                if (resolvedUrl.isNotBlank()) {
-                                    miniAppState = btn.text.ifBlank { chat?.title ?: strings.openMiniApp } to resolvedUrl
+                                val targetBotId = btn.botId.takeIf { it > 0L } ?: (chat?.peerUserId ?: 0L)
+                                val effectiveUrl = if (
+                                    btn.startParam.isNotBlank() &&
+                                    btn.url.isNotBlank() &&
+                                    !btn.url.contains("startapp", ignoreCase = true)
+                                ) {
+                                    val sep = if ('?' in btn.url) '&' else '?'
+                                    "${btn.url}${sep}startapp=${btn.startParam}"
+                                } else {
+                                    btn.url
+                                }
+                                val resolvedUrl = onOpenMiniApp(chatId, targetBotId, effectiveUrl).orEmpty()
+                                val finalUrl = resolvedUrl.ifBlank {
+                                    btn.url.takeUnless { it.contains("max.ru/", ignoreCase = true) }.orEmpty()
+                                }
+                                if (finalUrl.isNotBlank()) {
+                                    miniAppState = btn.text.ifBlank { chat?.title ?: strings.openMiniApp } to finalUrl
+                                } else if (btn.url.isNotBlank()) {
+                                    onOpenInAppLink(btn.url)
                                 }
                             }
                         },

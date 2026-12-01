@@ -3360,23 +3360,23 @@ class MaxClientEngine {
                 scope.launch { flushPendingTextOutbox() }
             }
 
-            // Only perform two-phase LOGIN2 (opcode 8) when the server explicitly omitted `profile`
-            // from LOGIN and requested it via `login2Flags`; avoids redundant post-login RPCs.
+            // Ensure current user profile is ALWAYS populated after LOGIN (even on legacy wire when LOGIN omits `profile`).
             val login2Flags = payload.obj("login2Flags")
             val missingProfileFromLogin = payload.obj("profile") == null
+            val profileStillMissing = _currentUser.value == null ||
+                (_currentUser.value?.id ?: 0L) == 0L ||
+                _currentUser.value?.firstName.isNullOrBlank()
+            val expectedGen = connectionGeneration
             if (transportMode == MaxTransportKind.TCP_BINARY &&
-                !useLegacyWire &&
                 !skipLogin2ForSession &&
-                missingProfileFromLogin &&
-                login2Flags != null
+                (profileStillMissing || (missingProfileFromLogin && login2Flags != null))
             ) {
-                val needProfile = login2Flags.boolOrNull("profileEnabled") ?: false
-                val contactEnabled = login2Flags.boolOrNull("contactEnabled") ?: false
-                val configEnabled = login2Flags.boolOrNull("configEnabled") ?: false
+                val needProfile = profileStillMissing || (login2Flags?.boolOrNull("profileEnabled") ?: true)
+                val contactEnabled = login2Flags?.boolOrNull("contactEnabled") ?: false
+                val configEnabled = login2Flags?.boolOrNull("configEnabled") ?: false
                 if (needProfile || contactEnabled || configEnabled) {
-                    val expectedGen = connectionGeneration
                     scope.launch {
-                        delay(350L)
+                        delay(250L)
                         if (expectedGen != connectionGeneration || !isSocketOpen || !handshakeCompleted || !sessionAuthenticated) return@launch
                         val savedHash = storage.getString(slotKey(KEY_CONFIG_HASH)) ?: MaxEndpoints.DEFAULT_CONFIG_HASH
                         val l2Res = runCatching {
@@ -3396,17 +3396,34 @@ class MaxClientEngine {
                             }
                             if (l2 != null) applyLoginOrSyncPayload(l2)
                         }
+                        // If LOGIN2 still didn't populate our name/avatar, hydrate self via CONTACT_INFO_BATCH.
+                        val curMe = _currentUser.value
+                        if (curMe != null && curMe.id > 0L && curMe.firstName.isBlank()) {
+                            runCatching { hydrateUsersByIds(listOf(curMe.id)) }
+                        }
+                    }
+                }
+            } else if (profileStillMissing) {
+                val mySelfId = _currentUser.value?.id ?: 0L
+                if (mySelfId > 0L) {
+                    scope.launch {
+                        delay(300L)
+                        if (expectedGen == connectionGeneration && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
+                            runCatching { hydrateUsersByIds(listOf(mySelfId)) }
+                        }
                     }
                 }
             }
 
-            // Keep the first ~8s after LOGIN calm; then hydrate missing peers, folders, and sticker cache silently.
+            // Hydrate missing dialog/bot peers promptly (single batched RPC) so chats never show blank or placeholder names.
             val postLoginGen = connectionGeneration
             if (rapidDisconnectStreak == 0) {
                 scope.launch {
-                    delay(8_000L)
+                    delay(1_200L)
                     if (postLoginGen == connectionGeneration && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
-                        hydrateMissingChatPeers()
+                        val meNow = _currentUser.value
+                        val extra = if (meNow != null && meNow.id > 0L && meNow.firstName.isBlank()) listOf(meNow.id) else emptyList()
+                        hydrateMissingChatPeers(extra)
                     }
                 }
             }
@@ -3497,16 +3514,152 @@ class MaxClientEngine {
         }
     }
 
-    private fun applyLoginOrSyncPayload(payload: JsonObject) {
-        val profileObj = payload.obj("profile")
-        val contactInProfile = profileObj?.obj("contact") ?: profileObj
-        val me = contactInProfile?.let { MaxMappers.parseUser(it, _currentUser.value) }
-        if (me != null) {
-            usersById[me.id] = me
-            _currentUser.value = me
-        }
-        val myId = _currentUser.value?.id ?: 0L
+    private fun inferSelfUserIdFromPayload(payload: JsonObject): Long {
+        val explicit = payload.longOrNull("userId")
+            ?: payload.longOrNull("profileId")
+            ?: payload.obj("profile")?.longOrNull("id")
+            ?: payload.obj("profile")?.longOrNull("contactId")
+            ?: payload.obj("profile")?.obj("contact")?.longOrNull("id")
+            ?: 0L
+        if (explicit > 0L) return explicit
 
+        val chatsArr = payload.arr("chats") ?: return 0L
+        val dialogFreq = LinkedHashMap<Long, Int>()
+        for (el in chatsArr) {
+            val cObj = el.asObjOrNull() ?: continue
+            val cid = cObj.longOrNull("id") ?: continue
+            val typeStr = cObj.str("type")?.uppercase().orEmpty()
+            val pIds = cObj.obj("participants")?.keys?.mapNotNull { it.toLongOrNull() }.orEmpty()
+            if ((cid == 0L || typeStr == "SAVED") && pIds.size == 1 && pIds[0] > 0L) {
+                return pIds[0]
+            }
+            if ((typeStr == "DIALOG" || typeStr.isBlank()) && pIds.size == 2) {
+                pIds.forEach { uid ->
+                    if (uid > 0L) dialogFreq[uid] = (dialogFreq[uid] ?: 0) + 1
+                }
+            }
+        }
+        val sorted = dialogFreq.entries.sortedByDescending { it.value }
+        val top = sorted.firstOrNull()
+        val second = sorted.getOrNull(1)
+        if (top != null && top.value >= 2 && (second == null || top.value > second.value)) {
+            return top.key
+        }
+        return 0L
+    }
+
+    private fun inferSelfUserIdFromLocalChats(): Long {
+        val currentId = _currentUser.value?.id ?: 0L
+        if (currentId > 0L) return currentId
+        val savedIds = chatParticipantIds[0L]
+        if (savedIds != null && savedIds.size == 1 && savedIds[0] > 0L) {
+            return savedIds[0]
+        }
+        val freq = LinkedHashMap<Long, Int>()
+        for (chat in _chats.value) {
+            if (chat.kind == MaxChatKind.DIALOG || chat.kind == MaxChatKind.BOT) {
+                val pIds = chatParticipantIds[chat.id].orEmpty()
+                if (pIds.size == 2) {
+                    pIds.forEach { uid -> if (uid > 0L) freq[uid] = (freq[uid] ?: 0) + 1 }
+                }
+            }
+        }
+        val sorted = freq.entries.sortedByDescending { it.value }
+        val top = sorted.firstOrNull()
+        val second = sorted.getOrNull(1)
+        return if (top != null && top.value >= 2 && (second == null || top.value > second.value)) top.key else 0L
+    }
+
+    private fun reconcileIdentityAcrossChatsAndMessages(myId: Long) {
+        if (myId <= 0L) return
+        val myUser = usersById[myId] ?: _currentUser.value
+        val myFullName = myUser?.fullName?.trim().orEmpty()
+        val myAvatar = myUser?.avatarUrl?.takeIf { it.isNotBlank() }
+
+        var chatsChanged = false
+        val fixedChats = _chats.value.map { chat ->
+            if (chat.kind != MaxChatKind.DIALOG && chat.kind != MaxChatKind.BOT) return@map chat
+            val participants = chatParticipantIds[chat.id].orEmpty()
+            val resolvedPeerId = when {
+                chat.peerUserId != null && chat.peerUserId > 0L && chat.peerUserId != myId -> chat.peerUserId
+                else -> participants.firstOrNull { it != myId && it > 0L }
+            }
+            if (resolvedPeerId == null) return@map chat
+
+            val peer = usersById[resolvedPeerId]
+            val wasPoisonedBySelf = chat.peerUserId == myId ||
+                chat.peerUserId == null ||
+                (myFullName.isNotBlank() && chat.title == myFullName && peer?.fullName != myFullName) ||
+                (myAvatar != null && chat.avatarUrl == myAvatar && peer?.avatarUrl != myAvatar)
+            val needsTitle = wasPoisonedBySelf || chat.title.isBlank() || chat.title.startsWith("Чат #") || chat.title == "Чат MAX"
+            val newTitle = if (needsTitle) {
+                peer?.fullName?.takeIf { it.isNotBlank() } ?: "Чат #${chat.id}"
+            } else {
+                chat.title
+            }
+            val newAvatar = if (wasPoisonedBySelf) {
+                peer?.avatarUrl
+            } else {
+                chat.avatarUrl ?: peer?.avatarUrl
+            }
+            val newKind = if (chat.kind == MaxChatKind.DIALOG && peer?.isBot == true) MaxChatKind.BOT else chat.kind
+            val newWebAppUrl = chat.webAppUrl ?: peer?.webAppUrl
+            if (resolvedPeerId != chat.peerUserId ||
+                newTitle != chat.title ||
+                newAvatar != chat.avatarUrl ||
+                newKind != chat.kind ||
+                newWebAppUrl != chat.webAppUrl ||
+                (peer != null && (peer.isOnline != chat.isOnline || peer.isVerified != chat.isVerified))
+            ) {
+                chatsChanged = true
+                chat.copy(
+                    peerUserId = resolvedPeerId,
+                    title = newTitle,
+                    avatarUrl = newAvatar,
+                    kind = newKind,
+                    isOnline = peer?.isOnline ?: chat.isOnline,
+                    isVerified = peer?.isVerified ?: chat.isVerified,
+                    webAppUrl = newWebAppUrl
+                )
+            } else {
+                chat
+            }
+        }
+        if (chatsChanged) {
+            _chats.value = sortChats(fixedChats)
+        }
+
+        // Also fix any already-loaded messages whose senderId == myId that were parsed before myId was known
+        val curMsgs = _messagesByChat.value
+        if (curMsgs.isNotEmpty()) {
+            var msgsChanged = false
+            val nextMap = LinkedHashMap<Long, List<MaxMessage>>(curMsgs.size)
+            for ((cid, list) in curMsgs) {
+                var listChanged = false
+                val updatedList = list.map { msg ->
+                    val shouldBeOutgoing = msg.senderId == myId
+                    if (shouldBeOutgoing && !msg.isOutgoing) {
+                        listChanged = true
+                        msg.copy(
+                            isOutgoing = true,
+                            senderName = myFullName.ifBlank { msg.senderName },
+                            senderAvatarUrl = myAvatar ?: msg.senderAvatarUrl
+                        )
+                    } else {
+                        msg
+                    }
+                }
+                if (listChanged) msgsChanged = true
+                nextMap[cid] = updatedList
+            }
+            if (msgsChanged) {
+                _messagesByChat.value = nextMap
+            }
+        }
+    }
+
+    private fun applyLoginOrSyncPayload(payload: JsonObject) {
+        // 1. Parse contacts FIRST so usersById is populated before resolving self & chats.
         payload.arr("contacts")?.forEach { el ->
             el.asObjOrNull()?.let { cObj ->
                 MaxMappers.parseUser(cObj, usersById[cObj.longOrNull("id") ?: -1L])?.let { u ->
@@ -3514,6 +3667,29 @@ class MaxClientEngine {
                 }
             }
         }
+
+        // 2. Resolve current user from profile/contact/user/me OR infer immediately from SAVED/DIALOG chats.
+        val profileObj = payload.obj("profile")
+        val contactInProfile = profileObj?.obj("contact")
+            ?: profileObj
+            ?: payload.obj("contact")
+            ?: payload.obj("user")
+            ?: payload.obj("me")
+        val parsedMe = contactInProfile?.let { MaxMappers.parseUser(it, _currentUser.value) }
+        if (parsedMe != null && parsedMe.id > 0L) {
+            usersById[parsedMe.id] = parsedMe
+            _currentUser.value = parsedMe
+        } else {
+            val inferredId = inferSelfUserIdFromPayload(payload)
+            if (inferredId > 0L) {
+                val existingMe = usersById[inferredId]
+                    ?: _currentUser.value?.takeIf { it.id == inferredId }
+                    ?: MaxUser(id = inferredId, firstName = "")
+                usersById[inferredId] = existingMe
+                _currentUser.value = existingMe
+            }
+        }
+        val myId = _currentUser.value?.id ?: 0L
         _contacts.value = usersById.values.filter { it.id != myId && it.isContact }
 
         val parsedChats = payload.arr("chats")?.mapNotNull { el ->
@@ -3527,6 +3703,9 @@ class MaxClientEngine {
 
         if (parsedChats.isNotEmpty()) {
             _chats.value = sortChats(parsedChats)
+        }
+        if (myId > 0L) {
+            reconcileIdentityAcrossChatsAndMessages(myId)
         }
         val parsedStories = MaxMappers.extractStoriesFromContainer(payload, usersById)
         if (parsedStories.isNotEmpty()) {
@@ -3617,21 +3796,36 @@ class MaxClientEngine {
     }
 
     private fun applyHydratedUsersToChats() {
-        val myId = _currentUser.value?.id ?: 0L
+        val myId = _currentUser.value?.id ?: inferSelfUserIdFromLocalChats()
+        if (myId > 0L) {
+            usersById[myId]?.let { hydratedMe ->
+                val curMe = _currentUser.value
+                if (curMe == null || curMe.id != hydratedMe.id || (curMe.firstName.isBlank() && hydratedMe.firstName.isNotBlank()) || (curMe.avatarUrl.isNullOrBlank() && !hydratedMe.avatarUrl.isNullOrBlank())) {
+                    _currentUser.value = hydratedMe
+                }
+            }
+            reconcileIdentityAcrossChatsAndMessages(myId)
+        }
         _contacts.value = usersById.values.filter { it.id != myId && it.isContact }
         var changed = false
         val updated = _chats.value.map { chat ->
-            val peerId = chat.peerUserId
+            val peerId = chat.peerUserId?.takeIf { myId == 0L || it != myId }
+                ?: if (chat.kind == MaxChatKind.DIALOG || chat.kind == MaxChatKind.BOT) {
+                    chatParticipantIds[chat.id]?.firstOrNull { it != myId && it > 0L }
+                } else null
             val peer = peerId?.let { usersById[it] }
             if (peer != null) {
                 val needsTitle = chat.title.isBlank() ||
                     chat.title.startsWith("Чат #") ||
-                    chat.title == "Чат MAX"
+                    chat.title == "Чат MAX" ||
+                    chat.peerUserId == myId ||
+                    chat.peerUserId == null
                 val newTitle = if (needsTitle) peer.fullName else chat.title
-                val newAvatar = chat.avatarUrl ?: peer.avatarUrl
+                val newAvatar = if (chat.peerUserId == myId || chat.peerUserId == null) peer.avatarUrl else (chat.avatarUrl ?: peer.avatarUrl)
                 val newKind = if (chat.kind == MaxChatKind.DIALOG && peer.isBot) MaxChatKind.BOT else chat.kind
                 val newWebAppUrl = chat.webAppUrl ?: peer.webAppUrl
-                if (newTitle != chat.title ||
+                if (peerId != chat.peerUserId ||
+                    newTitle != chat.title ||
                     newAvatar != chat.avatarUrl ||
                     newKind != chat.kind ||
                     newWebAppUrl != chat.webAppUrl ||
@@ -3640,6 +3834,7 @@ class MaxClientEngine {
                 ) {
                     changed = true
                     chat.copy(
+                        peerUserId = peerId,
                         title = newTitle,
                         avatarUrl = newAvatar,
                         kind = newKind,
@@ -3664,6 +3859,7 @@ class MaxClientEngine {
         val uniqueIds = userIds.filter { it > 0L }.distinct()
         if (uniqueIds.isEmpty() || !isSocketOpen || !handshakeCompleted) return 0
         var resolvedCount = 0
+        val currentSelfId = _currentUser.value?.id ?: inferSelfUserIdFromLocalChats()
         for (chunk in uniqueIds.chunked(50)) {
             if (!isSocketOpen || !handshakeCompleted) break
             val reqPayload = buildJsonObject {
@@ -3677,6 +3873,9 @@ class MaxClientEngine {
                     val existing = usersById[cObj.longOrNull("id") ?: -1L]
                     MaxMappers.parseUser(cObj, existing)?.let { u ->
                         usersById[u.id] = u
+                        if (currentSelfId > 0L && u.id == currentSelfId) {
+                            _currentUser.value = u
+                        }
                         resolvedCount++
                     }
                 }
@@ -3684,23 +3883,30 @@ class MaxClientEngine {
         }
         if (resolvedCount > 0) {
             applyHydratedUsersToChats()
+            saveCachedSnapshot()
         }
         return resolvedCount
     }
 
     suspend fun hydrateMissingChatPeers(extraUserIds: Collection<Long> = emptyList()) {
-        val myId = _currentUser.value?.id ?: 0L
+        val myId = _currentUser.value?.id ?: inferSelfUserIdFromLocalChats()
         val needed = LinkedHashSet<Long>()
+        if (myId > 0L && (_currentUser.value == null || _currentUser.value?.firstName.isNullOrBlank())) {
+            needed.add(myId)
+        }
         for (chat in _chats.value) {
-            val peerId = chat.peerUserId
+            val peerId = chat.peerUserId?.takeIf { myId == 0L || it != myId }
+                ?: if (chat.kind == MaxChatKind.DIALOG || chat.kind == MaxChatKind.BOT) {
+                    chatParticipantIds[chat.id]?.firstOrNull { it != myId && it > 0L }
+                } else null
             if (peerId != null && peerId > 0L && peerId != myId) {
                 val cached = usersById[peerId]
-                if (cached == null || chat.title.startsWith("Чат #") || chat.title.isBlank()) {
+                if (cached == null || chat.title.startsWith("Чат #") || chat.title.isBlank() || chat.peerUserId == myId || chat.peerUserId == null) {
                     needed.add(peerId)
                 }
             }
         }
-        extraUserIds.filter { it > 0L && usersById[it] == null }.forEach { needed.add(it) }
+        extraUserIds.filter { it > 0L && (usersById[it] == null || usersById[it]?.firstName.isNullOrBlank()) }.forEach { needed.add(it) }
         if (needed.isNotEmpty()) {
             hydrateUsersByIds(needed)
         }
@@ -3768,6 +3974,9 @@ class MaxClientEngine {
                 val botUid = openedChat?.peerUserId ?: 0L
                 if (openedChat != null && openedChat.kind == MaxChatKind.BOT && openedChat.webAppUrl.isNullOrBlank() && botUid > 0L) {
                     probeBotWebAppUrl(botUid, chatId)
+                }
+                if (openedChat != null && openedChat.kind == MaxChatKind.CHANNEL && openedChat.linkedChatId == null) {
+                    refreshChatInfo(chatId)
                 }
             }
         }
@@ -7120,7 +7329,7 @@ class MaxClientEngine {
             return null
         }
         val me = _currentUser.value
-        val myOwnerId = me?.id ?: 0L
+        val myOwnerId = (me?.id ?: 0L).takeIf { it > 0L } ?: inferSelfUserIdFromLocalChats()
         var uploadedUrl: String? = null
         var photoToken = ""
         var photoId = 0L
@@ -7229,7 +7438,7 @@ class MaxClientEngine {
             }
         }
 
-        fun buildMediaObj(): JsonObject = if (isVideo) {
+        fun buildMediaObj(includePhotoId: Boolean): JsonObject = if (isVideo) {
             buildJsonObject {
                 put("_type", JsonPrimitive("VIDEO"))
                 if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
@@ -7239,11 +7448,8 @@ class MaxClientEngine {
         } else {
             buildJsonObject {
                 put("_type", JsonPrimitive("PHOTO"))
-                if (photoToken.isNotBlank()) {
-                    put("photoToken", JsonPrimitive(photoToken))
-                } else if (photoId > 0L) {
-                    put("photoId", JsonPrimitive(photoId))
-                }
+                if (photoToken.isNotBlank()) put("photoToken", JsonPrimitive(photoToken))
+                if (photoId > 0L && (includePhotoId || photoToken.isBlank())) put("photoId", JsonPrimitive(photoId))
             }
         }
 
@@ -7266,29 +7472,37 @@ class MaxClientEngine {
         if (uploadedOk) {
             // Give MAX CDN time to index the uploaded media before STORIES_SEND
             delay(if (isVideo) 1_400L else 600L)
-            val mediaClean = buildMediaObj()
+            val mediaTokenOnly = buildMediaObj(includePhotoId = false)
+            val mediaFull = buildMediaObj(includePhotoId = true)
             val trimmedCaption = caption.trim()
-            // Maximum 2 clean STORIES_SEND (215) attempts — NEVER brute-force 8 payloads or retry
-            // after a socket disconnect (which previously caused an endless reconnect storm!).
+            // Up to 3 clean STORIES_SEND (215) payload variants; NEVER retry if socket drops or reconnects.
             val storyPayloads = listOf(
                 buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
                     put("cid", JsonPrimitive(cid))
-                    put("media", mediaClean)
+                    put("media", mediaTokenOnly)
+                    put("privacy", JsonPrimitive("ALL"))
                     if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
                 },
                 buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
                     put("cid", JsonPrimitive(cid + 1L))
-                    put("attaches", buildJsonArray { add(mediaClean) })
+                    put("attach", mediaFull)
                     if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
+                },
+                buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("story", buildJsonObject {
+                        put("cid", JsonPrimitive(cid + 2L))
+                        put("media", mediaFull)
+                        if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
+                    })
                 }
             )
 
             val sendGen = connectionGeneration
             for ((idx, payload) in storyPayloads.withIndex()) {
                 if (idx > 0) {
-                    // Only attempt the single fallback if the socket stayed cleanly open on the same generation
                     if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated || connectionGeneration != sendGen) {
                         break
                     }
@@ -7297,7 +7511,7 @@ class MaxClientEngine {
                 postRes = sendRequestWithNotReadyRetry(
                     opcode = MaxOpcode.STORIES_SEND,
                     payload = payload,
-                    maxAttempts = 3,
+                    maxAttempts = if (idx == 0) 3 else 1,
                     retryDelayMs = 900L
                 )
                 if (postRes.isSuccess) break
@@ -8226,8 +8440,22 @@ class MaxClientEngine {
             rawMessages.addAll(inlineThread)
         }
 
-        val sorted = rawMessages.distinctBy { it.id }.sortedBy { it.timestampMs }
-        return targetChatId to sorted
+        val sortedRaw = rawMessages.distinctBy { it.id }.sortedBy { it.timestampMs }
+        // Hydrate any missing commenter profiles so commenter names & avatars render cleanly
+        val unknownAuthors = sortedRaw
+            .map { it.senderId }
+            .filter { it > 0L && usersById[it] == null }
+            .distinct()
+        val finalComments = if (unknownAuthors.isNotEmpty()) {
+            runCatching { hydrateUsersByIds(unknownAuthors) }
+            sortedRaw.map { m ->
+                val u = usersById[m.senderId]
+                if (u != null) m.copy(senderName = u.fullName, senderAvatarUrl = u.avatarUrl ?: m.senderAvatarUrl) else m
+            }
+        } else {
+            sortedRaw
+        }
+        return targetChatId to finalComments
     }
 
     suspend fun sendChannelPostComment(
@@ -8243,6 +8471,11 @@ class MaxClientEngine {
 
         val cid = platformEpochMillis()
         val postMsg = _messagesByChat.value[channelChatId].orEmpty().firstOrNull { it.id == postMessageId }
+        val resolvedTargetChatId = when {
+            threadChatId != 0L && threadChatId != channelChatId -> threadChatId
+            postMsg?.commentChatId != null && postMsg.commentChatId != 0L -> postMsg.commentChatId
+            else -> _chats.value.firstOrNull { it.id == channelChatId }?.linkedChatId ?: threadChatId
+        }
         val replyTargetId = postMsg?.commentThreadId ?: postMessageId
 
         val messageObj = buildJsonObject {
@@ -8259,21 +8492,43 @@ class MaxClientEngine {
         val res = sendRequest(
             MaxOpcode.MSG_SEND,
             buildJsonObject {
-                put("chatId", JsonPrimitive(threadChatId))
+                put("chatId", JsonPrimitive(resolvedTargetChatId))
+                if (replyTargetId > 0L) put("threadId", JsonPrimitive(replyTargetId))
                 put("message", messageObj)
                 put("notify", JsonPrimitive(true))
             }
         )
         if (res.isSuccess) return true
 
-        // Fallback without reply link if replyTargetId belongs to channel instead of discussion chat
-        val fallbackRes = sendRequest(
+        // Fallback without threadId (classic discussion group reply)
+        val resNoThread = sendRequest(
             MaxOpcode.MSG_SEND,
             buildJsonObject {
-                put("chatId", JsonPrimitive(threadChatId))
+                put("chatId", JsonPrimitive(resolvedTargetChatId))
                 put("message", buildJsonObject {
                     put("text", JsonPrimitive(trimmed))
                     put("cid", JsonPrimitive(cid + 1L))
+                    put("attaches", JsonArray(emptyList()))
+                    if (replyTargetId > 0L) {
+                        put("link", buildJsonObject {
+                            put("type", JsonPrimitive("REPLY"))
+                            put("messageId", JsonPrimitive(replyTargetId))
+                        })
+                    }
+                })
+                put("notify", JsonPrimitive(true))
+            }
+        )
+        if (resNoThread.isSuccess) return true
+
+        // Final fallback without reply link if replyTargetId belongs to channel instead of discussion chat
+        val fallbackRes = sendRequest(
+            MaxOpcode.MSG_SEND,
+            buildJsonObject {
+                put("chatId", JsonPrimitive(resolvedTargetChatId))
+                put("message", buildJsonObject {
+                    put("text", JsonPrimitive(trimmed))
+                    put("cid", JsonPrimitive(cid + 2L))
                     put("attaches", JsonArray(emptyList()))
                 })
                 put("notify", JsonPrimitive(true))
@@ -8547,9 +8802,68 @@ class MaxClientEngine {
         startParam: String = "",
         platform: String = "android"
     ): String {
-        val safeDirect = normalizeSafeWebAppUrl(rawUrl).takeUnless { isGenericMaxProfileUrl(it) }.orEmpty()
-        val targetBotId = if (botUserId > 0L) botUserId else {
-            _chats.value.firstOrNull { it.id == chatId }?.peerUserId ?: 0L
+        val trimmedRaw = rawUrl.trim()
+        val safeDirect = normalizeSafeWebAppUrl(trimmedRaw).takeUnless { isGenericMaxProfileUrl(it) }.orEmpty()
+        val extractedStartParam = startParam.ifBlank {
+            trimmedRaw
+                .substringAfter("?", "")
+                .substringBefore("#")
+                .split("&")
+                .firstOrNull { p ->
+                    p.startsWith("startapp=", ignoreCase = true) ||
+                        p.startsWith("startApp=", ignoreCase = true)
+                }
+                ?.substringAfter("=")
+                .orEmpty()
+        }
+        val chatObj = _chats.value.firstOrNull { it.id == chatId }
+        var targetBotId = if (botUserId > 0L) botUserId else (chatObj?.peerUserId ?: 0L)
+
+        // When launched from a channel post button (chat.peerUserId == null) with a https://max.ru/<bot>?startapp=... URL,
+        // resolve the bot's userId via local cache, LINK_INFO (89), or PUBLIC_SEARCH (60) so WEB_APP_INFO (160) can sign it.
+        if (targetBotId <= 0L && trimmedRaw.isNotBlank() && isGenericMaxProfileUrl(trimmedRaw)) {
+            val cleanedPath = trimmedRaw
+                .substringAfter("://", trimmedRaw)
+                .substringAfter("/", "")
+                .substringBefore("?")
+                .substringBefore("#")
+                .trim('/')
+            val slug = cleanedPath.substringBefore("/").removePrefix("@")
+            if (slug.isNotBlank() && !slug.equals("app", ignoreCase = true)) {
+                targetBotId = usersById.values.firstOrNull { u ->
+                    u.username.equals(slug, ignoreCase = true)
+                }?.id ?: _chats.value.firstOrNull { c ->
+                    val peerU = c.peerUserId?.let { usersById[it]?.username }
+                    peerU.equals(slug, ignoreCase = true) || c.inviteLink.contains(slug, ignoreCase = true)
+                }?.peerUserId ?: 0L
+
+                if (targetBotId <= 0L && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
+                    val linkRes = runCatching {
+                        sendRequest(
+                            MaxOpcode.LINK_INFO,
+                            buildJsonObject { put("link", JsonPrimitive(trimmedRaw)) }
+                        ).getOrNull()
+                    }.getOrNull()
+                    val linkContact = linkRes?.obj("contact") ?: linkRes?.obj("user") ?: linkRes?.obj("bot")
+                    targetBotId = linkContact?.longOrNull("id")
+                        ?: linkRes?.longOrNull("botId")
+                        ?: linkRes?.longOrNull("contactId")
+                        ?: linkRes?.obj("chat")?.longOrNull("owner")
+                        ?: 0L
+                    if (linkContact != null) {
+                        MaxMappers.parseUser(linkContact)?.let { u ->
+                            usersById[u.id] = u
+                            if (targetBotId <= 0L) targetBotId = u.id
+                        }
+                    }
+                }
+                if (targetBotId <= 0L && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
+                    val found = runCatching { searchChatsAndUsers(slug).firstOrNull() }.getOrNull()
+                    targetBotId = found?.peerUserId?.takeIf { it > 0L }
+                        ?: found?.id?.takeIf { it > 0L && (found.kind == MaxChatKind.BOT || found.kind == MaxChatKind.DIALOG) }
+                        ?: 0L
+                }
+            }
         }
 
         // 1. Ask MAX server for a signed Mini App launch URL (#WebAppData=...) via WEB_APP_INFO (opcode 160)
@@ -8559,23 +8873,34 @@ class MaxClientEngine {
             }
         }
         if (targetBotId > 0L && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
-            val requestVariants = listOf(
-                buildJsonObject {
+            val isChannelContext = chatObj?.kind == MaxChatKind.CHANNEL
+            val requestVariants = buildList {
+                // In channel posts, calling WEB_APP_INFO with botId (+ startParam) without channel chatId works most reliably
+                if (isChannelContext) {
+                    add(buildJsonObject {
+                        put("botId", JsonPrimitive(targetBotId))
+                        if (extractedStartParam.isNotBlank()) put("startParam", JsonPrimitive(extractedStartParam))
+                        if (safeDirect.isNotBlank()) put("url", JsonPrimitive(safeDirect))
+                        put("platform", JsonPrimitive(platform))
+                    })
+                }
+                add(buildJsonObject {
                     put("botId", JsonPrimitive(targetBotId))
                     if (chatId != 0L) put("chatId", JsonPrimitive(chatId))
-                    if (startParam.isNotBlank()) put("startParam", JsonPrimitive(startParam))
+                    if (extractedStartParam.isNotBlank()) put("startParam", JsonPrimitive(extractedStartParam))
                     if (safeDirect.isNotBlank()) put("url", JsonPrimitive(safeDirect))
                     put("platform", JsonPrimitive(platform))
-                },
-                buildJsonObject {
+                })
+                add(buildJsonObject {
                     put("botId", JsonPrimitive(targetBotId))
-                    if (startParam.isNotBlank()) put("startParam", JsonPrimitive(startParam))
-                }
-            )
+                    if (extractedStartParam.isNotBlank()) put("startParam", JsonPrimitive(extractedStartParam))
+                })
+            }
             for (req in requestVariants) {
                 val resp = sendRequest(MaxOpcode.WEB_APP_INFO, req).getOrNull() ?: continue
                 val signedUrl = resp.str("url")
                     ?: resp.str("webAppUrl")
+                    ?: resp.str("appUrl")
                     ?: resp.obj("webApp")?.str("url")
                 val safeSigned = normalizeSafeWebAppUrl(signedUrl.orEmpty())
                 val initDataFromResp = resp.str("initData")
@@ -8601,13 +8926,13 @@ class MaxClientEngine {
             }
         }
 
-        // 2. Only return a verified direct Mini App URL — NEVER fabricate https://max.ru/<bot> as a browser!
+        // 2. Return a verified direct Mini App URL if available
         if (safeDirect.isNotBlank()) {
             return safeDirect
         }
         val knownBotWebApp = normalizeSafeWebAppUrl(
             usersById[targetBotId]?.webAppUrl
-                ?: _chats.value.firstOrNull { it.id == chatId }?.webAppUrl
+                ?: chatObj?.webAppUrl
                 ?: ""
         )
         if (knownBotWebApp.isNotBlank() && !isGenericMaxProfileUrl(knownBotWebApp)) {
@@ -9007,8 +9332,8 @@ class MaxClientEngine {
                     chat.title.equals(slug, ignoreCase = true)
             }
             if (localMatch != null) {
-                if (hasStartApp && localMatch.kind == MaxChatKind.BOT) {
-                    val realAppUrl = requestBotMiniAppUrl(localMatch.peerUserId ?: 0L, localMatch.id, "", startAppParam)
+                if (hasStartApp && (localMatch.kind == MaxChatKind.BOT || localMatch.kind == MaxChatKind.DIALOG)) {
+                    val realAppUrl = requestBotMiniAppUrl(localMatch.peerUserId ?: 0L, localMatch.id, trimmed, startAppParam)
                     if (realAppUrl.isNotBlank()) {
                         return MaxResolvedLink(kind = "WEB_APP", chatId = localMatch.id, userId = localMatch.peerUserId, title = localMatch.title, url = realAppUrl)
                     }
@@ -9023,8 +9348,8 @@ class MaxClientEngine {
                     upsertChat(found)
                     found.id
                 }
-                if (hasStartApp && found.kind == MaxChatKind.BOT) {
-                    val realAppUrl = requestBotMiniAppUrl(found.peerUserId ?: 0L, targetChatId, "", startAppParam)
+                if (hasStartApp && (found.kind == MaxChatKind.BOT || found.kind == MaxChatKind.DIALOG)) {
+                    val realAppUrl = requestBotMiniAppUrl(found.peerUserId ?: found.id, targetChatId, trimmed, startAppParam)
                     if (realAppUrl.isNotBlank()) {
                         return MaxResolvedLink(kind = "WEB_APP", chatId = targetChatId, userId = found.peerUserId, title = found.title, url = realAppUrl)
                     }

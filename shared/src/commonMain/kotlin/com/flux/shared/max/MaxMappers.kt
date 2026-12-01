@@ -186,17 +186,25 @@ object MaxMappers {
         val typeStr = obj.str("type")?.uppercase().orEmpty()
         val participantsObj = obj.obj("participants")
         val participantIds = participantsObj?.keys?.mapNotNull { it.toLongOrNull() }.orEmpty()
-        val peerId = if (typeStr == "DIALOG" || (typeStr.isBlank() && participantIds.size <= 2)) {
-            participantIds.firstOrNull { it != myUserId }
-                ?: obj.longOrNull("owner")
-                ?: obj.longOrNull("peerId")
+        val isDialogLike = typeStr == "DIALOG" || (typeStr.isBlank() && participantIds.size <= 2)
+        val peerId = if (isDialogLike) {
+            when {
+                myUserId > 0L -> participantIds.firstOrNull { it != myUserId }
+                    ?: obj.longOrNull("peerId")?.takeIf { it != myUserId }
+                    ?: obj.longOrNull("owner")?.takeIf { it != myUserId }
+                // When myUserId is not known yet, NEVER pick participantIds.first() on a 2-user dialog
+                // because MAX frequently lists the logged-in user first, which would paint bots/dialogs
+                // with the user's own name & avatar. Leave peerId = null until identity is resolved.
+                participantIds.size >= 2 -> null
+                else -> obj.longOrNull("peerId")
+            }
         } else {
             null
         }
-        val peerUser = peerId?.let { usersById[it] }
+        val peerUser = peerId?.takeIf { myUserId == 0L || it != myUserId }?.let { usersById[it] }
 
         val kind = when {
-            id == 0L || typeStr == "SAVED" || (peerId != null && peerId == myUserId) -> MaxChatKind.SAVED
+            id == 0L || typeStr == "SAVED" || (myUserId > 0L && peerId != null && peerId == myUserId) -> MaxChatKind.SAVED
             typeStr == "CHANNEL" -> MaxChatKind.CHANNEL
             typeStr == "CHAT" || typeStr == "GROUP" -> MaxChatKind.GROUP
             peerUser?.isBot == true -> MaxChatKind.BOT
@@ -309,11 +317,17 @@ object MaxMappers {
                 ?: obj.longOrNull("commentsChatId")
                 ?: obj.longOrNull("commentChatId")
                 ?: obj.longOrNull("discussionChatId")
+                ?: obj.longOrNull("discussionId")
                 ?: obj.obj("linkedChat")?.longOrNull("id")
                 ?: obj.obj("commentsChat")?.longOrNull("id")
+                ?: obj.obj("discussion")?.longOrNull("chatId")
+                ?: obj.obj("discussion")?.longOrNull("id")
+                ?: obj.obj("comments")?.longOrNull("chatId")
                 ?: obj.obj("chatLink")?.longOrNull("chatId")
+                ?: obj.obj("link")?.longOrNull("chatId")
                 ?: obj.obj("options")?.longOrNull("linkedChatId")
                 ?: obj.obj("options")?.longOrNull("commentsChatId")
+                ?: parsedLastMsg?.commentChatId
             )?.takeIf { it != 0L && it != id }
 
         val commentsEnabled = linkedChatId != null ||
@@ -324,8 +338,11 @@ object MaxMappers {
             (obj.boolOrNull("commentsEnabled") == true) ||
             (obj.boolOrNull("hasComments") == true) ||
             (obj.boolOrNull("allowComments") == true) ||
+            (obj.boolOrNull("comments") == true) ||
             (obj.obj("options")?.boolOrNull("COMMENTS") == true) ||
-            (obj.obj("options")?.boolOrNull("commentsEnabled") == true)
+            (obj.obj("options")?.boolOrNull("commentsEnabled") == true) ||
+            (parsedLastMsg?.commentChatId != null) ||
+            ((parsedLastMsg?.replyCount ?: 0) > 0)
 
         val ownerId = obj.longOrNull("owner") ?: 0L
         val adminIds = buildSet {
@@ -561,7 +578,11 @@ object MaxMappers {
         val reactions = parseReactions(obj.obj("reactionInfo") ?: obj.obj("reactions"))
         val statsObj = obj.obj("stats") ?: obj.obj("stat")
         val views = statsObj?.intOrNull("views") ?: obj.intOrNull("views") ?: 0
-        val threadObj = obj.obj("thread") ?: obj.obj("comments") ?: obj.obj("discussion")
+        val threadObj = obj.obj("thread")
+            ?: obj.obj("comments")
+            ?: obj.obj("commentInfo")
+            ?: obj.obj("discussion")
+            ?: obj.obj("discussionInfo")
         val replyCount = statsObj?.intOrNull("comments")
             ?: statsObj?.intOrNull("replies")
             ?: threadObj?.intOrNull("count")
@@ -575,15 +596,18 @@ object MaxMappers {
             ?: 0
         val commentChatId = (
             threadObj?.longOrNull("chatId")
+                ?: threadObj?.longOrNull("discussionChatId")
                 ?: obj.longOrNull("commentsChatId")
                 ?: obj.longOrNull("commentChatId")
                 ?: obj.longOrNull("discussionChatId")
+                ?: obj.longOrNull("discussionId")
                 ?: obj.longOrNull("linkedChatId")
             )?.takeIf { it != 0L }
         val commentThreadId = (
             threadObj?.longOrNull("id")
                 ?: threadObj?.longOrNull("threadId")
                 ?: threadObj?.longOrNull("messageId")
+                ?: threadObj?.longOrNull("rootMessageId")
                 ?: obj.longOrNull("threadId")
             )?.takeIf { it != 0L }
         val delayedFireRaw = obj.obj("delayedAttributes")?.longOrNull("timeToFire") ?: 0L
@@ -963,15 +987,40 @@ object MaxMappers {
                                 val bObj = btnEl.asObjOrNull() ?: return@mapNotNull null
                                 val text = bObj.str("text") ?: return@mapNotNull null
                                 val rawType = bObj.str("type")?.uppercase() ?: "CALLBACK"
+                                val webAppObj = bObj.obj("webApp") ?: bObj.obj("quickApp") ?: bObj.obj("app")
                                 val resolvedUrl = bObj.str("url")
                                     ?: bObj.str("webAppUrl")
                                     ?: bObj.str("appUrl")
-                                    ?: bObj.obj("webApp")?.str("url")
+                                    ?: webAppObj?.str("url")
                                     ?: ""
+                                val resolvedBotId = bObj.longOrNull("botId")
+                                    ?: bObj.longOrNull("webAppId")
+                                    ?: bObj.longOrNull("contactId")
+                                    ?: bObj.longOrNull("appId")
+                                    ?: webAppObj?.longOrNull("botId")
+                                    ?: webAppObj?.longOrNull("id")
+                                    ?: webAppObj?.longOrNull("contactId")
+                                    ?: 0L
+                                val urlStartApp = resolvedUrl
+                                    .substringAfter("?", "")
+                                    .substringBefore("#")
+                                    .split("&")
+                                    .firstOrNull { p ->
+                                        p.startsWith("startapp=", ignoreCase = true) ||
+                                            p.startsWith("startApp=", ignoreCase = true)
+                                    }
+                                    ?.substringAfter("=")
+                                    .orEmpty()
+                                val resolvedStartParam = bObj.str("startParam")
+                                    ?: bObj.str("startapp")
+                                    ?: webAppObj?.str("startParam")
+                                    ?: urlStartApp
+                                val isMaxStartAppLink = resolvedUrl.contains("max.ru/", ignoreCase = true) &&
+                                    (resolvedUrl.contains("startapp", ignoreCase = true) || resolvedUrl.contains("/app", ignoreCase = true))
                                 val normalizedType = when {
-                                    rawType in setOf("WEB_APP", "WEBAPP", "OPEN_APP", "MINI_APP", "APP") -> "WEB_APP"
+                                    rawType in setOf("WEB_APP", "WEBAPP", "OPEN_APP", "MINI_APP", "APP", "QUICK_APP") -> "WEB_APP"
+                                    bObj.str("webAppUrl") != null || webAppObj != null || resolvedBotId > 0L || isMaxStartAppLink -> "WEB_APP"
                                     rawType in setOf("URL", "LINK") -> "URL"
-                                    bObj.str("webAppUrl") != null || bObj.obj("webApp") != null -> "WEB_APP"
                                     resolvedUrl.isNotBlank() && bObj.str("payload").isNullOrBlank() -> "URL"
                                     else -> rawType
                                 }
@@ -979,7 +1028,9 @@ object MaxMappers {
                                     text = text,
                                     type = normalizedType,
                                     payload = bObj.str("payload").orEmpty(),
-                                    url = resolvedUrl
+                                    url = resolvedUrl,
+                                    botId = resolvedBotId,
+                                    startParam = resolvedStartParam
                                 )
                             }
                             if (row.isNotEmpty()) buttonRows.add(row)

@@ -589,9 +589,9 @@ fun FluxRootApp(
                     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
                     val totalUnread = remember(chats) { chats.sumOf { if (it.isMuted) 0 else it.unreadCount } }
 
-                    // Warm contacts cache in background once so smooth pager sliding through Contacts stays 60fps
-                    LaunchedEffect(useBottomBar) {
-                        if (useBottomBar) {
+                    // Preload contacts in background immediately on entry in "Без полоски" mode so all 3 screens are ready for instant swiping
+                    LaunchedEffect(useBottomBar, authState) {
+                        if (useBottomBar && authState is AuthUiState.Ready) {
                             viewModel.ensureContactsLoaded()
                         }
                     }
@@ -742,10 +742,10 @@ fun FluxRootApp(
 
                     Box(modifier = Modifier.fillMaxSize()) {
                         if (useBottomBar) {
-                            // Zero-lag horizontal pager: never read currentPageOffsetFraction in parent scope!
+                            // Keep all 3 screens (Chats, Contacts, Settings) united & preloaded side-by-side for instant smooth swipes
                             HorizontalPager(
                                 state = bottomPagerState,
-                                beyondViewportPageCount = 0,
+                                beyondViewportPageCount = 2,
                                 userScrollEnabled = true,
                                 key = { it },
                                 modifier = Modifier.fillMaxSize()

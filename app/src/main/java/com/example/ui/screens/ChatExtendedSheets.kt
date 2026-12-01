@@ -376,6 +376,7 @@ fun ThreadCommentsSheet(
     var loading by remember { mutableStateOf(true) }
     var sending by remember { mutableStateOf(false) }
     var commentText by remember { mutableStateOf("") }
+    var sendError by remember { mutableStateOf<String?>(null) }
 
     suspend fun reload() {
         loading = true
@@ -396,11 +397,26 @@ fun ThreadCommentsSheet(
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
-            Text(
-                text = "${strings.commentsLabel} (${comments.size})",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${strings.commentsLabel} (${comments.size})",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                IconButton(
+                    onClick = { scope.launch { reload() } },
+                    enabled = !loading
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Обновить комментарии"
+                    )
+                }
+            }
             if (postMessage.text.isNotBlank()) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Surface(
@@ -480,6 +496,15 @@ fun ThreadCommentsSheet(
                 }
             }
 
+            if (sendError != null) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = sendError.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
             Spacer(modifier = Modifier.height(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -488,7 +513,10 @@ fun ThreadCommentsSheet(
             ) {
                 OutlinedTextField(
                     value = commentText,
-                    onValueChange = { commentText = it },
+                    onValueChange = {
+                        commentText = it
+                        if (sendError != null) sendError = null
+                    },
                     placeholder = { Text(strings.messagePlaceholder) },
                     singleLine = true,
                     shape = RoundedCornerShape(22.dp),
@@ -500,11 +528,17 @@ fun ThreadCommentsSheet(
                         val targetCid = threadChatId ?: chatId
                         if (txt.isNotBlank() && !sending) {
                             sending = true
+                            sendError = null
                             commentText = ""
                             scope.launch {
-                                runCatching { onSendComment(targetCid, postMessage.id, txt) }
+                                val ok = runCatching { onSendComment(targetCid, postMessage.id, txt) }.getOrDefault(false)
                                 sending = false
-                                reload()
+                                if (!ok) {
+                                    commentText = txt
+                                    sendError = "Не удалось отправить комментарий. Проверьте, открыто ли обсуждение в канале."
+                                } else {
+                                    reload()
+                                }
                             }
                         }
                     },

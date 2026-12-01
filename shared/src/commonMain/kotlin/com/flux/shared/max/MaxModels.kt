@@ -165,7 +165,9 @@ data class MaxInlineButton(
     val text: String,
     val type: String = "CALLBACK",
     val payload: String = "",
-    val url: String = ""
+    val url: String = "",
+    val botId: Long = 0L,
+    val startParam: String = ""
 )
 
 @Serializable

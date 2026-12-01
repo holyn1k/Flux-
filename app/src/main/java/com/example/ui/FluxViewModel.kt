@@ -2509,10 +2509,10 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         max.sendBotCallback(chatId, messageId, data.decodeToString())
     }
 
-    suspend fun openMiniApp(chatId: Long, botUserId: Long, url: String): String? {
+    suspend fun openMiniApp(chatId: Long, botUserId: Long, url: String, startParam: String = ""): String? {
         val chat = max.chats.value.firstOrNull { it.id == chatId }
         val targetBotId = if (botUserId != 0L) botUserId else (chat?.peerUserId ?: 0L)
-        val resolved = max.requestBotMiniAppUrl(targetBotId, chatId, url)
+        val resolved = max.requestBotMiniAppUrl(targetBotId, chatId, url, startParam)
         return resolved.takeIf { it.isNotBlank() }
     }
 

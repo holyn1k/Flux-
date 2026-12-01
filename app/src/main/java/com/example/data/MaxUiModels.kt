@@ -98,12 +98,15 @@ data class InlineButtonUi(
     val text: String,
     val kind: InlineButtonTypeKind = InlineButtonTypeKind.CALLBACK,
     val callbackData: ByteArray = ByteArray(0),
-    val url: String = ""
+    val url: String = "",
+    val botId: Long = 0L,
+    val startParam: String = ""
 ) {
     override fun equals(other: Any?): Boolean =
-        this === other || (other is InlineButtonUi && text == other.text && kind == other.kind && url == other.url)
+        this === other || (other is InlineButtonUi && text == other.text && kind == other.kind && url == other.url && botId == other.botId && startParam == other.startParam)
 
-    override fun hashCode(): Int = text.hashCode() * 31 + url.hashCode()
+    override fun hashCode(): Int =
+        ((text.hashCode() * 31 + url.hashCode()) * 31 + botId.hashCode()) * 31 + startParam.hashCode()
 }
 
 enum class StickerFormatKind {
@@ -998,8 +1001,10 @@ fun MaxMessage.toUi(): MessageItemUi = MessageItemUi(
     inlineButtons = inlineButtons.map { row ->
         row.map { btn ->
             val btnType = btn.type.uppercase()
+            val isMaxStartApp = btn.url.contains("max.ru/", ignoreCase = true) &&
+                (btn.url.contains("startapp", ignoreCase = true) || btn.url.contains("/app", ignoreCase = true))
             val mappedKind = when {
-                btnType == "WEB_APP" || btnType == "OPEN_APP" || btnType == "APP" || btnType == "MINI_APP" ->
+                btnType == "WEB_APP" || btnType == "OPEN_APP" || btnType == "APP" || btnType == "MINI_APP" || btnType == "QUICK_APP" || btn.botId > 0L || isMaxStartApp ->
                     InlineButtonTypeKind.WEB_APP
                 btn.url.isNotBlank() && (btnType == "LINK" || btnType == "URL" || btnType.isBlank()) ->
                     InlineButtonTypeKind.URL
@@ -1009,7 +1014,9 @@ fun MaxMessage.toUi(): MessageItemUi = MessageItemUi(
                 text = btn.text,
                 kind = mappedKind,
                 callbackData = btn.payload.toByteArray(),
-                url = btn.url
+                url = btn.url,
+                botId = btn.botId,
+                startParam = btn.startParam
             )
         }
     },
