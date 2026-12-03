@@ -44,6 +44,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -116,6 +117,7 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Undo
@@ -357,6 +359,7 @@ fun ChatDetailScreen(
     scheduledMessages: List<MessageItemUi> = emptyList(),
     activeLiveLocation: com.flux.shared.max.MaxLiveLocationSession? = null,
     botCommands: List<com.flux.shared.max.MaxBotCommand> = emptyList(),
+    animojiSets: List<StickerSetUi> = emptyList(),
     onFetchTrendingStickerSets: suspend () -> List<StickerSetUi> = { emptyList() },
     onSearchStickerSets: suspend (String) -> List<StickerSetUi> = { emptyList() },
     onRefreshScheduledMessages: (Long) -> Unit = {},
@@ -824,87 +827,97 @@ fun ChatDetailScreen(
     val topOverlayHeightDp = with(LocalDensity.current) { topOverlayHeightPx.toDp() }
 
     // Swipe left-to-right anywhere in chat (except own outgoing message bubbles) to exit chat
-    val swipeBackDensity = LocalDensity.current
-    val swipeBackThresholdPx = remember(swipeBackDensity) { with(swipeBackDensity) { 92.dp.toPx() } }
-    val swipeBackMaxPx = remember(swipeBackDensity) { with(swipeBackDensity) { 260.dp.toPx() } }
-    val exitSwipeOffset = remember(chatId) { Animatable(0f) }
-    var exitSwipeHapticFired by remember(chatId) { mutableStateOf(false) }
-    val swipeBackHaptic = LocalHapticFeedback.current
-    val canSwipeBack = !isSupportOnlyBannedMode && selectedMessageIds.isEmpty() && !isRecording
-
-    val handleSwipeBackDrag: (Float) -> Unit = { delta ->
-        if (canSwipeBack) {
-            val next = (exitSwipeOffset.value + delta).coerceIn(0f, swipeBackMaxPx)
-            if (next >= swipeBackThresholdPx && !exitSwipeHapticFired) {
-                exitSwipeHapticFired = true
-                swipeBackHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            }
-            scope.launch { exitSwipeOffset.snapTo(next) }
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val swipeBackDensity = LocalDensity.current
+        val swipeBackThresholdPx = remember(swipeBackDensity) { with(swipeBackDensity) { 88.dp.toPx() } }
+        val swipeBackMaxPx = remember(constraints.maxWidth, swipeBackDensity) {
+            constraints.maxWidth.toFloat().coerceAtLeast(with(swipeBackDensity) { 360.dp.toPx() })
         }
-    }
-    val handleSwipeBackEnd: () -> Unit = {
-        val shouldExit = exitSwipeOffset.value >= swipeBackThresholdPx && canSwipeBack
-        exitSwipeHapticFired = false
-        if (shouldExit) {
+        val exitSwipeOffset = remember(chatId) { Animatable(0f) }
+        var exitSwipeHapticFired by remember(chatId) { mutableStateOf(false) }
+        val swipeBackHaptic = LocalHapticFeedback.current
+        val canSwipeBack = !isSupportOnlyBannedMode && selectedMessageIds.isEmpty() && !isRecording
+
+        val handleSwipeBackDrag: (Float) -> Unit = { delta ->
+            if (canSwipeBack) {
+                val next = (exitSwipeOffset.value + delta).coerceIn(0f, swipeBackMaxPx)
+                if (next >= swipeBackThresholdPx && !exitSwipeHapticFired) {
+                    exitSwipeHapticFired = true
+                    swipeBackHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                }
+                scope.launch { exitSwipeOffset.snapTo(next) }
+            }
+        }
+        val handleSwipeBackEnd: () -> Unit = {
+            val shouldExit = exitSwipeOffset.value >= swipeBackThresholdPx && canSwipeBack
+            exitSwipeHapticFired = false
+            if (shouldExit) {
+                scope.launch {
+                    if (!visual.isUltraLite) {
+                        exitSwipeOffset.animateTo(
+                            targetValue = swipeBackMaxPx,
+                            animationSpec = tween(140, easing = FastOutSlowInEasing)
+                        )
+                    }
+                    onBack()
+                }
+            } else {
+                scope.launch {
+                    if (visual.isUltraLite) {
+                        exitSwipeOffset.snapTo(0f)
+                    } else {
+                        exitSwipeOffset.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium))
+                    }
+                }
+            }
+        }
+        val handleSwipeBackCancel: () -> Unit = {
+            exitSwipeHapticFired = false
             scope.launch {
-                if (!visual.isUltraLite) {
-                    exitSwipeOffset.animateTo(
-                        targetValue = swipeBackMaxPx,
-                        animationSpec = tween(130, easing = FastOutSlowInEasing)
+                if (visual.isUltraLite) exitSwipeOffset.snapTo(0f) else exitSwipeOffset.animateTo(0f)
+            }
+        }
+        val swipeProgress = (exitSwipeOffset.value / swipeBackMaxPx).coerceIn(0f, 1f)
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(chatId, canSwipeBack) {
+                    if (!canSwipeBack) return@pointerInput
+                    var draggingRight = false
+                    detectHorizontalDragGestures(
+                        onDragStart = { draggingRight = false },
+                        onDragEnd = {
+                            if (draggingRight) handleSwipeBackEnd()
+                            draggingRight = false
+                        },
+                        onDragCancel = {
+                            if (draggingRight) handleSwipeBackCancel()
+                            draggingRight = false
+                        },
+                        onHorizontalDrag = { _, dragAmount ->
+                            if (!draggingRight && dragAmount > 2f) {
+                                draggingRight = true
+                            }
+                            if (draggingRight) {
+                                handleSwipeBackDrag(dragAmount)
+                            }
+                        }
                     )
                 }
-                onBack()
-            }
-        } else {
-            scope.launch {
-                if (visual.isUltraLite) {
-                    exitSwipeOffset.snapTo(0f)
-                } else {
-                    exitSwipeOffset.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium))
-                }
-            }
-        }
-    }
-    val handleSwipeBackCancel: () -> Unit = {
-        exitSwipeHapticFired = false
-        scope.launch {
-            if (visual.isUltraLite) exitSwipeOffset.snapTo(0f) else exitSwipeOffset.animateTo(0f)
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .pointerInput(chatId, canSwipeBack) {
-                if (!canSwipeBack) return@pointerInput
-                var draggingRight = false
-                detectHorizontalDragGestures(
-                    onDragStart = { draggingRight = false },
-                    onDragEnd = {
-                        if (draggingRight) handleSwipeBackEnd()
-                        draggingRight = false
-                    },
-                    onDragCancel = {
-                        if (draggingRight) handleSwipeBackCancel()
-                        draggingRight = false
-                    },
-                    onHorizontalDrag = { _, dragAmount ->
-                        if (!draggingRight && dragAmount > 2f) {
-                            draggingRight = true
-                        }
-                        if (draggingRight) {
-                            handleSwipeBackDrag(dragAmount)
-                        }
-                    }
+        ) {
+            if (exitSwipeOffset.value > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.24f * (1f - swipeProgress)))
                 )
             }
-    ) {
-    Scaffold(
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer { translationX = exitSwipeOffset.value },
-        containerColor = MaterialTheme.colorScheme.background,
+            Scaffold(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { translationX = exitSwipeOffset.value },
+                containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0),
         bottomBar = {
             val isReadOnlyChannel = chat?.kind == ChatKind.CHANNEL && !chat.canWrite && !isSupportOnlyBannedMode
@@ -2143,6 +2156,14 @@ fun ChatDetailScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
+                                    if (chat?.isBot == true) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.SmartToy,
+                                            contentDescription = "Бот",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                     if (chat?.isVerified == true) {
                                         FluxVerifiedBadge(
                                             size = 16.dp,
@@ -2528,31 +2549,6 @@ fun ChatDetailScreen(
             }
         }
     }
-        if (exitSwipeOffset.value > 14f) {
-            val progress = (exitSwipeOffset.value / swipeBackThresholdPx).coerceIn(0f, 1f)
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
-                shadowElevation = if (visual.isUltraLite) 0.dp else 4.dp,
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 12.dp)
-                    .size(40.dp)
-                    .graphicsLayer {
-                        alpha = progress
-                        scaleX = 0.72f + 0.28f * progress
-                        scaleY = 0.72f + 0.28f * progress
-                    }
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
         }
     }
 
@@ -2924,6 +2920,7 @@ fun ChatDetailScreen(
     if (showEmojiSheet) {
         EmojiStickersGifSheet(
             strings = strings,
+            animojiSets = animojiSets,
             onDismiss = { showEmojiSheet = false },
             onInsertEmoji = { emoji ->
                 val cur = inputField.text

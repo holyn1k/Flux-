@@ -240,6 +240,7 @@ private val popularEmojis = listOf(
 @Composable
 fun EmojiStickersGifSheet(
     strings: FluxStrings,
+    animojiSets: List<StickerSetUi> = emptyList(),
     onDismiss: () -> Unit,
     onInsertEmoji: (String) -> Unit,
     onFetchStickerSets: suspend () -> List<StickerSetUi>,
@@ -261,7 +262,7 @@ fun EmojiStickersGifSheet(
     var selectedGifCategory by remember { mutableStateOf("trending") }
 
     LaunchedEffect(tab) {
-        if (tab == 1 && !stickersLoaded) {
+        if ((tab == 0 || tab == 1) && !stickersLoaded) {
             stickerSets = onFetchStickerSets()
             stickersLoaded = true
         } else if (tab == 2 && !gifsLoaded) {
@@ -310,24 +311,81 @@ fun EmojiStickersGifSheet(
 
             when (tab) {
                 0 -> {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(8),
-                        contentPadding = PaddingValues(14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    val liveAnimoji = remember(animojiSets, stickerSets) {
+                        val direct = animojiSets.flatMap { set ->
+                            set.stickers.map { set.id to it }
+                        }
+                        if (direct.isNotEmpty()) direct
+                        else stickerSets.filter { it.isAnimated }.take(2).flatMap { set ->
+                            set.stickers.take(16).map { set.id to it }
+                        }
+                    }
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(260.dp)
+                            .height(280.dp)
                     ) {
-                        items(popularEmojis) { emoji ->
-                            Box(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { onInsertEmoji(emoji) },
-                                contentAlignment = Alignment.Center
+                        if (liveAnimoji.isNotEmpty()) {
+                            Text(
+                                text = "Живые эмодзи",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 4.dp)
+                            )
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(text = emoji, fontSize = 24.sp)
+                                items(liveAnimoji, key = { (setId, st) -> "animoji_${setId}_${st.stickerId}_${st.fileId}" }) { (setId, st) ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clickable { onSelectSticker(st) }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(4.dp)) {
+                                            com.example.ui.components.StickerBubbleView(
+                                                sticker = com.example.data.MessageMediaUi.Sticker(
+                                                    fileId = st.fileId,
+                                                    localPath = st.localPath,
+                                                    remoteUrl = st.remoteUrl ?: st.thumbPath,
+                                                    emoji = st.emoji,
+                                                    format = st.format,
+                                                    stickerId = st.stickerId,
+                                                    setId = setId,
+                                                    lottieUrl = st.lottieUrl,
+                                                    isAnimated = true
+                                                ),
+                                                size = 40.dp,
+                                                onDownloadFile = {},
+                                                onClick = { onSelectSticker(st) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(8),
+                            contentPadding = PaddingValues(14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        ) {
+                            items(popularEmojis) { emoji ->
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { onInsertEmoji(emoji) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(text = emoji, fontSize = 24.sp)
+                                }
                             }
                         }
                     }

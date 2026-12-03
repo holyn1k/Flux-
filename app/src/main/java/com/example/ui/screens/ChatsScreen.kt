@@ -36,11 +36,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Campaign
@@ -58,6 +64,8 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -290,6 +298,7 @@ fun ChatsScreen(
         }
     }
 
+    val archivedChats = remember(chats) { chats.filter { it.isArchived } }
     val localChatIdsSet = remember(chats) { chats.map { it.id }.toSet() }
     val localPeerIdsSet = remember(chats) { chats.mapNotNull { it.peerUserId }.filter { it > 0L }.toSet() }
 
@@ -303,7 +312,7 @@ fun ChatsScreen(
                     c.lastMessagePreview.contains(q, ignoreCase = true)
             }
         } else {
-            chats
+            chats.filter { !it.isArchived }
         }
         val activeFolder = selectedFolderId?.let { fid -> chatFolders.firstOrNull { it.id == fid } }
         val folderFiltered = if (searchQuery.isBlank() && activeFolder != null && activeFolder.chatIds.isNotEmpty()) {
@@ -336,10 +345,45 @@ fun ChatsScreen(
     }
 
     val unreadChatsCount = remember(chats) {
-        chats.count { it.unreadCount > 0 }
+        chats.count { !it.isArchived && it.unreadCount > 0 }
     }
     val channelsCount = remember(chats) {
-        chats.count { it.kind == ChatKind.CHANNEL }
+        chats.count { !it.isArchived && it.kind == ChatKind.CHANNEL }
+    }
+
+    var archiveRevealed by remember { mutableStateOf(false) }
+    var showArchivedSheet by remember { mutableStateOf(false) }
+    val chatsListState = rememberLazyListState()
+    LaunchedEffect(archivedChats.isEmpty()) {
+        if (archivedChats.isEmpty()) archiveRevealed = false
+    }
+
+    val archivePullNestedScroll = remember(chatsListState, archivedChats.isNotEmpty()) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && archivedChats.isNotEmpty()) {
+                    if (available.y > 16f && chatsListState.firstVisibleItemIndex == 0 && chatsListState.firstVisibleItemScrollOffset == 0) {
+                        archiveRevealed = true
+                    } else if (consumed.y < -28f && archiveRevealed && chatsListState.firstVisibleItemIndex > 0) {
+                        archiveRevealed = false
+                    }
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
+    val storiesHorizontalLock = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                // Prevent horizontal swipe on Stories from flipping outer 3-tab HorizontalPager
+                return Offset(x = available.x, y = 0f)
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                return Velocity(x = available.x, y = 0f)
+            }
+        }
     }
 
     var topHeaderHeightPx by remember { mutableStateOf(0) }
@@ -361,12 +405,75 @@ fun ChatsScreen(
 
             Column(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
+                    state = chatsListState,
                     contentPadding = PaddingValues(top = topHeaderHeightDp, bottom = 4.dp),
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
+                        .nestedScroll(archivePullNestedScroll)
                         .testTag("chats_list")
                 ) {
+                    if (searchQuery.isBlank() && archivedChats.isNotEmpty() && archiveRevealed) {
+                        item(key = "archive_banner") {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    .clickable { showArchivedSheet = true }
+                                    .testTag("archived_chats_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                        modifier = Modifier.size(38.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Archive,
+                                                contentDescription = strings.archiveChat,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Архив (${archivedChats.size})",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = archivedChats.take(3).joinToString(", ") { it.title },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { archiveRevealed = false },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Скрыть архив",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     item(key = "statuses_header") {
                         Column(modifier = Modifier.fillMaxWidth()) {
 
@@ -386,7 +493,8 @@ fun ChatsScreen(
 
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(end = 12.dp)
+                    contentPadding = PaddingValues(end = 12.dp),
+                    modifier = Modifier.nestedScroll(storiesHorizontalLock)
                 ) {
                     item {
                         Column(
@@ -729,7 +837,7 @@ fun ChatsScreen(
                                 },
                                 onPinToggle = { onTogglePin(chat.id, !chat.isPinned) },
                                 onMuteToggle = { onToggleMute(chat.id, !chat.isMuted) },
-                                onArchive = { onToggleArchive(chat.id, true) },
+                                onArchive = { onToggleArchive(chat.id, !chat.isArchived) },
                                 onMarkRead = { onMarkRead(chat.id) },
                                 onLeaveOrDelete = { onLeaveOrDelete(chat.id) }
                             )
@@ -932,6 +1040,14 @@ fun ChatsScreen(
                                                         overflow = TextOverflow.Ellipsis,
                                                         modifier = Modifier.weight(1f, fill = false)
                                                     )
+                                                    if (gChat.isBot) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.SmartToy,
+                                                            contentDescription = "Бот",
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(15.dp)
+                                                        )
+                                                    }
                                                     if (gChat.isVerified) {
                                                         FluxVerifiedBadge(size = 15.dp)
                                                     }
@@ -1140,6 +1256,102 @@ fun ChatsScreen(
                 onClick = onOpenSettings,
                 testTag = "edge_rail_settings"
             )
+        }
+    }
+
+    if (showArchivedSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showArchivedSheet = false },
+            contentWindowInsets = { WindowInsets(0) }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .testTag("archived_chats_sheet"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Архив чатов (${archivedChats.size})",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    IconButton(onClick = { showArchivedSheet = false }) {
+                        Icon(Icons.Rounded.Close, contentDescription = strings.close)
+                    }
+                }
+                if (archivedChats.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Архив пуст", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(360.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(archivedChats, key = { "arch_${it.id}" }) { archChat ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        showArchivedSheet = false
+                                        onOpenChat(archChat.id)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                FluxAvatar(
+                                    title = archChat.title,
+                                    localPath = archChat.avatarLocalPath,
+                                    size = 44.dp,
+                                    isOnline = archChat.isOnline
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = archChat.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = archChat.lastMessagePreview,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onToggleArchive(archChat.id, false) }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Unarchive,
+                                        contentDescription = strings.unarchiveChat,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
         }
     }
 
@@ -1453,7 +1665,16 @@ private fun ChatRowItem(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.weight(1f)
                         ) {
-                            if (chat.kind == ChatKind.CHANNEL) {
+                            if (chat.isBot) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SmartToy,
+                                    contentDescription = "Бот",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .padding(end = 3.dp)
+                                )
+                            } else if (chat.kind == ChatKind.CHANNEL) {
                                 Icon(
                                     imageVector = Icons.Rounded.Campaign,
                                     contentDescription = null,
@@ -1634,7 +1855,7 @@ private fun ChatRowItem(
                 )
             }
             DropdownMenuItem(
-                text = { Text(strings.archiveChat) },
+                text = { Text(if (chat.isArchived) strings.unarchiveChat else strings.archiveChat) },
                 onClick = {
                     menuExpanded = false
                     onArchive()

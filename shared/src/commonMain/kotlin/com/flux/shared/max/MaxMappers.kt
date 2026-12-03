@@ -483,6 +483,22 @@ object MaxMappers {
 
         var entities = parseEntities(obj.arr("elements"))
         var (attachments, inlineButtons) = parseAttachmentsAndButtons(obj.arr("attaches"))
+        if (inlineButtons.isEmpty()) {
+            val rootKeyboard = obj.obj("keyboard")?.arr("buttons")
+                ?: obj.obj("replyMarkup")?.arr("buttons")
+                ?: obj.obj("reply_markup")?.arr("inline_keyboard")
+            if (rootKeyboard != null) {
+                val (_, rootButtons) = parseAttachmentsAndButtons(
+                    JsonArray(listOf(buildJsonObject {
+                        put("_type", JsonPrimitive("INLINE_KEYBOARD"))
+                        put("buttons", rootKeyboard)
+                    }))
+                )
+                if (rootButtons.isNotEmpty()) {
+                    inlineButtons = rootButtons
+                }
+            }
+        }
 
         var replyPreview: MaxReplyPreview? = null
         var forwardedFrom: String? = null
@@ -978,20 +994,29 @@ object MaxMappers {
                     val stateObj = obj.obj("state")
                     attaches.add(if (stateObj != null) applyPollState(basePoll, stateObj) else basePoll)
                 }
-                "INLINE_KEYBOARD" -> {
-                    val keyboard = obj.obj("keyboard")?.arr("buttons") ?: obj.arr("buttons")
+                "INLINE_KEYBOARD", "KEYBOARD", "BUTTONS" -> {
+                    val keyboard = obj.obj("keyboard")?.arr("buttons")
+                        ?: obj.arr("buttons")
+                        ?: obj.arr("inline_keyboard")
                     if (keyboard != null) {
                         for (rowEl in keyboard) {
                             val rowArr = rowEl as? JsonArray ?: continue
                             val row = rowArr.mapNotNull { btnEl ->
                                 val bObj = btnEl.asObjOrNull() ?: return@mapNotNull null
-                                val text = bObj.str("text") ?: return@mapNotNull null
+                                val text = bObj.str("text") ?: bObj.str("title") ?: return@mapNotNull null
                                 val rawType = bObj.str("type")?.uppercase() ?: "CALLBACK"
                                 val webAppObj = bObj.obj("webApp") ?: bObj.obj("quickApp") ?: bObj.obj("app")
                                 val resolvedUrl = bObj.str("url")
+                                    ?: bObj.str("link")
                                     ?: bObj.str("webAppUrl")
                                     ?: bObj.str("appUrl")
                                     ?: webAppObj?.str("url")
+                                    ?: ""
+                                val resolvedPayload = bObj.str("payload")
+                                    ?: bObj.str("data")
+                                    ?: bObj.str("callbackData")
+                                    ?: bObj.str("callback")
+                                    ?: bObj.str("id")
                                     ?: ""
                                 val resolvedBotId = bObj.longOrNull("botId")
                                     ?: bObj.longOrNull("webAppId")
@@ -1021,13 +1046,13 @@ object MaxMappers {
                                     rawType in setOf("WEB_APP", "WEBAPP", "OPEN_APP", "MINI_APP", "APP", "QUICK_APP") -> "WEB_APP"
                                     bObj.str("webAppUrl") != null || webAppObj != null || resolvedBotId > 0L || isMaxStartAppLink -> "WEB_APP"
                                     rawType in setOf("URL", "LINK") -> "URL"
-                                    resolvedUrl.isNotBlank() && bObj.str("payload").isNullOrBlank() -> "URL"
+                                    resolvedUrl.isNotBlank() && resolvedPayload.isBlank() -> "URL"
                                     else -> rawType
                                 }
                                 MaxInlineButton(
                                     text = text,
                                     type = normalizedType,
-                                    payload = bObj.str("payload").orEmpty(),
+                                    payload = resolvedPayload,
                                     url = resolvedUrl,
                                     botId = resolvedBotId,
                                     startParam = resolvedStartParam

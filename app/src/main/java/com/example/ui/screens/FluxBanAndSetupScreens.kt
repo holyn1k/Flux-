@@ -103,6 +103,12 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
+import android.content.Intent
+import android.provider.ContactsContract
+import androidx.compose.material.icons.rounded.ContactPhone
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material3.TextButton
 import androidx.core.content.ContextCompat
 import com.example.data.UserProfileUi
 import com.example.data.UserStatusUi
@@ -117,7 +123,9 @@ import com.example.ui.theme.ChatDesignStyle
 import com.example.ui.theme.LocalFluxColors
 import com.example.ui.theme.LocalFluxVisualConfig
 import com.example.ui.theme.NavigationBarStyle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Full-screen dark Flux lock screen displayed whenever the authenticated user
@@ -1296,38 +1304,126 @@ fun FluxBottomNavigationPill(
     }
 }
 
+private data class DevicePhoneEntry(
+    val displayName: String,
+    val rawPhone: String,
+    val canonicalTail10: String
+)
+
+private fun canonicalPhoneTail10(raw: String): String {
+    val digits = raw.filter { it.isDigit() }
+    return if (digits.length >= 10) digits.takeLast(10) else digits
+}
+
 /**
  * High-performance Contacts tab screen backed by cached ViewModel contacts StateFlow
- * with instant filtering and direct Search by Digital ID support.
+ * with device phone book sync, instant filtering, direct search by phone/@username/ID,
+ * and "Ещё не в MAX" invite list.
  */
 @Composable
 fun FluxContactsTabScreen(
     contacts: List<UserProfileUi>,
     onEnsureContactsLoaded: () -> Unit,
+    onSyncPhoneContacts: suspend (List<String>) -> Set<String> = { emptySet() },
     onFindUserById: suspend (String) -> UserProfileUi?,
     onOpenUserChat: suspend (Long) -> Unit,
     onOpenUserProfile: (Long) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     var idLookupUser by remember { mutableStateOf<UserProfileUi?>(null) }
     var idLookupBusy by remember { mutableStateOf(false) }
 
-    // Fetch contacts once if cache is empty (never blocks UI or re-fetches on every tab visit)
-    LaunchedEffect(contacts.isEmpty()) {
-        if (contacts.isEmpty()) {
-            onEnsureContactsLoaded()
+    var hasContactsPerm by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var devicePhoneEntries by remember { mutableStateOf<List<DevicePhoneEntry>>(emptyList()) }
+    var syncedMaxPhoneTails by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var syncingPhoneBook by remember { mutableStateOf(false) }
+    var didAutoRequestContacts by remember { mutableStateOf(false) }
+
+    fun loadAndSyncDeviceContacts() {
+        if (syncingPhoneBook) return
+        scope.launch {
+            syncingPhoneBook = true
+            val entries = withContext(Dispatchers.IO) {
+                val map = LinkedHashMap<String, DevicePhoneEntry>()
+                runCatching {
+                    context.contentResolver.query(
+                        ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                        arrayOf(
+                            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                            ContactsContract.CommonDataKinds.Phone.NUMBER
+                        ),
+                        null,
+                        null,
+                        "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
+                    )?.use { cursor ->
+                        val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                        val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                        while (cursor.moveToNext() && map.size < 300) {
+                            val rawNum = if (numIdx >= 0) cursor.getString(numIdx).orEmpty().trim() else ""
+                            val tail = canonicalPhoneTail10(rawNum)
+                            if (tail.length >= 7 && !map.containsKey(tail)) {
+                                val dName = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty().trim() else ""
+                                map[tail] = DevicePhoneEntry(
+                                    displayName = dName.ifBlank { rawNum },
+                                    rawPhone = rawNum,
+                                    canonicalTail10 = tail
+                                )
+                            }
+                        }
+                    }
+                }
+                map.values.toList()
+            }
+            devicePhoneEntries = entries
+            if (entries.isNotEmpty()) {
+                val matched = runCatching { onSyncPhoneContacts(entries.map { it.rawPhone }) }.getOrDefault(emptySet())
+                syncedMaxPhoneTails = matched.map { canonicalPhoneTail10(it) }.toSet()
+            }
+            syncingPhoneBook = false
         }
     }
 
-    // Debounced Digital ID search when user types an ID (e.g. 12345678, id12345678, #12345678)
+    val contactsPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasContactsPerm = granted
+        if (granted) {
+            loadAndSyncDeviceContacts()
+        }
+    }
+
+    // Fetch contacts once if cache is empty and automatically load/request device phone book sync
+    LaunchedEffect(Unit) {
+        if (contacts.isEmpty()) {
+            onEnsureContactsLoaded()
+        }
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+        hasContactsPerm = granted
+        if (granted) {
+            loadAndSyncDeviceContacts()
+        } else if (!didAutoRequestContacts) {
+            didAutoRequestContacts = true
+            contactsPermLauncher.launch(Manifest.permission.READ_CONTACTS)
+        }
+    }
+
+    // Debounced remote lookup for Digital ID, phone number, @username, or max.ru link
     LaunchedEffect(query) {
         val q = query.trim()
-        val looksLikeId = q.startsWith("#") ||
+        val digits = q.filter { it.isDigit() }
+        val looksLikeRemoteLookup = q.startsWith("#") ||
+            q.startsWith("@") ||
+            q.contains("max.ru/", ignoreCase = true) ||
             q.startsWith("id", ignoreCase = true) ||
             q.startsWith("flux://id/", ignoreCase = true) ||
-            (q.length in 4..15 && q.all { it.isDigit() })
-        if (!looksLikeId) {
+            (digits.length >= 4 && (q.startsWith("+") || q.all { it.isDigit() || it in " +-()" }))
+        if (!looksLikeRemoteLookup) {
             idLookupUser = null
             idLookupBusy = false
             return@LaunchedEffect
@@ -1338,15 +1434,34 @@ fun FluxContactsTabScreen(
         idLookupBusy = false
     }
 
+    val maxContactPhoneTails = remember(contacts, syncedMaxPhoneTails) {
+        syncedMaxPhoneTails + contacts.mapNotNull { u ->
+            canonicalPhoneTail10(u.phoneNumber).takeIf { it.length >= 7 }
+        }
+    }
+
     val filtered = remember(contacts, query) {
         val q = query.trim()
+        val qDigits = q.filter { it.isDigit() }
         if (q.isEmpty()) contacts
         else contacts.filter {
             it.fullName.contains(q, ignoreCase = true) ||
                 it.phoneNumber.contains(q, ignoreCase = true) ||
-                it.username.contains(q, ignoreCase = true) ||
+                (qDigits.length >= 4 && it.phoneNumber.filter { ch -> ch.isDigit() }.contains(qDigits)) ||
+                it.username.contains(q.removePrefix("@"), ignoreCase = true) ||
                 it.id.toString().contains(q)
         }
+    }
+
+    val nonMaxContacts = remember(devicePhoneEntries, maxContactPhoneTails, query) {
+        val q = query.trim()
+        devicePhoneEntries
+            .filter { it.canonicalTail10 !in maxContactPhoneTails }
+            .filter { entry ->
+                q.isEmpty() ||
+                    entry.displayName.contains(q, ignoreCase = true) ||
+                    entry.rawPhone.contains(q, ignoreCase = true)
+            }
     }
 
     Column(
@@ -1362,22 +1477,55 @@ fun FluxContactsTabScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "Контакты",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Контакты",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    if (syncingPhoneBook) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        TextButton(
+                            onClick = {
+                                if (hasContactsPerm) {
+                                    loadAndSyncDeviceContacts()
+                                } else {
+                                    contactsPermLauncher.launch(Manifest.permission.READ_CONTACTS)
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("contacts_sync_phonebook_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContactPhone,
+                                contentDescription = "Синхронизировать телефонную книгу",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (hasContactsPerm) "Обновить" else "Разрешить",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
                 FluxSearchBar(
                     query = query,
                     onQueryChange = { query = it },
-                    placeholder = "Поиск по имени, номеру или ID",
+                    placeholder = "Имя, телефон, @username или ID",
                     testTag = "contacts_tab_search"
                 )
             }
         }
 
-        if (filtered.isEmpty() && idLookupUser == null && !idLookupBusy) {
+        if (filtered.isEmpty() && nonMaxContacts.isEmpty() && idLookupUser == null && !idLookupBusy && hasContactsPerm) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     text = if (query.isBlank()) "Нет контактов" else "Ничего не найдено",
@@ -1390,6 +1538,43 @@ fun FluxContactsTabScreen(
                 contentPadding = PaddingValues(top = 6.dp, bottom = 92.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
+                if (!hasContactsPerm && query.isBlank()) {
+                    item(key = "contacts_permission_card") {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                .clickable { contactsPermLauncher.launch(Manifest.permission.READ_CONTACTS) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContactPhone,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Выгрузить контакты с телефона",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "Покажем, кто уже в MAX, и кого можно пригласить в Flux",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (idLookupBusy) {
                     item(key = "id_lookup_loading", contentType = "lookup_loading") {
                         Row(
@@ -1401,7 +1586,7 @@ fun FluxContactsTabScreen(
                         ) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                             Text(
-                                text = "Поиск пользователя по ID…",
+                                text = "Поиск пользователя в MAX…",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1431,15 +1616,36 @@ fun FluxContactsTabScreen(
                                         size = 44.dp
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(
+                                                text = found.fullName,
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (found.isBot) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.SmartToy,
+                                                    contentDescription = "Бот",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                            if (found.isVerified) {
+                                                FluxVerifiedBadge(size = 15.dp)
+                                            }
+                                        }
                                         Text(
-                                            text = found.fullName,
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "Найден по ID: ${found.id}",
+                                            text = when {
+                                                found.username.isNotBlank() -> "@${found.username}"
+                                                found.phoneNumber.isNotBlank() -> found.phoneNumber
+                                                else -> "Найден в MAX • ID ${found.id}"
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.primary
                                         )
@@ -1492,6 +1698,14 @@ fun FluxContactsTabScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
+                                if (user.isBot) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SmartToy,
+                                        contentDescription = "Бот",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
                                 if (user.isVerified) {
                                     FluxVerifiedBadge(size = 15.dp)
                                 }
@@ -1516,6 +1730,76 @@ fun FluxContactsTabScreen(
                         modifier = Modifier.padding(start = 74.dp),
                         color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f)
                     )
+                }
+
+                if (nonMaxContacts.isNotEmpty()) {
+                    item(key = "not_in_max_header") {
+                        Text(
+                            text = "Ещё не в MAX",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 6.dp)
+                        )
+                    }
+                    items(
+                        items = nonMaxContacts,
+                        key = { "phone_${it.canonicalTail10}" },
+                        contentType = { "phone_invite_row" }
+                    ) { phoneEntry ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            FluxAvatar(
+                                title = phoneEntry.displayName,
+                                localPath = null,
+                                size = 44.dp
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = phoneEntry.displayName,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = phoneEntry.rawPhone,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(
+                                            Intent.EXTRA_TEXT,
+                                            "Привет! Присоединяйся к Flux для MAX: https://max.ru/channel_flux_mod"
+                                        )
+                                    }
+                                    runCatching {
+                                        context.startActivity(Intent.createChooser(shareIntent, "Пригласить в Flux"))
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text("Пригласить", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 72.dp),
+                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f)
+                        )
+                    }
                 }
             }
         }

@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -18,6 +19,8 @@ import android.os.Message
 import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.ViewGroup
+import android.view.WindowManager
+import androidx.compose.ui.window.DialogWindowProvider
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.JsResult
@@ -70,6 +73,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -189,12 +193,19 @@ import java.util.zip.GZIPInputStream
 @Composable
 fun KeepScreenOnEffect(enabled: Boolean) {
     val view = LocalView.current
-    DisposableEffect(view, enabled) {
+    val context = LocalContext.current
+    DisposableEffect(view, context, enabled) {
         if (enabled) {
             val prev = view.keepScreenOn
             view.keepScreenOn = true
+            val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+            val activityWindow = (context as? Activity)?.window
+            dialogWindow?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            activityWindow?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             onDispose {
                 view.keepScreenOn = prev
+                dialogWindow?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                activityWindow?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
         } else {
             onDispose { }
@@ -421,15 +432,26 @@ private fun rememberStickerViewportVisible(): Pair<Boolean, Modifier> {
             if (isInViewport) isInViewport = false
             return@onGloballyPositioned
         }
+        val vw = view.width.toFloat()
+        val vh = view.height.toFloat()
+        if (vw <= 1f || vh <= 1f) {
+            // View not measured yet (e.g., initial frame of a bottom sheet): keep true until laid out
+            if (!isInViewport) isInViewport = true
+            return@onGloballyPositioned
+        }
+        val winLoc = IntArray(2)
+        view.getLocationInWindow(winLoc)
+        val winLeft = winLoc[0].toFloat()
+        val winTop = winLoc[1].toFloat()
+        val winRight = winLeft + vw
+        val winBottom = winTop + vh
         val b = coords.boundsInWindow()
-        val vw = view.width.toFloat().coerceAtLeast(1f)
-        val vh = view.height.toFloat().coerceAtLeast(1f)
         val visible = b.width > 1f &&
             b.height > 1f &&
-            b.right > 0f &&
-            b.left < vw &&
-            b.bottom > 0f &&
-            b.top < vh
+            b.right > winLeft &&
+            b.left < winRight &&
+            b.bottom > winTop &&
+            b.top < winBottom
         if (visible != isInViewport) {
             isInViewport = visible
         }
@@ -516,15 +538,18 @@ fun StickerBubbleView(
     val (isVisibleOnScreen, visibilityMod) = rememberStickerViewportVisible()
     val localPath = sticker.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
     val remoteUrl = sticker.remoteUrl?.takeIf { it.isNotBlank() }
-    val lottieRemoteUrl = sticker.lottieUrl?.takeIf { it.isNotBlank() }
-        ?: remoteUrl?.takeIf { u ->
-            val low = u.substringBefore("?").lowercase()
-            low.endsWith(".json") || low.endsWith(".tgs") || low.endsWith(".lottie")
-        }
     val videoRemoteUrl = remoteUrl?.takeIf { u ->
         val low = u.substringBefore("?").lowercase()
         low.endsWith(".mp4") || low.endsWith(".webm")
     }
+    val lottieRemoteUrl = sticker.lottieUrl?.takeIf { it.isNotBlank() }
+        ?: remoteUrl?.takeIf { u ->
+            val low = u.substringBefore("?").lowercase()
+            low.endsWith(".json") || low.endsWith(".tgs") || low.endsWith(".lottie") ||
+                ((sticker.format == StickerFormatKind.TGS || sticker.isAnimated) &&
+                    !low.endsWith(".webp") && !low.endsWith(".png") && !low.endsWith(".jpg") &&
+                    !low.endsWith(".jpeg") && !low.endsWith(".gif") && !low.endsWith(".mp4") && !low.endsWith(".webm"))
+        }
 
     val isRasterRemote = remoteUrl != null && videoRemoteUrl == null && run {
         val low = remoteUrl.substringBefore("?").lowercase()
@@ -536,9 +561,10 @@ fun StickerBubbleView(
     // 1. Remote Lottie / TGS animated sticker (downloaded via MAX OkHttp client + disk cache; plays while visible, pauses offscreen)
     if (localPath == null && lottieRemoteUrl != null) {
         var loadedJson by remember(lottieRemoteUrl) { mutableStateOf<String?>(null) }
+        var decodeAttempted by remember(lottieRemoteUrl) { mutableStateOf(false) }
         LaunchedEffect(lottieRemoteUrl, isVisibleOnScreen) {
-            if (loadedJson != null || !isVisibleOnScreen) return@LaunchedEffect
-            loadedJson = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            if (decodeAttempted || !isVisibleOnScreen) return@LaunchedEffect
+            val fetched = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching {
                     val cacheDir = File(context.cacheDir, "lottie_stickers").apply { mkdirs() }
                     val cacheFile = File(cacheDir, "${lottieRemoteUrl.hashCode().toUInt()}.json")
@@ -565,6 +591,8 @@ fun StickerBubbleView(
                     } else null
                 }.getOrNull()
             }
+            loadedJson = fetched
+            decodeAttempted = true
         }
         if (!loadedJson.isNullOrBlank()) {
             val isUltraLite = com.example.ui.theme.LocalFluxVisualConfig.current.isUltraLite
@@ -590,7 +618,7 @@ fun StickerBubbleView(
                 return
             }
         }
-        if (isRasterRemote && remoteUrl != null) {
+        if (isRasterRemote && remoteUrl != null && (decodeAttempted || sticker.lottieUrl.isNullOrBlank())) {
             AnimatedStickerImage(
                 data = remoteUrl,
                 contentDescription = sticker.emoji.ifBlank { "Sticker" },
@@ -2190,7 +2218,7 @@ fun InlineKeyboardMarkupView(
                                 overflow = TextOverflow.Ellipsis
                             )
                             if (btn.kind == InlineButtonTypeKind.URL) {
-                                Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
                             }
                         }
                     }
@@ -2718,9 +2746,9 @@ fun MiniAppWebViewDialog(
                                                     dispatchWebViewEvent(wvInstance, "content_safe_area_changed", out)
                                                 }
                                                 "WebAppClose", "web_app_close" -> {
-                                                    // Prevent premature auto-close during the first 1.2s while channel Mini App initializes
+                                                    // Prevent premature auto-close while channel or bot Mini App initializes
                                                     val elapsed = SystemClock.elapsedRealtime() - openedAtElapsedMs
-                                                    if (hasLoadedMainPage || elapsed > 1_200L) {
+                                                    if (hasLoadedMainPage && elapsed > 2_500L) {
                                                         onDismiss()
                                                     }
                                                 }
@@ -2841,8 +2869,10 @@ fun MiniAppWebViewDialog(
                                                     } else {
                                                         val link = sanitizeMiniAppUrl(rawLink)
                                                         if (link != null) {
-                                                            runCatching {
-                                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+                                                            if (onOpenInAppLink != null) {
+                                                                onOpenInAppLink.invoke(link)
+                                                            } else {
+                                                                wvInstance.loadUrl(link)
                                                             }
                                                         }
                                                     }
@@ -2883,7 +2913,7 @@ fun MiniAppWebViewDialog(
                                             !isMiniAppInternalAuthOrServiceUrl(targetStr) &&
                                             !targetStr.contains("WebAppData=", ignoreCase = true) &&
                                             !targetStr.contains("startapp=", ignoreCase = true)
-                                        if (isMainFrame && isMaxDeepLink && (request.hasGesture() || hasLoadedMainPage)) {
+                                        if (isMainFrame && isMaxDeepLink && request.hasGesture()) {
                                             onDismiss()
                                             onOpenInAppLink?.invoke(targetStr)
                                             return true

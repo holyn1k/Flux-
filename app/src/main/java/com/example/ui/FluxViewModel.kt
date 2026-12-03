@@ -304,6 +304,11 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
 
     val botCommandsByChat: StateFlow<Map<Long, List<com.flux.shared.max.MaxBotCommand>>> = max.botCommandsByChat
 
+    val animojiSets: StateFlow<List<StickerSetUi>> = max.animojiSets
+        .map { list -> list.map { it.toUi() } }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     private val liveLocationJobs = HashMap<Long, Job>()
 
     private var searchJob: Job? = null
@@ -1153,8 +1158,32 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         max.findUserByPhone(phone)?.toUi()
 
     suspend fun findUserByIdQuery(rawQuery: String): UserProfileUi? {
-        val uid = max.parseSearchUserId(rawQuery) ?: return null
-        return max.findUserById(uid)?.toUi()
+        val q = rawQuery.trim()
+        if (q.isEmpty()) return null
+        val uid = max.parseSearchUserId(q)
+        if (uid != null && uid > 0L) {
+            max.findUserById(uid)?.let { return it.toUi() }
+        }
+        val digits = q.filter { it.isDigit() }
+        if (digits.length >= 7 && (q.startsWith("+") || q.startsWith("8") || q.startsWith("7") || q.all { it.isDigit() || it in " +-()" })) {
+            max.findUserByPhone(q)?.let { return it.toUi() }
+        }
+        val linkQuery = when {
+            q.startsWith("@") -> "https://max.ru/${q.removePrefix("@")}"
+            q.contains("max.ru/", ignoreCase = true) -> q
+            else -> null
+        }
+        if (linkQuery != null) {
+            val resolved = runCatching { max.resolveMaxDeepLink(linkQuery) }.getOrNull()
+            val resolvedUid = resolved?.userId
+            if (resolvedUid != null && resolvedUid > 0L) {
+                max.findUserById(resolvedUid)?.let { return it.toUi() }
+            }
+        }
+        val globalHit = runCatching { max.searchChatsAndUsers(q) }.getOrDefault(emptyList())
+            .firstOrNull { (it.peerUserId ?: 0L) > 0L }
+        val hitUid = globalHit?.peerUserId ?: return null
+        return max.findUserById(hitUid)?.toUi()
     }
 
     suspend fun resolveOfficialDigitalIdMiniAppUrl(): com.flux.shared.max.MaxResolvedLink =
@@ -1330,16 +1359,20 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun handleIncomingDeepLink(rawUrl: String): MaxResolvedLink? =
         max.resolveMaxDeepLink(rawUrl)
 
+    suspend fun syncPhoneBookContacts(phones: List<String>): Set<String> {
+        if (phones.isEmpty()) return emptySet()
+        val matched = runCatching { max.syncPhoneBookContacts(phones) }.getOrDefault(emptySet())
+        max.fetchContacts()
+        return matched
+    }
+
     suspend fun importPhoneContacts(phones: List<String>): Int {
-        var added = 0
-        for (phone in phones.distinct().take(25)) {
-            val found = runCatching { max.findUserByPhone(phone) }.getOrNull() ?: continue
-            max.addOrUpdateContact(found.id, found.firstName, found.lastName, found.phone)
-            added++
-        }
+        if (phones.isEmpty()) return 0
+        val matched = runCatching { max.syncPhoneBookContacts(phones) }.getOrDefault(emptySet())
+        max.fetchContacts()
+        val added = matched.size
         if (added > 0) {
-            max.fetchContacts()
-            _toastMessage.tryEmit("Найдено и добавлено контактов MAX: $added")
+            _toastMessage.tryEmit("Найдено контактов MAX: $added")
         } else {
             _toastMessage.tryEmit("Новых контактов MAX из телефонной книги не найдено")
         }

@@ -140,7 +140,8 @@ data class ChatItemUi(
     val linkedChatId: Long? = null,
     val commentsEnabled: Boolean = false,
     val isAdmin: Boolean = false,
-    val canWrite: Boolean = true
+    val canWrite: Boolean = true,
+    val isArchived: Boolean = false
 )
 
 @Immutable
@@ -857,7 +858,8 @@ fun MaxChat.toUi(): ChatItemUi = ChatItemUi(
     linkedChatId = linkedChatId,
     commentsEnabled = commentsEnabled,
     isAdmin = isAdmin,
-    canWrite = canWrite
+    canWrite = canWrite,
+    isArchived = isArchived
 )
 
 fun MaxAttachment.toUi(): MessageMediaUi = when (this) {
