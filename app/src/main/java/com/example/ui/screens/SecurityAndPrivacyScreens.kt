@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Key
@@ -1039,7 +1040,8 @@ fun ProfilePhotosManageDialog(
     photos: List<MaxProfilePhoto>,
     onDismiss: () -> Unit,
     onAddNewPhoto: () -> Unit,
-    onDeletePhoto: suspend (photoId: Long, url: String) -> String?
+    onDeletePhoto: suspend (photoId: Long, url: String) -> String?,
+    onSavePhoto: suspend (String) -> Boolean = { false }
 ) {
     val scope = rememberCoroutineScope()
     var previewPhoto by remember { mutableStateOf<MaxProfilePhoto?>(null) }
@@ -1220,15 +1222,27 @@ fun ProfilePhotosManageDialog(
                     IconButton(onClick = { previewPhoto = null }) {
                         Icon(Icons.Rounded.Close, contentDescription = "Закрыть", tint = Color.White)
                     }
-                    TextButton(
-                        onClick = {
-                            confirmDeletePhoto = photo
-                            previewPhoto = null
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { scope.launch { onSavePhoto(photo.url) } },
+                            modifier = Modifier.testTag("own_profile_photo_download")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = "Сохранить в галерею",
+                                tint = Color.White
+                            )
                         }
-                    ) {
-                        Icon(Icons.Rounded.Delete, contentDescription = null, tint = Color(0xFFFF6B6B))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Удалить", color = Color(0xFFFF6B6B), fontWeight = FontWeight.SemiBold)
+                        TextButton(
+                            onClick = {
+                                confirmDeletePhoto = photo
+                                previewPhoto = null
+                            }
+                        ) {
+                            Icon(Icons.Rounded.Delete, contentDescription = null, tint = Color(0xFFFF6B6B))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Удалить", color = Color(0xFFFF6B6B), fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }

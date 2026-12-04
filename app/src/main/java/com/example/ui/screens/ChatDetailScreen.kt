@@ -250,6 +250,8 @@ import com.example.ui.theme.LocalFluxVisualConfig
 import com.flux.shared.gif.FluxGifProtocol
 import com.google.android.gms.location.LocationServices
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -488,6 +490,7 @@ fun ChatDetailScreen(
     var pendingJumpMessageId by remember(chatId) { mutableStateOf<Long?>(null) }
     var readStatusTargetMessage by remember(chatId) { mutableStateOf<MessageItemUi?>(null) }
     var readStatusResult by remember(chatId) { mutableStateOf<com.flux.shared.max.MaxMessageReadStatus?>(null) }
+    var readStatusReactions by remember(chatId) { mutableStateOf<Map<Long, String>>(emptyMap()) }
     var readStatusLoading by remember(chatId) { mutableStateOf(false) }
     var reactionsTargetMessage by remember(chatId) { mutableStateOf<MessageItemUi?>(null) }
     var reactionsFilterEmoji by remember(chatId) { mutableStateOf<String?>(null) }
@@ -1652,13 +1655,54 @@ fun ChatDetailScreen(
                             onShowReadStatus = {
                                 readStatusTargetMessage = msg
                                 readStatusResult = null
+                                readStatusReactions = emptyMap()
                                 readStatusLoading = true
                                 scope.launch {
-                                    val result = runCatching {
-                                        onFetchMessageReadStatus(chatId, msg.timestampMs, msg.sender.id)
-                                    }.getOrNull()
+                                    var loadedStatus: com.flux.shared.max.MaxMessageReadStatus? = null
+                                    var loadedReactions: List<com.flux.shared.max.MaxMessageReactionUser> = emptyList()
+                                    coroutineScope {
+                                        val statusJob = async {
+                                            runCatching {
+                                                onFetchMessageReadStatus(chatId, msg.timestampMs, msg.sender.id)
+                                            }.getOrNull()
+                                        }
+                                        val reactionsJob = if (msg.reactions.isNotEmpty()) {
+                                            async<List<com.flux.shared.max.MaxMessageReactionUser>> {
+                                                runCatching {
+                                                    onFetchMessageReactions(chatId, msg.id)
+                                                }.getOrDefault(emptyList())
+                                            }
+                                        } else null
+                                        loadedStatus = statusJob.await()
+                                        loadedReactions = reactionsJob?.await().orEmpty()
+                                    }
                                     if (readStatusTargetMessage?.id == msg.id) {
-                                        readStatusResult = result ?: com.flux.shared.max.MaxMessageReadStatus()
+                                        val reactionByUser = LinkedHashMap<Long, String>()
+                                        loadedReactions.forEach { rx ->
+                                            if (rx.userId > 0L && rx.emoji.isNotBlank() && !reactionByUser.containsKey(rx.userId)) {
+                                                reactionByUser[rx.userId] = rx.emoji
+                                            }
+                                        }
+                                        val baseStatus = loadedStatus ?: com.flux.shared.max.MaxMessageReadStatus()
+                                        val readIds = baseStatus.readBy.map { it.id }.toHashSet()
+                                        val extraReactingReaders = loadedReactions
+                                            .filter { it.userId > 0L && it.userId !in readIds }
+                                            .distinctBy { it.userId }
+                                            .map { rx ->
+                                                com.flux.shared.max.MaxUser(
+                                                    id = rx.userId,
+                                                    firstName = rx.displayName.ifBlank { "Пользователь MAX" },
+                                                    avatarUrl = rx.avatarUrl
+                                                )
+                                            }
+                                        val mergedReadBy = baseStatus.readBy + extraReactingReaders
+                                        val mergedReadIds = mergedReadBy.map { it.id }.toHashSet()
+                                        val mergedUnreadBy = baseStatus.unreadBy.filter { it.id !in mergedReadIds }
+                                        readStatusResult = baseStatus.copy(
+                                            readBy = mergedReadBy,
+                                            unreadBy = mergedUnreadBy
+                                        )
+                                        readStatusReactions = reactionByUser
                                         readStatusLoading = false
                                     }
                                 }
@@ -3322,6 +3366,7 @@ fun ChatDetailScreen(
                             }
                         } else {
                             items(status.readBy, key = { "read_${it.id}" }) { user ->
+                                val userReaction = readStatusReactions[user.id]
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -3353,6 +3398,18 @@ fun ChatDetailScreen(
                                                 text = strings.online,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                    if (!userReaction.isNullOrBlank()) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                                        ) {
+                                            Text(
+                                                text = userReaction,
+                                                fontSize = 15.sp,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                             )
                                         }
                                     }
@@ -4833,14 +4890,6 @@ private fun MessageBubbleRow(
                         leadingIcon = { Icon(Icons.Rounded.Undo, contentDescription = null) },
                         text = { Text("Отменить голос") },
                         onClick = { showMenu = false; onCancelPollVote() }
-                    )
-                }
-                if (message.reactions.isNotEmpty()) {
-                    val totalReacts = message.reactions.sumOf { it.count }
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.EmojiEmotions, contentDescription = null) },
-                        text = { Text("Кто поставил реакции ($totalReacts)") },
-                        onClick = { showMenu = false; onShowReactions(null) }
                     )
                 }
                 DropdownMenuItem(

@@ -191,6 +191,7 @@ fun ProfileEditScreen(
     onUpdatePhotoUri: (Uri) -> Unit,
     onLoadProfilePhotos: () -> Unit = {},
     onDeleteProfilePhoto: suspend (Long, String) -> String? = { _, _ -> null },
+    onSaveProfilePhoto: suspend (String) -> Boolean = { false },
     onLogOut: () -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -513,7 +514,8 @@ fun ProfileEditScreen(
             onAddNewPhoto = {
                 photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             },
-            onDeletePhoto = onDeleteProfilePhoto
+            onDeletePhoto = onDeleteProfilePhoto,
+            onSavePhoto = onSaveProfilePhoto
         )
     }
 }

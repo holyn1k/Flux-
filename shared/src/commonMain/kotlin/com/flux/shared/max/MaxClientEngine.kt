@@ -3734,7 +3734,9 @@ class MaxClientEngine {
             }
         }
         val myId = _currentUser.value?.id ?: 0L
-        _contacts.value = usersById.values.filter { it.id != myId && it.isContact }
+        _contacts.value = usersById.values.filter {
+            it.id != myId && !it.isBlocked && (it.isContact || (!it.isBot && it.phone.isNotBlank()))
+        }
 
         val parsedChats = payload.arr("chats")?.mapNotNull { el ->
             el.asObjOrNull()?.let { cObj ->
@@ -6895,32 +6897,36 @@ class MaxClientEngine {
         }
 
         val remoteResults = mutableListOf<MaxChat>()
+        val remoteMutex = Any()
 
-        fun addParsedUser(uObj: JsonObject) {
-            val u = MaxMappers.parseUser(uObj, usersById[uObj.longOrNull("id") ?: -1L])
-            if (u != null && u.id > 0L && u.id != myId) {
+        fun addParsedUser(uObj: JsonObject): Long? {
+            val u = MaxMappers.parseUser(uObj, usersById[uObj.longOrNull("id") ?: -1L]) ?: return null
+            if (u.id > 0L && u.id != myId) {
                 usersById[u.id] = u
-                remoteResults.add(
-                    MaxChat(
-                        id = u.id,
-                        title = u.fullName,
-                        kind = if (u.isBot) MaxChatKind.BOT else MaxChatKind.DIALOG,
-                        avatarUrl = u.avatarUrl,
-                        peerUserId = u.id,
-                        isOnline = u.isOnline,
-                        isVerified = u.isVerified,
-                        webAppUrl = u.webAppUrl,
-                        lastMessagePreview = u.username.takeIf { it.isNotBlank() }?.let { "@$it" }
-                            ?: u.phone.takeIf { it.isNotBlank() }
-                            ?: if (u.isBot) "Бот MAX" else ""
+                synchronized(remoteMutex) {
+                    remoteResults.add(
+                        MaxChat(
+                            id = u.id,
+                            title = u.fullName,
+                            kind = if (u.isBot) MaxChatKind.BOT else MaxChatKind.DIALOG,
+                            avatarUrl = u.avatarUrl,
+                            peerUserId = u.id,
+                            isOnline = u.isOnline,
+                            isVerified = u.isVerified,
+                            webAppUrl = u.webAppUrl,
+                            lastMessagePreview = u.username.takeIf { it.isNotBlank() }?.let { "@$it" }
+                                ?: u.phone.takeIf { it.isNotBlank() }
+                                ?: if (u.isBot) "Бот MAX" else ""
+                        )
                     )
-                )
+                }
+                return u.id
             }
+            return null
         }
 
         fun parseRemoteSearchPayload(payload: JsonObject?, depth: Int = 0) {
             if (payload == null || depth > 3) return
-            // Recurse if wrapped in an object container
             payload.obj("result")?.let { parseRemoteSearchPayload(it, depth + 1) }
             payload.obj("data")?.let { parseRemoteSearchPayload(it, depth + 1) }
 
@@ -6929,6 +6935,7 @@ class MaxClientEngine {
                 payload.arr("contacts"),
                 payload.arr("users"),
                 payload.arr("globalContacts"),
+                payload.arr("publicContacts"),
                 payload.arr("bots")
             )
             userArrays.forEach { arr ->
@@ -6944,6 +6951,7 @@ class MaxClientEngine {
                 payload.arr("chats"),
                 payload.arr("channels"),
                 payload.arr("groups"),
+                payload.arr("dialogs"),
                 payload.arr("publicChats"),
                 payload.arr("publicChannels"),
                 payload.arr("globalChats"),
@@ -6959,22 +6967,29 @@ class MaxClientEngine {
                     val obj = el.asObjOrNull() ?: return@forEach
                     val nestedChat = obj.obj("chat") ?: obj.obj("chatInfo") ?: obj.obj("channel") ?: obj.obj("group")
                     val nestedContact = obj.obj("contact") ?: obj.obj("user") ?: obj.obj("bot") ?: obj.obj("contactInfo")
-                    if (nestedChat != null) {
-                        MaxMappers.parseChat(nestedChat, myId, usersById)?.let { remoteResults.add(it) }
-                    } else if (nestedContact != null) {
+                    if (nestedContact != null) {
                         addParsedUser(nestedContact)
-                    } else if (obj.str("type") != null || obj.str("title") != null || obj.obj("participants") != null) {
-                        MaxMappers.parseChat(obj, myId, usersById)?.let { remoteResults.add(it) }
-                    } else if (obj.str("firstName") != null || obj.arr("names") != null || obj.str("phone") != null || obj.str("link") != null) {
+                    }
+                    if (nestedChat != null) {
+                        MaxMappers.parseChat(nestedChat, myId, usersById)?.let { parsed ->
+                            synchronized(remoteMutex) { remoteResults.add(parsed) }
+                        }
+                    } else if (nestedContact == null && (obj.str("type") != null || obj.str("title") != null || obj.obj("participants") != null)) {
+                        MaxMappers.parseChat(obj, myId, usersById)?.let { parsed ->
+                            synchronized(remoteMutex) { remoteResults.add(parsed) }
+                        }
+                    } else if (nestedContact == null && (obj.str("firstName") != null || obj.arr("names") != null || obj.str("phone") != null || obj.str("link") != null)) {
                         addParsedUser(obj)
                     }
                 }
             }
-            (payload.obj("chat") ?: payload.obj("channel") ?: payload.obj("group") ?: payload.obj("chatInfo"))?.let { cObj ->
-                MaxMappers.parseChat(cObj, myId, usersById)?.let { remoteResults.add(it) }
-            }
-            (payload.obj("contact") ?: payload.obj("user") ?: payload.obj("bot") ?: payload.obj("contactInfo"))?.let { uObj ->
+            (payload.obj("contact") ?: payload.obj("user") ?: payload.obj("bot") ?: payload.obj("contactInfo") ?: payload.obj("botInfo"))?.let { uObj ->
                 addParsedUser(uObj)
+            }
+            (payload.obj("chat") ?: payload.obj("channel") ?: payload.obj("group") ?: payload.obj("chatInfo"))?.let { cObj ->
+                MaxMappers.parseChat(cObj, myId, usersById)?.let { parsed ->
+                    synchronized(remoteMutex) { remoteResults.add(parsed) }
+                }
             }
         }
 
@@ -6982,158 +6997,220 @@ class MaxClientEngine {
             waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 4_000L)
         }
 
-        // 2. Remote MAX PUBLIC_SEARCH (60) across ALL, CHANNELS, CHATS, CONTACTS
-        if (q.length >= 2 && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
+        val parsedTargetId = parseSearchUserId(q)
+        val phoneDigits = q.filter { it.isDigit() }
+        val looksLikeAsciiHandle = cleanHandle.length >= 2 &&
+            cleanHandle.all { (it.isLetterOrDigit() && it.code < 128) || it == '_' || it == '-' || it == '.' || it == '/' }
+        val shouldLookupLink = q.startsWith("@") ||
+            q.contains("max.ru/", ignoreCase = true) ||
+            q.contains("oneme.ru/", ignoreCase = true) ||
+            looksLikeAsciiHandle
+
+        // 2. Run PUBLIC_SEARCH, ID lookup, Phone lookup, and LINK_INFO in parallel for fast instant global results
+        if (isSocketOpen && handshakeCompleted && sessionAuthenticated) {
             val primaryTerm = cleanHandle.ifBlank { q }
             val startGen = connectionGeneration
-            val searchTypes = listOf("ALL", "CHANNELS", "CHATS", "CONTACTS")
-            for ((idx, searchType) in searchTypes.withIndex()) {
-                if (idx > 0 && (!isSocketOpen || connectionGeneration != startGen)) break
-                val reqBody = buildJsonObject {
-                    put("query", JsonPrimitive(primaryTerm))
-                    put("count", JsonPrimitive(30))
-                    put("from", JsonPrimitive(0))
-                    put("type", JsonPrimitive(searchType))
-                }
-                val res = withTimeoutOrNull(3_000L) {
-                    runCatching { sendRequest(MaxOpcode.PUBLIC_SEARCH, reqBody) }.getOrNull()
-                }
-                res?.getOrNull()?.let { body ->
-                    parseRemoteSearchPayload(body)
-                }
-                // Stop scanning narrower scopes only once ALL or CHANNELS+CONTACTS already returned multiple hits
-                if (searchType == "ALL" && remoteResults.any { it.kind == MaxChatKind.CHANNEL } && remoteResults.size >= 5) {
-                    break
-                }
-            }
-            // Fallback without "type"/"from" or with "search" field if standard typed queries produced nothing
-            if (remoteResults.isEmpty() && isSocketOpen && connectionGeneration == startGen) {
-                val fallbackPayloads = buildList {
-                    add(buildJsonObject {
-                        put("query", JsonPrimitive(primaryTerm))
-                        put("count", JsonPrimitive(30))
-                    })
-                    add(buildJsonObject {
-                        put("search", JsonPrimitive(primaryTerm))
-                        put("count", JsonPrimitive(30))
-                        put("type", JsonPrimitive("ALL"))
-                    })
-                    if (!cleanHandle.equals(q, ignoreCase = true) && cleanHandle.isNotBlank()) {
-                        add(buildJsonObject {
-                            put("query", JsonPrimitive(q))
+
+            coroutineScope {
+                val publicJob = if (q.length >= 2) async {
+                    // Run clean PUBLIC_SEARCH without "from":0 AND "type":"ALL" first in parallel
+                    val firstWave = listOf(
+                        buildJsonObject {
+                            put("query", JsonPrimitive(primaryTerm))
+                            put("count", JsonPrimitive(30))
+                        },
+                        buildJsonObject {
+                            put("query", JsonPrimitive(primaryTerm))
                             put("count", JsonPrimitive(30))
                             put("type", JsonPrimitive("ALL"))
-                        })
+                        }
+                    ).map { body ->
+                        async {
+                            withTimeoutOrNull(2_800L) {
+                                runCatching { sendRequest(MaxOpcode.PUBLIC_SEARCH, body) }.getOrNull()
+                            }?.getOrNull()
+                        }
+                    }.awaitAll()
+                    firstWave.forEach { parseRemoteSearchPayload(it) }
+
+                    // Also query CHANNELS & CONTACTS specifically if needed (avoid passing "from": 0 which some MAX versions reject)
+                    if (isSocketOpen && connectionGeneration == startGen && remoteResults.size < 6) {
+                        val scopeWave = listOf("CHANNELS", "CONTACTS", "CHATS").map { st ->
+                            async {
+                                withTimeoutOrNull(2_500L) {
+                                    runCatching {
+                                        sendRequest(
+                                            MaxOpcode.PUBLIC_SEARCH,
+                                            buildJsonObject {
+                                                put("query", JsonPrimitive(primaryTerm))
+                                                put("count", JsonPrimitive(25))
+                                                put("type", JsonPrimitive(st))
+                                            }
+                                        )
+                                    }.getOrNull()
+                                }?.getOrNull()
+                            }
+                        }.awaitAll()
+                        scopeWave.forEach { parseRemoteSearchPayload(it) }
                     }
-                }
-                for ((idx, reqBody) in fallbackPayloads.withIndex()) {
-                    if (idx > 0 && (!isSocketOpen || connectionGeneration != startGen)) break
-                    val res = withTimeoutOrNull(2_800L) {
-                        runCatching { sendRequest(MaxOpcode.PUBLIC_SEARCH, reqBody) }.getOrNull()
+
+                    // Fallback with "search" field or full raw query if primary wave yielded zero
+                    if (remoteResults.isEmpty() && isSocketOpen && connectionGeneration == startGen) {
+                        val altPayloads = buildList {
+                            add(buildJsonObject {
+                                put("search", JsonPrimitive(primaryTerm))
+                                put("count", JsonPrimitive(30))
+                            })
+                            if (!cleanHandle.equals(q, ignoreCase = true) && cleanHandle.isNotBlank()) {
+                                add(buildJsonObject {
+                                    put("query", JsonPrimitive(q))
+                                    put("count", JsonPrimitive(30))
+                                })
+                            }
+                        }
+                        altPayloads.map { body ->
+                            async {
+                                withTimeoutOrNull(2_500L) {
+                                    runCatching { sendRequest(MaxOpcode.PUBLIC_SEARCH, body) }.getOrNull()
+                                }?.getOrNull()
+                            }
+                        }.awaitAll().forEach { parseRemoteSearchPayload(it) }
                     }
-                    res?.getOrNull()?.let { parseRemoteSearchPayload(it) }
-                    if (remoteResults.isNotEmpty()) break
-                }
-            }
-        }
+                } else null
 
-        // 2.5 Direct numeric Digital ID lookup (supports 12345678, id12345678, id:12345678, #12345678, flux://id/12345678, max://user/12345678)
-        val parsedTargetId = parseSearchUserId(q)
-        if (parsedTargetId != null && parsedTargetId > 0L && isSocketOpen && handshakeCompleted) {
-            val byId = withTimeoutOrNull(2_500L) {
-                runCatching { findUserById(parsedTargetId) }.getOrNull()
-            }
-            if (byId != null && byId.id != myId) {
-                remoteResults.add(
-                    0,
-                    MaxChat(
-                        id = byId.id,
-                        title = byId.fullName,
-                        kind = if (byId.isBot) MaxChatKind.BOT else MaxChatKind.DIALOG,
-                        avatarUrl = byId.avatarUrl,
-                        peerUserId = byId.id,
-                        isOnline = byId.isOnline,
-                        isVerified = byId.isVerified,
-                        lastMessagePreview = "ID: ${byId.id}" + (byId.username.takeIf { it.isNotBlank() }?.let { " • @$it" } ?: "")
-                    )
-                )
-            }
-        }
-
-        // 3. Phone number global lookup via CONTACT_INFO_BY_PHONE (46)
-        val digits = SharedFormatting.sanitizePhoneDigits(q)
-        if (digits.length >= 7 && isSocketOpen && handshakeCompleted) {
-            val byPhone = withTimeoutOrNull(3_000L) {
-                runCatching { findUserByPhone(digits) }.getOrNull()
-            }
-            if (byPhone != null && byPhone.id != myId) {
-                remoteResults.add(
-                    MaxChat(
-                        id = byPhone.id,
-                        title = byPhone.fullName,
-                        kind = if (byPhone.isBot) MaxChatKind.BOT else MaxChatKind.DIALOG,
-                        avatarUrl = byPhone.avatarUrl,
-                        peerUserId = byPhone.id,
-                        isOnline = byPhone.isOnline,
-                        isVerified = byPhone.isVerified,
-                        lastMessagePreview = byPhone.phone
-                    )
-                )
-            }
-        }
-
-        // 4. Direct @username / channel / bot / max.ru link lookup via LINK_INFO (89)
-        val looksLikeAsciiHandle = cleanHandle.length >= 2 &&
-            cleanHandle.all { it.isLetterOrDigit() && it.code < 128 || it == '_' || it == '-' || it == '.' || it == '/' }
-        if (isSocketOpen && handshakeCompleted && sessionAuthenticated &&
-            (q.startsWith("@") ||
-                q.contains("max.ru/", ignoreCase = true) ||
-                q.contains("oneme.ru/", ignoreCase = true) ||
-                looksLikeAsciiHandle)
-        ) {
-            val linkCandidates = buildList {
-                if (q.startsWith("http://", ignoreCase = true) || q.startsWith("https://", ignoreCase = true)) {
-                    add(q)
-                } else {
-                    add("https://max.ru/$cleanHandle")
-                    add("https://max.ru/@$cleanHandle")
-                    add(cleanHandle)
-                }
-            }.distinct()
-            for (linkCandidate in linkCandidates) {
-                val linkBody = withTimeoutOrNull(2_500L) {
-                    runCatching {
-                        sendRequest(
-                            MaxOpcode.LINK_INFO,
-                            buildJsonObject { put("link", JsonPrimitive(linkCandidate)) }
-                        )
-                    }.getOrNull()?.getOrNull()
-                } ?: continue
-                val beforeSize = remoteResults.size
-                parseRemoteSearchPayload(linkBody)
-                if (remoteResults.size == beforeSize) {
-                    val fallbackUid = linkBody.longOrNull("botId") ?: linkBody.longOrNull("contactId") ?: 0L
-                    if (fallbackUid > 0L && fallbackUid != myId) {
-                        val u = withTimeoutOrNull(2_000L) { runCatching { findUserById(fallbackUid) }.getOrNull() }
-                        if (u != null) {
+                val idJob = if (parsedTargetId != null && parsedTargetId > 0L) async {
+                    val byId = withTimeoutOrNull(2_500L) {
+                        runCatching { findUserById(parsedTargetId) }.getOrNull()
+                    }
+                    if (byId != null && byId.id != myId) {
+                        synchronized(remoteMutex) {
                             remoteResults.add(
+                                0,
                                 MaxChat(
-                                    id = u.id,
-                                    title = u.fullName,
-                                    kind = if (u.isBot) MaxChatKind.BOT else MaxChatKind.DIALOG,
-                                    avatarUrl = u.avatarUrl,
-                                    peerUserId = u.id,
-                                    isOnline = u.isOnline,
-                                    isVerified = u.isVerified,
-                                    webAppUrl = u.webAppUrl,
-                                    lastMessagePreview = u.username.takeIf { it.isNotBlank() }?.let { "@$it" }
-                                        ?: if (u.isBot) "Бот MAX" else ""
+                                    id = byId.id,
+                                    title = byId.fullName,
+                                    kind = if (byId.isBot) MaxChatKind.BOT else MaxChatKind.DIALOG,
+                                    avatarUrl = byId.avatarUrl,
+                                    peerUserId = byId.id,
+                                    isOnline = byId.isOnline,
+                                    isVerified = byId.isVerified,
+                                    webAppUrl = byId.webAppUrl,
+                                    lastMessagePreview = "ID: ${byId.id}" + (byId.username.takeIf { it.isNotBlank() }?.let { " • @$it" } ?: "")
                                 )
                             )
                         }
                     }
+                } else null
+
+                val phoneJob = if (phoneDigits.length >= 7) async {
+                    val byPhone = withTimeoutOrNull(3_800L) {
+                        runCatching { findUserByPhone(q) }.getOrNull()
+                    }
+                    if (byPhone != null && byPhone.id != myId) {
+                        synchronized(remoteMutex) {
+                            remoteResults.add(
+                                0,
+                                MaxChat(
+                                    id = byPhone.id,
+                                    title = byPhone.fullName,
+                                    kind = if (byPhone.isBot) MaxChatKind.BOT else MaxChatKind.DIALOG,
+                                    avatarUrl = byPhone.avatarUrl,
+                                    peerUserId = byPhone.id,
+                                    isOnline = byPhone.isOnline,
+                                    isVerified = byPhone.isVerified,
+                                    webAppUrl = byPhone.webAppUrl,
+                                    lastMessagePreview = byPhone.phone.ifBlank { q }
+                                )
+                            )
+                        }
+                    }
+                } else null
+
+                val linkJob = if (shouldLookupLink) async {
+                    val linkCandidates = buildList {
+                        if (q.startsWith("http://", ignoreCase = true) || q.startsWith("https://", ignoreCase = true)) {
+                            add(q)
+                        } else {
+                            add("https://max.ru/$cleanHandle")
+                            add("max.ru/$cleanHandle")
+                            add("https://max.ru/@$cleanHandle")
+                            add("@$cleanHandle")
+                            add(cleanHandle)
+                        }
+                    }.distinct()
+                    for (linkCandidate in linkCandidates) {
+                        val linkBody = withTimeoutOrNull(2_400L) {
+                            runCatching {
+                                sendRequest(
+                                    MaxOpcode.LINK_INFO,
+                                    buildJsonObject { put("link", JsonPrimitive(linkCandidate)) }
+                                )
+                            }.getOrNull()?.getOrNull()
+                        } ?: continue
+                        val beforeSize = synchronized(remoteMutex) { remoteResults.size }
+                        parseRemoteSearchPayload(linkBody)
+                        val afterSize = synchronized(remoteMutex) { remoteResults.size }
+                        if (afterSize == beforeSize) {
+                            val fallbackUid = linkBody.longOrNull("botId")
+                                ?: linkBody.longOrNull("contactId")
+                                ?: linkBody.longOrNull("userId")
+                                ?: 0L
+                            if (fallbackUid > 0L && fallbackUid != myId) {
+                                val u = withTimeoutOrNull(2_000L) { runCatching { findUserById(fallbackUid) }.getOrNull() }
+                                if (u != null) {
+                                    synchronized(remoteMutex) {
+                                        remoteResults.add(
+                                            MaxChat(
+                                                id = u.id,
+                                                title = u.fullName,
+                                                kind = if (u.isBot) MaxChatKind.BOT else MaxChatKind.DIALOG,
+                                                avatarUrl = u.avatarUrl,
+                                                peerUserId = u.id,
+                                                isOnline = u.isOnline,
+                                                isVerified = u.isVerified,
+                                                webAppUrl = u.webAppUrl,
+                                                lastMessagePreview = u.username.takeIf { it.isNotBlank() }?.let { "@$it" }
+                                                    ?: if (u.isBot) "Бот MAX" else ""
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (synchronized(remoteMutex) { remoteResults.size } > beforeSize) break
+                    }
+                } else null
+
+                publicJob?.await()
+                idJob?.await()
+                phoneJob?.await()
+                linkJob?.await()
+            }
+
+            // Hydrate any placeholder titles on returned dialog/bot search hits
+            val missingPeerIds = synchronized(remoteMutex) {
+                remoteResults.mapNotNull { c ->
+                    val pid = c.peerUserId
+                    if (pid != null && pid > 0L && (usersById[pid] == null || c.title.isBlank() || c.title.startsWith("Чат #"))) pid else null
+                }.distinct()
+            }
+            if (missingPeerIds.isNotEmpty()) {
+                withTimeoutOrNull(2_000L) { runCatching { hydrateUsersByIds(missingPeerIds) } }
+                synchronized(remoteMutex) {
+                    for (i in remoteResults.indices) {
+                        val c = remoteResults[i]
+                        val u = c.peerUserId?.let { usersById[it] } ?: continue
+                        if (c.title.isBlank() || c.title.startsWith("Чат #") || c.avatarUrl.isNullOrBlank()) {
+                            remoteResults[i] = c.copy(
+                                title = u.fullName.ifBlank { c.title },
+                                avatarUrl = c.avatarUrl ?: u.avatarUrl,
+                                isOnline = u.isOnline,
+                                isVerified = c.isVerified || u.isVerified,
+                                webAppUrl = c.webAppUrl ?: u.webAppUrl
+                            )
+                        }
+                    }
                 }
-                if (remoteResults.size > beforeSize) break
             }
         }
 
@@ -7272,10 +7349,15 @@ class MaxClientEngine {
         scope.launch {
             hydrateMissingChatPeers()
             val myId = _currentUser.value?.id ?: 0L
-            val allKnown = usersById.values.filter { it.id != myId }
-            val onlyContacts = allKnown.filter { it.isContact }
-            _contacts.value = if (onlyContacts.isNotEmpty()) onlyContacts else allKnown
+            val allKnown = usersById.values.filter { it.id != myId && !it.isBlocked }
+            val withContacts = allKnown.filter { it.isContact || (!it.isBot && it.phone.isNotBlank()) }
+            _contacts.value = if (withContacts.isNotEmpty()) withContacts else allKnown
         }
+    }
+
+    private fun canonicalLast10Digits(raw: String): String {
+        val d = raw.filter { it.isDigit() }
+        return if (d.length >= 10) d.takeLast(10) else d
     }
 
     suspend fun syncPhoneBookContacts(phones: List<String>): Set<String> {
@@ -7286,17 +7368,120 @@ class MaxClientEngine {
         val myId = _currentUser.value?.id ?: 0L
         val normalizedPhones = phones
             .map { raw -> normalizePhoneLookupCandidates(raw).firstOrNull().orEmpty() }
-            .filter { it.length >= 10 }
+            .filter { it.filter(Char::isDigit).length >= 10 }
             .distinct()
-            .take(120)
+            .take(400)
 
         val matchedCanonicalPhones = LinkedHashSet<String>()
-        for (chunk in normalizedPhones.chunked(6)) {
+        val matchedTails = HashSet<String>()
+
+        // 1. Immediately match any phone already known locally in usersById by 10-digit tail
+        val knownUsersByTail = HashMap<String, MaxUser>()
+        usersById.values.forEach { u ->
+            if (u.id != myId && !u.isBlocked && u.phone.isNotBlank()) {
+                val tail = canonicalLast10Digits(u.phone)
+                if (tail.length >= 10) knownUsersByTail[tail] = u
+            }
+        }
+        val phonesToLookup = mutableListOf<String>()
+        for (canonical in normalizedPhones) {
+            val tail = canonicalLast10Digits(canonical)
+            val existing = knownUsersByTail[tail]
+            if (existing != null) {
+                usersById[existing.id] = existing.copy(isContact = true)
+                matchedTails.add(tail)
+                matchedCanonicalPhones.add(canonical)
+                normalizePhoneLookupCandidates(existing.phone).forEach { matchedCanonicalPhones.add(it) }
+            } else {
+                phonesToLookup.add(canonical)
+            }
+        }
+
+        // 2. Try batch CONTACT_INFO_BY_PHONE ("phones": [...]) in chunks of 25 before single-phone lookups
+        val stillMissing = mutableListOf<String>()
+        for (batch in phonesToLookup.chunked(25)) {
+            if (!isSocketOpen || !handshakeCompleted) {
+                stillMissing.addAll(batch)
+                continue
+            }
+            val batchVariants = listOf(
+                batch,
+                batch.map { it.removePrefix("+") }
+            )
+            var parsedAnyFromBatch = false
+            for (variantPhones in batchVariants) {
+                val batchRes = withTimeoutOrNull(3_200L) {
+                    runCatching {
+                        sendRequest(
+                            MaxOpcode.CONTACT_INFO_BY_PHONE,
+                            buildJsonObject {
+                                put("phones", buildJsonArray { variantPhones.forEach { add(JsonPrimitive(it)) } })
+                            }
+                        )
+                    }.getOrNull()
+                }?.getOrNull() ?: continue
+                val usersFound = mutableListOf<MaxUser>()
+                listOfNotNull(
+                    batchRes.arr("contacts"),
+                    batchRes.arr("users"),
+                    batchRes.arr("found"),
+                    batchRes.arr("result")
+                ).forEach { arr ->
+                    arr.forEach { el ->
+                        el.asObjOrNull()?.let { obj ->
+                            val uObj = obj.obj("contact") ?: obj.obj("user") ?: obj
+                            MaxMappers.parseUser(uObj, usersById[uObj.longOrNull("id") ?: -1L])?.let { usersFound.add(it) }
+                        }
+                    }
+                }
+                listOfNotNull(
+                    batchRes.obj("contacts"),
+                    batchRes.obj("users"),
+                    batchRes.obj("found")
+                ).forEach { mapObj ->
+                    mapObj.entries.forEach { (kPhone, el) ->
+                        el.asObjOrNull()?.let { obj ->
+                            val uObj = obj.obj("contact") ?: obj.obj("user") ?: obj
+                            MaxMappers.parseUser(uObj, usersById[uObj.longOrNull("id") ?: -1L])?.let { u ->
+                                val withPhone = if (u.phone.isBlank()) u.copy(phone = kPhone) else u
+                                usersFound.add(withPhone)
+                            }
+                        }
+                    }
+                }
+                if (usersFound.isNotEmpty()) {
+                    parsedAnyFromBatch = true
+                    usersFound.forEach { u ->
+                        if (u.id != myId) {
+                            usersById[u.id] = u.copy(isContact = true)
+                            if (u.phone.isNotBlank()) {
+                                matchedTails.add(canonicalLast10Digits(u.phone))
+                                normalizePhoneLookupCandidates(u.phone).forEach { matchedCanonicalPhones.add(it) }
+                            }
+                        }
+                    }
+                    break
+                }
+            }
+            for (p in batch) {
+                val tail = canonicalLast10Digits(p)
+                if (tail in matchedTails) {
+                    matchedCanonicalPhones.add(p)
+                } else if (!parsedAnyFromBatch) {
+                    stillMissing.add(p)
+                } else {
+                    stillMissing.add(p)
+                }
+            }
+        }
+
+        // 3. Per-phone lookup for remaining numbers in gentle chunks of 4 to avoid server rate limits
+        for (chunk in stillMissing.distinct().take(200).chunked(4)) {
             if (!isSocketOpen || !handshakeCompleted) break
             coroutineScope {
                 chunk.map { canonical ->
                     async {
-                        val found = withTimeoutOrNull(3_000L) {
+                        val found = withTimeoutOrNull(4_500L) {
                             runCatching { findUserByPhone(canonical) }.getOrNull()
                         }
                         if (found != null && found.id != myId) {
@@ -7321,10 +7506,11 @@ class MaxClientEngine {
                     }
                 }.awaitAll()
             }
+            delay(40L)
         }
-        val allKnown = usersById.values.filter { it.id != myId }
-        val onlyContacts = allKnown.filter { it.isContact }
-        _contacts.value = if (onlyContacts.isNotEmpty()) onlyContacts else allKnown
+        val allKnown = usersById.values.filter { it.id != myId && !it.isBlocked }
+        val withContacts = allKnown.filter { it.isContact || (!it.isBot && it.phone.isNotBlank()) }
+        _contacts.value = if (withContacts.isNotEmpty()) withContacts else allKnown
         saveCachedSnapshot()
         return matchedCanonicalPhones
     }
@@ -7680,6 +7866,15 @@ class MaxClientEngine {
         val uploadPlans = if (isVideo) {
             listOf(
                 StoryUploadPlan(
+                    "video_msg_style",
+                    MaxOpcode.VIDEO_UPLOAD,
+                    buildJsonObject {
+                        put("uploaderType", JsonPrimitive(0))
+                        put("type", JsonPrimitive(0))
+                        put("count", JsonPrimitive(1))
+                    }
+                ),
+                StoryUploadPlan(
                     "video_plain",
                     MaxOpcode.VIDEO_UPLOAD,
                     buildJsonObject { put("count", JsonPrimitive(1)) }
@@ -7790,9 +7985,10 @@ class MaxClientEngine {
             }
         }
 
-        fun buildMediaObj(includePhotoId: Boolean): JsonObject = if (isVideo) {
+        fun buildMediaObj(includePhotoId: Boolean, includeTypeField: Boolean = false): JsonObject = if (isVideo) {
             buildJsonObject {
                 put("_type", JsonPrimitive("VIDEO"))
+                if (includeTypeField) put("type", JsonPrimitive("VIDEO"))
                 if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
                 if (videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
                 if (durationSec > 0) put("duration", JsonPrimitive(durationSec * 1000L))
@@ -7800,6 +7996,7 @@ class MaxClientEngine {
         } else {
             buildJsonObject {
                 put("_type", JsonPrimitive("PHOTO"))
+                if (includeTypeField) put("type", JsonPrimitive("PHOTO"))
                 if (photoToken.isNotBlank()) put("photoToken", JsonPrimitive(photoToken))
                 if (photoId > 0L && (includePhotoId || photoToken.isBlank())) put("photoId", JsonPrimitive(photoId))
             }
@@ -7823,53 +8020,71 @@ class MaxClientEngine {
 
         if (uploadedOk) {
             // Give MAX CDN time to index the uploaded media before STORIES_SEND
-            delay(if (isVideo) 1_400L else 600L)
+            delay(if (isVideo) 1_600L else 600L)
             val mediaFull = buildMediaObj(includePhotoId = true)
+            val mediaBothTypes = buildMediaObj(includePhotoId = true, includeTypeField = true)
             val mediaTokenOnly = buildMediaObj(includePhotoId = false)
             val trimmedCaption = caption.trim()
             val storyPayloads = listOf(
-                // 1. attaches with both photoId/videoId and photoToken/token (standard MAX MSG_SEND/STORIES_SEND attach)
+                // 1. Standard MAX MSG_SEND-style payload with text + empty elements + attaches + privacy
                 buildJsonObject {
                     put("cid", JsonPrimitive(cid))
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
                     put("attaches", buildJsonArray { add(mediaFull) })
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
+                    put("privacy", JsonPrimitive("ALL"))
                 },
-                // 2. media with both photoId/videoId and token
+                // 2. Same without privacy
                 buildJsonObject {
                     put("cid", JsonPrimitive(cid + 1L))
-                    put("media", mediaFull)
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                },
-                // 3. attaches with owner object + full media
-                buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("cid", JsonPrimitive(cid + 2L))
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
                     put("attaches", buildJsonArray { add(mediaFull) })
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
                 },
-                // 4. media with owner object + full media
+                // 3. media object with text + elements + privacy
                 buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("cid", JsonPrimitive(cid + 2L))
+                    put("media", mediaBothTypes)
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                    put("privacy", JsonPrimitive("ALL"))
+                },
+                // 4. media object without elements/privacy
+                buildJsonObject {
                     put("cid", JsonPrimitive(cid + 3L))
                     put("media", mediaFull)
                     if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
                 },
-                // 5. media token-only without photoId
-                buildJsonObject {
-                    put("cid", JsonPrimitive(cid + 4L))
-                    put("media", mediaTokenOnly)
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                },
-                // 6. attaches token-only without photoId
-                buildJsonObject {
-                    put("cid", JsonPrimitive(cid + 5L))
-                    put("attaches", buildJsonArray { add(mediaTokenOnly) })
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                },
-                // 7. Flat fields (photoId+photoToken / videoId+videoToken)
+                // 5. attaches with owner object + elements + privacy
                 buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("cid", JsonPrimitive(cid + 4L))
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                    put("attaches", buildJsonArray { add(mediaFull) })
+                    put("privacy", JsonPrimitive("ALL"))
+                },
+                // 6. Nested "story" wrapper object
+                buildJsonObject {
+                    put("story", buildJsonObject {
+                        put("cid", JsonPrimitive(cid + 5L))
+                        put("media", mediaFull)
+                        put("text", JsonPrimitive(trimmedCaption))
+                        put("elements", JsonArray(emptyList()))
+                        put("privacy", JsonPrimitive("ALL"))
+                    })
+                },
+                // 7. Token-only attaches
+                buildJsonObject {
                     put("cid", JsonPrimitive(cid + 6L))
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                    put("attaches", buildJsonArray { add(mediaTokenOnly) })
+                },
+                // 8. Flat fields (photoId+photoToken / videoId+videoToken)
+                buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("cid", JsonPrimitive(cid + 7L))
                     if (isVideo) {
                         if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
                         if (videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
@@ -7877,7 +8092,8 @@ class MaxClientEngine {
                         if (photoId > 0L) put("photoId", JsonPrimitive(photoId))
                         if (photoToken.isNotBlank()) put("photoToken", JsonPrimitive(photoToken))
                     }
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
                 }
             )
 
@@ -7892,8 +8108,8 @@ class MaxClientEngine {
                 postRes = sendRequestWithNotReadyRetry(
                     opcode = MaxOpcode.STORIES_SEND,
                     payload = payload,
-                    maxAttempts = if (idx == 0) 2 else 1,
-                    retryDelayMs = 800L
+                    maxAttempts = if (idx == 0) (if (isVideo) 8 else 3) else 1,
+                    retryDelayMs = if (isVideo) 1_100L else 800L
                 )
                 if (postRes.isSuccess) break
                 val errLow = postRes.exceptionOrNull()?.message.orEmpty().lowercase()
@@ -8005,7 +8221,7 @@ class MaxClientEngine {
     suspend fun fetchStickerSets(forceRefresh: Boolean = false): List<MaxStickerSet> {
         val cached = _stickerSets.value
         val now = platformEpochMillis()
-        if (!forceRefresh && cached.isNotEmpty()) {
+        if (!forceRefresh && cached.isNotEmpty() && _animojiSets.value.isNotEmpty()) {
             // Instant return from local cache; silently refresh in background only if older than 15 minutes
             if (!stickerFetchInFlight && (now - lastStickerSyncMs) > 15 * 60_000L && isSocketOpen && handshakeCompleted) {
                 scope.launch { runCatching { fetchStickerSets(forceRefresh = true) } }
@@ -8024,6 +8240,7 @@ class MaxClientEngine {
         runCatching {
             val collectedSetIds = LinkedHashSet<Long>()
             val collectedAnimojiSetIds = LinkedHashSet<Long>()
+            val collectedAnimojiIds = LinkedHashSet<Long>()
             val collectedFavIds = LinkedHashSet<Long>()
             val collectedRecentIds = LinkedHashSet<Long>()
             val resolvedStickers = LinkedHashMap<Long, MaxSticker>()
@@ -8118,7 +8335,7 @@ class MaxClientEngine {
                 extractIdsAndInlineFromArray(resp.arr("sets"), if (expectSets) targetIds else collectedSetIds, pendingStickerIds, expectSets = true)
                 extractIdsAndInlineFromArray(resp.arr("favoriteStickerSets"), collectedSetIds, pendingStickerIds, expectSets = true)
                 extractIdsAndInlineFromArray(resp.arr("animojiSets"), collectedAnimojiSetIds, pendingStickerIds, expectSets = true)
-                extractIdsAndInlineFromArray(resp.arr("animojis"), collectedFavIds, pendingStickerIds, expectSets = false)
+                extractIdsAndInlineFromArray(resp.arr("animojis"), collectedAnimojiIds, pendingStickerIds, expectSets = false)
                 extractIdsAndInlineFromArray(resp.arr("favoriteStickers"), collectedFavIds, pendingStickerIds, expectSets = false)
                 extractIdsAndInlineFromArray(resp.arr("recentStickers"), collectedRecentIds, pendingStickerIds, expectSets = false)
                 extractIdsAndInlineFromArray(resp.arr("stickers"), if (expectSets) collectedFavIds else targetIds, pendingStickerIds, expectSets = false)
@@ -8130,7 +8347,7 @@ class MaxClientEngine {
                     extractIdsAndInlineFromArray(assetsMap.arr("ANIMOJI_SET"), collectedAnimojiSetIds, pendingStickerIds, expectSets = true)
                     extractIdsAndInlineFromArray(assetsMap.arr("FAVORITE_STICKER"), collectedFavIds, pendingStickerIds, expectSets = false)
                     extractIdsAndInlineFromArray(assetsMap.arr("STICKER"), collectedFavIds, pendingStickerIds, expectSets = false)
-                    extractIdsAndInlineFromArray(assetsMap.arr("ANIMOJI"), collectedFavIds, pendingStickerIds, expectSets = false)
+                    extractIdsAndInlineFromArray(assetsMap.arr("ANIMOJI"), collectedAnimojiIds, pendingStickerIds, expectSets = false)
                     extractIdsAndInlineFromArray(assetsMap.arr("RECENT"), collectedRecentIds, pendingStickerIds, expectSets = false)
                 }
             }
@@ -8172,6 +8389,7 @@ class MaxClientEngine {
                                     add(JsonPrimitive("FAVORITE_STICKER"))
                                     add(JsonPrimitive("RECENT"))
                                     add(JsonPrimitive("ANIMOJI_SET"))
+                                    add(JsonPrimitive("ANIMOJI"))
                                 })
                             }
                         ).getOrNull()
@@ -8221,6 +8439,17 @@ class MaxClientEngine {
                         ).getOrNull()
                     }.getOrNull()
                 }
+                val getAnimojisJob = async {
+                    runCatching {
+                        sendRequest(
+                            MaxOpcode.ASSETS_GET,
+                            buildJsonObject {
+                                put("type", JsonPrimitive("ANIMOJI"))
+                                put("sync", JsonPrimitive(0))
+                            }
+                        ).getOrNull()
+                    }.getOrNull()
+                }
                 listOf(
                     "favUpdate" to favUpdateJob.await(),
                     "stickerUpdate" to stickerUpdateJob.await(),
@@ -8228,7 +8457,8 @@ class MaxClientEngine {
                     "getSets" to getSetsJob.await(),
                     "getFav" to getFavJob.await(),
                     "getRecent" to getRecentJob.await(),
-                    "getAnimojiSets" to getAnimojiSetsJob.await()
+                    "getAnimojiSets" to getAnimojiSetsJob.await(),
+                    "getAnimojis" to getAnimojisJob.await()
                 )
             }
 
@@ -8287,6 +8517,7 @@ class MaxClientEngine {
                     "getFav" -> ingestAssetResponse(resp, collectedFavIds, expectSets = false)
                     "getRecent" -> ingestAssetResponse(resp, collectedRecentIds, expectSets = false)
                     "getAnimojiSets" -> ingestAssetResponse(resp, collectedAnimojiSetIds, expectSets = true)
+                    "getAnimojis" -> ingestAssetResponse(resp, collectedAnimojiIds, expectSets = false)
                 }
             }
 
@@ -8461,14 +8692,15 @@ class MaxClientEngine {
             val unresolvedStickerIds = pendingStickerIds.filter { !resolvedStickers.containsKey(it) }
             if (unresolvedStickerIds.isNotEmpty()) {
                 resolveStickersFast(unresolvedStickerIds, "STICKER")
-                if (collectedAnimojiSetIds.isNotEmpty()) {
-                    val animojiStickerIds = collectedAnimojiSetIds.flatMap { sid ->
+            }
+            val animojiStickerIds = (
+                collectedAnimojiIds +
+                    collectedAnimojiSetIds.flatMap { sid ->
                         rawSetInfosById[sid]?.second?.filterIsInstance<Long>().orEmpty()
-                    }.filter { !resolvedStickers.containsKey(it) }.distinct()
-                    if (animojiStickerIds.isNotEmpty()) {
-                        resolveStickersFast(animojiStickerIds, "ANIMOJI")
                     }
-                }
+                ).filter { !resolvedStickers.containsKey(it) }.distinct()
+            if (animojiStickerIds.isNotEmpty()) {
+                resolveStickersFast(animojiStickerIds, "ANIMOJI")
             }
 
             resultSets.addAll(buildCurrentStickerSetsSnapshot())
@@ -8490,8 +8722,22 @@ class MaxClientEngine {
                     isInstalled = true
                 )
             }
-            if (resolvedAnimojiSets.isNotEmpty()) {
-                _animojiSets.value = resolvedAnimojiSets
+            val looseAnimojiStickers = collectedAnimojiIds.mapNotNull { resolvedStickers[it] }.distinctBy { it.id }
+            val finalAnimojiSets = when {
+                resolvedAnimojiSets.isNotEmpty() -> resolvedAnimojiSets
+                looseAnimojiStickers.isNotEmpty() -> listOf(
+                    MaxStickerSet(
+                        id = -10L,
+                        title = "Живые эмодзи",
+                        stickers = looseAnimojiStickers,
+                        isAnimated = true,
+                        isInstalled = true
+                    )
+                )
+                else -> resultSets.filter { it.id > 0L && (it.isAnimated || it.stickers.any { st -> st.isAnimated }) }
+            }
+            if (finalAnimojiSets.isNotEmpty()) {
+                _animojiSets.value = finalAnimojiSets
             }
         }
 
@@ -9824,8 +10070,47 @@ class MaxClientEngine {
             }
 
             // 1. Official MAX LINK_INFO (89) resolves bots, channels, groups, and users even when not in PUBLIC_SEARCH
+            val myId = _currentUser.value?.id ?: 0L
+            fun ensureDialogForUser(u: MaxUser): Long {
+                usersById[u.id] = u
+                val existing = _chats.value.firstOrNull {
+                    (it.kind == MaxChatKind.DIALOG || it.kind == MaxChatKind.BOT) && it.peerUserId == u.id
+                }
+                if (existing != null) return existing.id
+                return 0L
+            }
+
+            suspend fun openOrSynthDialogForUser(u: MaxUser): Long {
+                val existingId = ensureDialogForUser(u)
+                if (existingId != 0L) return existingId
+                val opened = openOrCreateDialog(u.id) ?: 0L
+                if (opened != 0L) return opened
+                // Even if dialog wasn't pre-created server-side yet (common for new bots before /start),
+                // compute deterministic dialog ID and upsert so Flux opens the native bot/user chat screen instead of MAX Web.
+                val synthId = if (myId != 0L && myId != u.id) (u.id xor myId) else u.id
+                upsertChat(
+                    MaxChat(
+                        id = synthId,
+                        title = u.fullName.ifBlank { "@$slug" },
+                        kind = if (u.isBot) MaxChatKind.BOT else MaxChatKind.DIALOG,
+                        avatarUrl = u.avatarUrl,
+                        peerUserId = u.id,
+                        isOnline = u.isOnline,
+                        isVerified = u.isVerified,
+                        webAppUrl = u.webAppUrl
+                    )
+                )
+                return synthId
+            }
+
             if (isSocketOpen && handshakeCompleted && sessionAuthenticated) {
-                val cleanLookupLinks = listOf("https://max.ru/$slug", "https://max.ru/@$slug")
+                val cleanLookupLinks = listOf(
+                    "https://max.ru/$slug",
+                    "max.ru/$slug",
+                    "https://max.ru/@$slug",
+                    "@$slug",
+                    slug
+                )
                 var linkRes: JsonObject? = null
                 for (lookupUrl in cleanLookupLinks) {
                     linkRes = runCatching {
@@ -9837,24 +10122,30 @@ class MaxClientEngine {
                     if (linkRes != null) break
                 }
                 if (linkRes != null) {
-                    val myId = _currentUser.value?.id ?: 0L
-                    val linkContactObj = linkRes.obj("contact") ?: linkRes.obj("user") ?: linkRes.obj("bot")
+                    val linkChatObj = linkRes.obj("chat")
+                        ?: linkRes.obj("chatInfo")
+                        ?: linkRes.obj("channel")
+                        ?: linkRes.obj("group")
+                    val linkContactObj = linkRes.obj("contact")
+                        ?: linkRes.obj("user")
+                        ?: linkRes.obj("bot")
+                        ?: linkRes.obj("contactInfo")
+                        ?: linkRes.obj("botInfo")
                     if (linkContactObj != null) {
                         MaxMappers.parseUser(linkContactObj)?.let { u ->
                             usersById[u.id] = u
-                            val targetChatId = openOrCreateDialog(u.id) ?: 0L
-                            if (hasStartApp) {
-                                val realAppUrl = requestBotMiniAppUrl(u.id, targetChatId, canonicalHttpsUrl, startAppParam)
-                                if (realAppUrl.isNotBlank()) {
-                                    return MaxResolvedLink(kind = "WEB_APP", chatId = targetChatId.takeIf { it != 0L }, userId = u.id, title = u.fullName, url = realAppUrl)
+                            if (linkChatObj == null) {
+                                val targetChatId = openOrSynthDialogForUser(u)
+                                if (hasStartApp) {
+                                    val realAppUrl = requestBotMiniAppUrl(u.id, targetChatId, canonicalHttpsUrl, startAppParam)
+                                    if (realAppUrl.isNotBlank()) {
+                                        return MaxResolvedLink(kind = "WEB_APP", chatId = targetChatId, userId = u.id, title = u.fullName, url = realAppUrl)
+                                    }
                                 }
-                            }
-                            if (targetChatId != 0L) {
                                 return MaxResolvedLink(kind = "CHAT", chatId = targetChatId, userId = u.id, title = u.fullName, url = canonicalHttpsUrl)
                             }
                         }
                     }
-                    val linkChatObj = linkRes.obj("chat")
                     if (linkChatObj != null) {
                         val parsedChat = MaxMappers.parseChat(linkChatObj, myId, usersById)
                         if (parsedChat != null) {
@@ -9863,6 +10154,7 @@ class MaxClientEngine {
                                 val botId = parsedChat.peerUserId
                                     ?: linkRes.longOrNull("botId")
                                     ?: linkRes.longOrNull("contactId")
+                                    ?: linkRes.longOrNull("userId")
                                     ?: 0L
                                 val realAppUrl = requestBotMiniAppUrl(botId, parsedChat.id, canonicalHttpsUrl, startAppParam)
                                 if (realAppUrl.isNotBlank()) {
@@ -9872,18 +10164,28 @@ class MaxClientEngine {
                             return MaxResolvedLink(kind = "CHAT", chatId = parsedChat.id, title = parsedChat.title, url = canonicalHttpsUrl)
                         }
                     }
-                    val linkBotId = linkRes.longOrNull("botId") ?: linkRes.longOrNull("contactId") ?: 0L
+                    val linkBotId = linkRes.longOrNull("botId")
+                        ?: linkRes.longOrNull("contactId")
+                        ?: linkRes.longOrNull("userId")
+                        ?: 0L
                     if (linkBotId > 0L) {
-                        val targetChatId = openOrCreateDialog(linkBotId) ?: 0L
+                        val resolvedU = usersById[linkBotId] ?: findUserById(linkBotId)
+                        val targetChatId = if (resolvedU != null) {
+                            openOrSynthDialogForUser(resolvedU)
+                        } else {
+                            openOrCreateDialog(linkBotId) ?: if (myId != 0L && myId != linkBotId) (linkBotId xor myId) else linkBotId
+                        }
                         if (hasStartApp) {
                             val realAppUrl = requestBotMiniAppUrl(linkBotId, targetChatId, canonicalHttpsUrl, startAppParam)
                             if (realAppUrl.isNotBlank()) {
-                                return MaxResolvedLink(kind = "WEB_APP", chatId = targetChatId.takeIf { it != 0L }, userId = linkBotId, title = usersById[linkBotId]?.fullName ?: slug, url = realAppUrl)
+                                return MaxResolvedLink(kind = "WEB_APP", chatId = targetChatId, userId = linkBotId, title = usersById[linkBotId]?.fullName ?: slug, url = realAppUrl)
                             }
                         }
-                        if (targetChatId != 0L) {
-                            return MaxResolvedLink(kind = "CHAT", chatId = targetChatId, userId = linkBotId, title = usersById[linkBotId]?.fullName ?: slug, url = canonicalHttpsUrl)
-                        }
+                        return MaxResolvedLink(kind = "CHAT", chatId = targetChatId, userId = linkBotId, title = usersById[linkBotId]?.fullName ?: slug, url = canonicalHttpsUrl)
+                    }
+                    val directChatId = linkRes.longOrNull("chatId") ?: linkRes.longOrNull("id") ?: 0L
+                    if (directChatId != 0L) {
+                        return MaxResolvedLink(kind = "CHAT", chatId = directChatId, title = slug, url = canonicalHttpsUrl)
                     }
                 }
             }
@@ -9892,7 +10194,11 @@ class MaxClientEngine {
             val found = searchChatsAndUsers(slug).firstOrNull()
             if (found != null) {
                 val targetChatId = if (found.kind == MaxChatKind.DIALOG || found.kind == MaxChatKind.BOT) {
-                    openOrCreateDialog(found.peerUserId ?: found.id) ?: found.id
+                    val peerUid = found.peerUserId ?: found.id
+                    openOrCreateDialog(peerUid) ?: run {
+                        upsertChat(found)
+                        found.id
+                    }
                 } else {
                     upsertChat(found)
                     found.id
@@ -9903,7 +10209,7 @@ class MaxClientEngine {
                         return MaxResolvedLink(kind = "WEB_APP", chatId = targetChatId, userId = found.peerUserId, title = found.title, url = realAppUrl)
                     }
                 }
-                return MaxResolvedLink(kind = "CHAT", chatId = targetChatId, title = found.title, url = canonicalHttpsUrl)
+                return MaxResolvedLink(kind = "CHAT", chatId = targetChatId, userId = found.peerUserId, title = found.title, url = canonicalHttpsUrl)
             }
         }
 
@@ -11677,22 +11983,26 @@ class MaxClientEngine {
     }
 
     private fun normalizePhoneLookupCandidates(rawPhone: String): List<String> {
-        val digits = SharedFormatting.sanitizePhoneDigits(rawPhone)
+        val digits = rawPhone.filter { it.isDigit() }
         if (digits.length < 7) return emptyList()
         return buildList {
-            if (digits.length == 11 && digits.startsWith("8")) {
-                val ru7 = "7" + digits.drop(1)
-                add(ru7)
-                add("+$ru7")
-                add(digits)
-            } else if (digits.length == 10 && digits.startsWith("9")) {
-                val ru7 = "7$digits"
-                add(ru7)
-                add("+$ru7")
-                add(digits)
-            } else {
-                add(digits)
-                add("+$digits")
+            when {
+                digits.length == 11 && (digits.startsWith("8") || digits.startsWith("7")) -> {
+                    val ru7 = "7" + digits.drop(1)
+                    add("+$ru7")
+                    add(ru7)
+                    add("8" + ru7.drop(1))
+                }
+                digits.length == 10 && digits.startsWith("9") -> {
+                    val ru7 = "7$digits"
+                    add("+$ru7")
+                    add(ru7)
+                    add("8$digits")
+                }
+                else -> {
+                    add("+$digits")
+                    add(digits)
+                }
             }
         }.distinct()
     }

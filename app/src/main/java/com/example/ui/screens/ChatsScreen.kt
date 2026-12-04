@@ -331,14 +331,17 @@ fun ChatsScreen(
         }
     }
 
-    val remoteGlobalResults = remember(searchQuery, globalSearchResults, localChatIdsSet, localPeerIdsSet) {
+    val displayedChatIdsSet = remember(displayedChats) { displayedChats.map { it.id }.toSet() }
+    val displayedPeerIdsSet = remember(displayedChats) { displayedChats.mapNotNull { it.peerUserId }.filter { it > 0L }.toSet() }
+
+    val remoteGlobalResults = remember(searchQuery, globalSearchResults, displayedChatIdsSet, displayedPeerIdsSet) {
         if (searchQuery.isBlank()) {
             emptyList()
         } else {
             globalSearchResults.orEmpty()
                 .filter { res ->
-                    res.id !in localChatIdsSet &&
-                        (res.peerUserId == null || res.peerUserId !in localPeerIdsSet)
+                    res.id !in displayedChatIdsSet &&
+                        (res.peerUserId == null || res.peerUserId !in displayedPeerIdsSet)
                 }
                 .distinctBy { res -> res.peerUserId?.takeIf { it > 0L } ?: res.id }
         }

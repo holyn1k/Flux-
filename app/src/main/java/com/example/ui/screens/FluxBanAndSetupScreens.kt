@@ -47,6 +47,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
@@ -64,6 +65,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -1327,7 +1329,8 @@ fun FluxContactsTabScreen(
     onSyncPhoneContacts: suspend (List<String>) -> Set<String> = { emptySet() },
     onFindUserById: suspend (String) -> UserProfileUi?,
     onOpenUserChat: suspend (Long) -> Unit,
-    onOpenUserProfile: (Long) -> Unit
+    onOpenUserProfile: (Long) -> Unit,
+    onBack: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1364,7 +1367,7 @@ fun FluxContactsTabScreen(
                     )?.use { cursor ->
                         val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
                         val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-                        while (cursor.moveToNext() && map.size < 300) {
+                        while (cursor.moveToNext() && map.size < 600) {
                             val rawNum = if (numIdx >= 0) cursor.getString(numIdx).orEmpty().trim() else ""
                             val tail = canonicalPhoneTail10(rawNum)
                             if (tail.length >= 7 && !map.containsKey(tail)) {
@@ -1417,11 +1420,14 @@ fun FluxContactsTabScreen(
     LaunchedEffect(query) {
         val q = query.trim()
         val digits = q.filter { it.isDigit() }
+        val looksLikeAsciiHandle = q.length >= 2 && q.all { (it.isLetterOrDigit() && it.code < 128) || it in "_-." }
         val looksLikeRemoteLookup = q.startsWith("#") ||
             q.startsWith("@") ||
             q.contains("max.ru/", ignoreCase = true) ||
+            q.contains("oneme.ru/", ignoreCase = true) ||
             q.startsWith("id", ignoreCase = true) ||
             q.startsWith("flux://id/", ignoreCase = true) ||
+            looksLikeAsciiHandle ||
             (digits.length >= 4 && (q.startsWith("+") || q.all { it.isDigit() || it in " +-()" }))
         if (!looksLikeRemoteLookup) {
             idLookupUser = null
@@ -1464,66 +1470,86 @@ fun FluxContactsTabScreen(
             }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
+        modifier = Modifier.fillMaxSize()
     ) {
-        FluxPastelBanner(alphaScale = 0.40f) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+        Column(modifier = Modifier.fillMaxSize()) {
+            FluxPastelBanner(alphaScale = 0.40f) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = "Контакты",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    if (syncingPhoneBook) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    } else {
-                        TextButton(
-                            onClick = {
-                                if (hasContactsPerm) {
-                                    loadAndSyncDeviceContacts()
-                                } else {
-                                    contactsPermLauncher.launch(Manifest.permission.READ_CONTACTS)
-                                }
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            modifier = Modifier.testTag("contacts_sync_phonebook_button")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ContactPhone,
-                                contentDescription = "Синхронизировать телефонную книгу",
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
+                            if (onBack != null) {
+                                IconButton(
+                                    onClick = onBack,
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .testTag("contacts_back_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = "Назад",
+                                        tint = MaterialTheme.colorScheme.onBackground
+                                    )
+                                }
+                            }
                             Text(
-                                text = if (hasContactsPerm) "Обновить" else "Разрешить",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold
+                                text = "Контакты",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground
                             )
                         }
+                        if (syncingPhoneBook) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        } else {
+                            TextButton(
+                                onClick = {
+                                    if (hasContactsPerm) {
+                                        loadAndSyncDeviceContacts()
+                                    } else {
+                                        contactsPermLauncher.launch(Manifest.permission.READ_CONTACTS)
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.testTag("contacts_sync_phonebook_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContactPhone,
+                                    contentDescription = "Синхронизировать телефонную книгу",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = if (hasContactsPerm) "Обновить" else "Разрешить",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                     }
+                    FluxSearchBar(
+                        query = query,
+                        onQueryChange = { query = it },
+                        placeholder = "Имя, телефон, @username или ID",
+                        testTag = "contacts_tab_search"
+                    )
                 }
-                FluxSearchBar(
-                    query = query,
-                    onQueryChange = { query = it },
-                    placeholder = "Имя, телефон, @username или ID",
-                    testTag = "contacts_tab_search"
-                )
             }
-        }
 
         if (filtered.isEmpty() && nonMaxContacts.isEmpty() && idLookupUser == null && !idLookupBusy && hasContactsPerm) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1562,7 +1588,8 @@ fun FluxContactsTabScreen(
                                     Text(
                                         text = "Выгрузить контакты с телефона",
                                         style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onBackground
                                     )
                                     Text(
                                         text = "Покажем, кто уже в MAX, и кого можно пригласить в Flux",
@@ -1624,6 +1651,7 @@ fun FluxContactsTabScreen(
                                                 text = found.fullName,
                                                 style = MaterialTheme.typography.bodyLarge,
                                                 fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onBackground,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f, fill = false)
@@ -1764,6 +1792,7 @@ fun FluxContactsTabScreen(
                                     text = phoneEntry.displayName,
                                     style = MaterialTheme.typography.bodyLarge,
                                     fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onBackground,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1803,5 +1832,6 @@ fun FluxContactsTabScreen(
                 }
             }
         }
+    }
     }
 }

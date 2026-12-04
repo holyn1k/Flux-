@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Link
@@ -142,6 +143,7 @@ fun ProfileDetailScreen(
     onFetchChatJoinRequests: suspend (Long) -> List<JoinRequestUi> = { emptyList() },
     onHandleChatJoinRequest: suspend (Long, Long, Boolean) -> Boolean = { _, _, _ -> false },
     onRevokeInviteLink: (Long) -> Unit = {},
+    onSavePhoto: suspend (String) -> Boolean = { false },
     onShowToast: (String) -> Unit,
     initialUserId: Long = 0L
 ) {
@@ -1181,6 +1183,21 @@ fun ProfileDetailScreen(
                             text = "${pagerState.currentPage + 1} / ${allProfilePhotos.size}",
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White.copy(alpha = 0.78f)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            val currentUrl = allProfilePhotos.getOrNull(pagerState.currentPage).orEmpty()
+                            if (currentUrl.isNotBlank()) {
+                                scope.launch { onSavePhoto(currentUrl) }
+                            }
+                        },
+                        modifier = Modifier.testTag("profile_photo_viewer_download")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = "Сохранить в галерею",
+                            tint = Color.White
                         )
                     }
                     IconButton(

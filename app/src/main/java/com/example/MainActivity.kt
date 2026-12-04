@@ -105,6 +105,7 @@ const val ROUTE_QR_AUTH = "qr_auth"
 const val ROUTE_PASSWORD = "password"
 const val ROUTE_REGISTER = "register"
 const val ROUTE_CHATS = "chats"
+const val ROUTE_CONTACTS = "contacts"
 const val ROUTE_SETTINGS = "settings"
 const val ROUTE_CHAT_DETAIL = "chat/{chatId}?jumpMsgId={jumpMsgId}"
 const val ROUTE_PROFILE = "profile/{chatId}"
@@ -354,6 +355,7 @@ fun FluxRootApp(
         }
         val currentRoute = navController.currentDestination?.route
         val isInAuthorizedSection = currentRoute == ROUTE_CHATS ||
+            currentRoute == ROUTE_CONTACTS ||
             currentRoute == ROUTE_SETTINGS ||
             currentRoute == ROUTE_CHAT_DETAIL ||
             currentRoute == ROUTE_PROFILE ||
@@ -411,12 +413,18 @@ fun FluxRootApp(
                         globalMiniAppState = (resolved.title.ifBlank { strings.openMiniApp }) to targetUrl
                     }
                     resolved?.kind == "MAX_UNRESOLVED" -> {
-                        val targetUrl = resolved.url.ifBlank { trimmedUrl }
-                        if (targetUrl.startsWith("https://", ignoreCase = true) || targetUrl.startsWith("http://", ignoreCase = true)) {
-                            val host = runCatching { Uri.parse(targetUrl).host.orEmpty() }.getOrDefault("MAX")
-                            globalMiniAppState = host.ifBlank { "MAX" } to targetUrl
-                        } else {
-                            Toast.makeText(context, "Не удалось открыть ссылку MAX", Toast.LENGTH_SHORT).show()
+                        val cid = resolved.chatId
+                        val uid = resolved.userId
+                        when {
+                            cid != null && cid != 0L -> {
+                                navController.navigate("chat/$cid") { launchSingleTop = true }
+                            }
+                            uid != null && uid > 0L -> {
+                                navController.navigate("user_profile/$uid") { launchSingleTop = true }
+                            }
+                            else -> {
+                                Toast.makeText(context, "Чат, канал или бот в MAX не найден", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                     else -> {
@@ -510,7 +518,7 @@ fun FluxRootApp(
         val navBackStackEntry by navController.currentBackStackEntryAsState()
         val activeRoute = navBackStackEntry?.destination?.route
         val useBottomBar = prefs.navigationBarStyle == NavigationBarStyle.BOTTOM_BAR
-        val railPagerState = rememberPagerState(initialPage = 0, pageCount = { 3 })
+        val railPagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
         val bottomPagerState = rememberPagerState(initialPage = 0, pageCount = { 3 })
         val showLiveHomeUnderlay = authState is AuthUiState.Ready &&
             !isCurrentUserBanned &&
@@ -621,17 +629,16 @@ fun FluxRootApp(
                             navController.navigate("chat/$cid?jumpMsgId=$mid")
                         },
                         onOpenContacts = {
-                            scope.launch {
-                                if (useBottomBar) {
+                            if (useBottomBar) {
+                                scope.launch {
                                     bottomPagerState.animateScrollToPage(
                                         1,
                                         animationSpec = tween(navAnimMs.coerceIn(180, 280), easing = FastOutSlowInEasing)
                                     )
-                                } else {
-                                    railPagerState.animateScrollToPage(
-                                        1,
-                                        animationSpec = tween(navAnimMs.coerceIn(180, 260), easing = FastOutSlowInEasing)
-                                    )
+                                }
+                            } else {
+                                navController.navigate(ROUTE_CONTACTS) {
+                                    launchSingleTop = true
                                 }
                             }
                         },
@@ -644,7 +651,7 @@ fun FluxRootApp(
                                     )
                                 } else {
                                     railPagerState.animateScrollToPage(
-                                        2,
+                                        1,
                                         animationSpec = tween(navAnimMs.coerceIn(180, 260), easing = FastOutSlowInEasing)
                                     )
                                 }
@@ -761,32 +768,13 @@ fun FluxRootApp(
                     } else {
                         HorizontalPager(
                             state = railPagerState,
-                            beyondViewportPageCount = 2,
+                            beyondViewportPageCount = 1,
                             userScrollEnabled = activeRoute == ROUTE_CHATS,
                             key = { it },
                             modifier = Modifier.fillMaxSize()
                         ) { page ->
                             when (page) {
                                 0 -> openChatsContent()
-                                1 -> FluxContactsTabScreen(
-                                    contacts = contacts,
-                                    onEnsureContactsLoaded = { viewModel.ensureContactsLoaded() },
-                                    onSyncPhoneContacts = { phones -> viewModel.syncPhoneBookContacts(phones) },
-                                    onFindUserById = { q -> viewModel.findUserByIdQuery(q) },
-                                    onOpenUserChat = { uid ->
-                                        val cid = viewModel.openPrivateChat(uid)
-                                        if (cid != null) {
-                                            navController.navigate("chat/$cid")
-                                        } else {
-                                            navController.navigate("user_profile/$uid")
-                                        }
-                                    },
-                                    onOpenUserProfile = { uid ->
-                                        navController.navigate("user_profile/$uid") {
-                                            launchSingleTop = true
-                                        }
-                                    }
-                                )
                                 else -> openSettingsContent()
                             }
                         }
@@ -1203,6 +1191,7 @@ fun FluxRootApp(
                         onFetchChatJoinRequests = { cid -> viewModel.fetchChatJoinRequests(cid) },
                         onHandleChatJoinRequest = { cid, uid, approve -> viewModel.handleChatJoinRequest(cid, uid, approve) },
                         onRevokeInviteLink = { cid -> viewModel.revokeChatInviteLink(cid) },
+                        onSavePhoto = { url -> viewModel.saveUrlToGalleryOrDownloads(url, isVideo = false) },
                         onShowToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
                     )
                 }
@@ -1258,6 +1247,7 @@ fun FluxRootApp(
                         onFetchChatJoinRequests = { cid -> viewModel.fetchChatJoinRequests(cid) },
                         onHandleChatJoinRequest = { cid, uid, approve -> viewModel.handleChatJoinRequest(cid, uid, approve) },
                         onRevokeInviteLink = { cid -> viewModel.revokeChatInviteLink(cid) },
+                        onSavePhoto = { url -> viewModel.saveUrlToGalleryOrDownloads(url, isVideo = false) },
                         onShowToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
                     )
                 }
@@ -1308,6 +1298,7 @@ fun FluxRootApp(
                                 onUpdatePhotoUri = { uri -> viewModel.updateProfilePhotoUri(uri) },
                                 onLoadProfilePhotos = { viewModel.loadOwnProfilePhotos() },
                                 onDeleteProfilePhoto = { pid, url -> viewModel.deleteOwnProfilePhoto(pid, url) },
+                                onSaveProfilePhoto = { url -> viewModel.saveUrlToGalleryOrDownloads(url, isVideo = false) },
                                 onLogOut = { viewModel.logOut() }
                             )
                         }
@@ -1502,6 +1493,44 @@ fun FluxRootApp(
                             onBack = onBack
                         )
                     }
+                }
+
+                composable(
+                    route = ROUTE_CONTACTS,
+                    enterTransition = {
+                        slideIntoContainer(
+                            AnimatedContentTransitionScope.SlideDirection.Left,
+                            animationSpec = tween(navAnimMs, easing = FastOutSlowInEasing)
+                        ) + fadeIn(animationSpec = tween(navAnimMs, easing = FastOutSlowInEasing))
+                    },
+                    exitTransition = {
+                        slideOutOfContainer(
+                            AnimatedContentTransitionScope.SlideDirection.Right,
+                            animationSpec = tween(navExitMs, easing = FastOutSlowInEasing)
+                        ) + fadeOut(animationSpec = tween(navExitMs, easing = FastOutSlowInEasing))
+                    }
+                ) {
+                    val contactsList by viewModel.contacts.collectAsStateWithLifecycle()
+                    FluxContactsTabScreen(
+                        contacts = contactsList,
+                        onEnsureContactsLoaded = { viewModel.ensureContactsLoaded() },
+                        onSyncPhoneContacts = { phones -> viewModel.syncPhoneBookContacts(phones) },
+                        onFindUserById = { q -> viewModel.findUserByIdQuery(q) },
+                        onOpenUserChat = { uid ->
+                            val cid = viewModel.openPrivateChat(uid)
+                            if (cid != null) {
+                                navController.navigate("chat/$cid")
+                            } else {
+                                navController.navigate("user_profile/$uid")
+                            }
+                        },
+                        onOpenUserProfile = { uid ->
+                            navController.navigate("user_profile/$uid") {
+                                launchSingleTop = true
+                            }
+                        },
+                        onBack = { navController.popBackStack() }
+                    )
                 }
 
                 composable(route = ROUTE_CALLS) {

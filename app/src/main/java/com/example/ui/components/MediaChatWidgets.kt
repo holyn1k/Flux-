@@ -188,6 +188,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileInputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
 
 @Composable
@@ -351,26 +352,26 @@ fun RichFormattedMessageText(
     )
 }
 
+private val stickerRemoteProbeCache = ConcurrentHashMap<String, String>()
+
 private fun startAnimatedStickerDrawable(drawable: Drawable?) {
     var cur: Drawable? = drawable
     var depth = 0
-    while (cur != null && depth < 5) {
+    while (cur != null && depth < 6) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && cur is AnimatedImageDrawable) {
             runCatching {
                 cur.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
-                cur.setVisible(true, false)
-                if (!cur.isRunning) {
-                    cur.start()
-                }
+                cur.setVisible(true, true)
+                cur.start()
+                cur.invalidateSelf()
             }
             return
         }
         if (cur is Animatable) {
             runCatching {
-                cur.setVisible(true, false)
-                if (!cur.isRunning) {
-                    cur.start()
-                }
+                cur.setVisible(true, true)
+                cur.start()
+                cur.invalidateSelf()
             }
             return
         }
@@ -386,7 +387,7 @@ private fun startAnimatedStickerDrawable(drawable: Drawable?) {
 private fun stopAnimatedStickerDrawable(drawable: Drawable?) {
     var cur: Drawable? = drawable
     var depth = 0
-    while (cur != null && depth < 5) {
+    while (cur != null && depth < 6) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && cur is AnimatedImageDrawable) {
             runCatching {
                 if (cur.isRunning) cur.stop()
@@ -432,26 +433,21 @@ private fun rememberStickerViewportVisible(): Pair<Boolean, Modifier> {
             if (isInViewport) isInViewport = false
             return@onGloballyPositioned
         }
-        val vw = view.width.toFloat()
-        val vh = view.height.toFloat()
-        if (vw <= 1f || vh <= 1f) {
-            // View not measured yet (e.g., initial frame of a bottom sheet): keep true until laid out
+        val root = view.rootView
+        val winW = (root?.width?.takeIf { it > 1 } ?: view.width).toFloat()
+        val winH = (root?.height?.takeIf { it > 1 } ?: view.height).toFloat()
+        if (winW <= 1f || winH <= 1f) {
             if (!isInViewport) isInViewport = true
             return@onGloballyPositioned
         }
-        val winLoc = IntArray(2)
-        view.getLocationInWindow(winLoc)
-        val winLeft = winLoc[0].toFloat()
-        val winTop = winLoc[1].toFloat()
-        val winRight = winLeft + vw
-        val winBottom = winTop + vh
+        // boundsInWindow() is already in window coordinates [0..winW] x [0..winH]
         val b = coords.boundsInWindow()
         val visible = b.width > 1f &&
             b.height > 1f &&
-            b.right > winLeft &&
-            b.left < winRight &&
-            b.bottom > winTop &&
-            b.top < winBottom
+            b.right > -32f &&
+            b.left < winW + 32f &&
+            b.bottom > -32f &&
+            b.top < winH + 32f
         if (visible != isInViewport) {
             isInViewport = visible
         }
@@ -493,11 +489,12 @@ private fun AnimatedStickerImage(
     val painterState = painter.state
     val shouldAnimate = !isUltraLite && isVisible
     LaunchedEffect(painterState, shouldAnimate) {
-        if (painterState is AsyncImagePainter.State.Success) {
+        val drawable = (painterState as? AsyncImagePainter.State.Success)?.result?.drawable
+        if (drawable != null) {
             if (shouldAnimate) {
-                startAnimatedStickerDrawable(painterState.result.drawable)
+                startAnimatedStickerDrawable(drawable)
             } else {
-                stopAnimatedStickerDrawable(painterState.result.drawable)
+                stopAnimatedStickerDrawable(drawable)
             }
         }
     }
@@ -538,101 +535,125 @@ fun StickerBubbleView(
     val (isVisibleOnScreen, visibilityMod) = rememberStickerViewportVisible()
     val localPath = sticker.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
     val remoteUrl = sticker.remoteUrl?.takeIf { it.isNotBlank() }
-    val videoRemoteUrl = remoteUrl?.takeIf { u ->
+    val explicitVideoUrl = remoteUrl?.takeIf { u ->
         val low = u.substringBefore("?").lowercase()
         low.endsWith(".mp4") || low.endsWith(".webm")
     }
-    val lottieRemoteUrl = sticker.lottieUrl?.takeIf { it.isNotBlank() }
+    val explicitLottieUrl = sticker.lottieUrl?.takeIf { it.isNotBlank() }
         ?: remoteUrl?.takeIf { u ->
             val low = u.substringBefore("?").lowercase()
-            low.endsWith(".json") || low.endsWith(".tgs") || low.endsWith(".lottie") ||
-                ((sticker.format == StickerFormatKind.TGS || sticker.isAnimated) &&
-                    !low.endsWith(".webp") && !low.endsWith(".png") && !low.endsWith(".jpg") &&
-                    !low.endsWith(".jpeg") && !low.endsWith(".gif") && !low.endsWith(".mp4") && !low.endsWith(".webm"))
+            low.endsWith(".json") || low.endsWith(".tgs") || low.endsWith(".lottie")
         }
-
-    val isRasterRemote = remoteUrl != null && videoRemoteUrl == null && run {
-        val low = remoteUrl.substringBefore("?").lowercase()
-        !low.endsWith(".json") && !low.endsWith(".tgs") && !low.endsWith(".lottie")
-    }
+    val needsExtensionlessProbe = localPath == null &&
+        explicitVideoUrl == null &&
+        explicitLottieUrl == null &&
+        remoteUrl != null &&
+        run {
+            val low = remoteUrl.substringBefore("?").lowercase()
+            !low.endsWith(".webp") && !low.endsWith(".png") && !low.endsWith(".jpg") &&
+                !low.endsWith(".jpeg") && !low.endsWith(".gif")
+        }
 
     val clickMod = visibilityMod.then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
 
-    // 1. Remote Lottie / TGS animated sticker (downloaded via MAX OkHttp client + disk cache; plays while visible, pauses offscreen)
-    if (localPath == null && lottieRemoteUrl != null) {
-        var loadedJson by remember(lottieRemoteUrl) { mutableStateOf<String?>(null) }
-        var decodeAttempted by remember(lottieRemoteUrl) { mutableStateOf(false) }
-        LaunchedEffect(lottieRemoteUrl, isVisibleOnScreen) {
-            if (decodeAttempted || !isVisibleOnScreen) return@LaunchedEffect
-            val fetched = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    // Probe extensionless remote URLs once (cached in-memory + disk) to distinguish Lottie/TGS vs WebM/MP4 vs Animated WebP
+    var probedKind by remember(remoteUrl, explicitLottieUrl, explicitVideoUrl) {
+        mutableStateOf(
+            when {
+                explicitVideoUrl != null -> "VIDEO"
+                explicitLottieUrl != null -> stickerRemoteProbeCache[explicitLottieUrl]
+                remoteUrl != null && needsExtensionlessProbe -> stickerRemoteProbeCache[remoteUrl]
+                else -> "RASTER"
+            }
+        )
+    }
+
+    val urlToFetch = explicitLottieUrl ?: if (needsExtensionlessProbe) remoteUrl else null
+    if (localPath == null && urlToFetch != null && probedKind == null) {
+        LaunchedEffect(urlToFetch, isVisibleOnScreen) {
+            if (!isVisibleOnScreen || stickerRemoteProbeCache.containsKey(urlToFetch)) {
+                probedKind = stickerRemoteProbeCache[urlToFetch] ?: probedKind
+                return@LaunchedEffect
+            }
+            val detected = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching {
                     val cacheDir = File(context.cacheDir, "lottie_stickers").apply { mkdirs() }
-                    val cacheFile = File(cacheDir, "${lottieRemoteUrl.hashCode().toUInt()}.json")
+                    val cacheFile = File(cacheDir, "${urlToFetch.hashCode().toUInt()}.json")
                     if (cacheFile.exists() && cacheFile.length() > 16L) {
                         val cached = cacheFile.readText()
-                        if (cached.trimStart().startsWith("{")) return@runCatching cached
+                        if (cached.trimStart().startsWith("{")) return@runCatching "LOTTIE:$cached"
                     }
-                    val req = okhttp3.Request.Builder().url(lottieRemoteUrl).get().build()
+                    val req = okhttp3.Request.Builder().url(urlToFetch).get().build()
                     val rawBytes = com.flux.shared.max.platformMaxOkHttpClient()
                         .newCall(req)
                         .execute()
                         .use { resp -> if (resp.isSuccessful) resp.body?.bytes() else null }
-                        ?: return@runCatching null
-                    if (rawBytes.isEmpty()) return@runCatching null
+                        ?: return@runCatching "RASTER"
+                    if (rawBytes.isEmpty()) return@runCatching "RASTER"
                     val isGzip = rawBytes.size >= 2 && rawBytes[0] == 0x1f.toByte() && rawBytes[1] == 0x8b.toByte()
-                    val jsonStr = if (isGzip) {
-                        GZIPInputStream(java.io.ByteArrayInputStream(rawBytes)).bufferedReader().use { it.readText() }
-                    } else {
-                        rawBytes.decodeToString()
+                    if (isGzip) {
+                        val jsonStr = GZIPInputStream(java.io.ByteArrayInputStream(rawBytes)).bufferedReader().use { it.readText() }
+                        if (jsonStr.trimStart().startsWith("{")) {
+                            runCatching { cacheFile.writeText(jsonStr) }
+                            return@runCatching "LOTTIE:$jsonStr"
+                        }
                     }
-                    if (jsonStr.trimStart().startsWith("{")) {
-                        runCatching { cacheFile.writeText(jsonStr) }
-                        jsonStr
-                    } else null
-                }.getOrNull()
+                    val isWebM = rawBytes.size >= 4 &&
+                        rawBytes[0] == 0x1a.toByte() && rawBytes[1] == 0x45.toByte() &&
+                        rawBytes[2] == 0xdf.toByte() && rawBytes[3] == 0xa3.toByte()
+                    val isMp4 = rawBytes.size >= 8 &&
+                        rawBytes[4] == 'f'.code.toByte() && rawBytes[5] == 't'.code.toByte() &&
+                        rawBytes[6] == 'y'.code.toByte() && rawBytes[7] == 'p'.code.toByte()
+                    if (isWebM || isMp4) {
+                        return@runCatching "VIDEO"
+                    }
+                    val head = rawBytes.take(32).toByteArray().decodeToString().trimStart()
+                    if (head.startsWith("{")) {
+                        val fullJson = rawBytes.decodeToString()
+                        if (fullJson.trimStart().startsWith("{")) {
+                            runCatching { cacheFile.writeText(fullJson) }
+                            return@runCatching "LOTTIE:$fullJson"
+                        }
+                    }
+                    "RASTER"
+                }.getOrDefault("RASTER")
             }
-            loadedJson = fetched
-            decodeAttempted = true
+            stickerRemoteProbeCache[urlToFetch] = detected
+            probedKind = detected
         }
-        if (!loadedJson.isNullOrBlank()) {
-            val isUltraLite = com.example.ui.theme.LocalFluxVisualConfig.current.isUltraLite
-            val composition by rememberLottieComposition(
-                spec = LottieCompositionSpec.JsonString(loadedJson!!),
-                cacheKey = lottieRemoteUrl
+    }
+
+    // 1. Remote Lottie / TGS animated sticker
+    val lottieJsonPayload = probedKind?.takeIf { it.startsWith("LOTTIE:") }?.removePrefix("LOTTIE:")
+    if (localPath == null && !lottieJsonPayload.isNullOrBlank()) {
+        val isUltraLite = com.example.ui.theme.LocalFluxVisualConfig.current.isUltraLite
+        val composition by rememberLottieComposition(
+            spec = LottieCompositionSpec.JsonString(lottieJsonPayload),
+            cacheKey = urlToFetch ?: lottieJsonPayload.hashCode().toString()
+        )
+        if (composition != null) {
+            val progress by com.airbnb.lottie.compose.animateLottieCompositionAsState(
+                composition = composition,
+                isPlaying = !isUltraLite && isVisibleOnScreen,
+                restartOnPlay = false,
+                iterations = if (isUltraLite) 1 else LottieConstants.IterateForever
             )
-            if (composition != null) {
-                val progress by com.airbnb.lottie.compose.animateLottieCompositionAsState(
-                    composition = composition,
-                    isPlaying = !isUltraLite && isVisibleOnScreen,
-                    restartOnPlay = false,
-                    iterations = if (isUltraLite) 1 else LottieConstants.IterateForever
-                )
-                LottieAnimation(
-                    composition = composition,
-                    progress = { if (isUltraLite) 0f else progress },
-                    modifier = Modifier
-                        .size(size)
-                        .clip(RoundedCornerShape(12.dp))
-                        .then(clickMod)
-                )
-                return
-            }
-        }
-        if (isRasterRemote && remoteUrl != null && (decodeAttempted || sticker.lottieUrl.isNullOrBlank())) {
-            AnimatedStickerImage(
-                data = remoteUrl,
-                contentDescription = sticker.emoji.ifBlank { "Sticker" },
-                size = size,
-                isVisible = isVisibleOnScreen,
-                modifier = clickMod
+            LottieAnimation(
+                composition = composition,
+                progress = { if (isUltraLite) 0f else progress },
+                modifier = Modifier
+                    .size(size)
+                    .clip(RoundedCornerShape(12.dp))
+                    .then(clickMod)
             )
             return
         }
     }
 
-    if (localPath == null && videoRemoteUrl != null) {
+    // 2. Remote video sticker (MP4 / WebM)
+    if (localPath == null && (explicitVideoUrl != null || probedKind == "VIDEO") && remoteUrl != null) {
         InlineLoopingVideoBox(
-            path = videoRemoteUrl,
+            path = explicitVideoUrl ?: remoteUrl,
             muted = true,
             fillCrop = false,
             isVisible = isVisibleOnScreen,
@@ -644,7 +665,19 @@ fun StickerBubbleView(
         return
     }
 
-    if (localPath == null && isRasterRemote && remoteUrl != null) {
+    // 3. Remote animated WebP / GIF / PNG raster sticker (or optimistic render while probing extensionless URL)
+    if (localPath == null && remoteUrl != null && explicitLottieUrl == null) {
+        AnimatedStickerImage(
+            data = remoteUrl,
+            contentDescription = sticker.emoji.ifBlank { "Sticker" },
+            size = size,
+            isVisible = isVisibleOnScreen,
+            modifier = clickMod
+        )
+        return
+    }
+
+    if (localPath == null && remoteUrl != null) {
         AnimatedStickerImage(
             data = remoteUrl,
             contentDescription = sticker.emoji.ifBlank { "Sticker" },
@@ -2913,7 +2946,7 @@ fun MiniAppWebViewDialog(
                                             !isMiniAppInternalAuthOrServiceUrl(targetStr) &&
                                             !targetStr.contains("WebAppData=", ignoreCase = true) &&
                                             !targetStr.contains("startapp=", ignoreCase = true)
-                                        if (isMainFrame && isMaxDeepLink && request.hasGesture()) {
+                                        if (isMainFrame && isMaxDeepLink && (request.hasGesture() || hasLoadedMainPage)) {
                                             onDismiss()
                                             onOpenInAppLink?.invoke(targetStr)
                                             return true
