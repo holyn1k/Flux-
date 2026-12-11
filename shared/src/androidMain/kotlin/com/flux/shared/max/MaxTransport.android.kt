@@ -1169,8 +1169,9 @@ actual suspend fun platformHttpUpload(
         val mediaType = mimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaTypeOrNull()
         val originalClean = fileName.replace("\"", "").replace("\r", "").replace("\n", "").trim().ifBlank { "file.bin" }
         val asciiName = asciiSafeHeaderFileName(originalClean)
-        val encodedUtf8Name = rfc5987Encode(originalClean)
-        val contentDispositionHeader = "attachment; filename=\"$asciiName\"; filename*=UTF-8''$encodedUtf8Name"
+        // MAX fu./vu./au. upload servers naively take everything after `filename=` verbatim as the stored filename.
+        // Do NOT wrap in quotes or append `; filename*=UTF-8''...` (exact UTF-8 name is already sent in MSG_SEND FILE attach).
+        val contentDispositionHeader = "attachment; filename=$asciiName"
         val urlLower = uploadUrl.lowercase()
         val isFileEndpoint = urlLower.contains("fu.") || urlLower.contains("uploadfile")
         val isAudioEndpoint = urlLower.contains("uploadaudio") ||
@@ -1180,6 +1181,13 @@ actual suspend fun platformHttpUpload(
             !urlLower.contains("vu.") &&
             !isFileEndpoint &&
             !isAudioEndpoint
+
+        fun uploadClientFor(base: OkHttpClient): OkHttpClient =
+            base.newBuilder()
+                .writeTimeout(180, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(180, java.util.concurrent.TimeUnit.SECONDS)
+                .callTimeout(240, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
 
         fun tryMultipart(client: OkHttpClient, formField: String): String? {
             onProgress(0.02f)
@@ -1199,7 +1207,7 @@ actual suspend fun platformHttpUpload(
                 .post(multipartBody)
                 .build()
             return runCatching {
-                client.newCall(multipartReq).execute().use { resp ->
+                uploadClientFor(client).newCall(multipartReq).execute().use { resp ->
                     if (resp.isSuccessful) {
                         onProgress(1f)
                         resp.body?.string().orEmpty()
@@ -1224,7 +1232,7 @@ actual suspend fun platformHttpUpload(
             }
             val rawReq = builder.post(ProgressBytesRequestBody(bytes, ct, onProgress)).build()
             return runCatching {
-                client.newCall(rawReq).execute().use { resp ->
+                uploadClientFor(client).newCall(rawReq).execute().use { resp ->
                     if (resp.isSuccessful) {
                         onProgress(1f)
                         resp.body?.string().orEmpty()

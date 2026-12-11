@@ -50,6 +50,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -97,6 +98,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.GifBox
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HideImage
@@ -104,6 +106,7 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
@@ -276,6 +279,7 @@ fun ChatDetailScreen(
     onLoadOlder: (Long, Long) -> Unit,
     onMarkVisible: (Long, List<Long>) -> Unit,
     onTyping: (Long) -> Unit,
+    onTypingAction: (Long, String) -> Unit = { cid, _ -> onTyping(cid) },
     onSendText: (Long, String, Long?) -> Unit,
     onSendFormatted: (Long, String, List<TextEntityUi>, Long?, Boolean, Int?, Boolean, Int?, Long?) -> Unit = { cid, txt, _, rep, _, _, _, _, _ -> onSendText(cid, txt, rep) },
     onSendPhotoUri: (Long, android.net.Uri) -> Unit,
@@ -419,6 +423,9 @@ fun ChatDetailScreen(
     var entitiesVersion by remember { mutableIntStateOf(0) }
     var lastNonEmptySelection by remember { mutableStateOf<TextRange?>(null) }
     var replyingTo by remember { mutableStateOf<MessageItemUi?>(null) }
+    var replyQuoteText by remember { mutableStateOf<String?>(null) }
+    var quoteDialogMessage by remember { mutableStateOf<MessageItemUi?>(null) }
+    val isCopyProtected = chat?.noForwards == true
     var editingMessage by remember { mutableStateOf<MessageItemUi?>(null) }
     var forwardSourceMessages by remember { mutableStateOf<List<MessageItemUi>>(emptyList()) }
     var forwardHideAuthor by remember { mutableStateOf(false) }
@@ -579,12 +586,17 @@ fun ChatDetailScreen(
         }
     }
 
-    LaunchedEffect(isRecording) {
+    LaunchedEffect(isRecording, isVideoNoteMode) {
         if (isRecording) {
             recordSeconds = 0
+            val action = if (isVideoNoteMode) "VIDEO_MSG" else "AUDIO"
+            onTypingAction(chatId, action)
             while (isRecording) {
                 delay(1000)
                 recordSeconds++
+                if (recordSeconds % 4 == 0) {
+                    onTypingAction(chatId, action)
+                }
             }
         }
     }
@@ -962,9 +974,10 @@ fun ChatDetailScreen(
                         )
                     }
                 } else {
-                // Reply or Edit preview strip
+                // Reply, Quote, or Edit preview strip
                 val activeBanner = editingMessage ?: replyingTo
                 if (activeBanner != null) {
+                    val activeQuote = if (editingMessage == null) replyQuoteText?.takeIf { it.isNotBlank() } else null
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -973,23 +986,39 @@ fun ChatDetailScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
+                        if (activeQuote != null) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(MaterialTheme.colorScheme.primary)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (editingMessage != null) strings.edit else "${strings.reply}: ${activeBanner.senderName}",
+                                text = when {
+                                    editingMessage != null -> strings.edit
+                                    activeQuote != null -> "Цитата • ${activeBanner.senderName}"
+                                    else -> "${strings.reply}: ${activeBanner.senderName}"
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = activeBanner.text.ifBlank { strings.photoLabel },
+                                text = activeQuote?.let { "«$it»" } ?: activeBanner.text.ifBlank { strings.photoLabel },
                                 style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
+                                fontStyle = if (activeQuote != null) FontStyle.Italic else FontStyle.Normal,
+                                maxLines = if (activeQuote != null) 2 else 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                         IconButton(onClick = {
                             val wasEditing = editingMessage != null
                             replyingTo = null
+                            replyQuoteText = null
                             editingMessage = null
                             if (wasEditing) {
                                 inputField = TextFieldValue("")
@@ -1474,22 +1503,35 @@ fun ChatDetailScreen(
                                     onEditMessage(chatId, msgToEdit.id, trimmedText)
                                 }
                                 editingMessage = null
-                            } else if (trimmedEntities.isNotEmpty() || selectedTopicId != null) {
-                                onSendFormatted(
-                                    chatId,
-                                    trimmedText,
-                                    trimmedEntities,
-                                    replyingTo?.id,
-                                    false,
-                                    null,
-                                    false,
-                                    selectedTopicId,
-                                    null
-                                )
-                                replyingTo = null
                             } else {
-                                onSendText(chatId, trimmedText, replyingTo?.id)
+                                val quotePrefix = replyQuoteText?.trim()?.takeIf { it.isNotBlank() }
+                                    ?.let { "«$it»\n\n" }
+                                    .orEmpty()
+                                val finalText = quotePrefix + trimmedText
+                                val finalEntities = if (quotePrefix.isNotEmpty()) {
+                                    val shift = quotePrefix.length
+                                    listOf(TextEntityUi(0, quotePrefix.length - 2, TextEntityKind.ITALIC)) +
+                                        trimmedEntities.map { it.copy(offset = it.offset + shift) }
+                                } else {
+                                    trimmedEntities
+                                }
+                                if (finalEntities.isNotEmpty() || selectedTopicId != null) {
+                                    onSendFormatted(
+                                        chatId,
+                                        finalText,
+                                        finalEntities,
+                                        replyingTo?.id,
+                                        false,
+                                        null,
+                                        false,
+                                        selectedTopicId,
+                                        null
+                                    )
+                                } else {
+                                    onSendText(chatId, finalText, replyingTo?.id)
+                                }
                                 replyingTo = null
+                                replyQuoteText = null
                             }
                             inputField = TextFieldValue("")
                             onSaveDraft(chatId, "")
@@ -1633,6 +1675,12 @@ fun ChatDetailScreen(
                             isSelectionMode = selectedMessageIds.isNotEmpty(),
                             isSelected = msg.id in selectedMessageIds,
                             isCurrentUserOwner = isCurrentUserOwner,
+                            isCopyProtected = isCopyProtected,
+                            onQuote = {
+                                if (!isCopyProtected && msg.text.isNotBlank()) {
+                                    quoteDialogMessage = msg
+                                }
+                            },
                             onToggleSelect = {
                                 selectedMessageIds = if (msg.id in selectedMessageIds) {
                                     selectedMessageIds - msg.id
@@ -1942,10 +1990,12 @@ fun ChatDetailScreen(
                         onTranslate = { onTranslateMessage(chatId, msg.id) },
                         onReply = {
                             editingMessage = null
+                            replyQuoteText = null
                             replyingTo = msg
                         },
                         onEdit = {
                             replyingTo = null
+                            replyQuoteText = null
                             editingMessage = msg
                             inputField = TextFieldValue(msg.text)
                             pendingEntities.clear()
@@ -1954,13 +2004,15 @@ fun ChatDetailScreen(
                             entitiesVersion++
                         },
                         onCopy = {
-                            if (msg.text.isNotBlank()) {
+                            if (!isCopyProtected && msg.text.isNotBlank()) {
                                 clipboard.setText(AnnotatedString(msg.text))
                             }
                         },
                         onForward = {
-                            forwardHideAuthor = false
-                            forwardSourceMessages = listOf(msg)
+                            if (!isCopyProtected) {
+                                forwardHideAuthor = false
+                                forwardSourceMessages = listOf(msg)
+                            }
                         },
                         onPin = { onPinMessage(chatId, msg.id) },
                         onDelete = { forAll -> onDeleteMessage(chatId, msg.id, forAll) },
@@ -2040,58 +2092,60 @@ fun ChatDetailScreen(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f)
                         )
-                        IconButton(
-                            onClick = {
-                                val chosen = effectiveMessages.filter { it.id in selectedMessageIds }
-                                if (chosen.isNotEmpty()) {
-                                    forwardHideAuthor = false
-                                    forwardSourceMessages = chosen
-                                }
-                            },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("selection_forward_button")
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Rounded.Forward,
-                                contentDescription = strings.forward,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                val joined = effectiveMessages
-                                    .filter { it.id in selectedMessageIds && it.text.isNotBlank() }
-                                    .joinToString("\n") { it.text }
-                                if (joined.isNotBlank()) {
-                                    clipboard.setText(AnnotatedString(joined))
-                                }
-                                selectedMessageIds = emptySet()
-                            },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("selection_copy_button")
-                        ) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = strings.copy)
-                        }
-                        val exportableSelected = effectiveMessages.firstOrNull {
-                            it.id in selectedMessageIds && isExportableFileMessage(it)
-                        }
-                        if (exportableSelected != null) {
+                        if (!isCopyProtected) {
                             IconButton(
                                 onClick = {
-                                    selectedMessageIds = emptySet()
-                                    scope.launch { onSaveMessageToDownloads(chatId, exportableSelected) }
+                                    val chosen = effectiveMessages.filter { it.id in selectedMessageIds }
+                                    if (chosen.isNotEmpty()) {
+                                        forwardHideAuthor = false
+                                        forwardSourceMessages = chosen
+                                    }
                                 },
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .testTag("selection_save_file_button")
+                                    .testTag("selection_forward_button")
                             ) {
                                 Icon(
-                                    Icons.Rounded.Download,
-                                    contentDescription = "Сохранить в Загрузки",
+                                    Icons.AutoMirrored.Rounded.Forward,
+                                    contentDescription = strings.forward,
                                     tint = MaterialTheme.colorScheme.primary
                                 )
+                            }
+                            IconButton(
+                                onClick = {
+                                    val joined = effectiveMessages
+                                        .filter { it.id in selectedMessageIds && it.text.isNotBlank() }
+                                        .joinToString("\n") { it.text }
+                                    if (joined.isNotBlank()) {
+                                        clipboard.setText(AnnotatedString(joined))
+                                    }
+                                    selectedMessageIds = emptySet()
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("selection_copy_button")
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = strings.copy)
+                            }
+                            val exportableSelected = effectiveMessages.firstOrNull {
+                                it.id in selectedMessageIds && isExportableFileMessage(it)
+                            }
+                            if (exportableSelected != null) {
+                                IconButton(
+                                    onClick = {
+                                        selectedMessageIds = emptySet()
+                                        scope.launch { onSaveMessageToDownloads(chatId, exportableSelected) }
+                                    },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("selection_save_file_button")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Download,
+                                        contentDescription = "Сохранить в Загрузки",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
                         }
                         val selectedOutgoingIds = effectiveMessages
@@ -2208,6 +2262,14 @@ fun ChatDetailScreen(
                                             contentDescription = strings.verifiedBadgeLabel
                                         )
                                     }
+                                    if (isCopyProtected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Lock,
+                                            contentDescription = "Запрещено копирование",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
                                     FluxBadge(
                                         userId = chat?.peerUserId,
                                         fallbackId = chat?.id ?: chatId,
@@ -2222,6 +2284,11 @@ fun ChatDetailScreen(
                                     chat?.kind == ChatKind.CHANNEL -> "${chat.memberCount} ${strings.subscribers}"
                                     chat?.kind == ChatKind.GROUP || chat?.kind == ChatKind.SUPERGROUP -> "${chat.memberCount} ${strings.members}"
                                     chat?.isOnline == true -> strings.online
+                                    (chat?.lastSeenSeconds ?: 0) > 0 -> MaxUiHelpers.formatLastSeen(
+                                        lastSeenSeconds = chat!!.lastSeenSeconds,
+                                        status = com.example.data.UserStatusUi.OFFLINE,
+                                        strings = strings
+                                    )
                                     else -> strings.recently
                                 }
                                 Row(
@@ -2915,6 +2982,74 @@ fun ChatDetailScreen(
         )
     }
 
+    quoteDialogMessage?.let { qMsg ->
+        val fullText = qMsg.text.trim()
+        var quoteRange by remember(qMsg.id) { mutableStateOf(0f..fullText.length.coerceAtLeast(1).toFloat()) }
+        var customQuoteText by remember(qMsg.id) { mutableStateOf(fullText) }
+        AlertDialog(
+            onDismissRequest = { quoteDialogMessage = null },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.FormatQuote, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text("Цитировать фрагмент", fontWeight = FontWeight.Bold)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Выберите часть текста для цитаты:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (fullText.length > 1) {
+                        androidx.compose.material3.RangeSlider(
+                            value = quoteRange,
+                            onValueChange = { r ->
+                                val s = r.start.toInt().coerceIn(0, fullText.length - 1)
+                                val e = r.endInclusive.toInt().coerceIn(s + 1, fullText.length)
+                                quoteRange = s.toFloat()..e.toFloat()
+                                customQuoteText = fullText.substring(s, e).trim()
+                            },
+                            valueRange = 0f..fullText.length.toFloat()
+                        )
+                    }
+                    OutlinedTextField(
+                        value = customQuoteText,
+                        onValueChange = { customQuoteText = it },
+                        label = { Text("Текст цитаты") },
+                        minLines = 2,
+                        maxLines = 5,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("partial_quote_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val excerpt = customQuoteText.trim().ifBlank { fullText }
+                        editingMessage = null
+                        replyingTo = qMsg
+                        replyQuoteText = excerpt
+                        quoteDialogMessage = null
+                    },
+                    modifier = Modifier.testTag("confirm_partial_quote_button")
+                ) {
+                    Text("Цитировать")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { quoteDialogMessage = null }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
+    }
+
     if (showStickersSheet) {
         StickersPickerSheet(
             strings = strings,
@@ -3055,7 +3190,7 @@ fun ChatDetailScreen(
             title = chat?.title.orEmpty(),
             closeContentDescription = strings.close,
             onDismiss = { previewRemotePhotoUrl = null },
-            onSavePhoto = { src ->
+            onSavePhoto = if (isCopyProtected) null else { src ->
                 onSaveUrlMedia(src, false)
             }
         )
@@ -3066,8 +3201,8 @@ fun ChatDetailScreen(
             videoSource = videoUrl,
             strings = strings,
             onDismiss = { previewRemoteVideoUrl = null },
-            onSaveVideo = {
-                scope.launch { onSaveUrlMedia(videoUrl, true) }
+            onSaveVideo = if (isCopyProtected) null else {
+                { scope.launch { onSaveUrlMedia(videoUrl, true) } }
             }
         )
     }
@@ -3637,6 +3772,8 @@ private fun MessageBubbleRow(
     isSelectionMode: Boolean = false,
     isSelected: Boolean = false,
     isCurrentUserOwner: Boolean = false,
+    isCopyProtected: Boolean = false,
+    onQuote: () -> Unit = {},
     onToggleSelect: () -> Unit = {},
     onStartSelection: () -> Unit = {},
     onCancelPollVote: () -> Unit = {},
@@ -4157,17 +4294,28 @@ private fun MessageBubbleRow(
                                 val photoRequest = remember(photoMemKey) {
                                     ImageRequest.Builder(photoContext)
                                         .data(photoModel)
-                                        .size(Size(720, 720))
+                                        .size(Size(1080, 1080))
                                         .memoryCacheKey(photoMemKey)
                                         .diskCacheKey(photoDiskKey)
                                         .placeholderMemoryCacheKey(coil.memory.MemoryCache.Key(photoMemKey))
                                         .crossfade(false)
                                         .build()
                                 }
+                                val photoPainter = rememberAsyncImagePainter(model = photoRequest)
+                                val intrinsic = photoPainter.intrinsicSize
+                                val computedAspect = when {
+                                    intrinsic.width > 1f && intrinsic.height > 1f &&
+                                        !intrinsic.width.isNaN() && !intrinsic.height.isNaN() ->
+                                        (intrinsic.width / intrinsic.height).coerceIn(0.55f, 1.95f)
+                                    media.width > 0 && media.height > 0 ->
+                                        (media.width.toFloat() / media.height.toFloat()).coerceIn(0.55f, 1.95f)
+                                    else -> 1.33f
+                                }
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 120.dp, max = 260.dp)
+                                        .heightIn(min = 100.dp, max = 360.dp)
+                                        .aspectRatio(computedAspect, matchHeightConstraintsFirst = false)
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
                                         .clickable {
@@ -4179,7 +4327,7 @@ private fun MessageBubbleRow(
                                         }
                                 ) {
                                     Image(
-                                        painter = rememberAsyncImagePainter(model = photoRequest),
+                                        painter = photoPainter,
                                         contentDescription = strings.photoLabel,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
@@ -4247,17 +4395,24 @@ private fun MessageBubbleRow(
                         }
 
                         is MessageMediaUi.Animation -> {
-                            val hasLocalAnim = remember(media.localPath) {
-                                !media.localPath.isNullOrBlank() && File(media.localPath).exists()
+                            val animSource = remember(media.localPath, media.remoteUrl) {
+                                media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+                                    ?: media.remoteUrl?.takeIf { it.isNotBlank() }
                             }
-                            if (hasLocalAnim) {
+                            val animAspect = if (media.width > 0 && media.height > 0) {
+                                (media.width.toFloat() / media.height.toFloat()).coerceIn(0.6f, 1.95f)
+                            } else {
+                                1.35f
+                            }
+                            if (animSource != null) {
                                 InlineLoopingVideoBox(
-                                    path = media.localPath!!,
+                                    path = animSource,
                                     muted = true,
-                                    fillCrop = false,
+                                    fillCrop = true,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(180.dp)
+                                        .heightIn(min = 110.dp, max = 320.dp)
+                                        .aspectRatio(animAspect, matchHeightConstraintsFirst = false)
                                         .clip(RoundedCornerShape(12.dp))
                                 )
                             } else {
@@ -4359,10 +4514,59 @@ private fun MessageBubbleRow(
                                 ?: media.remoteUrl?.takeIf { it.isNotBlank() }
                                 ?: resolvedVideoUrl
                             val hideSpoiler = media.hasSpoiler && !mediaSpoilerRevealed
+                            val isShortAutoPlay = media.durationSec in 1..5 && !hideSpoiler
+
+                            // Auto-resolve short videos (<= 5s) so they auto-play muted inline like GIFs
+                            LaunchedEffect(message.id, media.remoteId, isShortAutoPlay, videoSource) {
+                                if (isShortAutoPlay && videoSource == null && !resolvingVideo) {
+                                    resolvingVideo = true
+                                    val fetched = runCatching { onResolveMediaUrl(media) }.getOrNull()
+                                    resolvingVideo = false
+                                    if (!fetched.isNullOrBlank()) {
+                                        resolvedVideoUrl = fetched
+                                    }
+                                }
+                            }
+
+                            val thumbModel: Any? = remember(media.thumbnailPath) {
+                                val thumb = media.thumbnailPath?.takeIf { it.isNotBlank() }
+                                when {
+                                    thumb == null -> null
+                                    thumb.startsWith("http", ignoreCase = true) -> thumb
+                                    File(thumb).exists() -> File(thumb)
+                                    else -> null
+                                }
+                            }
+                            val thumbRequest = remember(thumbModel) {
+                                thumbModel?.let { tm ->
+                                    val thumbMemKey = com.example.ui.components.fluxCanonicalImageCacheKey(tm, "vthumb720")
+                                    val thumbDiskKey = com.example.ui.components.fluxCanonicalImageCacheKey(tm)
+                                    ImageRequest.Builder(videoContext)
+                                        .data(tm)
+                                        .size(Size(960, 960))
+                                        .memoryCacheKey(thumbMemKey)
+                                        .diskCacheKey(thumbDiskKey)
+                                        .placeholderMemoryCacheKey(coil.memory.MemoryCache.Key(thumbMemKey))
+                                        .crossfade(false)
+                                        .build()
+                                }
+                            }
+                            val thumbPainter = if (thumbRequest != null) rememberAsyncImagePainter(model = thumbRequest) else null
+                            val thumbIntrinsic = thumbPainter?.intrinsicSize
+                            val videoAspect = when {
+                                media.width > 0 && media.height > 0 ->
+                                    (media.width.toFloat() / media.height.toFloat()).coerceIn(0.55f, 1.95f)
+                                thumbIntrinsic != null && thumbIntrinsic.width > 1f && thumbIntrinsic.height > 1f &&
+                                    !thumbIntrinsic.width.isNaN() && !thumbIntrinsic.height.isNaN() ->
+                                    (thumbIntrinsic.width / thumbIntrinsic.height).coerceIn(0.55f, 1.95f)
+                                else -> 16f / 9f
+                            }
+
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(180.dp)
+                                    .heightIn(min = 120.dp, max = 360.dp)
+                                    .aspectRatio(videoAspect, matchHeightConstraintsFirst = false)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(Color(0xFF1A1D24))
                                     .clickable {
@@ -4386,87 +4590,85 @@ private fun MessageBubbleRow(
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
-                                val thumbModel: Any? = remember(media.thumbnailPath) {
-                                    val thumb = media.thumbnailPath?.takeIf { it.isNotBlank() }
-                                    when {
-                                        thumb == null -> null
-                                        thumb.startsWith("http", ignoreCase = true) -> thumb
-                                        File(thumb).exists() -> File(thumb)
-                                        else -> null
-                                    }
-                                }
-                                if (thumbModel != null && !hideSpoiler) {
-                                    val thumbMemKey = remember(thumbModel) {
-                                        com.example.ui.components.fluxCanonicalImageCacheKey(thumbModel, "vthumb720")
-                                    }
-                                    val thumbDiskKey = remember(thumbModel) {
-                                        com.example.ui.components.fluxCanonicalImageCacheKey(thumbModel)
-                                    }
-                                    val thumbRequest = remember(thumbMemKey) {
-                                        ImageRequest.Builder(videoContext)
-                                            .data(thumbModel)
-                                            .size(Size(720, 720))
-                                            .memoryCacheKey(thumbMemKey)
-                                            .diskCacheKey(thumbDiskKey)
-                                            .placeholderMemoryCacheKey(coil.memory.MemoryCache.Key(thumbMemKey))
-                                            .crossfade(false)
-                                            .build()
-                                    }
-                                    Image(
-                                        painter = rememberAsyncImagePainter(model = thumbRequest),
-                                        contentDescription = strings.videoLabel,
-                                        contentScale = ContentScale.Crop,
+                                if (isShortAutoPlay && videoSource != null) {
+                                    InlineLoopingVideoBox(
+                                        path = videoSource,
+                                        muted = true,
+                                        fillCrop = true,
                                         modifier = Modifier.fillMaxSize()
                                     )
-                                }
-                                if (hideSpoiler) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(Color(0xEE22252E)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Icon(Icons.Rounded.HideImage, contentDescription = null, tint = Color.White)
-                                            Text(strings.tapToRevealSpoiler, color = Color.White, style = MaterialTheme.typography.labelLarge)
-                                        }
-                                    }
-                                } else {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = Color.Black.copy(alpha = 0.56f),
-                                        modifier = Modifier.size(48.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            if (resolvingVideo) {
-                                                CircularProgressIndicator(
-                                                    color = Color.White,
-                                                    strokeWidth = 2.5.dp,
-                                                    modifier = Modifier.size(22.dp)
-                                                )
-                                            } else {
-                                                Icon(
-                                                    imageVector = if (videoSource != null) Icons.Rounded.PlayArrow else Icons.Rounded.Download,
-                                                    contentDescription = strings.videoLabel,
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(28.dp)
-                                                )
-                                            }
-                                        }
-                                    }
                                     Surface(
                                         shape = RoundedCornerShape(8.dp),
-                                        color = Color.Black.copy(alpha = 0.6f),
+                                        color = Color.Black.copy(alpha = 0.56f),
                                         modifier = Modifier
                                             .align(Alignment.BottomStart)
                                             .padding(8.dp)
                                     ) {
                                         Text(
-                                            text = "${strings.videoLabel} • ${MaxUiHelpers.formatDuration(media.durationSec)}",
+                                            text = "🔇 ${MaxUiHelpers.formatDuration(media.durationSec)}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = Color.White,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                                         )
+                                    }
+                                } else {
+                                    if (thumbPainter != null && !hideSpoiler) {
+                                        Image(
+                                            painter = thumbPainter,
+                                            contentDescription = strings.videoLabel,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                    if (hideSpoiler) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(Color(0xEE22252E)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Icon(Icons.Rounded.HideImage, contentDescription = null, tint = Color.White)
+                                                Text(strings.tapToRevealSpoiler, color = Color.White, style = MaterialTheme.typography.labelLarge)
+                                            }
+                                        }
+                                    } else {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = Color.Black.copy(alpha = 0.56f),
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                if (resolvingVideo) {
+                                                    CircularProgressIndicator(
+                                                        color = Color.White,
+                                                        strokeWidth = 2.5.dp,
+                                                        modifier = Modifier.size(22.dp)
+                                                    )
+                                                } else {
+                                                    Icon(
+                                                        imageVector = if (videoSource != null) Icons.Rounded.PlayArrow else Icons.Rounded.Download,
+                                                        contentDescription = strings.videoLabel,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(28.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = Color.Black.copy(alpha = 0.6f),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .padding(8.dp)
+                                        ) {
+                                            Text(
+                                                text = "${strings.videoLabel} • ${MaxUiHelpers.formatDuration(media.durationSec)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -4893,7 +5095,12 @@ private fun MessageBubbleRow(
                         onClick = { showMenu = false; onShowEditHistory() }
                     )
                 }
-                if (message.text.isNotBlank()) {
+                if (message.text.isNotBlank() && !isCopyProtected) {
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.FormatQuote, contentDescription = null) },
+                        text = { Text("Цитировать") },
+                        onClick = { showMenu = false; onQuote() }
+                    )
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
                         text = { Text(strings.copy) },
@@ -4907,7 +5114,7 @@ private fun MessageBubbleRow(
                         onClick = { showMenu = false; onEdit() }
                     )
                 }
-                if (onSaveToDownloads != null) {
+                if (onSaveToDownloads != null && !isCopyProtected) {
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
                         text = {
@@ -4923,18 +5130,27 @@ private fun MessageBubbleRow(
                         onClick = { showMenu = false; onSaveToDownloads() }
                     )
                 }
-                if (onSaveFileAs != null) {
+                if (onSaveFileAs != null && !isCopyProtected) {
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Rounded.FolderOpen, contentDescription = null) },
                         text = { Text("Сохранить как…") },
                         onClick = { showMenu = false; onSaveFileAs() }
                     )
                 }
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Forward, contentDescription = null) },
-                    text = { Text(strings.forward) },
-                    onClick = { showMenu = false; onForward() }
-                )
+                if (!isCopyProtected) {
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Forward, contentDescription = null) },
+                        text = { Text(strings.forward) },
+                        onClick = { showMenu = false; onForward() }
+                    )
+                } else {
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
+                        text = { Text("Копирование запрещено", color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        enabled = false,
+                        onClick = {}
+                    )
+                }
                 DropdownMenuItem(
                     leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
                     text = { Text(strings.pin) },

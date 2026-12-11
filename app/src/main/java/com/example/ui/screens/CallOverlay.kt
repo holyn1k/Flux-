@@ -126,6 +126,7 @@ fun CallOverlay(
     isMediaConnected: Boolean = false,
     hasRemoteVideo: Boolean = false,
     isScreenSharing: Boolean = false,
+    isFrontCamera: Boolean = true,
     isNoiseSuppressionEnabled: Boolean = true,
     transportStatus: String = "",
     eglContext: EglBase.Context? = null,
@@ -539,8 +540,8 @@ fun CallOverlay(
 
     // Always attach remoteRenderer immediately (even in audio calls so peer camera shows instantly)
     // and attach localRenderer whenever local camera or screen sharing is enabled.
-    LaunchedEffect(remoteRenderer, localRenderer, videoEnabled, isScreenSharing, call.isVideo) {
-        runCatching { localRenderer?.setMirror(false) }
+    LaunchedEffect(remoteRenderer, localRenderer, videoEnabled, isScreenSharing, isFrontCamera, call.isVideo) {
+        runCatching { localRenderer?.setMirror(isFrontCamera && !isScreenSharing) }
         onAttachVideoSinks(
             if (videoEnabled || isScreenSharing || call.isVideo) localRenderer else null,
             remoteRenderer
@@ -565,7 +566,7 @@ fun CallOverlay(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF0B0F17))
+                .background(Color(0xFF07080A))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -580,43 +581,25 @@ fun CallOverlay(
                 }
                 .testTag("call_overlay")
         ) {
-        // Multi-layered Soft Cloud atmospheric mesh background
+        // Minimalist pure-dark obsidian backdrop with subtle neutral depth vignette
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawRect(
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFF101927),
-                        Color(0xFF162436),
-                        Color(0xFF0E131D)
+                        Color(0xFF101216),
+                        Color(0xFF090A0D),
+                        Color(0xFF050608)
                     )
                 )
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(fluxColors.stripeMint.copy(alpha = 0.30f), Color.Transparent),
-                    center = Offset(size.width * 0.22f, size.height * 0.24f),
-                    radius = size.width * 0.85f
-                ),
-                radius = size.width * 0.85f,
-                center = Offset(size.width * 0.22f, size.height * 0.24f)
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(fluxColors.stripeLavender.copy(alpha = 0.28f), Color.Transparent),
-                    center = Offset(size.width * 0.82f, size.height * 0.65f),
-                    radius = size.width * 0.90f
-                ),
-                radius = size.width * 0.90f,
-                center = Offset(size.width * 0.82f, size.height * 0.65f)
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(primaryColor.copy(alpha = 0.16f), Color.Transparent),
-                    center = Offset(size.width * 0.5f, size.height * 0.44f),
+                    colors = listOf(Color.White.copy(alpha = 0.045f), Color.Transparent),
+                    center = Offset(size.width * 0.5f, size.height * 0.34f),
                     radius = size.width * 0.72f
                 ),
                 radius = size.width * 0.72f,
-                center = Offset(size.width * 0.5f, size.height * 0.44f)
+                center = Offset(size.width * 0.5f, size.height * 0.34f)
             )
         }
 
@@ -894,89 +877,11 @@ fun CallOverlay(
                 }
             }
 
-            if (call.phase != CallUiPhase.INCOMING_RINGING) {
-                Row(
-                    modifier = Modifier
-                        .widthIn(max = 460.dp)
-                        .fillMaxWidth()
-                        .padding(bottom = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(22.dp),
-                        color = if (isScreenSharing) Color(0xFF22C55E) else Color.White.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(22.dp))
-                            .clickable {
-                                if (isScreenSharing) {
-                                    onStopScreenShare()
-                                } else {
-                                    val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
-                                    if (mpm != null) {
-                                        screenShareLauncher.launch(mpm.createScreenCaptureIntent())
-                                    }
-                                }
-                            }
-                            .testTag("call_screen_share_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isScreenSharing) Icons.Rounded.StopScreenShare else Icons.Rounded.ScreenShare,
-                                contentDescription = "Демонстрация экрана",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = if (isScreenSharing) "Стоп экран" else "Экран",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White
-                            )
-                        }
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(22.dp),
-                        color = if (isNoiseSuppressionEnabled) primaryColor.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(22.dp))
-                            .clickable { onToggleNoiseSuppression(!isNoiseSuppressionEnabled) }
-                            .testTag("call_noise_suppression_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.GraphicEq,
-                                contentDescription = "Шумоподавление",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = if (isNoiseSuppressionEnabled) "Шумодав: Вкл" else "Шумодав: Выкл",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Glassmorphic floating control dock
+            // Minimalist dark floating control dock (Screen Share moved here, Noise Suppression removed)
             Surface(
-                shape = RoundedCornerShape(34.dp),
-                color = Color.White.copy(alpha = 0.12f),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                shape = RoundedCornerShape(32.dp),
+                color = Color(0xFF14161B).copy(alpha = 0.92f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
                 modifier = Modifier
                     .widthIn(max = 460.dp)
                     .fillMaxWidth()
@@ -985,7 +890,7 @@ fun CallOverlay(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                        .padding(horizontal = 10.dp, vertical = 14.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1017,11 +922,13 @@ fun CallOverlay(
                             }
                         )
                     } else {
+                        val compactSize = if (videoEnabled) 48 else 52
                         CallCircleButton(
                             icon = if (micMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
                             label = strings.muteMic,
-                            containerColor = if (micMuted) Color.White else Color.White.copy(alpha = 0.16f),
-                            contentColor = if (micMuted) Color(0xFF141820) else Color.White,
+                            containerColor = if (micMuted) Color.White else Color.White.copy(alpha = 0.11f),
+                            contentColor = if (micMuted) Color(0xFF0E1014) else Color.White,
+                            buttonSize = compactSize,
                             onClick = {
                                 micMuted = !micMuted
                                 onToggleMicMuted(micMuted)
@@ -1030,8 +937,9 @@ fun CallOverlay(
                         CallCircleButton(
                             icon = if (videoEnabled) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
                             label = strings.videoLabel,
-                            containerColor = if (videoEnabled) Color.White else Color.White.copy(alpha = 0.16f),
-                            contentColor = if (videoEnabled) Color(0xFF141820) else Color.White,
+                            containerColor = if (videoEnabled) Color.White else Color.White.copy(alpha = 0.11f),
+                            contentColor = if (videoEnabled) Color(0xFF0E1014) else Color.White,
+                            buttonSize = compactSize,
                             onClick = {
                                 val next = !videoEnabled
                                 if (next && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -1047,16 +955,36 @@ fun CallOverlay(
                             CallCircleButton(
                                 icon = Icons.Rounded.Cameraswitch,
                                 label = "Камера",
-                                containerColor = Color.White.copy(alpha = 0.16f),
+                                containerColor = Color.White.copy(alpha = 0.11f),
                                 contentColor = Color.White,
+                                buttonSize = compactSize,
                                 onClick = onSwitchCamera
                             )
                         }
                         CallCircleButton(
+                            icon = if (isScreenSharing) Icons.Rounded.StopScreenShare else Icons.Rounded.ScreenShare,
+                            label = if (isScreenSharing) "Стоп" else "Экран",
+                            containerColor = if (isScreenSharing) Color(0xFF22C55E) else Color.White.copy(alpha = 0.11f),
+                            contentColor = Color.White,
+                            buttonSize = compactSize,
+                            testTag = "call_screen_share_button",
+                            onClick = {
+                                if (isScreenSharing) {
+                                    onStopScreenShare()
+                                } else {
+                                    val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                                    if (mpm != null) {
+                                        screenShareLauncher.launch(mpm.createScreenCaptureIntent())
+                                    }
+                                }
+                            }
+                        )
+                        CallCircleButton(
                             icon = Icons.AutoMirrored.Rounded.VolumeUp,
                             label = strings.speakerOn,
-                            containerColor = if (speakerOn) Color.White else Color.White.copy(alpha = 0.16f),
-                            contentColor = if (speakerOn) Color(0xFF141820) else Color.White,
+                            containerColor = if (speakerOn) Color.White else Color.White.copy(alpha = 0.11f),
+                            contentColor = if (speakerOn) Color(0xFF0E1014) else Color.White,
+                            buttonSize = compactSize,
                             onClick = { speakerOn = !speakerOn }
                         )
                         CallCircleButton(
@@ -1064,6 +992,7 @@ fun CallOverlay(
                             label = strings.endCall,
                             containerColor = Color(0xFFE53935),
                             contentColor = Color.White,
+                            buttonSize = compactSize,
                             onClick = { onHangup(call.callId, elapsedSec, call.isVideo || videoEnabled) }
                         )
                     }
@@ -1109,6 +1038,7 @@ private fun CallCircleButton(
     containerColor: Color,
     contentColor: Color,
     buttonSize: Int = 56,
+    testTag: String? = null,
     onClick: () -> Unit
 ) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1119,17 +1049,23 @@ private fun CallCircleButton(
                 .size(buttonSize.dp)
                 .minimumInteractiveComponentSize()
                 .clip(CircleShape)
+                .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
                 .clickable(onClick = onClick)
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Icon(icon, contentDescription = label, tint = contentColor, modifier = Modifier.size(25.dp))
+                Icon(
+                    icon,
+                    contentDescription = label,
+                    tint = contentColor,
+                    modifier = Modifier.size(if (buttonSize <= 50) 22.dp else 25.dp)
+                )
             }
         }
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(5.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = Color.White.copy(alpha = 0.84f),
+            color = Color.White.copy(alpha = 0.80f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

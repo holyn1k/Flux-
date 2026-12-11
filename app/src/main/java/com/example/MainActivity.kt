@@ -1034,6 +1034,7 @@ fun FluxRootApp(
                         onLoadOlder = { cid, oldest -> viewModel.loadOlderMessages(cid, oldest) },
                         onMarkVisible = { cid, ids -> viewModel.markMessagesVisible(cid, ids) },
                         onTyping = { viewModel.sendTyping(it) },
+                        onTypingAction = { cid, action -> viewModel.sendTyping(cid, action) },
                         onSendText = { cid, txt, reply -> viewModel.sendTextMessage(cid, txt, reply) },
                         onSendFormatted = { cid, txt, ents, rep, silent, sched, online, topicId, threadId ->
                             viewModel.sendFormattedMessage(cid, txt, ents, rep, silent, sched, online, topicId, threadId)
@@ -1235,6 +1236,7 @@ fun FluxRootApp(
                         onFetchChatJoinRequests = { cid -> viewModel.fetchChatJoinRequests(cid) },
                         onHandleChatJoinRequest = { cid, uid, approve -> viewModel.handleChatJoinRequest(cid, uid, approve) },
                         onRevokeInviteLink = { cid -> viewModel.revokeChatInviteLink(cid) },
+                        onSetChatNoForwards = { cid, enabled -> viewModel.setChatNoForwards(cid, enabled) },
                         onSavePhoto = { url -> viewModel.saveUrlToGalleryOrDownloads(url, isVideo = false) },
                         onShowToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
                     )
@@ -1291,6 +1293,7 @@ fun FluxRootApp(
                         onFetchChatJoinRequests = { cid -> viewModel.fetchChatJoinRequests(cid) },
                         onHandleChatJoinRequest = { cid, uid, approve -> viewModel.handleChatJoinRequest(cid, uid, approve) },
                         onRevokeInviteLink = { cid -> viewModel.revokeChatInviteLink(cid) },
+                        onSetChatNoForwards = { cid, enabled -> viewModel.setChatNoForwards(cid, enabled) },
                         onSavePhoto = { url -> viewModel.saveUrlToGalleryOrDownloads(url, isVideo = false) },
                         onShowToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
                     )
@@ -1704,6 +1707,7 @@ fun FluxRootApp(
                         onLoadOlder = { cid, oldest -> viewModel.loadOlderMessages(cid, oldest) },
                         onMarkVisible = { cid, ids -> viewModel.markMessagesVisible(cid, ids) },
                         onTyping = { viewModel.sendTyping(it) },
+                        onTypingAction = { cid, action -> viewModel.sendTyping(cid, action) },
                         onSendText = { cid, txt, reply -> viewModel.sendTextMessage(cid, txt, reply) },
                         onSendPhotoUri = { cid, uri -> viewModel.sendPhotoUri(cid, uri) },
                         onSendDocumentUri = { cid, uri -> viewModel.sendDocumentUri(cid, uri) },
@@ -1903,7 +1907,7 @@ private fun FluxCallOverlaysHost(
         val callMediaConnected by viewModel.callMediaConnected.collectAsStateWithLifecycle()
         val callHasRemoteVideo by viewModel.callHasRemoteVideo.collectAsStateWithLifecycle()
         val callIsScreenSharing by viewModel.callIsScreenSharing.collectAsStateWithLifecycle()
-        val callNoiseSuppressionEnabled by viewModel.callNoiseSuppressionEnabled.collectAsStateWithLifecycle()
+        val callIsFrontCamera by viewModel.callIsFrontCamera.collectAsStateWithLifecycle()
         val callTransportStatus by viewModel.callTransportStatus.collectAsStateWithLifecycle()
         CallOverlay(
             call = call,
@@ -1911,7 +1915,7 @@ private fun FluxCallOverlaysHost(
             isMediaConnected = callMediaConnected,
             hasRemoteVideo = callHasRemoteVideo,
             isScreenSharing = callIsScreenSharing,
-            isNoiseSuppressionEnabled = callNoiseSuppressionEnabled,
+            isFrontCamera = callIsFrontCamera,
             transportStatus = callTransportStatus,
             eglContext = viewModel.getCallEglContext(),
             onAttachVideoSinks = { local, remote -> viewModel.attachCallVideoSinks(local, remote) },
@@ -1920,7 +1924,6 @@ private fun FluxCallOverlaysHost(
             onSwitchCamera = { viewModel.switchCallCamera() },
             onStartScreenShare = { data -> viewModel.startCallScreenShare(data) },
             onStopScreenShare = { viewModel.stopCallScreenShare() },
-            onToggleNoiseSuppression = { enabled -> viewModel.setCallNoiseSuppression(enabled) },
             onPermissionsGranted = { viewModel.onCallPermissionsGranted() },
             onAccept = { callId -> viewModel.acceptCall(callId) },
             onHangup = { callId, dur, isVid -> viewModel.discardCall(callId, dur, isVid) },

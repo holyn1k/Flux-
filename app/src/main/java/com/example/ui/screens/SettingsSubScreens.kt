@@ -2580,6 +2580,14 @@ fun PrivacySettingsScreen(
                             )
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                             PrivacyToggleRow(
+                                title = "Следить за онлайном",
+                                subtitle = "Запоминать, когда собеседник был в сети, даже если время скрыто",
+                                checked = prefs.privacyTrackOnline,
+                                testTag = "privacy_track_online_switch",
+                                onCheckedChange = { onUpdatePrivacyToggle("track_online", it) }
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                            PrivacyToggleRow(
                                 title = "Запретить скриншоты и запись",
                                 subtitle = "Скрывает экран flux на снимках и в списке недавних",
                                 checked = prefs.privacyBlockScreenshots,

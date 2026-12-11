@@ -121,7 +121,9 @@ data class MaxChat(
     val ownerId: Long = 0L,
     val adminIds: Set<Long> = emptySet(),
     val isAdmin: Boolean = false,
-    val canWrite: Boolean = true
+    val canWrite: Boolean = true,
+    val lastSeenSeconds: Long = 0L,
+    val noForwards: Boolean = false
 ) {
     val chatDescriptionText: String get() = description
 }

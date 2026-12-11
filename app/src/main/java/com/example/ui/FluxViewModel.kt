@@ -235,6 +235,10 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         .map { it.isScreenSharing }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
+    val callIsFrontCamera: StateFlow<Boolean> = callEngine.mediaState
+        .map { it.isFrontCamera }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
     val callNoiseSuppressionEnabled: StateFlow<Boolean> = callEngine.mediaState
         .map { it.isNoiseSuppressionEnabled }
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
@@ -334,6 +338,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             )
             max.setKeepDeletedMessages(initial.privacyKeepDeletedMessages)
             max.setKeepEditHistory(initial.privacyKeepEditHistory)
+            max.setPrivacyTrackOnline(initial.privacyTrackOnline)
             max.start(initial.activeAccountId)
         }
         viewModelScope.launch {
@@ -596,7 +601,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadMoreChats() {
-        viewModelScope.launch { max.refreshChats() }
+        viewModelScope.launch { max.loadMoreChats() }
     }
 
     fun watchChat(chatId: Long) {
@@ -633,8 +638,18 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun sendTyping(chatId: Long) {
-        max.sendTyping(chatId)
+    fun sendTyping(chatId: Long, actionType: String = "TEXT") {
+        max.sendTypingAction(chatId, actionType)
+    }
+
+    fun setChatNoForwards(chatId: Long, enabled: Boolean) {
+        viewModelScope.launch {
+            max.setChatNoForwards(chatId, enabled)
+            _toastMessage.tryEmit(
+                if (enabled) "Запрет копирования и пересылки включён"
+                else "Запрет копирования отключён"
+            )
+        }
     }
 
     fun sendTextMessage(chatId: Long, text: String, replyToId: Long? = null) {
@@ -644,6 +659,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sendPhotoUri(chatId: Long, uri: Uri, caption: String = "") {
         viewModelScope.launch(Dispatchers.IO) {
+            max.sendTypingAction(chatId, "PHOTO")
             val file = MaxUiHelpers.copyUriToTempFile(app, uri, "photo") ?: return@launch
             try {
                 max.sendAttachmentBytes(chatId, "PHOTO", file.name, "image/jpeg", file.readBytes(), caption)
@@ -683,6 +699,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                 _toastMessage.tryEmit("Не удалось прочитать выбранные медиа")
                 return@launch
             }
+            max.sendTypingAction(chatId, if (items.all { it.kind == "VIDEO" }) "VIDEO" else "PHOTO")
             max.sendMediaAlbumBytes(
                 chatId = chatId,
                 items = items,
@@ -710,6 +727,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             val detectedMime = app.contentResolver.getType(uri)?.takeIf { it.isNotBlank() }
                 ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
                 ?: "application/octet-stream"
+            max.sendTypingAction(chatId, "FILE")
             max.sendAttachmentBytesWithDuration(
                 chatId = chatId,
                 kind = "FILE",
@@ -734,6 +752,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             }
             val bytes = runCatching { f.readBytes() }.getOrNull() ?: return@launch
             if (bytes.isEmpty()) return@launch
+            max.sendTypingAction(chatId, "AUDIO")
             max.sendAttachmentBytesWithDuration(
                 chatId = chatId,
                 kind = "AUDIO",
@@ -1459,6 +1478,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             )
             max.setKeepDeletedMessages(p.privacyKeepDeletedMessages)
             max.setKeepEditHistory(p.privacyKeepEditHistory)
+            max.setPrivacyTrackOnline(p.privacyTrackOnline)
             if (key == "find_by_phone") {
                 max.updateServerPrivacy(
                     lastSeenMode = p.privacyLastSeen,
@@ -2050,9 +2070,17 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         val photos = max.fetchUserProfilePhotos(userId)
         val user = max.userById(userId) ?: resolved ?: return null
         val mergedPhotos = (photos + user.allPhotoUrls).distinct()
-        return user.toFullProfileUi().copy(
+        val observedSeen = max.observedLastOnlineSec(userId).toInt()
+        val baseProfile = user.toFullProfileUi()
+        val effectiveLastSeen = when {
+            baseProfile.lastSeenSeconds > 0 -> baseProfile.lastSeenSeconds
+            observedSeen > 0 -> observedSeen
+            else -> 0
+        }
+        return baseProfile.copy(
             avatarLocalPath = mergedPhotos.firstOrNull() ?: user.avatarUrl,
-            photoUrls = mergedPhotos
+            photoUrls = mergedPhotos,
+            lastSeenSeconds = effectiveLastSeen
         )
     }
 
@@ -2126,7 +2154,8 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             avatarLocalPath = allPhotos.firstOrNull() ?: c.avatarUrl,
             photoUrls = allPhotos,
             canEditInfo = c.isAdmin,
-            isVerified = c.isVerified
+            isVerified = c.isVerified,
+            noForwards = c.noForwards
         )
     }
 
@@ -2386,6 +2415,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             }
             val bytes = runCatching { f.readBytes() }.getOrNull() ?: return@launch
             if (bytes.isEmpty()) return@launch
+            max.sendTypingAction(chatId, "VIDEO_MSG")
             max.sendAttachmentBytesWithDuration(
                 chatId = chatId,
                 kind = "VIDEO",

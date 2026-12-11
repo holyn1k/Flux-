@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PersonAdd
@@ -67,6 +68,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -143,6 +145,7 @@ fun ProfileDetailScreen(
     onFetchChatJoinRequests: suspend (Long) -> List<JoinRequestUi> = { emptyList() },
     onHandleChatJoinRequest: suspend (Long, Long, Boolean) -> Boolean = { _, _, _ -> false },
     onRevokeInviteLink: (Long) -> Unit = {},
+    onSetChatNoForwards: (Long, Boolean) -> Unit = { _, _ -> },
     onSavePhoto: suspend (String) -> Boolean = { false },
     onShowToast: (String) -> Unit,
     initialUserId: Long = 0L
@@ -602,6 +605,46 @@ fun ProfileDetailScreen(
                                         Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text("Новая ссылка", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Lock,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Запретить копирование",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = "Блокирует копирование, пересылку и сохранение контента",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Switch(
+                                            checked = cp.noForwards,
+                                            onCheckedChange = { enabled ->
+                                                chatProfile = cp.copy(noForwards = enabled)
+                                                onSetChatNoForwards(chatId, enabled)
+                                            },
+                                            modifier = Modifier.testTag("profile_no_forwards_switch")
+                                        )
                                     }
                                 }
                             }

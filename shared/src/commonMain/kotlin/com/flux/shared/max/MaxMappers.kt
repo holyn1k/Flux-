@@ -241,7 +241,7 @@ object MaxMappers {
         val avatar = obj.str("baseIconUrl")
             ?: obj.str("iconUrl")
             ?: obj.str("avatarUrl")
-            ?: peerUser?.avatarUrl
+            ?: if (kind == MaxChatKind.DIALOG || kind == MaxChatKind.BOT) peerUser?.avatarUrl else null
 
         val chatOptions = obj.arr("options")?.mapNotNull {
             runCatching { it.jsonPrimitive.contentOrNull }.getOrNull()?.uppercase()
@@ -387,6 +387,17 @@ object MaxMappers {
             obj.str("url")
         ).firstOrNull { it.isNotBlank() }.orEmpty()
 
+        val noForwards = "NO_FORWARDS" in chatOptions ||
+            "NO_FORWARD" in chatOptions ||
+            "PROTECT_CONTENT" in chatOptions ||
+            "RESTRICT_SAVING" in chatOptions ||
+            "NO_COPY" in chatOptions ||
+            (obj.boolOrNull("noForwards") == true) ||
+            (obj.boolOrNull("protectContent") == true) ||
+            (obj.obj("options")?.boolOrNull("NO_FORWARDS") == true) ||
+            (obj.obj("options")?.boolOrNull("PROTECT_CONTENT") == true) ||
+            (obj.obj("options")?.boolOrNull("RESTRICT_SAVING") == true)
+
         return MaxChat(
             id = id,
             title = title,
@@ -400,15 +411,15 @@ object MaxMappers {
             isArchived = isArchived,
             isLastOutgoing = parsedLastMsg?.isOutgoing == true,
             isLastRead = parsedLastMsg?.isRead ?: false,
-            peerUserId = peerId,
-            isOnline = peerUser?.isOnline == true,
+            peerUserId = if (kind == MaxChatKind.DIALOG || kind == MaxChatKind.BOT) peerId else null,
+            isOnline = if (kind == MaxChatKind.DIALOG || kind == MaxChatKind.BOT) (peerUser?.isOnline == true) else false,
             isVerified = isVerified,
             memberCount = memberCount,
             description = obj.str("description").orEmpty(),
             inviteLink = resolvedInviteLink,
             folderIds = folderIds,
             orderScore = lastTs,
-            webAppUrl = chatWebAppUrl,
+            webAppUrl = if (kind == MaxChatKind.DIALOG || kind == MaxChatKind.BOT) chatWebAppUrl else null,
             pinnedMessageId = pinnedMessageId,
             draftText = draftText,
             lastMessageTimestampMs = rawLastMsgMs,
@@ -418,7 +429,9 @@ object MaxMappers {
             ownerId = ownerId,
             adminIds = adminIds,
             isAdmin = isAdmin,
-            canWrite = canWrite
+            canWrite = canWrite,
+            lastSeenSeconds = if (kind == MaxChatKind.DIALOG || kind == MaxChatKind.BOT) (peerUser?.lastSeenSeconds ?: 0L) else 0L,
+            noForwards = noForwards
         )
     }
 
@@ -589,6 +602,28 @@ object MaxMappers {
         // Strip photo attachments for Flux GIF messages so the client renders only the animated GIF bubble.
         if (FluxGifProtocol.isGifMessage(text) && attachments.isNotEmpty()) {
             attachments = attachments.filterNot { it is MaxAttachment.Photo }
+        }
+
+        // Extract human-readable text for CONTROL, SHARE, STORY, PRESENT, APP, or other server attachments
+        // so messages never render as blank empty bubbles with only a timestamp.
+        if (text.isBlank() && attachments.isEmpty()) {
+            val fallbackAttachText = extractFallbackTextFromAttaches(obj.arr("attaches"), usersById)
+                .ifBlank {
+                    obj.obj("link")?.obj("message")?.arr("attaches")?.let {
+                        extractFallbackTextFromAttaches(it, usersById)
+                    }.orEmpty()
+                }
+            if (fallbackAttachText.isNotBlank()) {
+                text = fallbackAttachText
+            } else if (inlineButtons.isNotEmpty()) {
+                text = "Интерактивное сообщение"
+            }
+        } else if (text.isBlank()) {
+            // Even when a SHARE attach accompanies a Photo preview, preserve its title/url if text is empty
+            val shareText = extractShareTextFromAttaches(obj.arr("attaches"))
+            if (shareText.isNotBlank()) {
+                text = shareText
+            }
         }
 
         val reactions = parseReactions(obj.obj("reactionInfo") ?: obj.obj("reactions"))
@@ -832,15 +867,41 @@ object MaxMappers {
                         )
                     )
                 }
-                "AUDIO" -> {
+                "AUDIO", "VOICE", "AUDIO_MESSAGE", "VOICE_MESSAGE", "MUSIC" -> {
+                    val audioTypeUpper = obj.str("audioType")?.uppercase().orEmpty()
+                    val isMusic = type == "MUSIC" || audioTypeUpper == "MUSIC" || audioTypeUpper == "TRACK"
                     attaches.add(
                         MaxAttachment.Audio(
                             audioId = obj.longOrNull("audioId") ?: obj.longOrNull("id") ?: obj.longOrNull("fileId") ?: 0L,
                             url = obj.str("url") ?: obj.str("audioUrl") ?: obj.str("mp3Url") ?: obj.str("baseUrl"),
                             durationSec = normalizeDurationSec(obj.longOrNull("duration")),
-                            isVoice = (obj.str("audioType")?.uppercase() != "MUSIC"),
+                            isVoice = !isMusic,
                             title = obj.str("title").orEmpty(),
-                            performer = obj.str("artist").orEmpty(),
+                            performer = obj.str("artist") ?: obj.str("performer") ?: "",
+                            token = obj.str("token").orEmpty()
+                        )
+                    )
+                }
+                "GIF", "ANIMATION" -> {
+                    val vidId = obj.longOrNull("videoId") ?: obj.longOrNull("id") ?: 0L
+                    val embeddedUrl = obj.str("url")
+                        ?: obj.str("mp4Url")
+                        ?: obj.str("baseUrl")
+                        ?: obj.str("gifUrl")
+                        ?: obj.obj("urls")?.let { uObj ->
+                            uObj.str("MP4_480") ?: uObj.str("MP4_360") ?: uObj.str("MP4_720")
+                                ?: uObj.values.firstOrNull()?.let { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }
+                        }
+                    attaches.add(
+                        MaxAttachment.Video(
+                            videoId = vidId,
+                            url = embeddedUrl,
+                            thumbUrl = obj.str("thumbnail") ?: obj.str("previewUrl") ?: obj.str("baseThumbUrl"),
+                            durationSec = normalizeDurationSec(obj.longOrNull("duration")).coerceIn(1, 5),
+                            width = obj.intOrNull("width") ?: 0,
+                            height = obj.intOrNull("height") ?: 0,
+                            isVideoNote = false,
+                            hasSpoiler = obj.boolOrNull("spoiler") ?: false,
                             token = obj.str("token").orEmpty()
                         )
                     )
@@ -850,7 +911,7 @@ object MaxMappers {
                         MaxAttachment.File(
                             fileId = obj.longOrNull("fileId") ?: obj.longOrNull("id") ?: 0L,
                             url = obj.str("url") ?: obj.str("downloadUrl"),
-                            fileName = obj.str("name") ?: "file",
+                            fileName = sanitizeUploadedFileName(obj.str("name") ?: "file"),
                             sizeBytes = obj.longOrNull("size") ?: 0L,
                             token = obj.str("token").orEmpty()
                         )
@@ -1062,9 +1123,149 @@ object MaxMappers {
                         }
                     }
                 }
+                "SHARE" -> {
+                    val shareImg = obj.obj("image")
+                    val imgUrl = shareImg?.str("baseUrl") ?: shareImg?.str("url") ?: obj.str("imageUrl")
+                    if (!imgUrl.isNullOrBlank()) {
+                        attaches.add(
+                            MaxAttachment.Photo(
+                                url = imgUrl,
+                                photoToken = shareImg?.str("photoToken").orEmpty(),
+                                width = shareImg?.intOrNull("width") ?: 0,
+                                height = shareImg?.intOrNull("height") ?: 0
+                            )
+                        )
+                    }
+                }
+                "REPLY_KEYBOARD" -> {
+                    val rows = obj.arr("buttons") ?: obj.obj("keyboard")?.arr("buttons")
+                    if (rows != null) {
+                        for (rowEl in rows) {
+                            val rowArr = rowEl as? JsonArray ?: continue
+                            val row = rowArr.mapNotNull { btnEl ->
+                                val bObj = btnEl.asObjOrNull() ?: return@mapNotNull null
+                                val text = bObj.str("text") ?: bObj.str("title") ?: return@mapNotNull null
+                                MaxInlineButton(
+                                    text = text,
+                                    type = bObj.str("type")?.uppercase() ?: "CALLBACK",
+                                    payload = bObj.str("payload") ?: text,
+                                    url = bObj.str("url").orEmpty()
+                                )
+                            }
+                            if (row.isNotEmpty()) buttonRows.add(row)
+                        }
+                    }
+                }
             }
         }
         return attaches to buttonRows
+    }
+
+    /**
+     * Strips broken MAX Content-Disposition artifacts like `"report.pdf"; filename*=UTF-8''report.pdf`.
+     */
+    fun sanitizeUploadedFileName(raw: String): String {
+        var name = raw.trim()
+        val rfcIdx = name.indexOf("; filename*=", ignoreCase = true)
+        if (rfcIdx > 0) {
+            name = name.substring(0, rfcIdx).trim()
+        }
+        val semiIdx = name.indexOf("; filename=", ignoreCase = true)
+        if (semiIdx > 0) {
+            name = name.substring(0, semiIdx).trim()
+        }
+        if (name.length >= 2 && name.startsWith("\"") && name.endsWith("\"")) {
+            name = name.substring(1, name.length - 1).trim()
+        }
+        return name.ifBlank { "file" }
+    }
+
+    private fun extractShareTextFromAttaches(arr: JsonArray?): String {
+        if (arr == null) return ""
+        for (el in arr) {
+            val obj = el.asObjOrNull() ?: continue
+            val type = (obj.str("_type") ?: obj.str("type"))?.uppercase().orEmpty()
+            if (type == "SHARE") {
+                val title = obj.str("title").orEmpty().trim()
+                val body = (obj.str("text") ?: obj.str("description")).orEmpty().trim()
+                val url = obj.str("url").orEmpty().trim()
+                val parts = listOf(title, body, url).filter { it.isNotBlank() }.distinct()
+                if (parts.isNotEmpty()) return parts.joinToString("\n")
+            }
+        }
+        return ""
+    }
+
+    private fun extractFallbackTextFromAttaches(arr: JsonArray?, usersById: Map<Long, MaxUser>): String {
+        if (arr == null) return ""
+        val parts = mutableListOf<String>()
+        for (el in arr) {
+            val obj = el.asObjOrNull() ?: continue
+            val type = (obj.str("_type") ?: obj.str("type"))?.uppercase().orEmpty()
+            when (type) {
+                "CONTROL" -> {
+                    val event = (obj.str("event") ?: obj.str("controlType") ?: "").uppercase()
+                    val title = obj.str("title").orEmpty().trim()
+                    val uid = obj.longOrNull("userId")
+                        ?: obj.arr("userIds")?.firstOrNull()?.let { runCatching { it.jsonPrimitive.longOrNull }.getOrNull() }
+                        ?: 0L
+                    val targetName = usersById[uid]?.fullName?.takeIf { it.isNotBlank() }
+                    val controlText = when (event) {
+                        "NEW", "CREATE", "CHAT_CREATED" -> if (title.isNotBlank()) "Создал(а) чат «$title»" else "Создал(а) чат"
+                        "ADD" -> if (targetName != null) "Добавил(а) участника: $targetName" else "Добавил(а) участника"
+                        "REMOVE" -> if (targetName != null) "Удалил(а) участника: $targetName" else "Удалил(а) участника"
+                        "LEAVE" -> "Покинул(а) чат"
+                        "JOIN_BY_LINK", "JOIN" -> "Присоединился(лась) по ссылке"
+                        "TITLE" -> if (title.isNotBlank()) "Изменил(а) название на «$title»" else "Изменил(а) название чата"
+                        "ICON", "PHOTO" -> "Обновил(а) фото чата"
+                        "PIN_MESSAGE", "PIN" -> "Закрепил(а) сообщение"
+                        "UNPIN_MESSAGE", "UNPIN" -> "Открепил(а) сообщение"
+                        "HELLO", "SYSTEM" -> obj.str("message") ?: obj.str("text") ?: "Системное сообщение"
+                        "CALL" -> "Звонок в чате"
+                        else -> obj.str("message") ?: obj.str("text") ?: title.ifBlank { "Событие чата" }
+                    }
+                    parts.add(controlText)
+                }
+                "SHARE" -> {
+                    val title = obj.str("title").orEmpty().trim()
+                    val body = (obj.str("text") ?: obj.str("description")).orEmpty().trim()
+                    val url = obj.str("url").orEmpty().trim()
+                    val line = listOf(title, body, url).filter { it.isNotBlank() }.distinct().joinToString("\n")
+                    if (line.isNotBlank()) parts.add(line)
+                }
+                "PRESENT", "GIFT" -> {
+                    val title = obj.str("title") ?: obj.str("name") ?: ""
+                    parts.add(if (title.isNotBlank()) "🎁 Подарок: $title" else "🎁 Подарок")
+                }
+                "STORY", "MOMENT" -> {
+                    val caption = obj.str("text") ?: obj.str("caption") ?: ""
+                    parts.add(if (caption.isNotBlank()) "✨ История: $caption" else "✨ История")
+                }
+                "VIDEO_CONFERENCE", "GROUP_CALL", "CALL_CONFERENCE" -> {
+                    val url = obj.str("joinLink") ?: obj.str("url") ?: ""
+                    parts.add(if (url.isNotBlank()) "📹 Групповой звонок\n$url" else "📹 Групповой звонок")
+                }
+                "WIDGET", "APP", "MINI_APP", "WEB_APP" -> {
+                    val title = obj.str("title") ?: obj.str("name") ?: "Мини-приложение"
+                    val url = obj.str("url") ?: obj.str("appUrl") ?: ""
+                    parts.add(if (url.isNotBlank()) "🧩 $title\n$url" else "🧩 $title")
+                }
+                "INLINE_KEYBOARD", "KEYBOARD", "BUTTONS", "REPLY_KEYBOARD" -> {
+                    // Handled separately
+                }
+                else -> {
+                    val title = obj.str("title") ?: obj.str("name") ?: obj.str("text") ?: obj.str("description") ?: ""
+                    val url = obj.str("url") ?: obj.str("link") ?: ""
+                    val combined = listOf(title.trim(), url.trim()).filter { it.isNotBlank() }.joinToString("\n")
+                    if (combined.isNotBlank()) {
+                        parts.add(combined)
+                    } else if (type.isNotBlank()) {
+                        parts.add("Вложение ($type)")
+                    }
+                }
+            }
+        }
+        return parts.joinToString("\n")
     }
 
     fun applyPollState(poll: MaxAttachment.Poll, stateObj: JsonObject): MaxAttachment.Poll {

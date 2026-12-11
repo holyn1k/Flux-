@@ -360,6 +360,17 @@ fun ChatsScreen(
     LaunchedEffect(archivedChats.isEmpty()) {
         if (archivedChats.isEmpty()) archiveRevealed = false
     }
+    LaunchedEffect(chatsListState, chats.size) {
+        androidx.compose.runtime.snapshotFlow {
+            val info = chatsListState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible to info.totalItemsCount
+        }.collect { (lastVisible, total) ->
+            if (total >= 8 && lastVisible >= total - 4 && searchQuery.isBlank()) {
+                onLoadMoreChats()
+            }
+        }
+    }
 
     val archivePullNestedScroll = remember(chatsListState, archivedChats.isNotEmpty()) {
         object : NestedScrollConnection {

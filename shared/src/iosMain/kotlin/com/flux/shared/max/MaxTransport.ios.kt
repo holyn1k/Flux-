@@ -399,8 +399,7 @@ actual suspend fun platformHttpUpload(
     val url = NSURL.URLWithString(uploadUrl) ?: return null
     val originalClean = fileName.replace("\"", "").replace("\r", "").replace("\n", "").trim().ifBlank { "file.bin" }
     val asciiName = iosAsciiSafeFileName(originalClean)
-    val encodedUtf8Name = iosRfc5987Encode(originalClean)
-    val contentDispositionHeader = "attachment; filename=\"$asciiName\"; filename*=UTF-8''$encodedUtf8Name"
+    val contentDispositionHeader = "attachment; filename=$asciiName"
     val urlLower = uploadUrl.lowercase()
     val isFileEndpoint = urlLower.contains("fu.") || urlLower.contains("uploadfile")
     val isImage = mimeType.startsWith("image/", ignoreCase = true) &&
@@ -420,7 +419,7 @@ actual suspend fun platformHttpUpload(
 
         val request = NSMutableURLRequest.requestWithURL(url)
         request.setHTTPMethod("POST")
-        request.setTimeoutInterval(90.0)
+        request.setTimeoutInterval(180.0)
         request.setValue("multipart/form-data; boundary=$boundary", forHTTPHeaderField = "Content-Type")
         request.setValue(MaxEndpoints.ORIGIN, forHTTPHeaderField = "Origin")
         request.setValue(MaxEndpoints.DEFAULT_MOBILE_USER_AGENT, forHTTPHeaderField = "User-Agent")
@@ -432,7 +431,7 @@ actual suspend fun platformHttpUpload(
         val endByte = (bytes.size - 1).coerceAtLeast(0)
         val request = NSMutableURLRequest.requestWithURL(url)
         request.setHTTPMethod("POST")
-        request.setTimeoutInterval(90.0)
+        request.setTimeoutInterval(180.0)
         request.setValue("application/octet-stream", forHTTPHeaderField = "Content-Type")
         request.setValue(contentDispositionHeader, forHTTPHeaderField = "Content-Disposition")
         if (includeContentRange) {

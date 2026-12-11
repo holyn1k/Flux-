@@ -57,6 +57,7 @@ data class MaxMediaState(
     val hasRemoteVideo: Boolean = false,
     val isScreenSharing: Boolean = false,
     val isNoiseSuppressionEnabled: Boolean = true,
+    val isFrontCamera: Boolean = true,
     val transportStatus: String = ""
 )
 
@@ -896,6 +897,7 @@ class MaxCallEngine(
                 videoCapturer?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
                     override fun onCameraSwitchDone(isFrontCamera: Boolean) {
                         isFrontCameraFacing = isFrontCamera
+                        _mediaState.update { it.copy(isFrontCamera = isFrontCamera) }
                     }
 
                     override fun onCameraSwitchError(errorDescription: String?) {}
@@ -1071,35 +1073,9 @@ class MaxCallEngine(
             val capturer = enumerator.createCapturer(camName, null) ?: return
             val helper = SurfaceTextureHelper.create("MaxCallCapture", eglCtx)
             val vSource = pcf.createVideoSource(capturer.isScreencast)
-            val delegateObserver = vSource.capturerObserver
-            val mirrorNormalizingObserver = object : CapturerObserver {
-                override fun onCapturerStarted(success: Boolean) = delegateObserver.onCapturerStarted(success)
-                override fun onCapturerStopped() = delegateObserver.onCapturerStopped()
-                override fun onFrameCaptured(frame: VideoFrame) {
-                    if (!isFrontCameraFacing) {
-                        delegateObserver.onFrameCaptured(frame)
-                        return
-                    }
-                    val buf = frame.buffer
-                    if (buf is TextureBufferImpl) {
-                        val flipMatrix = android.graphics.Matrix().apply {
-                            preTranslate(0.5f, 0.5f)
-                            preScale(-1f, 1f)
-                            preTranslate(-0.5f, -0.5f)
-                        }
-                        val flippedBuf = buf.applyTransformMatrix(flipMatrix, buf.width, buf.height)
-                        val flippedFrame = VideoFrame(flippedBuf, frame.rotation, frame.timestampNs)
-                        try {
-                            delegateObserver.onFrameCaptured(flippedFrame)
-                        } finally {
-                            flippedFrame.release()
-                        }
-                    } else {
-                        delegateObserver.onFrameCaptured(frame)
-                    }
-                }
-            }
-            capturer.initialize(helper, context.applicationContext, mirrorNormalizingObserver)
+            // Pass frames directly to WebRTC without pre-rotation matrix flips
+            // (pre-scaling X before 270° sensor rotation flipped portrait video upside down).
+            capturer.initialize(helper, context.applicationContext, vSource.capturerObserver)
             capturer.startCapture(640, 480, 24)
 
             val vTrack = pcf.createVideoTrack("ARDAMSv0", vSource)
@@ -1111,7 +1087,7 @@ class MaxCallEngine(
             surfaceTextureHelper = helper
             videoSource = vSource
             videoTrack = vTrack
-            _mediaState.update { it.copy(hasLocalVideo = true) }
+            _mediaState.update { it.copy(hasLocalVideo = true, isFrontCamera = isFrontCameraFacing) }
         }
     }
 

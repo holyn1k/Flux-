@@ -75,8 +75,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Close
@@ -147,6 +153,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
@@ -784,103 +791,358 @@ fun VideoNoteBubble(
     val playableLocal = videoNote.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
     val playableRemote = videoNote.remoteUrl?.takeIf { it.isNotBlank() } ?: resolvedUrl
     val playableSource = playableLocal ?: playableRemote
+
+    // Keep player alive once activated so pausing freezes the exact frame and resuming continues seamlessly
+    var activated by remember(videoNote.fileId, playableSource) { mutableStateOf(false) }
     var playing by remember(videoNote.fileId, playableSource) { mutableStateOf(false) }
+    var isSpeed2x by remember(videoNote.fileId, playableSource) { mutableStateOf(false) }
+    var isScrubbing by remember(videoNote.fileId, playableSource) { mutableStateOf(false) }
+    var scrubFraction by remember(videoNote.fileId, playableSource) { mutableStateOf(0f) }
+    var currentPosMs by remember(videoNote.fileId, playableSource) { mutableLongStateOf(0L) }
+    var durationMs by remember(videoNote.fileId, playableSource) {
+        mutableLongStateOf((videoNote.durationSec.coerceAtLeast(1)) * 1000L)
+    }
     var transcriptExpanded by remember(messageId, videoNote.remoteId) { mutableStateOf(true) }
     val primaryColor = MaterialTheme.colorScheme.primary
+
+    val circleSize by animateDpAsState(
+        targetValue = if (activated && playing) 244.dp else if (activated) 222.dp else 196.dp,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "video_note_size"
+    )
+    val ringExtraDp = if (activated) 16.dp else 0.dp
+
+    // Create & keep ExoPlayer while activated (NOT destroyed on pause!)
+    val activePlayer = remember(activated, playableSource) {
+        if (!activated || playableSource == null) null
+        else {
+            val uri = if (playableSource.startsWith("http", ignoreCase = true)) {
+                Uri.parse(playableSource)
+            } else {
+                Uri.fromFile(File(playableSource))
+            }
+            ExoPlayer.Builder(context).build().apply {
+                setMediaItem(MediaItem.fromUri(uri))
+                repeatMode = Player.REPEAT_MODE_ONE
+                prepare()
+                playWhenReady = true
+            }
+        }
+    }
+
+    DisposableEffect(activePlayer) {
+        onDispose { activePlayer?.release() }
+    }
+
+    LaunchedEffect(activePlayer, playing) {
+        activePlayer?.playWhenReady = playing
+    }
+
+    LaunchedEffect(activePlayer, isSpeed2x) {
+        activePlayer?.setPlaybackParameters(PlaybackParameters(if (isSpeed2x) 2.0f else 1.0f))
+    }
+
+    LaunchedEffect(activePlayer, playing, isScrubbing) {
+        val player = activePlayer ?: return@LaunchedEffect
+        while (true) {
+            val d = player.duration
+            if (d > 0L) durationMs = d
+            if (!isScrubbing) {
+                currentPosMs = player.currentPosition.coerceAtLeast(0L)
+            }
+            kotlinx.coroutines.delay(if (playing) 80L else 250L)
+        }
+    }
+
+    val latestPlayableSource by rememberUpdatedState(playableSource)
+    val latestActivated by rememberUpdatedState(activated)
+    val latestPlaying by rememberUpdatedState(playing)
+    val latestPlayer by rememberUpdatedState(activePlayer)
+    val latestDurationMs by rememberUpdatedState(durationMs)
+
+    val progressFraction = if (isScrubbing) {
+        scrubFraction
+    } else {
+        (currentPosMs.toFloat() / durationMs.coerceAtLeast(1000L).toFloat()).coerceIn(0f, 1f)
+    }
+
+    val triggerActivateOrToggle: () -> Unit = {
+        if (latestPlayableSource != null) {
+            if (!latestActivated) {
+                activated = true
+                playing = true
+            } else {
+                playing = !latestPlaying
+            }
+        } else if (onResolveUrl != null && !resolving) {
+            resolving = true
+            scope.launch {
+                val fetched = runCatching { onResolveUrl() }.getOrNull()
+                resolving = false
+                if (!fetched.isNullOrBlank()) {
+                    resolvedUrl = fetched
+                    activated = true
+                    playing = true
+                } else {
+                    onDownloadFile(videoNote.fileId)
+                }
+            }
+        } else {
+            onDownloadFile(videoNote.fileId)
+        }
+    }
 
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             modifier = Modifier
-                .size(196.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .clickable {
-                    if (playableSource != null) {
-                        playing = !playing
-                    } else if (onResolveUrl != null && !resolving) {
-                        resolving = true
-                        scope.launch {
-                            val fetched = runCatching { onResolveUrl() }.getOrNull()
-                            resolving = false
-                            if (!fetched.isNullOrBlank()) {
-                                resolvedUrl = fetched
-                                playing = true
-                            } else {
-                                onDownloadFile(videoNote.fileId)
-                            }
+                .size(circleSize + ringExtraDp)
+                .pointerInput(videoNote.fileId, playableSource) {
+                    val touchSlopPx = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val downPos = down.position
+                        val cx = size.width / 2f
+                        val cy = size.height / 2f
+                        val outerRadius = minOf(cx, cy).coerceAtLeast(1f)
+                        val distFromCenter = kotlin.math.hypot(
+                            (downPos.x - cx).toDouble(),
+                            (downPos.y - cy).toDouble()
+                        ).toFloat()
+
+                        fun angleToFraction(pos: Offset): Float {
+                            val angleRad = kotlin.math.atan2(
+                                (pos.y - cy).toDouble(),
+                                (pos.x - cx).toDouble()
+                            )
+                            // Shift so -90 deg (12 o'clock) = 0.0, clockwise to 1.0
+                            val deg = (Math.toDegrees(angleRad) + 90.0 + 360.0) % 360.0
+                            return (deg / 360.0).toFloat().coerceIn(0f, 1f)
                         }
-                    } else {
-                        onDownloadFile(videoNote.fileId)
+
+                        var startedScrub = latestActivated && distFromCenter >= outerRadius * 0.74f
+                        if (startedScrub) {
+                            val frac = angleToFraction(downPos)
+                            isScrubbing = true
+                            scrubFraction = frac
+                            val seekMs = (frac * latestDurationMs).toLong()
+                            currentPosMs = seekMs
+                            latestPlayer?.seekTo(seekMs)
+                            down.consume()
+                        }
+
+                        var dragged = startedScrub
+                        var activated2x = false
+                        val holdJob = if (latestActivated && latestPlaying && !startedScrub) {
+                            scope.launch {
+                                kotlinx.coroutines.delay(260L)
+                                if (!dragged && latestPlaying) {
+                                    activated2x = true
+                                    isSpeed2x = true
+                                }
+                            }
+                        } else null
+
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                    ?: event.changes.firstOrNull()
+                                    ?: break
+                                if (!change.pressed) {
+                                    if (!dragged && !activated2x) {
+                                        triggerActivateOrToggle()
+                                    }
+                                    break
+                                }
+                                val moveDist = kotlin.math.hypot(
+                                    (change.position.x - downPos.x).toDouble(),
+                                    (change.position.y - downPos.y).toDouble()
+                                ).toFloat()
+                                if (!dragged && latestActivated && moveDist > touchSlopPx * 1.4f && !activated2x) {
+                                    dragged = true
+                                    holdJob?.cancel()
+                                    isScrubbing = true
+                                }
+                                if (dragged && latestActivated) {
+                                    val frac = angleToFraction(change.position)
+                                    scrubFraction = frac
+                                    val seekMs = (frac * latestDurationMs).toLong()
+                                    currentPosMs = seekMs
+                                    latestPlayer?.seekTo(seekMs)
+                                    change.consume()
+                                }
+                            }
+                        } finally {
+                            holdJob?.cancel()
+                            if (isSpeed2x) isSpeed2x = false
+                            if (isScrubbing) isScrubbing = false
+                        }
                     }
                 },
             contentAlignment = Alignment.Center
         ) {
-            if (playing && playableSource != null) {
-                val player = remember(playableSource) {
-                    val uri = if (playableSource.startsWith("http", ignoreCase = true)) {
-                        Uri.parse(playableSource)
-                    } else {
-                        Uri.fromFile(File(playableSource))
-                    }
-                    ExoPlayer.Builder(context).build().apply {
-                        setMediaItem(MediaItem.fromUri(uri))
-                        repeatMode = Player.REPEAT_MODE_ONE
-                        prepare()
-                        playWhenReady = true
-                    }
-                }
-                DisposableEffect(player) {
-                    onDispose { player.release() }
-                }
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            this.player = player
-                            useController = false
-                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                            layoutParams = FrameLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                val thumb = videoNote.thumbnailPath?.takeIf { it.isNotBlank() }
-                val thumbModel: Any? = when {
-                    thumb == null -> null
-                    thumb.startsWith("http", ignoreCase = true) -> thumb
-                    File(thumb).exists() -> File(thumb)
-                    else -> null
-                }
-                if (thumbModel != null) {
-                    Image(
-                        painter = rememberAsyncImagePainter(model = thumbModel),
-                        contentDescription = strings.videoNoteLabel,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+            // Interactive circular progress & seek ring around the video circle
+            if (activated) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val strokePx = if (isScrubbing) 5.dp.toPx() else 3.5.dp.toPx()
+                    val pad = strokePx / 2f + 1.dp.toPx()
+                    val arcSize = Size(size.width - pad * 2f, size.height - pad * 2f)
+                    val topLeft = Offset(pad, pad)
+                    drawArc(
+                        color = primaryColor.copy(alpha = 0.22f),
+                        startAngle = -90f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                    )
+                    drawArc(
+                        color = primaryColor,
+                        startAngle = -90f,
+                        sweepAngle = (progressFraction * 360f).coerceIn(0f, 360f),
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                    )
+                    // Draggable thumb knob on the circular progress ring
+                    val thumbAngleRad = Math.toRadians((progressFraction * 360.0) - 90.0)
+                    val ringRadius = arcSize.width / 2f
+                    val centerX = size.width / 2f
+                    val centerY = size.height / 2f
+                    val thumbX = centerX + (ringRadius * kotlin.math.cos(thumbAngleRad)).toFloat()
+                    val thumbY = centerY + (ringRadius * kotlin.math.sin(thumbAngleRad)).toFloat()
+                    drawCircle(
+                        color = primaryColor,
+                        radius = if (isScrubbing) 6.5.dp.toPx() else 4.5.dp.toPx(),
+                        center = Offset(thumbX, thumbY)
+                    )
+                    drawCircle(
+                        color = Color.White,
+                        radius = if (isScrubbing) 3.dp.toPx() else 2.dp.toPx(),
+                        center = Offset(thumbX, thumbY)
                     )
                 }
-                Surface(
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.52f),
-                    modifier = Modifier.size(52.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (resolving) {
-                            CircularProgressIndicator(
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(circleSize)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                if (activated && activePlayer != null) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                this.player = activePlayer
+                                useController = false
+                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                layoutParams = FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                            }
+                        },
+                        update = { view ->
+                            if (view.player !== activePlayer) {
+                                view.player = activePlayer
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    // Translucent play badge when paused so user knows it can resume from current frame
+                    if (!playing && !isScrubbing) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.50f),
+                            modifier = Modifier.size(54.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = strings.videoNoteLabel,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
+                        }
+                    }
+                    // Speed 2x indicator badge while holding
+                    if (isSpeed2x) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color.Black.copy(alpha = 0.72f),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 14.dp)
+                        ) {
+                            Text(
+                                text = "2x ⏩",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
                                 color = Color.White,
-                                strokeWidth = 2.5.dp,
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
-                        } else {
-                            Icon(
-                                imageVector = if (playableSource != null) Icons.Rounded.PlayArrow else Icons.Rounded.Download,
-                                contentDescription = strings.videoNoteLabel,
-                                tint = Color.White,
-                                modifier = Modifier.size(28.dp)
+                        }
+                    }
+                    // Live seek time overlay while scrubbing the circular ring
+                    if (isScrubbing) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color.Black.copy(alpha = 0.78f),
+                            modifier = Modifier.align(Alignment.Center)
+                        ) {
+                            Text(
+                                text = "${MaxUiHelpers.formatDuration((currentPosMs / 1000L).toInt())} / ${MaxUiHelpers.formatDuration((durationMs / 1000L).toInt())}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
+                        }
+                    }
+                } else {
+                    val thumb = videoNote.thumbnailPath?.takeIf { it.isNotBlank() }
+                    val thumbModel: Any? = when {
+                        thumb == null -> null
+                        thumb.startsWith("http", ignoreCase = true) -> thumb
+                        File(thumb).exists() -> File(thumb)
+                        else -> null
+                    }
+                    if (thumbModel != null) {
+                        Image(
+                            painter = rememberAsyncImagePainter(model = thumbModel),
+                            contentDescription = strings.videoNoteLabel,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.52f),
+                        modifier = Modifier.size(52.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (resolving) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (playableSource != null) Icons.Rounded.PlayArrow else Icons.Rounded.Download,
+                                    contentDescription = strings.videoNoteLabel,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -895,8 +1157,15 @@ fun VideoNoteBubble(
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
             ) {
+                val timeLabel = if (activated) {
+                    val elapsedSec = (currentPosMs / 1000L).toInt().coerceAtLeast(0)
+                    val totalSec = (durationMs / 1000L).toInt().coerceAtLeast(videoNote.durationSec)
+                    "📹 ${MaxUiHelpers.formatDuration(elapsedSec)} / ${MaxUiHelpers.formatDuration(totalSec)}"
+                } else {
+                    "📹 ${MaxUiHelpers.formatDuration(videoNote.durationSec)}"
+                }
                 Text(
-                    text = "📹 ${MaxUiHelpers.formatDuration(videoNote.durationSec)}",
+                    text = timeLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)

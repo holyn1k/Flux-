@@ -141,7 +141,9 @@ data class ChatItemUi(
     val commentsEnabled: Boolean = false,
     val isAdmin: Boolean = false,
     val canWrite: Boolean = true,
-    val isArchived: Boolean = false
+    val isArchived: Boolean = false,
+    val lastSeenSeconds: Int = 0,
+    val noForwards: Boolean = false
 )
 
 @Immutable
@@ -488,7 +490,8 @@ data class ChatFullProfileUi(
     val avatarLocalPath: String? = null,
     val photoUrls: List<String> = emptyList(),
     val canEditInfo: Boolean = false,
-    val isVerified: Boolean = false
+    val isVerified: Boolean = false,
+    val noForwards: Boolean = false
 )
 
 data class SharedMediaItemUi(
@@ -733,16 +736,35 @@ object MaxUiHelpers {
     fun formatFileSize(bytes: Long): String = SharedFormatting.formatFileSize(bytes)
 
     fun formatLastSeen(lastSeenSeconds: Int, status: UserStatusUi, strings: FluxStrings): String {
+        if (status == UserStatusUi.ONLINE) return strings.online
+        if (lastSeenSeconds > 0) {
+            val nowSec = System.currentTimeMillis() / 1000L
+            val diffSec = (nowSec - lastSeenSeconds.toLong()).coerceAtLeast(0L)
+            return when {
+                diffSec < 60L -> "был(а) только что"
+                diffSec < 3600L -> "был(а) ${diffSec / 60L} мин. назад"
+                else -> {
+                    val calNow = java.util.Calendar.getInstance()
+                    val calSeen = java.util.Calendar.getInstance().apply {
+                        timeInMillis = lastSeenSeconds.toLong() * 1000L
+                    }
+                    val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault()).format(calSeen.time)
+                    val sameYear = calNow.get(java.util.Calendar.YEAR) == calSeen.get(java.util.Calendar.YEAR)
+                    val dayNow = calNow.get(java.util.Calendar.DAY_OF_YEAR)
+                    val daySeen = calSeen.get(java.util.Calendar.DAY_OF_YEAR)
+                    when {
+                        sameYear && dayNow == daySeen -> "был(а) сегодня в $timeFmt"
+                        sameYear && dayNow - daySeen == 1 -> "был(а) вчера в $timeFmt"
+                        sameYear -> "был(а) ${SimpleDateFormat("dd.MM", Locale.getDefault()).format(calSeen.time)} в $timeFmt"
+                        else -> "был(а) ${SimpleDateFormat("dd.MM.yy", Locale.getDefault()).format(calSeen.time)}"
+                    }
+                }
+            }
+        }
         return when (status) {
             UserStatusUi.ONLINE -> strings.online
             UserStatusUi.RECENTLY, UserStatusUi.LAST_WEEK, UserStatusUi.LAST_MONTH -> strings.recently
-            UserStatusUi.OFFLINE, UserStatusUi.UNKNOWN -> {
-                if (lastSeenSeconds <= 0) strings.recently
-                else {
-                    val date = Date(lastSeenSeconds * 1000L)
-                    SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(date)
-                }
-            }
+            UserStatusUi.OFFLINE, UserStatusUi.UNKNOWN -> strings.recently
         }
     }
 
@@ -859,7 +881,9 @@ fun MaxChat.toUi(): ChatItemUi = ChatItemUi(
     commentsEnabled = commentsEnabled,
     isAdmin = isAdmin,
     canWrite = canWrite,
-    isArchived = isArchived
+    isArchived = isArchived,
+    lastSeenSeconds = lastSeenSeconds.toInt(),
+    noForwards = noForwards
 )
 
 fun MaxAttachment.toUi(): MessageMediaUi = when (this) {
