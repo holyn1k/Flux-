@@ -1652,7 +1652,15 @@ private suspend fun trimVideoWithMuxerFallback(
             if (sampleTime > endUs) break
             if (sampleTime >= startUs) {
                 bufferInfo.presentationTimeUs = (sampleTime - startUs).coerceAtLeast(0L)
-                bufferInfo.flags = extractor.sampleFlags
+                val sampleFlags = extractor.sampleFlags
+                var codecFlags = 0
+                if ((sampleFlags and android.media.MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                    codecFlags = codecFlags or android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME
+                }
+                if ((sampleFlags and android.media.MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0) {
+                    codecFlags = codecFlags or android.media.MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
+                }
+                bufferInfo.flags = codecFlags
                 val dstTrack = trackIndexMap[extractor.sampleTrackIndex]
                 if (dstTrack != null) {
                     muxer.writeSampleData(dstTrack, buffer, bufferInfo)
