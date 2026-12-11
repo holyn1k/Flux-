@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -540,8 +541,11 @@ fun SecuritySettingsScreen(
     onToggleVpnBypass: (Boolean) -> Unit = {},
     connectionProtocolMode: com.flux.shared.max.MaxConnectionProtocolMode = com.flux.shared.max.MaxConnectionProtocolMode.MODERN_V13,
     connectionDiagnostics: String = "",
+    realtimeSyncState: com.flux.shared.max.MaxRealtimeSyncState = com.flux.shared.max.MaxRealtimeSyncState(),
+    pmsConfig: com.flux.shared.max.MaxPmsConfigSnapshot = com.flux.shared.max.MaxPmsConfigSnapshot(),
     onSelectConnectionProtocol: (com.flux.shared.max.MaxConnectionProtocolMode) -> Unit = {},
-    onRetryConnection: () -> Unit = {}
+    onRetryConnection: () -> Unit = {},
+    onForceRealtimeSync: () -> Unit = {}
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
@@ -552,6 +556,8 @@ fun SecuritySettingsScreen(
     var showPinDialog by remember { mutableStateOf(false) }
     var pinInput by remember { mutableStateOf("") }
     var showProtocolDialog by remember { mutableStateOf(false) }
+    var showPmsKeysDialog by remember { mutableStateOf(false) }
+    var pmsSearchQuery by remember { mutableStateOf("") }
 
     if (showProtocolDialog) {
         com.example.ui.components.ConnectionProtocolPickerDialog(
@@ -560,6 +566,95 @@ fun SecuritySettingsScreen(
             onSelectMode = onSelectConnectionProtocol,
             onRetryCurrent = onRetryConnection,
             onDismiss = { showProtocolDialog = false }
+        )
+    }
+
+    if (showPmsKeysDialog) {
+        val displayEntries = remember(pmsConfig, pmsSearchQuery) {
+            val all = pmsConfig.toDisplayMap().entries.toList()
+            val q = pmsSearchQuery.trim().lowercase()
+            if (q.isEmpty()) all else all.filter { (k, v) ->
+                k.lowercase().contains(q) || v.lowercase().contains(q)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showPmsKeysDialog = false },
+            title = {
+                Text(
+                    text = "MAX PmsKeys (${pmsConfig.totalServerKeys} с сервера / ${pmsConfig.totalEffectiveKeys})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = pmsSearchQuery,
+                        onValueChange = { pmsSearchQuery = it },
+                        placeholder = { Text("Поиск ключа PmsKey…") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pms_keys_search_input")
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(displayEntries, key = { it.key }) { (k, v) ->
+                            val isFromServer = pmsConfig.hasServerValue(k)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isFromServer) 0.7f else 0.35f)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = k,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isFromServer) FontWeight.SemiBold else FontWeight.Normal,
+                                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = v,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isFromServer) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { onForceRealtimeSync() },
+                    modifier = Modifier.testTag("pms_keys_sync_button")
+                ) {
+                    Text("Обновить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPmsKeysDialog = false }) {
+                    Text("Закрыть")
+                }
+            }
         )
     }
 
@@ -897,6 +992,41 @@ fun SecuritySettingsScreen(
                                         color = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                     )
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { showPmsKeysDialog = true }
+                                    .minimumInteractiveComponentSize()
+                                    .padding(vertical = 4.dp)
+                                    .testTag("settings_realtime_pms_row"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = "Синхронизация и PmsKeys",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append(if (realtimeSyncState.isLive) "Реальное время активно" else "Ожидание соединения")
+                                            append(" • push: ${realtimeSyncState.pushEventsCount}")
+                                            append(" • PmsKeys: ${pmsConfig.totalServerKeys}/${pmsConfig.totalEffectiveKeys}")
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                TextButton(
+                                    onClick = onForceRealtimeSync,
+                                    modifier = Modifier.testTag("settings_force_realtime_sync_button")
+                                ) {
+                                    Text("Синхр.")
                                 }
                             }
                         }

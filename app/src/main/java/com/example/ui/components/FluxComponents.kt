@@ -569,10 +569,19 @@ fun FluxAvatar(
                     )
                 }
                 resolvedAvatarModel != null -> {
-                    val avatarRequest = remember(resolvedAvatarModel, px, isUltraLite) {
+                    val avatarCacheKey = remember(resolvedAvatarModel, px, isUltraLite) {
+                        fluxCanonicalImageCacheKey(resolvedAvatarModel, "av_${px}_${if (isUltraLite) 1 else 0}")
+                    }
+                    val avatarDiskKey = remember(resolvedAvatarModel) {
+                        fluxCanonicalImageCacheKey(resolvedAvatarModel)
+                    }
+                    val avatarRequest = remember(avatarCacheKey) {
                         ImageRequest.Builder(context)
                             .data(resolvedAvatarModel)
                             .size(Size(px, px))
+                            .memoryCacheKey(avatarCacheKey)
+                            .diskCacheKey(avatarDiskKey)
+                            .placeholderMemoryCacheKey(coil.memory.MemoryCache.Key(avatarCacheKey))
                             .allowRgb565(isUltraLite)
                             .crossfade(false)
                             .build()

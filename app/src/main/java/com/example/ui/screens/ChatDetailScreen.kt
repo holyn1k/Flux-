@@ -1741,13 +1741,7 @@ fun ChatDetailScreen(
                                 Modifier
                             },
                             onPhotoClick = { path ->
-                                if (path.startsWith("http", ignoreCase = true)) {
-                                    previewRemotePhotoUrl = path
-                                } else {
-                                    val idx = allChatPhotoPaths.indexOf(path).coerceAtLeast(0)
-                                    val paths = allChatPhotoPaths.ifEmpty { listOf(path) }
-                                    activeMediaEditor = InAppMediaInput.PhotoGallery(paths, idx, startInEditor = false)
-                                }
+                                previewRemotePhotoUrl = path
                             },
                             onVideoClick = { path ->
                                 if (path.startsWith("http", ignoreCase = true)) {
@@ -2176,7 +2170,7 @@ fun ChatDetailScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             FluxAvatar(
-                                title = chat?.title ?: "Chat",
+                                title = chat?.title.orEmpty(),
                                 localPath = chat?.avatarLocalPath,
                                 size = if (visual.chatDesignStyle == ChatDesignStyle.MODERN) 40.dp else 42.dp,
                                 isOnline = chat?.isOnline == true,
@@ -2193,7 +2187,7 @@ fun ChatDetailScreen(
                                     Text(
                                         text = if (isSupportOnlyBannedMode) "Администратор Flux"
                                         else if (chat?.kind == ChatKind.SAVED_MESSAGES) strings.savedMessages
-                                        else chat?.title ?: "flux",
+                                        else chat?.title?.takeIf { it.isNotBlank() } ?: "Загрузка…",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
@@ -3049,46 +3043,22 @@ fun ChatDetailScreen(
     }
 
     previewRemotePhotoUrl?.let { photoUrl ->
-        androidx.compose.ui.window.Dialog(
-            onDismissRequest = { previewRemotePhotoUrl = null },
-            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.94f))
-                    .clickable { previewRemotePhotoUrl = null },
-                contentAlignment = Alignment.Center
-            ) {
-                Image(
-                    painter = rememberAsyncImagePainter(model = photoUrl),
-                    contentDescription = strings.photoLabel,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize().padding(16.dp)
-                )
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .statusBarsPadding()
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    IconButton(
-                        onClick = {
-                            scope.launch { onSaveUrlMedia(photoUrl, false) }
-                        },
-                        modifier = Modifier.testTag("photo_preview_save_button")
-                    ) {
-                        Icon(Icons.Rounded.Download, contentDescription = "Сохранить фото", tint = Color.White)
-                    }
-                    IconButton(
-                        onClick = { previewRemotePhotoUrl = null }
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = strings.close, tint = Color.White)
-                    }
-                }
-            }
+        val gallerySources = remember(allChatPhotoPaths, photoUrl) {
+            if (photoUrl in allChatPhotoPaths) allChatPhotoPaths else listOf(photoUrl)
         }
+        val initialIdx = remember(gallerySources, photoUrl) {
+            gallerySources.indexOf(photoUrl).coerceAtLeast(0)
+        }
+        com.example.ui.components.FluxZoomablePhotoViewerDialog(
+            photoSources = gallerySources,
+            initialIndex = initialIdx,
+            title = chat?.title.orEmpty(),
+            closeContentDescription = strings.close,
+            onDismiss = { previewRemotePhotoUrl = null },
+            onSavePhoto = { src ->
+                onSaveUrlMedia(src, false)
+            }
+        )
     }
 
     previewRemoteVideoUrl?.let { videoUrl ->
@@ -4178,10 +4148,19 @@ private fun MessageBubbleRow(
                             }
                             if (photoModel != null) {
                                 val hideSpoiler = media.hasSpoiler && !mediaSpoilerRevealed
-                                val photoRequest = remember(photoModel) {
+                                val photoMemKey = remember(photoModel) {
+                                    com.example.ui.components.fluxCanonicalImageCacheKey(photoModel, "chat720")
+                                }
+                                val photoDiskKey = remember(photoModel) {
+                                    com.example.ui.components.fluxCanonicalImageCacheKey(photoModel)
+                                }
+                                val photoRequest = remember(photoMemKey) {
                                     ImageRequest.Builder(photoContext)
                                         .data(photoModel)
                                         .size(Size(720, 720))
+                                        .memoryCacheKey(photoMemKey)
+                                        .diskCacheKey(photoDiskKey)
+                                        .placeholderMemoryCacheKey(coil.memory.MemoryCache.Key(photoMemKey))
                                         .crossfade(false)
                                         .build()
                                 }
@@ -4190,6 +4169,7 @@ private fun MessageBubbleRow(
                                         .fillMaxWidth()
                                         .heightIn(min = 120.dp, max = 260.dp)
                                         .clip(RoundedCornerShape(12.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
                                         .clickable {
                                             if (hideSpoiler) mediaSpoilerRevealed = true
                                             else {
@@ -4416,10 +4396,19 @@ private fun MessageBubbleRow(
                                     }
                                 }
                                 if (thumbModel != null && !hideSpoiler) {
-                                    val thumbRequest = remember(thumbModel) {
+                                    val thumbMemKey = remember(thumbModel) {
+                                        com.example.ui.components.fluxCanonicalImageCacheKey(thumbModel, "vthumb720")
+                                    }
+                                    val thumbDiskKey = remember(thumbModel) {
+                                        com.example.ui.components.fluxCanonicalImageCacheKey(thumbModel)
+                                    }
+                                    val thumbRequest = remember(thumbMemKey) {
                                         ImageRequest.Builder(videoContext)
                                             .data(thumbModel)
                                             .size(Size(720, 720))
+                                            .memoryCacheKey(thumbMemKey)
+                                            .diskCacheKey(thumbDiskKey)
+                                            .placeholderMemoryCacheKey(coil.memory.MemoryCache.Key(thumbMemKey))
                                             .crossfade(false)
                                             .build()
                                     }
@@ -5072,10 +5061,19 @@ private fun AlbumMediaTile(
                 }
             }
             if (model != null) {
-                val request = remember(model) {
+                val tileMemKey = remember(model) {
+                    com.example.ui.components.fluxCanonicalImageCacheKey(model, "chat720")
+                }
+                val tileDiskKey = remember(model) {
+                    com.example.ui.components.fluxCanonicalImageCacheKey(model)
+                }
+                val request = remember(tileMemKey) {
                     ImageRequest.Builder(photoContext)
                         .data(model)
                         .size(Size(540, 540))
+                        .memoryCacheKey(tileMemKey)
+                        .diskCacheKey(tileDiskKey)
+                        .placeholderMemoryCacheKey(coil.memory.MemoryCache.Key(tileMemKey))
                         .crossfade(false)
                         .build()
                 }

@@ -152,11 +152,11 @@ fun ProfileDetailScreen(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
-    var chatProfile by remember { mutableStateOf<ChatFullProfileUi?>(null) }
-    var userProfile by remember { mutableStateOf<UserFullProfileUi?>(null) }
-    var commonGroups by remember { mutableStateOf<List<ChatItemUi>>(emptyList()) }
-    var members by remember { mutableStateOf<List<ChatMemberUi>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    var chatProfile by remember(chatId, initialUserId) { mutableStateOf<ChatFullProfileUi?>(null) }
+    var userProfile by remember(chatId, initialUserId) { mutableStateOf<UserFullProfileUi?>(null) }
+    var commonGroups by remember(chatId, initialUserId) { mutableStateOf<List<ChatItemUi>>(emptyList()) }
+    var members by remember(chatId, initialUserId) { mutableStateOf<List<ChatMemberUi>>(emptyList()) }
+    var loading by remember(chatId, initialUserId) { mutableStateOf(true) }
 
     var showAvatarPreview by remember { mutableStateOf(false) }
     var showContactDialog by remember { mutableStateOf(false) }
@@ -195,19 +195,25 @@ fun ProfileDetailScreen(
     suspend fun reload() {
         loading = true
         val cp = if (chatId != 0L) onFetchChatProfile(chatId) else null
-        chatProfile = cp
-        val isGroupLike = cp != null && (
-            cp.kind == ChatKind.GROUP ||
-            cp.kind == ChatKind.SUPERGROUP ||
-            cp.kind == ChatKind.CHANNEL
+        if (cp != null) {
+            chatProfile = cp
+        }
+        val activeCp = cp ?: chatProfile
+        val isGroupLike = activeCp != null && (
+            activeCp.kind == ChatKind.GROUP ||
+            activeCp.kind == ChatKind.SUPERGROUP ||
+            activeCp.kind == ChatKind.CHANNEL
         )
         if (isGroupLike) {
             userProfile = null
             members = onFetchChatMembers(chatId)
         } else {
-            val uid = cp?.peerUserId?.takeIf { it > 0L } ?: initialUserId.takeIf { it > 0L }
+            val uid = activeCp?.peerUserId?.takeIf { it > 0L } ?: initialUserId.takeIf { it > 0L }
             if (uid != null && uid > 0L) {
-                userProfile = onFetchUserProfile(uid)
+                val fetchedUser = onFetchUserProfile(uid)
+                if (fetchedUser != null) {
+                    userProfile = fetchedUser
+                }
                 commonGroups = onFetchCommonGroups(uid)
             }
         }
@@ -1129,114 +1135,14 @@ fun ProfileDetailScreen(
     }
 
     if (showAvatarPreview && allProfilePhotos.isNotEmpty()) {
-        val pagerState = rememberPagerState(initialPage = 0, pageCount = { allProfilePhotos.size })
-        Dialog(
-            onDismissRequest = { showAvatarPreview = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-            ) {
-                HorizontalPager(
-                    state = pagerState,
-                    modifier = Modifier.fillMaxSize()
-                ) { page ->
-                    val src = allProfilePhotos[page]
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clickable { showAvatarPreview = false },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Image(
-                            painter = rememberAsyncImagePainter(model = if (src.startsWith("http")) src else File(src)),
-                            contentDescription = chatProfile?.title,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
-
-                // Top bar: counter + title + close button
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .background(Color.Black.copy(alpha = 0.55f))
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                        .align(Alignment.TopCenter),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = chatProfile?.title.orEmpty(),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${pagerState.currentPage + 1} / ${allProfilePhotos.size}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White.copy(alpha = 0.78f)
-                        )
-                    }
-                    IconButton(
-                        onClick = {
-                            val currentUrl = allProfilePhotos.getOrNull(pagerState.currentPage).orEmpty()
-                            if (currentUrl.isNotBlank()) {
-                                scope.launch { onSavePhoto(currentUrl) }
-                            }
-                        },
-                        modifier = Modifier.testTag("profile_photo_viewer_download")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = "Сохранить в галерею",
-                            tint = Color.White
-                        )
-                    }
-                    IconButton(
-                        onClick = { showAvatarPreview = false },
-                        modifier = Modifier.testTag("profile_photo_viewer_close")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Закрыть",
-                            tint = Color.White
-                        )
-                    }
-                }
-
-                // Bottom page dots indicator when user has multiple profile photos
-                if (allProfilePhotos.size > 1) {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(bottom = 22.dp)
-                            .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        allProfilePhotos.indices.forEach { idx ->
-                            val selected = idx == pagerState.currentPage
-                            Box(
-                                modifier = Modifier
-                                    .size(if (selected) 8.dp else 6.dp)
-                                    .clip(CircleShape)
-                                    .background(if (selected) Color.White else Color.White.copy(alpha = 0.4f))
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        com.example.ui.components.FluxZoomablePhotoViewerDialog(
+            photoSources = allProfilePhotos,
+            initialIndex = 0,
+            title = cpTitleFallback(chatProfile, userProfile, strings.profile),
+            closeContentDescription = "Закрыть",
+            onDismiss = { showAvatarPreview = false },
+            onSavePhoto = { currentUrl -> onSavePhoto(currentUrl) }
+        )
     }
 
     if (showContactDialog && userProfile != null) {
@@ -1363,7 +1269,9 @@ private fun cpTitleFallback(
     userProfile: UserFullProfileUi?,
     fallback: String
 ): String {
-    val chatTitle = chatProfile?.title?.takeIf { it.isNotBlank() && it != "Чат MAX" }
+    val chatTitle = chatProfile?.title?.takeIf {
+        it.isNotBlank() && it != "Чат MAX" && it != "Чат" && !it.startsWith("Чат #")
+    }
     if (!chatTitle.isNullOrBlank()) return chatTitle
     val userFullName = userProfile?.fullName?.takeIf { it.isNotBlank() }
     if (!userFullName.isNullOrBlank()) return userFullName

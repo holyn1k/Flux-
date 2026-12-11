@@ -127,6 +127,12 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         max.connectionProtocolMode
 
     val connectionDiagnostics: StateFlow<String> = max.connectionDiagnostics
+    val pmsConfig: StateFlow<com.flux.shared.max.MaxPmsConfigSnapshot> = max.pmsConfig
+    val realtimeSyncState: StateFlow<com.flux.shared.max.MaxRealtimeSyncState> = max.realtimeSyncState
+
+    fun forceRealtimeSync() {
+        max.forceRealtimeSync()
+    }
 
     val chats: StateFlow<List<ChatItemUi>> = max.chats
         .map { list -> list.map { it.toUi() } }
@@ -2093,10 +2099,13 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun fetchChatFullProfile(chatId: Long): ChatFullProfileUi? {
-        var c = max.chats.value.firstOrNull { it.id == chatId } ?: return null
-        if ((c.kind == MaxChatKind.CHANNEL || c.kind == MaxChatKind.GROUP) && c.inviteLink.isBlank()) {
-            max.refreshChatInfo(chatId)
-            c = max.chats.value.firstOrNull { it.id == chatId } ?: c
+        var c = max.chats.value.firstOrNull { it.id == chatId }
+            ?: max.fetchOrRefreshChat(chatId)
+            ?: return null
+        if (((c.kind == MaxChatKind.CHANNEL || c.kind == MaxChatKind.GROUP) && c.inviteLink.isBlank()) ||
+            c.title.isBlank() || c.title.startsWith("Чат #")
+        ) {
+            c = max.fetchOrRefreshChat(chatId) ?: c
         }
         val peerPhotos = c.peerUserId?.takeIf { it > 0L }?.let { uid ->
             max.fetchUserProfilePhotos(uid)

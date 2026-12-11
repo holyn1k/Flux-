@@ -448,12 +448,15 @@ object MaxOpcode {
     const val AUTH_2FA_REMOVE = 108
     const val AUTH_LOGIN_CHECK_PASSWORD = 115
 
-    // Real-time server push opcodes
+    // Real-time server push opcodes (verified against MAX/OneMe wire protocol)
     const val NOTIF_MESSAGE = 128
-    const val NOTIF_MARK = 129
-    const val NOTIF_TYPING = 130
+    const val NOTIF_TYPING = 129
+    const val NOTIF_MARK = 130
+    const val NOTIF_CONTACT = 131
     const val NOTIF_PRESENCE = 132
+    const val NOTIF_CONFIG = 134
     const val NOTIF_CHAT = 135
+    const val NOTIF_ATTACH = 136
     const val NOTIF_CALL = 137
     const val NOTIF_MSG_DELETE = 142
     const val NOTIF_CALLBACK_ANSWER = 143
@@ -463,6 +466,7 @@ object MaxOpcode {
     const val NOTIF_MSG_REACTIONS_CHANGED = 155
     const val NOTIF_REACTION = 156
     const val NOTIF_STORY = 157
+    const val NOTIF_FOLDERS = 277
     const val NOTIF_TRANSCRIPTION_RESULT = 293
 
     // Legacy VoIP fallback opcodes

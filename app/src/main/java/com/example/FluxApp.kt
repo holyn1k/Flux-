@@ -79,7 +79,7 @@ class FluxApp : Application(), ImageLoaderFactory {
             }
             .allowRgb565(false)
             .respectCacheHeaders(false)
-            .crossfade(!lowEnd)
+            .crossfade(false)
             .build()
     }
 

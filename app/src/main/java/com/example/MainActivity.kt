@@ -408,6 +408,45 @@ fun FluxRootApp(
                         viewModel.joinCallByLink(callUrl, isVideo = true)
                         showGroupCallSheet = true
                     }
+                    resolved?.kind == "APP_ROUTE" -> {
+                        val routeKey = resolved.title
+                        when {
+                            routeKey == "chats" -> {
+                                navController.navigate(ROUTE_CHATS) { launchSingleTop = true }
+                            }
+                            routeKey == "calls" -> {
+                                navController.navigate(ROUTE_CALLS) { launchSingleTop = true }
+                            }
+                            routeKey == "contacts" -> {
+                                navController.navigate(ROUTE_CONTACTS) { launchSingleTop = true }
+                            }
+                            routeKey == "contacts_invite" -> {
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(
+                                        Intent.EXTRA_TEXT,
+                                        "Присоединяйся ко мне в MAX через Flux: https://max.ru/channel_flux_mod"
+                                    )
+                                }
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(sendIntent, "Пригласить в MAX"))
+                                }
+                            }
+                            routeKey == "discovery" -> {
+                                navController.navigate(ROUTE_DISCOVERY) { launchSingleTop = true }
+                            }
+                            routeKey == "settings" -> {
+                                navController.navigate(ROUTE_SETTINGS) { launchSingleTop = true }
+                            }
+                            routeKey.startsWith("settings:") -> {
+                                val sec = routeKey.substringAfter("settings:")
+                                navController.navigate("settings_sub/$sec") { launchSingleTop = true }
+                            }
+                            else -> {
+                                navController.navigate(ROUTE_SETTINGS) { launchSingleTop = true }
+                            }
+                        }
+                    }
                     resolved?.kind == "WEB_APP" -> {
                         val targetUrl = resolved.url.ifBlank { trimmedUrl }
                         globalMiniAppState = (resolved.title.ifBlank { strings.openMiniApp }) to targetUrl
@@ -969,9 +1008,14 @@ fun FluxRootApp(
                     val activeLiveLocations by viewModel.activeLiveLocations.collectAsStateWithLifecycle()
                     val botCommandsByChat by viewModel.botCommandsByChat.collectAsStateWithLifecycle()
                     val animojiSets by viewModel.animojiSets.collectAsStateWithLifecycle()
-                    val chat = remember(chats, chatId) {
+                    var lastKnownChat by remember(chatId) { mutableStateOf<com.example.data.ChatItemUi?>(null) }
+                    val liveChat = remember(chats, chatId) {
                         chats.firstOrNull { it.id == chatId } ?: viewModel.getChatById(chatId)
                     }
+                    if (liveChat != null) {
+                        lastKnownChat = liveChat
+                    }
+                    val chat = liveChat ?: lastKnownChat
                     val msgs = activeMessages[chatId].orEmpty()
 
                     ChatDetailScreen(
@@ -1320,6 +1364,8 @@ fun FluxRootApp(
                                 viewModel.loadTwoFactorStatus()
                                 viewModel.refreshBlockedUsers()
                             }
+                            val realtimeSyncState by viewModel.realtimeSyncState.collectAsStateWithLifecycle()
+                            val pmsConfig by viewModel.pmsConfig.collectAsStateWithLifecycle()
                             SecuritySettingsScreen(
                                 strings = strings,
                                 prefs = prefs,
@@ -1339,8 +1385,11 @@ fun FluxRootApp(
                                 onToggleVpnBypass = { viewModel.setVpnBypassEnabled(it) },
                                 connectionProtocolMode = connectionProtocolMode,
                                 connectionDiagnostics = connectionDiagnostics,
+                                realtimeSyncState = realtimeSyncState,
+                                pmsConfig = pmsConfig,
                                 onSelectConnectionProtocol = { viewModel.setConnectionProtocolMode(it) },
-                                onRetryConnection = { viewModel.retryConnection() }
+                                onRetryConnection = { viewModel.retryConnection() },
+                                onForceRealtimeSync = { viewModel.forceRealtimeSync() }
                             )
                         }
 

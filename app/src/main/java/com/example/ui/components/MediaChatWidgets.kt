@@ -214,7 +214,10 @@ fun KeepScreenOnEffect(enabled: Boolean) {
     }
 }
 
-private val FLUX_URL_REGEX = Regex("""(https?://[^\s]+|max://[^\s]+|oneme://[^\s]+|flux://[^\s]+)""", RegexOption.IGNORE_CASE)
+private val FLUX_URL_REGEX = Regex(
+    """(https?://[^\s]+|max://[^\s]+|oneme://[^\s]+|flux://[^\s]+|(?:www\.|web\.|m\.|app\.|calls\.)?(?:max\.ru|oneme\.ru)/[^\s]+)""",
+    RegexOption.IGNORE_CASE
+)
 
 private fun isFluxInAppMaxLink(url: String): Boolean {
     val lower = url.trim().lowercase()
@@ -224,11 +227,15 @@ private fun isFluxInAppMaxLink(url: String): Boolean {
         lower.contains("://m.max.ru/") ||
         lower.contains("://app.max.ru/") ||
         lower.contains("://calls.max.ru/") ||
+        lower.contains("://oneme.ru/") ||
         lower.startsWith("max.ru/") ||
         lower.startsWith("www.max.ru/") ||
+        lower.startsWith("web.max.ru/") ||
+        lower.startsWith("oneme.ru/") ||
         lower.startsWith("max://") ||
         lower.startsWith("oneme://") ||
         lower.startsWith("flux://") ||
+        lower.startsWith(":") ||
         lower == "https://max.ru" ||
         lower == "http://max.ru"
 }

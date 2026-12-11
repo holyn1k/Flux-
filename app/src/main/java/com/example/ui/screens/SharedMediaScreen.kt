@@ -94,6 +94,7 @@ fun SharedMediaScreen(
     var items by remember { mutableStateOf<List<SharedMediaItemUi>>(emptyList()) }
     var showAutoDeleteDialog by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
+    var previewPhotoSource by remember { mutableStateOf<String?>(null) }
 
     val linkItems = remember(messages) {
         messages.flatMap { m ->
@@ -238,10 +239,12 @@ fun SharedMediaScreen(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(items, key = { "${it.messageId}_${it.fileId}" }) { item ->
-                            val model: Any? = when {
-                                !item.localPath.isNullOrBlank() && File(item.localPath).exists() -> File(item.localPath)
-                                !item.remoteUrl.isNullOrBlank() -> item.remoteUrl
-                                else -> null
+                            val model: Any? = remember(item.localPath, item.remoteUrl) {
+                                when {
+                                    !item.localPath.isNullOrBlank() && File(item.localPath).exists() -> File(item.localPath)
+                                    !item.remoteUrl.isNullOrBlank() -> item.remoteUrl
+                                    else -> null
+                                }
                             }
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
@@ -249,11 +252,31 @@ fun SharedMediaScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(116.dp)
+                                    .clickable(enabled = model != null) {
+                                        val target = (model as? File)?.absolutePath ?: item.remoteUrl
+                                        if (!target.isNullOrBlank()) previewPhotoSource = target
+                                    }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     if (model != null) {
+                                        val tileMemKey = remember(model) {
+                                            com.example.ui.components.fluxCanonicalImageCacheKey(model, "shared360")
+                                        }
+                                        val tileDiskKey = remember(model) {
+                                            com.example.ui.components.fluxCanonicalImageCacheKey(model)
+                                        }
+                                        val tileRequest = remember(tileMemKey) {
+                                            coil.request.ImageRequest.Builder(context)
+                                                .data(model)
+                                                .size(coil.size.Size(360, 360))
+                                                .memoryCacheKey(tileMemKey)
+                                                .diskCacheKey(tileDiskKey)
+                                                .placeholderMemoryCacheKey(coil.memory.MemoryCache.Key(tileMemKey))
+                                                .crossfade(false)
+                                                .build()
+                                        }
                                         Image(
-                                            painter = rememberAsyncImagePainter(model),
+                                            painter = rememberAsyncImagePainter(model = tileRequest),
                                             contentDescription = item.title,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
@@ -389,6 +412,23 @@ fun SharedMediaScreen(
                     Text(strings.cancel)
                 }
             }
+        )
+    }
+
+    previewPhotoSource?.let { selectedSrc ->
+        val gallerySources = remember(items, selectedSrc) {
+            val all = items.mapNotNull { it.localPath?.takeIf { p -> File(p).exists() } ?: it.remoteUrl?.takeIf { u -> u.isNotBlank() } }
+            if (selectedSrc in all) all else listOf(selectedSrc)
+        }
+        val initialIdx = remember(gallerySources, selectedSrc) {
+            gallerySources.indexOf(selectedSrc).coerceAtLeast(0)
+        }
+        com.example.ui.components.FluxZoomablePhotoViewerDialog(
+            photoSources = gallerySources,
+            initialIndex = initialIdx,
+            title = chatTitle,
+            closeContentDescription = strings.close,
+            onDismiss = { previewPhotoSource = null }
         )
     }
 }

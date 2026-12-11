@@ -3,10 +3,13 @@ package com.example.ui.screens
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
+import android.util.Rational
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.ViewPort
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.Quality
@@ -949,7 +952,21 @@ fun InlineVideoNoteRecorderOverlay(
             val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
             runCatching {
                 provider.unbindAll()
-                provider.bindToLifecycle(lifecycleOwner, selector, preview, vc)
+                val rotation = previewView.display?.rotation ?: android.view.Surface.ROTATION_0
+                val squareBound = runCatching {
+                    val viewPort = ViewPort.Builder(Rational(1, 1), rotation)
+                        .setScaleType(ViewPort.FILL_CENTER)
+                        .build()
+                    val useCaseGroup = UseCaseGroup.Builder()
+                        .addUseCase(preview)
+                        .addUseCase(vc)
+                        .setViewPort(viewPort)
+                        .build()
+                    provider.bindToLifecycle(lifecycleOwner, selector, useCaseGroup)
+                }.isSuccess
+                if (!squareBound) {
+                    provider.bindToLifecycle(lifecycleOwner, selector, preview, vc)
+                }
                 if (activeRecording == null && !pendingEarlyStop && !dropResult) {
                     val outDir = File(context.cacheDir, "flux_vnotes").apply { mkdirs() }
                     val outFile = File(outDir, "vnote_inline_${System.currentTimeMillis()}.mp4")
