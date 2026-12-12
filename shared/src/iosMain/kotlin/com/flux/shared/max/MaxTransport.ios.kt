@@ -75,7 +75,7 @@ actual class PlatformWebSocket actual constructor() {
             override fun URLSession(
                 session: NSURLSession,
                 webSocketTask: NSURLSessionWebSocketTask,
-                didCloseWithCode: Long,
+                didCloseWithCode: NSURLSessionWebSocketCloseCode,
                 reason: NSData?
             ) {
                 if (!isClosedByClient) {
@@ -135,7 +135,7 @@ actual class PlatformWebSocket actual constructor() {
 
     actual fun close() {
         isClosedByClient = true
-        task?.cancelWithCloseCode(1000L, reason = null)
+        task?.cancelWithCloseCode(NSURLSessionWebSocketCloseCodeNormalClosure, reason = null)
         task = null
         session?.invalidateAndCancel()
         session = null
@@ -173,8 +173,8 @@ actual class PlatformBinarySocket actual constructor() {
     private fun readLoop(sTask: NSURLSessionStreamTask, listener: MaxBinarySocketListener) {
         sTask.readDataOfMinLength(
             1UL,
-            65536UL,
-            0.0
+            maxLength = 65536UL,
+            timeout = 0.0
         ) { data: NSData?, atEOF: Boolean, error: NSError? ->
             if (isClosedByClient || streamTask !== sTask) return@readDataOfMinLength
             if (error != null) {
@@ -229,7 +229,7 @@ actual class PlatformBinarySocket actual constructor() {
     actual fun sendFrame(frameBytes: ByteArray): Boolean {
         val sTask = streamTask ?: return false
         if (isClosedByClient) return false
-        sTask.writeData(frameBytes.toNSData(), 30.0) { err: NSError? ->
+        sTask.writeData(frameBytes.toNSData(), timeout = 30.0) { err: NSError? ->
             if (err != null && !isClosedByClient && streamTask === sTask) {
                 activeListener?.onFailure(err.localizedDescription)
             }

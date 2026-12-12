@@ -1325,7 +1325,7 @@ final class FluxMaxClient: ObservableObject {
     // MARK: - Chats & Messages
 
     func loadMainChats() async {
-        try? await engine.refreshChats()
+        try? await engine.refreshChats(force: true)
     }
 
     func searchChats(_ query: String) async {

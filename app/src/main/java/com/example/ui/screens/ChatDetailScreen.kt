@@ -175,6 +175,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -4472,7 +4473,7 @@ private fun MessageBubbleRow(
                                 val photoDiskKey = remember(photoModel) {
                                     com.example.ui.components.fluxCanonicalImageCacheKey(photoModel)
                                 }
-                                val photoRequest = remember(photoMemKey) {
+                                val photoRequest = remember(photoModel, photoMemKey) {
                                     ImageRequest.Builder(photoContext)
                                         .data(photoModel)
                                         .size(Size(1080, 1080))
@@ -4486,7 +4487,8 @@ private fun MessageBubbleRow(
                                 val intrinsic = photoPainter.intrinsicSize
                                 val computedAspect = remember(intrinsic, media.width, media.height) {
                                     val candidate = when {
-                                        intrinsic.width.isFinite() && intrinsic.height.isFinite() &&
+                                        intrinsic.isSpecified &&
+                                            intrinsic.width.isFinite() && intrinsic.height.isFinite() &&
                                             intrinsic.width > 1f && intrinsic.height > 1f ->
                                             intrinsic.width / intrinsic.height
                                         media.width > 0 && media.height > 0 ->
@@ -4750,7 +4752,7 @@ private fun MessageBubbleRow(
                                 val candidate = when {
                                     media.width > 0 && media.height > 0 ->
                                         media.width.toFloat() / media.height.toFloat()
-                                    thumbIntrinsic != null &&
+                                    thumbIntrinsic != null && thumbIntrinsic.isSpecified &&
                                         thumbIntrinsic.width.isFinite() && thumbIntrinsic.height.isFinite() &&
                                         thumbIntrinsic.width > 1f && thumbIntrinsic.height > 1f ->
                                         thumbIntrinsic.width / thumbIntrinsic.height
@@ -5488,7 +5490,7 @@ private fun AlbumMediaTile(
                 val tileDiskKey = remember(model) {
                     com.example.ui.components.fluxCanonicalImageCacheKey(model)
                 }
-                val request = remember(tileMemKey) {
+                val request = remember(model, tileMemKey) {
                     ImageRequest.Builder(photoContext)
                         .data(model)
                         .size(Size(540, 540))
