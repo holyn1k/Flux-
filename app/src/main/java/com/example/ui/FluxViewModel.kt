@@ -657,6 +657,14 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         max.sendTextMessage(chatId, text.trim(), replyToId)
     }
 
+    fun retryFailedMessage(chatId: Long, messageId: Long) {
+        max.retryFailedMessage(chatId, messageId)
+    }
+
+    fun cancelFailedMessage(chatId: Long, messageId: Long) {
+        max.cancelFailedMessage(chatId, messageId)
+    }
+
     fun sendPhotoUri(chatId: Long, uri: Uri, caption: String = "") {
         viewModelScope.launch(Dispatchers.IO) {
             max.sendTypingAction(chatId, "PHOTO")
@@ -1117,15 +1125,201 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         fileDownloadJobs[messageId] = job
     }
 
+    fun cancelMediaDownload(messageId: Long) {
+        fileDownloadJobs.remove(messageId)?.cancel()
+        _fileDownloads.value = _fileDownloads.value - messageId
+    }
+
+    /**
+     * Unified Telegram-style streaming downloader for any media attachment (VoiceNote, VideoNote,
+     * Video, Audio, Photo, Document). Reports live byte progress in [fileDownloads] and supports tap-to-cancel.
+     */
+    fun downloadMediaForMessage(
+        chatId: Long,
+        messageId: Long,
+        media: MessageMediaUi,
+        onReady: (String) -> Unit
+    ) {
+        // If already downloading, tapping cancels the download
+        val activeJob = fileDownloadJobs[messageId]
+        if (activeJob != null && activeJob.isActive) {
+            activeJob.cancel()
+            fileDownloadJobs.remove(messageId)
+            _fileDownloads.value = _fileDownloads.value - messageId
+            return
+        }
+
+        val (defaultFileName, existingMediaLocal, expectedTotal) = when (media) {
+            is MessageMediaUi.VideoNote -> Triple("circle_$messageId.mp4", media.localPath, 0L)
+            is MessageMediaUi.VoiceNote -> Triple("voice_$messageId.m4a", media.localPath, 0L)
+            is MessageMediaUi.Video -> Triple("video_$messageId.mp4", media.localPath, 0L)
+            is MessageMediaUi.Audio -> Triple(
+                media.title.takeIf { it.isNotBlank() }?.let { "$it.mp3" } ?: "audio_$messageId.mp3",
+                media.localPath,
+                0L
+            )
+            is MessageMediaUi.Photo -> Triple("photo_$messageId.jpg", media.localPath, 0L)
+            is MessageMediaUi.Document -> Triple(media.fileName.ifBlank { "file_$messageId.bin" }, media.localPath, media.sizeBytes.coerceAtLeast(0L))
+            else -> return
+        }
+
+        val destFile = cachedDownloadFile(messageId, defaultFileName)
+        val existingLocal = existingMediaLocal?.takeIf { it.isNotBlank() && File(it).exists() && File(it).length() > 0L }
+            ?: _fileDownloads.value[messageId]?.localPath?.takeIf { File(it).exists() && File(it).length() > 0L }
+            ?: destFile.takeIf { it.exists() && it.length() > 0L }?.absolutePath
+        if (existingLocal != null) {
+            val sz = File(existingLocal).length()
+            _fileDownloads.value = _fileDownloads.value + (
+                messageId to FileDownloadStateUi(
+                    downloadedBytes = sz,
+                    totalBytes = maxOf(sz, expectedTotal),
+                    isDownloading = false,
+                    localPath = existingLocal
+                )
+            )
+            onReady(existingLocal)
+            return
+        }
+
+        val job = viewModelScope.launch(Dispatchers.IO) {
+            val partFile = File(destFile.absolutePath + ".part")
+            _fileDownloads.value = _fileDownloads.value + (
+                messageId to FileDownloadStateUi(
+                    downloadedBytes = 0L,
+                    totalBytes = expectedTotal,
+                    isDownloading = true
+                )
+            )
+            try {
+                val url = when (media) {
+                    is MessageMediaUi.Photo -> media.remoteUrl
+                    else -> resolveMediaUrl(chatId, messageId, media)
+                }
+                if (url.isNullOrBlank()) {
+                    _fileDownloads.value = _fileDownloads.value + (
+                        messageId to FileDownloadStateUi(
+                            downloadedBytes = 0L,
+                            totalBytes = expectedTotal,
+                            isDownloading = false,
+                            error = "Ссылка недоступна"
+                        )
+                    )
+                    _toastMessage.tryEmit("Не удалось получить ссылку на медиа")
+                    return@launch
+                }
+                if (!url.startsWith("http", ignoreCase = true) && File(url).exists()) {
+                    val sz = File(url).length()
+                    _fileDownloads.value = _fileDownloads.value + (
+                        messageId to FileDownloadStateUi(
+                            downloadedBytes = sz,
+                            totalBytes = maxOf(sz, expectedTotal),
+                            isDownloading = false,
+                            localPath = url
+                        )
+                    )
+                    launch(Dispatchers.Main) { onReady(url) }
+                    return@launch
+                }
+
+                val client = com.flux.shared.max.platformMaxOkHttpClient()
+                val req = okhttp3.Request.Builder()
+                    .url(url)
+                    .header("User-Agent", com.flux.shared.max.MaxEndpoints.DEFAULT_MOBILE_USER_AGENT)
+                    .get()
+                    .build()
+
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw java.io.IOException("HTTP ${resp.code}")
+                    }
+                    val body = resp.body ?: throw java.io.IOException("Empty body")
+                    val contentLen = body.contentLength().takeIf { it > 0L } ?: expectedTotal
+                    _fileDownloads.value = _fileDownloads.value + (
+                        messageId to FileDownloadStateUi(
+                            downloadedBytes = 0L,
+                            totalBytes = contentLen,
+                            isDownloading = true
+                        )
+                    )
+                    var downloaded = 0L
+                    var lastEmitMs = 0L
+                    val buf = ByteArray(16 * 1024)
+                    body.byteStream().use { input ->
+                        java.io.FileOutputStream(partFile).use { output ->
+                            while (true) {
+                                kotlinx.coroutines.currentCoroutineContext().let { ctx ->
+                                    if (!ctx[Job]!!.isActive) throw kotlinx.coroutines.CancellationException()
+                                }
+                                val read = input.read(buf)
+                                if (read == -1) break
+                                output.write(buf, 0, read)
+                                downloaded += read
+                                val now = System.currentTimeMillis()
+                                if (now - lastEmitMs >= 60L || (contentLen > 0L && downloaded >= contentLen)) {
+                                    lastEmitMs = now
+                                    _fileDownloads.value = _fileDownloads.value + (
+                                        messageId to FileDownloadStateUi(
+                                            downloadedBytes = downloaded,
+                                            totalBytes = maxOf(contentLen, downloaded),
+                                            isDownloading = true
+                                        )
+                                    )
+                                }
+                            }
+                            output.flush()
+                        }
+                    }
+                    if (destFile.exists()) destFile.delete()
+                    if (!partFile.renameTo(destFile)) {
+                        partFile.copyTo(destFile, overwrite = true)
+                        partFile.delete()
+                    }
+                    val finalLen = destFile.length().coerceAtLeast(downloaded)
+                    _fileDownloads.value = _fileDownloads.value + (
+                        messageId to FileDownloadStateUi(
+                            downloadedBytes = finalLen,
+                            totalBytes = maxOf(contentLen, finalLen),
+                            isDownloading = false,
+                            localPath = destFile.absolutePath
+                        )
+                    )
+                    launch(Dispatchers.Main) { onReady(destFile.absolutePath) }
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                runCatching { partFile.delete() }
+                _fileDownloads.value = _fileDownloads.value - messageId
+                throw ce
+            } catch (e: Exception) {
+                runCatching { partFile.delete() }
+                _fileDownloads.value = _fileDownloads.value + (
+                    messageId to FileDownloadStateUi(
+                        downloadedBytes = 0L,
+                        totalBytes = expectedTotal,
+                        isDownloading = false,
+                        error = e.message ?: "Ошибка загрузки"
+                    )
+                )
+                _toastMessage.tryEmit("Ошибка загрузки медиа")
+            } finally {
+                fileDownloadJobs.remove(messageId)
+            }
+        }
+        fileDownloadJobs[messageId] = job
+    }
+
     /**
      * Ensures any voice message (local or remote URL) is cached locally using the VPN-bypass OkHttpClient
-     * so MediaPlayer supports instant pause, resume, seeking/scrubbing, and playback speed reliably.
+     * and emits live Telegram-style byte progress into [fileDownloads].
      */
     suspend fun ensureVoiceLocalFile(messageId: Long, source: String): String? =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
             if (source.isNotBlank() && !source.startsWith("http", ignoreCase = true)) {
                 val local = File(source)
                 if (local.exists() && local.length() > 0L) return@withContext local.absolutePath
+            }
+            val cachedUnified = cachedDownloadFile(messageId, "voice_$messageId.m4a")
+            if (cachedUnified.exists() && cachedUnified.length() > 256L) {
+                return@withContext cachedUnified.absolutePath
             }
             val dir = File(app.cacheDir, "flux_voice_cache").apply { mkdirs() }
             val target = File(dir, "voice_${messageId}.m4a")
@@ -1136,6 +1330,9 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             suspend fun downloadToTarget(url: String): String? {
                 if (!url.startsWith("http", ignoreCase = true)) return null
                 val part = File(target.absolutePath + ".part")
+                _fileDownloads.value = _fileDownloads.value + (
+                    messageId to FileDownloadStateUi(downloadedBytes = 0L, totalBytes = 0L, isDownloading = true)
+                )
                 return runCatching {
                     val client = com.flux.shared.max.platformMaxOkHttpClient()
                     val req = okhttp3.Request.Builder()
@@ -1146,9 +1343,29 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                     client.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) return@runCatching null
                         val body = resp.body ?: return@runCatching null
+                        val contentLen = body.contentLength().coerceAtLeast(0L)
+                        var downloaded = 0L
+                        var lastEmitMs = 0L
+                        val buf = ByteArray(8 * 1024)
                         body.byteStream().use { input ->
                             java.io.FileOutputStream(part).use { out ->
-                                input.copyTo(out)
+                                while (true) {
+                                    val read = input.read(buf)
+                                    if (read == -1) break
+                                    out.write(buf, 0, read)
+                                    downloaded += read
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastEmitMs >= 60L || (contentLen > 0L && downloaded >= contentLen)) {
+                                        lastEmitMs = now
+                                        _fileDownloads.value = _fileDownloads.value + (
+                                            messageId to FileDownloadStateUi(
+                                                downloadedBytes = downloaded,
+                                                totalBytes = maxOf(contentLen, downloaded),
+                                                isDownloading = true
+                                            )
+                                        )
+                                    }
+                                }
                                 out.flush()
                             }
                         }
@@ -1159,8 +1376,22 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                             part.copyTo(target, overwrite = true)
                             part.delete()
                         }
+                        val sz = target.length()
+                        _fileDownloads.value = _fileDownloads.value + (
+                            messageId to FileDownloadStateUi(
+                                downloadedBytes = sz,
+                                totalBytes = sz,
+                                isDownloading = false,
+                                localPath = target.absolutePath
+                            )
+                        )
                         target.absolutePath
-                    } else null
+                    } else {
+                        _fileDownloads.value = _fileDownloads.value - messageId
+                        null
+                    }
+                }.onFailure {
+                    _fileDownloads.value = _fileDownloads.value - messageId
                 }.getOrNull()
             }
 
@@ -1186,6 +1417,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                     return@withContext freshUrl
                 }
             }
+            _fileDownloads.value = _fileDownloads.value - messageId
             null
         }
 
@@ -1200,6 +1432,18 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     fun markChatRead(chatId: Long) {
         max.markChatRead(chatId)
         FluxNotificationHelper.cancelChatNotification(app, chatId)
+    }
+
+    fun subscribeToChannel(chatId: Long, inviteLink: String = "") {
+        viewModelScope.launch {
+            max.subscribeToChannel(chatId, inviteLink)
+        }
+    }
+
+    fun unsubscribeFromChannel(chatId: Long) {
+        viewModelScope.launch {
+            max.unsubscribeFromChannel(chatId)
+        }
     }
 
     fun leaveOrDeleteChat(chatId: Long) {
@@ -2221,7 +2465,8 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             photoUrls = allPhotos,
             canEditInfo = c.isAdmin,
             isVerified = c.isVerified,
-            noForwards = c.noForwards
+            noForwards = c.noForwards,
+            isSubscribed = c.isSubscribed
         )
     }
 
@@ -2557,17 +2802,34 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             }
             _toastMessage.tryEmit("Публикация истории…")
             val savedCopy = FluxCacheManager.persistStoryCopy(app, f)
-            // Normalize huge / HEIC / PNG photos to standard JPEG (<= 1920px) so MAX photo upload always succeeds fast
+            // Normalize huge / HEIC / PNG / EXIF-rotated photos to opaque upright JPEG (<= 1920px)
+            var outW = 1080
+            var outH = 1920
             val normalizedBytes: ByteArray = runCatching {
                 val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 android.graphics.BitmapFactory.decodeFile(f.absolutePath, opts)
                 val maxDim = maxOf(opts.outWidth, opts.outHeight)
                 var sample = 1
                 while (maxDim / sample > 1920) sample *= 2
-                val bmp = android.graphics.BitmapFactory.decodeFile(
+                var bmp = android.graphics.BitmapFactory.decodeFile(
                     f.absolutePath,
                     android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
                 ) ?: return@runCatching f.readBytes()
+                val rotationDeg = runCatching {
+                    val exif = android.media.ExifInterface(f.absolutePath)
+                    when (exif.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)) {
+                        android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                        android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                        android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                        else -> 0f
+                    }
+                }.getOrDefault(0f)
+                if (rotationDeg != 0f) {
+                    val m = android.graphics.Matrix().apply { postRotate(rotationDeg) }
+                    val rotated = android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+                    if (rotated !== bmp) bmp.recycle()
+                    bmp = rotated
+                }
                 val scaled = if (maxOf(bmp.width, bmp.height) > 1920) {
                     val scale = 1920f / maxOf(bmp.width, bmp.height).toFloat()
                     android.graphics.Bitmap.createScaledBitmap(
@@ -2577,9 +2839,21 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                         true
                     ).also { if (it !== bmp) bmp.recycle() }
                 } else bmp
-                val baos = java.io.ByteArrayOutputStream()
-                scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, baos)
+                // Flatten onto opaque RGB canvas so alpha/PNG/HEIC never rejects on MAX CDN
+                val opaque = android.graphics.Bitmap.createBitmap(
+                    scaled.width,
+                    scaled.height,
+                    android.graphics.Bitmap.Config.ARGB_8888
+                )
+                val canvas = android.graphics.Canvas(opaque)
+                canvas.drawColor(android.graphics.Color.BLACK)
+                canvas.drawBitmap(scaled, 0f, 0f, null)
+                outW = opaque.width
+                outH = opaque.height
                 scaled.recycle()
+                val baos = java.io.ByteArrayOutputStream()
+                opaque.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, baos)
+                opaque.recycle()
                 baos.toByteArray()
             }.getOrElse { f.readBytes() }
             val posted = max.postStoryBytes(
@@ -2589,7 +2863,9 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                 bytes = normalizedBytes,
                 caption = caption,
                 localPath = savedCopy?.absolutePath ?: path,
-                durationSec = 0
+                durationSec = 0,
+                width = outW,
+                height = outH
             )
             if (posted != null) {
                 _toastMessage.tryEmit("История опубликована в MAX")
@@ -2669,8 +2945,8 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         return Result.success(Unit)
     }
 
-    fun triggerInlineCallback(chatId: Long, messageId: Long, data: ByteArray) {
-        max.sendBotCallback(chatId, messageId, data.decodeToString())
+    fun triggerInlineCallback(chatId: Long, messageId: Long, data: ByteArray, intent: String = "DEFAULT") {
+        max.sendBotCallbackWithIntent(chatId, messageId, data.decodeToString(), intent)
     }
 
     suspend fun openMiniApp(chatId: Long, botUserId: Long, url: String, startParam: String = ""): String? {

@@ -100,13 +100,14 @@ data class InlineButtonUi(
     val callbackData: ByteArray = ByteArray(0),
     val url: String = "",
     val botId: Long = 0L,
-    val startParam: String = ""
+    val startParam: String = "",
+    val intent: String = "DEFAULT"
 ) {
     override fun equals(other: Any?): Boolean =
-        this === other || (other is InlineButtonUi && text == other.text && kind == other.kind && url == other.url && botId == other.botId && startParam == other.startParam)
+        this === other || (other is InlineButtonUi && text == other.text && kind == other.kind && url == other.url && botId == other.botId && startParam == other.startParam && intent == other.intent)
 
     override fun hashCode(): Int =
-        ((text.hashCode() * 31 + url.hashCode()) * 31 + botId.hashCode()) * 31 + startParam.hashCode()
+        (((text.hashCode() * 31 + url.hashCode()) * 31 + botId.hashCode()) * 31 + startParam.hashCode()) * 31 + intent.hashCode()
 }
 
 enum class StickerFormatKind {
@@ -143,7 +144,8 @@ data class ChatItemUi(
     val canWrite: Boolean = true,
     val isArchived: Boolean = false,
     val lastSeenSeconds: Int = 0,
-    val noForwards: Boolean = false
+    val noForwards: Boolean = false,
+    val isSubscribed: Boolean = true
 )
 
 @Immutable
@@ -491,7 +493,8 @@ data class ChatFullProfileUi(
     val photoUrls: List<String> = emptyList(),
     val canEditInfo: Boolean = false,
     val isVerified: Boolean = false,
-    val noForwards: Boolean = false
+    val noForwards: Boolean = false,
+    val isSubscribed: Boolean = true
 )
 
 data class SharedMediaItemUi(
@@ -867,7 +870,7 @@ fun MaxChat.toUi(): ChatItemUi = ChatItemUi(
     },
     peerUserId = peerUserId,
     avatarLocalPath = avatarUrl,
-    isOnline = isOnline,
+    isOnline = if (kind == MaxChatKind.BOT) false else isOnline,
     lastMessageIsOutgoing = isLastOutgoing,
     lastMessageId = lastMessageId,
     lastMessageIsRead = isLastRead,
@@ -882,8 +885,9 @@ fun MaxChat.toUi(): ChatItemUi = ChatItemUi(
     isAdmin = isAdmin,
     canWrite = canWrite,
     isArchived = isArchived,
-    lastSeenSeconds = lastSeenSeconds.toInt(),
-    noForwards = noForwards
+    lastSeenSeconds = if (kind == MaxChatKind.BOT) 0 else lastSeenSeconds.toInt(),
+    noForwards = noForwards,
+    isSubscribed = isSubscribed
 )
 
 fun MaxAttachment.toUi(): MessageMediaUi = when (this) {
@@ -1030,8 +1034,10 @@ fun MaxMessage.toUi(): MessageItemUi = MessageItemUi(
             val isMaxStartApp = btn.url.contains("max.ru/", ignoreCase = true) &&
                 (btn.url.contains("startapp", ignoreCase = true) || btn.url.contains("/app", ignoreCase = true))
             val mappedKind = when {
-                btnType == "WEB_APP" || btnType == "OPEN_APP" || btnType == "APP" || btnType == "MINI_APP" || btnType == "QUICK_APP" || btn.botId > 0L || isMaxStartApp ->
+                btnType == "WEB_APP" || btnType == "OPEN_APP" || btnType == "APP" || btnType == "MINI_APP" || btnType == "QUICK_APP" || isMaxStartApp ->
                     InlineButtonTypeKind.WEB_APP
+                btnType == "CALLBACK" -> InlineButtonTypeKind.CALLBACK
+                btn.botId > 0L && btn.payload.isBlank() -> InlineButtonTypeKind.WEB_APP
                 btn.url.isNotBlank() && (btnType == "LINK" || btnType == "URL" || btnType.isBlank()) ->
                     InlineButtonTypeKind.URL
                 else -> InlineButtonTypeKind.CALLBACK
@@ -1042,7 +1048,8 @@ fun MaxMessage.toUi(): MessageItemUi = MessageItemUi(
                 callbackData = btn.payload.toByteArray(),
                 url = btn.url,
                 botId = btn.botId,
-                startParam = btn.startParam
+                startParam = btn.startParam,
+                intent = btn.intent
             )
         }
     },
@@ -1089,11 +1096,12 @@ fun MaxUser.toUi(): UserProfileUi = UserProfileUi(
     avatarLocalPath = avatarUrl,
     photoUrls = allPhotoUrls,
     status = when {
+        isBot -> UserStatusUi.OFFLINE
         isOnline -> UserStatusUi.ONLINE
         lastSeenSeconds > 0L -> UserStatusUi.OFFLINE
         else -> UserStatusUi.RECENTLY
     },
-    lastSeenSeconds = lastSeenSeconds.toInt(),
+    lastSeenSeconds = if (isBot) 0 else lastSeenSeconds.toInt(),
     isContact = isContact,
     isBlocked = isBlocked,
     isBot = isBot,
@@ -1111,11 +1119,12 @@ fun MaxUser.toFullProfileUi(): UserFullProfileUi = UserFullProfileUi(
     avatarLocalPath = avatarUrl,
     photoUrls = allPhotoUrls,
     status = when {
+        isBot -> UserStatusUi.OFFLINE
         isOnline -> UserStatusUi.ONLINE
         lastSeenSeconds > 0L -> UserStatusUi.OFFLINE
         else -> UserStatusUi.RECENTLY
     },
-    lastSeenSeconds = lastSeenSeconds.toInt(),
+    lastSeenSeconds = if (isBot) 0 else lastSeenSeconds.toInt(),
     isContact = isContact,
     isBlocked = isBlocked,
     isBot = isBot,
@@ -1229,7 +1238,7 @@ fun MaxChatMember.toUi(): ChatMemberUi = ChatMemberUi(
     displayName = user.fullName,
     avatarPath = user.avatarUrl,
     roleLabel = customTitle.ifBlank { role },
-    isOnline = user.isOnline,
+    isOnline = if (user.isBot) false else user.isOnline,
     permissionsBitmask = permissionsBitmask,
     customTitle = customTitle,
     isBanned = isBanned

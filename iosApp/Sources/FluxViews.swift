@@ -918,12 +918,16 @@ private struct ChatsTabView: View {
     @State private var showFoldersSheet = false
     @State private var showAccountsSheet = false
 
+    private var subscribedChats: [FluxChatItem] {
+        maxClient.chats.filter { !($0.isChannel && !$0.isSubscribed) }
+    }
+
     private var archivedCount: Int {
-        maxClient.chats.filter { $0.isArchived }.count
+        subscribedChats.filter { $0.isArchived }.count
     }
 
     private var visibleChats: [FluxChatItem] {
-        let base = (!searchQuery.isEmpty ? maxClient.searchResults : maxClient.chats.filter { !$0.isArchived })
+        let base = (!searchQuery.isEmpty ? maxClient.searchResults : subscribedChats.filter { !$0.isArchived })
         switch selectedFilter {
         case "all": return base
         case "personal": return base.filter { !$0.isGroup && !$0.isChannel }
@@ -1017,7 +1021,7 @@ private struct ChatsTabView: View {
                             folderChip(
                                 id: "unread",
                                 title: strings.tabUnread,
-                                count: maxClient.chats.filter { $0.unreadCount > 0 }.count
+                                count: subscribedChats.filter { !$0.isArchived && $0.unreadCount > 0 }.count
                             )
                             folderChip(id: "personal", title: "Личные", count: 0)
                             folderChip(id: "groups", title: "Группы", count: 0)
@@ -1406,7 +1410,7 @@ private struct ChatRowView: View {
                     initials: chat.initials,
                     size: compact ? 44 : 54,
                     palette: palette,
-                    isOnline: chat.isOnline
+                    isOnline: chat.isBot ? false : chat.isOnline
                 )
             }
 

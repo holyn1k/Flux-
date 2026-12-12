@@ -1184,7 +1184,18 @@ fun FluxRootApp(
                         onSendLiveLocation = { cid, lat, lon, mins, acc, addr ->
                             viewModel.sendLiveLocation(cid, lat, lon, mins, acc, addr)
                         },
-                        onStopLiveLocation = { cid -> viewModel.stopLiveLocation(cid) }
+                        onStopLiveLocation = { cid -> viewModel.stopLiveLocation(cid) },
+                        onTriggerCallbackWithIntent = { cid, mid, data, intent ->
+                            viewModel.triggerInlineCallback(cid, mid, data, intent)
+                        },
+                        onDownloadMediaForMessage = { cid, mid, media, onReady ->
+                            viewModel.downloadMediaForMessage(cid, mid, media, onReady)
+                        },
+                        onCancelMediaDownload = { mid -> viewModel.cancelMediaDownload(mid) },
+                        onSubscribeChannel = { cid -> viewModel.subscribeToChannel(cid) },
+                        onUnsubscribeChannel = { cid -> viewModel.unsubscribeFromChannel(cid) },
+                        onRetryFailedMessage = { cid, mid -> viewModel.retryFailedMessage(cid, mid) },
+                        onCancelFailedMessage = { cid, mid -> viewModel.cancelFailedMessage(cid, mid) }
                     )
                 }
 
@@ -1240,7 +1251,9 @@ fun FluxRootApp(
                         onRevokeInviteLink = { cid -> viewModel.revokeChatInviteLink(cid) },
                         onSetChatNoForwards = { cid, enabled -> viewModel.setChatNoForwards(cid, enabled) },
                         onSavePhoto = { url -> viewModel.saveUrlToGalleryOrDownloads(url, isVideo = false) },
-                        onShowToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
+                        onShowToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
+                        onSubscribeChannel = { cid, link -> viewModel.subscribeToChannel(cid, link) },
+                        onUnsubscribeChannel = { cid -> viewModel.unsubscribeFromChannel(cid) }
                     )
                 }
 
@@ -1297,7 +1310,9 @@ fun FluxRootApp(
                         onRevokeInviteLink = { cid -> viewModel.revokeChatInviteLink(cid) },
                         onSetChatNoForwards = { cid, enabled -> viewModel.setChatNoForwards(cid, enabled) },
                         onSavePhoto = { url -> viewModel.saveUrlToGalleryOrDownloads(url, isVideo = false) },
-                        onShowToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
+                        onShowToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
+                        onSubscribeChannel = { cid, link -> viewModel.subscribeToChannel(cid, link) },
+                        onUnsubscribeChannel = { cid -> viewModel.unsubscribeFromChannel(cid) }
                     )
                 }
 
@@ -1729,7 +1744,9 @@ fun FluxRootApp(
                         onOpenProfile = {},
                         onStartCall = { _, _ -> },
                         onSearchMessages = { _, _ -> emptyList() },
-                        isSupportOnlyBannedMode = true
+                        isSupportOnlyBannedMode = true,
+                        onRetryFailedMessage = { cid, mid -> viewModel.retryFailedMessage(cid, mid) },
+                        onCancelFailedMessage = { cid, mid -> viewModel.cancelFailedMessage(cid, mid) }
                     )
                 } else {
                     FluxBannedScreen(

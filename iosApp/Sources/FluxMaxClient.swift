@@ -31,6 +31,7 @@ struct FluxUserItem: Identifiable {
     let avatarUrl: String?
     let isOnline: Bool
     let isVerified: Bool
+    var isBot: Bool = false
 
     var fullName: String {
         let joined = [firstName, lastName].filter { !$0.isEmpty }.joined(separator: " ")
@@ -71,6 +72,7 @@ struct FluxChatItem: Identifiable, Hashable {
     var canWrite: Bool = true
     var commentsEnabled: Bool = false
     var linkedChatId: Int64? = nil
+    var isSubscribed: Bool = true
 
     var initials: String {
         let parts = title.split(separator: " ").prefix(2)
@@ -103,6 +105,7 @@ struct FluxInlineButtonItem: Hashable, Identifiable {
     let kind: String
     let payload: String
     let url: String
+    var intent: String = "DEFAULT"
 }
 
 struct FluxSessionItem: Identifiable, Hashable {
@@ -1185,8 +1188,8 @@ final class FluxMaxClient: ObservableObject {
 
     // MARK: - Bot Inline Buttons & Bot-Only Mini Apps
 
-    func sendBotCallback(chatId: Int64, messageId: Int64, payload: String) {
-        engine.sendBotCallback(chatId: chatId, messageId: messageId, callbackPayload: payload)
+    func sendBotCallback(chatId: Int64, messageId: Int64, payload: String, intent: String = "DEFAULT") {
+        engine.sendBotCallbackWithIntent(chatId: chatId, messageId: messageId, callbackPayload: payload, intent: intent)
     }
 
     func buildBotMiniAppUrl(botUserId: Int64, chatId: Int64, rawUrl: String) -> String {
@@ -1465,6 +1468,22 @@ final class FluxMaxClient: ObservableObject {
         engine.leaveChat(chatId: chatId)
     }
 
+    func subscribeToChannel(chatId: Int64, inviteLink: String = "") async -> Bool {
+        await withCheckedContinuation { cont in
+            engine.subscribeToChannelAsync(chatId: chatId, inviteLink: inviteLink) { ok in
+                cont.resume(returning: ok.boolValue)
+            }
+        }
+    }
+
+    func unsubscribeFromChannel(chatId: Int64) async -> Bool {
+        await withCheckedContinuation { cont in
+            engine.unsubscribeFromChannelAsync(chatId: chatId) { ok in
+                cont.resume(returning: ok.boolValue)
+            }
+        }
+    }
+
     func fetchChannelPostComments(channelChatId: Int64, postMessageId: Int64) async -> (threadChatId: Int64, comments: [FluxMessageItem]) {
         await withCheckedContinuation { cont in
             engine.fetchChannelPostCommentsAsync(channelChatId: channelChatId, postMessageId: postMessageId) { threadId, list in
@@ -1536,18 +1555,21 @@ final class FluxMaxClient: ObservableObject {
         let maxDim: CGFloat = 1920
         let size = image.size
         let longest = max(size.width, size.height)
-        let targetImage: UIImage
+        let targetSize: CGSize
         if longest > maxDim, longest > 0 {
             let scale = maxDim / longest
-            let newSize = CGSize(width: floor(size.width * scale), height: floor(size.height * scale))
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 1
-            let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
-            targetImage = renderer.image { _ in
-                image.draw(in: CGRect(origin: .zero, size: newSize))
-            }
+            targetSize = CGSize(width: max(1, floor(size.width * scale)), height: max(1, floor(size.height * scale)))
         } else {
-            targetImage = image
+            targetSize = CGSize(width: max(1, floor(size.width)), height: max(1, floor(size.height)))
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        let targetImage = renderer.image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: targetSize))
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
         }
         return targetImage.jpegData(compressionQuality: 0.88) ?? rawData
     }
@@ -1696,6 +1718,14 @@ final class FluxMaxClient: ObservableObject {
             caption: caption,
             isVideoNote: false
         )
+    }
+
+    func retryFailedMessage(chatId: Int64, messageId: Int64) {
+        engine.retryFailedMessage(chatId: chatId, messageId: messageId)
+    }
+
+    func cancelFailedMessage(chatId: Int64, messageId: Int64) {
+        engine.cancelFailedMessage(chatId: chatId, messageId: messageId)
     }
 
     func editMessage(chatId: Int64, messageId: Int64, newText: String) async {
@@ -2056,24 +2086,29 @@ final class FluxMaxClient: ObservableObject {
                 }
                 return URL(fileURLWithPath: urlStr)
             }
-            guard let url = URL(string: urlStr) else { continue }
-            var req = URLRequest(url: url)
-            req.setValue(MaxEndpoints.shared.DEFAULT_MOBILE_USER_AGENT, forHTTPHeaderField: "User-Agent")
-            do {
-                let (data, response) = try await FluxMediaSession.shared.session.data(for: req)
-                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                    if [401, 403, 404, 410].contains(http.statusCode) && attempt == 0 {
-                        continue
-                    }
-                    return nil
-                }
-                guard !data.isEmpty else { continue }
-                try? fm.removeItem(at: destURL)
-                try data.write(to: destURL, options: .atomic)
-                return destURL
-            } catch {
-                if attempt == 1 { return nil }
+            let ext: String = {
+                let pathExt = (targetName as NSString).pathExtension
+                return pathExt.isEmpty ? "bin" : pathExt
+            }()
+            let cachedUrl = await FluxMediaDownloadManager.shared.startOrReuse(
+                messageId: msg.id,
+                totalHint: msg.fileSizeBytes
+            ) { onProgress in
+                await FluxMediaSession.shared.downloadToCacheFile(
+                    urlString: urlStr,
+                    cacheKey: "export_\(msg.chatId)_\(msg.id)_\(attempt)",
+                    fileExtension: ext,
+                    onProgress: onProgress
+                )
             }
+            if let cachedUrl, fm.fileExists(atPath: cachedUrl.path) {
+                try? fm.removeItem(at: destURL)
+                if (try? fm.copyItem(at: cachedUrl, to: destURL)) != nil {
+                    return destURL
+                }
+                return cachedUrl
+            }
+            if Task.isCancelled { return nil }
         }
         return nil
     }
@@ -2853,13 +2888,15 @@ final class FluxMaxClient: ObservableObject {
             phone: u.phone,
             bio: u.bio,
             avatarUrl: u.avatarUrl,
-            isOnline: u.isOnline,
-            isVerified: u.isVerified
+            isOnline: u.isBot ? false : u.isOnline,
+            isVerified: u.isVerified,
+            isBot: u.isBot
         )
     }
 
     private static func mapChat(_ c: MaxChat) -> FluxChatItem {
-        FluxChatItem(
+        let isBotChat = c.kind == .bot
+        return FluxChatItem(
             id: c.id,
             title: c.title,
             lastMessage: c.lastMessagePreview,
@@ -2869,14 +2906,14 @@ final class FluxMaxClient: ObservableObject {
             isMuted: c.isMuted,
             isGroup: c.kind == .group,
             isChannel: c.kind == .channel,
-            isBot: c.kind == .bot,
+            isBot: isBotChat,
             isSaved: c.kind == .saved,
             isLastOutgoing: c.isLastOutgoing,
             isLastRead: c.isLastRead,
             typingText: c.typingText,
             avatarUrl: c.avatarUrl,
             peerUserId: c.peerUserId?.int64Value,
-            isOnline: c.isOnline,
+            isOnline: isBotChat ? false : c.isOnline,
             isVerified: c.isVerified,
             memberCount: Int(c.memberCount),
             webAppUrl: c.webAppUrl,
@@ -2889,7 +2926,8 @@ final class FluxMaxClient: ObservableObject {
             isAdmin: c.isAdmin,
             canWrite: c.canWrite,
             commentsEnabled: c.commentsEnabled,
-            linkedChatId: c.linkedChatId?.int64Value
+            linkedChatId: c.linkedChatId?.int64Value,
+            isSubscribed: c.isSubscribed
         )
     }
 
@@ -3082,7 +3120,8 @@ final class FluxMaxClient: ObservableObject {
                     text: btn.text,
                     kind: btn.type,
                     payload: btn.payload,
-                    url: btn.url
+                    url: btn.url,
+                    intent: btn.intent
                 )
             }
         }

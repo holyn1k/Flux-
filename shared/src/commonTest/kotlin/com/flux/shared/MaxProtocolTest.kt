@@ -485,4 +485,106 @@ class MaxProtocolTest {
         val decoded = json.decodeFromString(com.flux.shared.max.MaxCallRecord.serializer(), encoded)
         assertEquals(record, decoded)
     }
+
+    @Test
+    fun botsStayOfflineAndChannelSubscriptionAndCallbacksParseCorrectly() {
+        val botJson = buildJsonObject {
+            put("id", JsonPrimitive(888L))
+            put("names", buildJsonArray {
+                add(buildJsonObject { put("firstName", JsonPrimitive("Tapbox Bot")) })
+            })
+            put("options", buildJsonArray { add(JsonPrimitive("BOT")) })
+            put("online", JsonPrimitive(true))
+            put("lastSeen", JsonPrimitive(1_730_000_000_000L))
+        }
+        val botUser = MaxMappers.parseUser(botJson)
+        assertNotNull(botUser)
+        assertTrue(botUser.isBot)
+        assertEquals(false, botUser.isOnline)
+        assertEquals(0L, botUser.lastSeenSeconds)
+
+        val botDialogJson = buildJsonObject {
+            put("id", JsonPrimitive(8880L))
+            put("type", JsonPrimitive("DIALOG"))
+            put("participants", buildJsonObject {
+                put("10", JsonPrimitive(0))
+                put("888", JsonPrimitive(0))
+            })
+            put("online", JsonPrimitive(true))
+        }
+        val botDialog = MaxMappers.parseChat(botDialogJson, myUserId = 10L, usersById = mapOf(888L to botUser))
+        assertNotNull(botDialog)
+        assertEquals(MaxChatKind.BOT, botDialog.kind)
+        assertEquals(false, botDialog.isOnline)
+
+        val leftChannelJson = buildJsonObject {
+            put("id", JsonPrimitive(-777L))
+            put("type", JsonPrimitive("CHANNEL"))
+            put("title", JsonPrimitive("Preview Channel"))
+            put("status", JsonPrimitive("LEFT"))
+        }
+        val leftChannel = MaxMappers.parseChat(leftChannelJson, myUserId = 10L, usersById = emptyMap())
+        assertNotNull(leftChannel)
+        assertEquals(MaxChatKind.CHANNEL, leftChannel.kind)
+        assertEquals(false, leftChannel.isSubscribed)
+
+        val activeChannelJson = buildJsonObject {
+            put("id", JsonPrimitive(-778L))
+            put("type", JsonPrimitive("CHANNEL"))
+            put("title", JsonPrimitive("Subscribed Channel"))
+            put("status", JsonPrimitive("ACTIVE"))
+        }
+        val activeChannel = MaxMappers.parseChat(activeChannelJson, myUserId = 10L, usersById = emptyMap())
+        assertNotNull(activeChannel)
+        assertEquals(true, activeChannel.isSubscribed)
+
+        val callbackAndForwardJson = buildJsonObject {
+            put("id", JsonPrimitive(99001L))
+            put("sender", JsonPrimitive(888L))
+            put("time", JsonPrimitive(1_730_000_100_000L))
+            put("text", JsonPrimitive("Комментарии к посту"))
+            put("link", buildJsonObject {
+                put("type", JsonPrimitive("FORWARD"))
+                put("chatId", JsonPrimitive(-778L))
+                put("message", buildJsonObject {
+                    put("id", JsonPrimitive(554433L))
+                    put("sender", JsonPrimitive(-778L))
+                    put("text", JsonPrimitive("Оригинальный пост"))
+                })
+            })
+            put("attaches", buildJsonArray {
+                add(buildJsonObject {
+                    put("_type", JsonPrimitive("INLINE_KEYBOARD"))
+                    put("keyboard", buildJsonObject {
+                        put("buttons", buildJsonArray {
+                            add(buildJsonArray {
+                                add(buildJsonObject {
+                                    put("text", JsonPrimitive("Комментарии"))
+                                    put("type", JsonPrimitive("CALLBACK"))
+                                    put("payload", JsonPrimitive("comments_menu"))
+                                    put("intent", JsonPrimitive("POSITIVE"))
+                                    put("botId", JsonPrimitive(888L))
+                                })
+                            })
+                        })
+                    })
+                })
+            })
+        }
+        val parsedMsg = MaxMappers.parseMessage(
+            callbackAndForwardJson,
+            fallbackChatId = 8880L,
+            myUserId = 10L,
+            usersById = mapOf(888L to botUser)
+        )
+        assertNotNull(parsedMsg)
+        assertEquals(-778L, parsedMsg.forwardedFromChatId)
+        assertEquals(554433L, parsedMsg.forwardedFromMessageId)
+        assertEquals(1, parsedMsg.inlineButtons.size)
+        val btn = parsedMsg.inlineButtons.first().first()
+        assertEquals("CALLBACK", btn.type)
+        assertEquals("comments_menu", btn.payload)
+        assertEquals("POSITIVE", btn.intent)
+    }
 }
+

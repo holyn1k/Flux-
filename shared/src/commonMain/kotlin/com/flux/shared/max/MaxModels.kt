@@ -123,7 +123,8 @@ data class MaxChat(
     val isAdmin: Boolean = false,
     val canWrite: Boolean = true,
     val lastSeenSeconds: Long = 0L,
-    val noForwards: Boolean = false
+    val noForwards: Boolean = false,
+    val isSubscribed: Boolean = true
 ) {
     val chatDescriptionText: String get() = description
 }
@@ -169,7 +170,8 @@ data class MaxInlineButton(
     val payload: String = "",
     val url: String = "",
     val botId: Long = 0L,
-    val startParam: String = ""
+    val startParam: String = "",
+    val intent: String = "DEFAULT"
 )
 
 @Serializable
@@ -334,6 +336,8 @@ data class MaxMessage(
     val views: Int = 0,
     val forwardedFrom: String? = null,
     val forwardedFromUserId: Long? = null,
+    val forwardedFromChatId: Long? = null,
+    val forwardedFromMessageId: Long? = null,
     val replyTo: MaxReplyPreview? = null,
     val attachments: List<MaxAttachment> = emptyList(),
     val reactions: List<MaxReaction> = emptyList(),

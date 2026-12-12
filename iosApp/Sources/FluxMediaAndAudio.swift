@@ -154,7 +154,12 @@ final class FluxMediaSession {
         }
     }
 
-    func downloadToCacheFile(urlString: String, cacheKey: String, fileExtension: String) async -> URL? {
+    func downloadToCacheFile(
+        urlString: String,
+        cacheKey: String,
+        fileExtension: String,
+        onProgress: ((Int64, Int64) -> Void)? = nil
+    ) async -> URL? {
         let fm = FileManager.default
         guard let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
         let dir = caches.appendingPathComponent("flux_media_files", isDirectory: true)
@@ -167,11 +172,61 @@ final class FluxMediaSession {
            size.int64Value > 128 {
             return target
         }
-        guard let data = await downloadData(urlString: urlString), !data.isEmpty else { return nil }
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed) else { return nil }
+        var req = URLRequest(url: url)
+        req.setValue(MaxEndpoints.shared.DEFAULT_MOBILE_USER_AGENT, forHTTPHeaderField: "User-Agent")
+        let partFile = dir.appendingPathComponent("\(safeKey).\(fileExtension).part")
+        try? fm.removeItem(at: partFile)
         do {
-            try data.write(to: target, options: .atomic)
+            let (asyncBytes, resp) = try await session.bytes(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 200
+            guard code >= 200 && code < 300 else { return nil }
+            let totalBytes = max(resp.expectedContentLength, 0)
+            if let onProgress {
+                await MainActor.run { onProgress(0, totalBytes) }
+            }
+            fm.createFile(atPath: partFile.path, contents: nil)
+            let handle = try FileHandle(forWritingTo: partFile)
+            defer { try? handle.close() }
+            var chunk = Data()
+            chunk.reserveCapacity(32 * 1024)
+            var downloaded: Int64 = 0
+            var lastEmit = Date.distantPast
+            for try await byte in asyncBytes {
+                try Task.checkCancellation()
+                chunk.append(byte)
+                if chunk.count >= 32 * 1024 {
+                    try handle.write(contentsOf: chunk)
+                    downloaded += Int64(chunk.count)
+                    chunk.removeAll(keepingCapacity: true)
+                    let now = Date()
+                    if let onProgress, now.timeIntervalSince(lastEmit) >= 0.08 {
+                        lastEmit = now
+                        let dlSnap = downloaded
+                        await MainActor.run { onProgress(dlSnap, totalBytes) }
+                    }
+                }
+            }
+            if !chunk.isEmpty {
+                try handle.write(contentsOf: chunk)
+                downloaded += Int64(chunk.count)
+            }
+            try handle.close()
+            guard downloaded > 0 else {
+                try? fm.removeItem(at: partFile)
+                return nil
+            }
+            try? fm.removeItem(at: target)
+            try fm.moveItem(at: partFile, to: target)
+            if let onProgress {
+                let finalTotal = totalBytes > 0 ? totalBytes : downloaded
+                let dlSnap = downloaded
+                await MainActor.run { onProgress(dlSnap, finalTotal) }
+            }
             return target
         } catch {
+            try? fm.removeItem(at: partFile)
             return nil
         }
     }
@@ -211,6 +266,182 @@ final class FluxMediaSession {
             }
         }
         return total
+    }
+}
+
+// MARK: - Telegram-Style Media Download Progress Manager & Ring Overlay
+
+struct FluxMediaDownloadProgress: Equatable {
+    var isDownloading: Bool = false
+    var downloadedBytes: Int64 = 0
+    var totalBytes: Int64 = 0
+    var localPath: String? = nil
+
+    var fraction: Double? {
+        guard totalBytes > 0 else { return nil }
+        return min(1.0, max(0.03, Double(downloadedBytes) / Double(totalBytes)))
+    }
+
+    var statusText: String? {
+        guard isDownloading else { return nil }
+        if totalBytes > 0 {
+            let pct = Int(min(100, max(0, round(Double(downloadedBytes) * 100.0 / Double(totalBytes)))))
+            let dlStr = ByteCountFormatter.string(fromByteCount: downloadedBytes, countStyle: .file)
+            let totStr = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+            return "\(pct)% • \(dlStr) / \(totStr)"
+        } else if downloadedBytes > 0 {
+            let dlStr = ByteCountFormatter.string(fromByteCount: downloadedBytes, countStyle: .file)
+            return "Загрузка • \(dlStr)"
+        }
+        return "Загрузка…"
+    }
+}
+
+@MainActor
+final class FluxMediaDownloadManager: ObservableObject {
+    static let shared = FluxMediaDownloadManager()
+
+    @Published var states: [Int64: FluxMediaDownloadProgress] = [:]
+    private var activeTasks: [Int64: Task<URL?, Never>] = [:]
+
+    func state(for messageId: Int64) -> FluxMediaDownloadProgress? {
+        states[messageId]
+    }
+
+    func cancel(messageId: Int64) {
+        activeTasks[messageId]?.cancel()
+        activeTasks.removeValue(forKey: messageId)
+        states.removeValue(forKey: messageId)
+    }
+
+    func startOrReuse(
+        messageId: Int64,
+        totalHint: Int64 = 0,
+        work: @escaping (@escaping (Int64, Int64) -> Void) async -> URL?
+    ) async -> URL? {
+        if let existing = activeTasks[messageId] {
+            return await existing.value
+        }
+        states[messageId] = FluxMediaDownloadProgress(
+            isDownloading: true,
+            downloadedBytes: 0,
+            totalBytes: totalHint,
+            localPath: nil
+        )
+        let task = Task<URL?, Never> { [weak self] in
+            let url = await work { downloaded, total in
+                Task { @MainActor in
+                    guard let self, self.states[messageId]?.isDownloading == true else { return }
+                    let effTotal = total > 0 ? total : totalHint
+                    self.states[messageId] = FluxMediaDownloadProgress(
+                        isDownloading: true,
+                        downloadedBytes: downloaded,
+                        totalBytes: effTotal,
+                        localPath: nil
+                    )
+                }
+            }
+            await MainActor.run {
+                guard let self else { return }
+                self.activeTasks.removeValue(forKey: messageId)
+                if let url {
+                    let finalBytes = self.states[messageId]?.downloadedBytes ?? totalHint
+                    self.states[messageId] = FluxMediaDownloadProgress(
+                        isDownloading: false,
+                        downloadedBytes: finalBytes,
+                        totalBytes: finalBytes,
+                        localPath: url.path
+                    )
+                } else {
+                    self.states.removeValue(forKey: messageId)
+                }
+            }
+            return url
+        }
+        activeTasks[messageId] = task
+        return await task.value
+    }
+}
+
+struct FluxTelegramDownloadBadge: View {
+    let progress: FluxMediaDownloadProgress?
+    var isBusy: Bool = false
+    var isReady: Bool = false
+    var isPlaying: Bool = false
+    var size: CGFloat = 52
+    var backgroundColor: Color = Color.black.opacity(0.58)
+    var foregroundColor: Color = .white
+    var showStatusPill: Bool = true
+    var onCancel: (() -> Void)? = nil
+
+    @State private var spinAngle: Double = 0
+
+    var body: some View {
+        let isDownloading = progress?.isDownloading == true
+        let activeProgress = progress?.fraction
+        let statusLabel = progress?.statusText
+
+        VStack(spacing: 5) {
+            ZStack {
+                Circle()
+                    .fill(backgroundColor)
+                    .frame(width: size, height: size)
+
+                if isDownloading || isBusy {
+                    Circle()
+                        .stroke(foregroundColor.opacity(0.24), lineWidth: 3)
+                        .frame(width: size - 6, height: size - 6)
+
+                    if let frac = activeProgress {
+                        Circle()
+                            .trim(from: 0, to: CGFloat(frac))
+                            .stroke(foregroundColor, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                            .frame(width: size - 6, height: size - 6)
+                            .rotationEffect(.degrees(-90))
+                            .animation(.linear(duration: 0.1), value: frac)
+                    } else {
+                        Circle()
+                            .trim(from: 0, to: 0.30)
+                            .stroke(foregroundColor, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                            .frame(width: size - 6, height: size - 6)
+                            .rotationEffect(.degrees(spinAngle))
+                            .onAppear {
+                                spinAngle = 0
+                                withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
+                                    spinAngle = 360
+                                }
+                            }
+                    }
+
+                    if isDownloading {
+                        Image(systemName: "xmark")
+                            .font(.system(size: size * 0.34, weight: .bold))
+                            .foregroundStyle(foregroundColor)
+                    }
+                } else {
+                    Image(systemName: !isReady ? "arrow.down" : (isPlaying ? "pause.fill" : "play.fill"))
+                        .font(.system(size: size * 0.42, weight: .bold))
+                        .foregroundStyle(foregroundColor)
+                        .offset(x: (isReady && !isPlaying) ? 1.5 : 0)
+                }
+            }
+            .contentShape(Circle())
+            .onTapGesture {
+                if isDownloading, let onCancel {
+                    onCancel()
+                }
+            }
+
+            if showStatusPill, let statusLabel {
+                Text(statusLabel)
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2.5)
+                    .background(Color.black.opacity(0.68), in: Capsule())
+                    .lineLimit(1)
+            }
+        }
     }
 }
 
@@ -317,7 +548,15 @@ struct FluxRemoteImageView: View {
                 }
             } else if isLoading {
                 placeholderColor
-                    .overlay(ProgressView().scaleEffect(0.85))
+                    .overlay(
+                        FluxTelegramDownloadBadge(
+                            progress: nil,
+                            isBusy: true,
+                            isReady: false,
+                            size: 42,
+                            showStatusPill: false
+                        )
+                    )
             } else if failed {
                 placeholderColor
                     .overlay(
@@ -479,29 +718,33 @@ final class FluxVoicePlayerManager: NSObject, ObservableObject, AVAudioPlayerDel
         if let lp = msg.audioLocalPath, !lp.isEmpty, FileManager.default.fileExists(atPath: lp) {
             return URL(fileURLWithPath: lp)
         }
-        if let direct = msg.audioUrl, direct.hasPrefix("http") {
-            if let downloaded = await FluxMediaSession.shared.downloadToCacheFile(
-                urlString: direct,
-                cacheKey: "voice_\(msg.id)",
-                fileExtension: "m4a"
-            ) {
-                return downloaded
+        return await FluxMediaDownloadManager.shared.startOrReuse(messageId: msg.id) { onProgress in
+            if let direct = msg.audioUrl, direct.hasPrefix("http") {
+                if let downloaded = await FluxMediaSession.shared.downloadToCacheFile(
+                    urlString: direct,
+                    cacheKey: "voice_\(msg.id)",
+                    fileExtension: "m4a",
+                    onProgress: onProgress
+                ) {
+                    return downloaded
+                }
             }
+            // Resolve fresh audio URL via Komet AUDIO_PLAY (301) / FILE_DOWNLOAD_URL (88) / VIDEO_PLAY_URL (83)
+            if let fresh = await maxClient.resolveAudioUrl(
+                chatId: msg.chatId,
+                messageId: msg.id,
+                audioId: msg.audioId,
+                token: msg.audioToken
+            ) {
+                return await FluxMediaSession.shared.downloadToCacheFile(
+                    urlString: fresh,
+                    cacheKey: "voice_\(msg.id)_resolved",
+                    fileExtension: "m4a",
+                    onProgress: onProgress
+                )
+            }
+            return nil
         }
-        // Resolve fresh audio URL via Komet AUDIO_PLAY (301) / FILE_DOWNLOAD_URL (88) / VIDEO_PLAY_URL (83)
-        if let fresh = await maxClient.resolveAudioUrl(
-            chatId: msg.chatId,
-            messageId: msg.id,
-            audioId: msg.audioId,
-            token: msg.audioToken
-        ) {
-            return await FluxMediaSession.shared.downloadToCacheFile(
-                urlString: fresh,
-                cacheKey: "voice_\(msg.id)_resolved",
-                fileExtension: "m4a"
-            )
-        }
-        return nil
     }
 
     private func startTimer() {
@@ -538,6 +781,7 @@ struct FluxVoiceMessageBubble: View {
     let palette: FluxPalette
     @EnvironmentObject private var maxClient: FluxMaxClient
     @ObservedObject private var player = FluxVoicePlayerManager.shared
+    @ObservedObject private var downloadManager = FluxMediaDownloadManager.shared
     @State private var transcriptExpanded: Bool = true
 
     private var isActive: Bool { player.playingMessageId == msg.id }
@@ -551,24 +795,29 @@ struct FluxVoiceMessageBubble: View {
     var body: some View {
         let transcript = maxClient.voiceTranscriptions[msg.id]
         let isTranscribing = maxClient.transcribingMessageIds.contains(msg.id)
+        let dlState = downloadManager.state(for: msg.id)
+        let hasLocalAudio = (msg.audioLocalPath.map { !$0.isEmpty && FileManager.default.fileExists(atPath: $0) } ?? false) ||
+            (dlState?.localPath.map { FileManager.default.fileExists(atPath: $0) } ?? false)
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 Button {
-                    player.togglePlay(msg: msg, maxClient: maxClient)
-                } label: {
-                    ZStack {
-                        Circle()
-                            .fill(msg.isOutgoing ? Color.white.opacity(0.24) : palette.primary.opacity(0.16))
-                            .frame(width: 42, height: 42)
-                        if isActive && player.isBuffering {
-                            ProgressView()
-                                .tint(msg.isOutgoing ? .white : palette.primary)
-                        } else {
-                            Image(systemName: (isActive && player.isPlaying) ? "pause.fill" : "play.fill")
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(msg.isOutgoing ? .white : palette.primary)
-                        }
+                    if dlState?.isDownloading == true {
+                        downloadManager.cancel(messageId: msg.id)
+                        player.stop()
+                    } else {
+                        player.togglePlay(msg: msg, maxClient: maxClient)
                     }
+                } label: {
+                    FluxTelegramDownloadBadge(
+                        progress: dlState,
+                        isBusy: isActive && player.isBuffering,
+                        isReady: hasLocalAudio || isActive,
+                        isPlaying: isActive && player.isPlaying,
+                        size: 42,
+                        backgroundColor: msg.isOutgoing ? Color.white.opacity(0.24) : palette.primary.opacity(0.16),
+                        foregroundColor: msg.isOutgoing ? .white : palette.primary,
+                        showStatusPill: false
+                    )
                 }
                 .buttonStyle(.plain)
 
@@ -600,12 +849,19 @@ struct FluxVoiceMessageBubble: View {
                     .frame(width: 146, height: 24)
 
                     HStack(spacing: 6) {
-                        let displaySec = isActive && (player.isPlaying || player.currentTimeSec > 0)
-                            ? Int(player.currentTimeSec)
-                            : max(0, msg.audioDurationSec)
-                        Text(String(format: "%d:%02d", displaySec / 60, displaySec % 60))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.85) : .secondary)
+                        if let dlText = dlState?.statusText {
+                            Text(dlText)
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.92) : palette.primary)
+                                .lineLimit(1)
+                        } else {
+                            let displaySec = isActive && (player.isPlaying || player.currentTimeSec > 0)
+                                ? Int(player.currentTimeSec)
+                                : max(0, msg.audioDurationSec)
+                            Text(String(format: "%d:%02d", displaySec / 60, displaySec % 60))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.85) : .secondary)
+                        }
 
                         if isActive {
                             Button {
@@ -736,6 +992,7 @@ struct FluxVideoNoteBubble: View {
     let msg: FluxMessageItem
     let palette: FluxPalette
     @EnvironmentObject private var maxClient: FluxMaxClient
+    @ObservedObject private var downloadManager = FluxMediaDownloadManager.shared
 
     @State private var avPlayer: AVPlayer? = nil
     @State private var isPlaying: Bool = false
@@ -747,6 +1004,10 @@ struct FluxVideoNoteBubble: View {
     var body: some View {
         let transcript = maxClient.voiceTranscriptions[msg.id]
         let isTranscribing = maxClient.transcribingMessageIds.contains(msg.id)
+        let dlState = downloadManager.state(for: msg.id)
+        let hasLocalVideo = avPlayer != nil ||
+            (msg.videoLocalPath.map { !$0.isEmpty && FileManager.default.fileExists(atPath: $0) } ?? false) ||
+            (dlState?.localPath.map { FileManager.default.fileExists(atPath: $0) } ?? false)
         VStack(alignment: .center, spacing: 6) {
             ZStack {
                 Circle()
@@ -763,21 +1024,22 @@ struct FluxVideoNoteBubble: View {
                         .clipShape(Circle())
                 }
 
-                if isLoading {
+                if isLoading || dlState?.isDownloading == true || !isPlaying {
                     Circle()
-                        .fill(Color.black.opacity(0.35))
+                        .fill(Color.black.opacity(isLoading || dlState?.isDownloading == true ? 0.35 : 0.24))
                         .frame(width: 196, height: 196)
-                        .overlay(ProgressView().tint(.white))
-                } else if !isPlaying {
-                    Circle()
-                        .fill(Color.black.opacity(0.28))
-                        .frame(width: 196, height: 196)
-                        .overlay(
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 36))
-                                .foregroundStyle(.white.opacity(0.94))
-                                .padding(.leading, 4)
-                        )
+                    FluxTelegramDownloadBadge(
+                        progress: dlState,
+                        isBusy: isLoading,
+                        isReady: hasLocalVideo,
+                        isPlaying: isPlaying,
+                        size: 56,
+                        showStatusPill: true,
+                        onCancel: {
+                            downloadManager.cancel(messageId: msg.id)
+                            isLoading = false
+                        }
+                    )
                 }
 
                 VStack {
@@ -914,6 +1176,12 @@ struct FluxVideoNoteBubble: View {
             return
         }
 
+        if downloadManager.state(for: msg.id)?.isDownloading == true {
+            downloadManager.cancel(messageId: msg.id)
+            isLoading = false
+            return
+        }
+
         isLoading = true
         errorHint = nil
         Task {
@@ -946,31 +1214,35 @@ struct FluxVideoNoteBubble: View {
         if let lp = msg.videoLocalPath, !lp.isEmpty, FileManager.default.fileExists(atPath: lp) {
             return URL(fileURLWithPath: lp)
         }
-        if let direct = msg.videoUrl, direct.hasPrefix("http") {
-            if let file = await FluxMediaSession.shared.downloadToCacheFile(
-                urlString: direct,
-                cacheKey: "vnote_\(msg.id)",
-                fileExtension: "mp4"
-            ) {
-                return file
+        return await FluxMediaDownloadManager.shared.startOrReuse(messageId: msg.id) { onProgress in
+            if let direct = msg.videoUrl, direct.hasPrefix("http") {
+                if let file = await FluxMediaSession.shared.downloadToCacheFile(
+                    urlString: direct,
+                    cacheKey: "vnote_\(msg.id)",
+                    fileExtension: "mp4",
+                    onProgress: onProgress
+                ) {
+                    return file
+                }
             }
-        }
-        if let fresh = await maxClient.resolveVideoUrl(
-            chatId: msg.chatId,
-            messageId: msg.id,
-            videoId: msg.videoId,
-            token: msg.videoToken
-        ) {
-            if let file = await FluxMediaSession.shared.downloadToCacheFile(
-                urlString: fresh,
-                cacheKey: "vnote_\(msg.id)_res",
-                fileExtension: "mp4"
+            if let fresh = await maxClient.resolveVideoUrl(
+                chatId: msg.chatId,
+                messageId: msg.id,
+                videoId: msg.videoId,
+                token: msg.videoToken
             ) {
-                return file
+                if let file = await FluxMediaSession.shared.downloadToCacheFile(
+                    urlString: fresh,
+                    cacheKey: "vnote_\(msg.id)_res",
+                    fileExtension: "mp4",
+                    onProgress: onProgress
+                ) {
+                    return file
+                }
+                return URL(string: fresh)
             }
-            return URL(string: fresh)
+            return nil
         }
-        return nil
     }
 }
 

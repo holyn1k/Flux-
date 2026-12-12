@@ -774,6 +774,125 @@ fun StickerBubbleView(
     }
 }
 
+fun formatTelegramDownloadStatus(state: FileDownloadStateUi?): String? {
+    if (state == null || !state.isDownloading) return null
+    val dl = state.downloadedBytes.coerceAtLeast(0L)
+    val total = state.totalBytes.coerceAtLeast(0L)
+    return when {
+        total > 0L -> {
+            val pct = ((dl.toFloat() / total.toFloat()) * 100f).toInt().coerceIn(0, 100)
+            "$pct% • ${MaxUiHelpers.formatFileSize(dl)} / ${MaxUiHelpers.formatFileSize(total)}"
+        }
+        dl > 0L -> "Загрузка • ${MaxUiHelpers.formatFileSize(dl)}"
+        else -> "Загрузка…"
+    }
+}
+
+/**
+ * Telegram-style circular progress ring overlay for photos, videos, video notes, voice & files.
+ * Shows animated radial progress with a cancel X icon while downloading, download arrow before
+ * download, or play icon when ready.
+ */
+@Composable
+fun FluxTelegramDownloadBadge(
+    downloadState: FileDownloadStateUi?,
+    isBusy: Boolean = false,
+    isReady: Boolean = false,
+    isPlaying: Boolean = false,
+    badgeSize: Dp = 52.dp,
+    containerColor: Color = Color.Black.copy(alpha = 0.58f),
+    contentColor: Color = Color.White,
+    showStatusPill: Boolean = true,
+    onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val isDownloading = downloadState?.isDownloading == true
+    val dl = downloadState?.downloadedBytes ?: 0L
+    val total = downloadState?.totalBytes ?: 0L
+    val rawProgress = if (isDownloading && total > 0L) {
+        (dl.toFloat() / total.toFloat()).coerceIn(0.03f, 1f)
+    } else {
+        -1f
+    }
+    val animatedProgress by animateFloatAsState(
+        targetValue = rawProgress.coerceAtLeast(0.03f),
+        animationSpec = tween(durationMillis = 120),
+        label = "tg_media_dl_ring"
+    )
+    val statusText = remember(downloadState) { formatTelegramDownloadStatus(downloadState) }
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = modifier
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = containerColor,
+            modifier = Modifier
+                .size(badgeSize)
+                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                if (isDownloading || isBusy) {
+                    if (rawProgress >= 0f) {
+                        CircularProgressIndicator(
+                            progress = { animatedProgress },
+                            color = contentColor,
+                            trackColor = contentColor.copy(alpha = 0.25f),
+                            strokeWidth = 3.dp,
+                            strokeCap = StrokeCap.Round,
+                            modifier = Modifier.size(badgeSize - 6.dp)
+                        )
+                    } else {
+                        CircularProgressIndicator(
+                            color = contentColor,
+                            trackColor = contentColor.copy(alpha = 0.25f),
+                            strokeWidth = 3.dp,
+                            strokeCap = StrokeCap.Round,
+                            modifier = Modifier.size(badgeSize - 6.dp)
+                        )
+                    }
+                    if (isDownloading) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Отменить загрузку",
+                            tint = contentColor,
+                            modifier = Modifier.size((badgeSize.value * 0.42f).dp)
+                        )
+                    }
+                } else {
+                    Icon(
+                        imageVector = when {
+                            !isReady -> Icons.Rounded.Download
+                            isPlaying -> Icons.Rounded.Pause
+                            else -> Icons.Rounded.PlayArrow
+                        },
+                        contentDescription = if (!isReady) "Скачать" else if (isPlaying) "Пауза" else "Воспроизвести",
+                        tint = contentColor,
+                        modifier = Modifier.size((badgeSize.value * 0.54f).dp)
+                    )
+                }
+            }
+        }
+        if (showStatusPill && statusText != null) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = Color.Black.copy(alpha = 0.68f)
+            ) {
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = Color.White,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                )
+            }
+        }
+    }
+}
+
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun VideoNoteBubble(
@@ -786,15 +905,20 @@ fun VideoNoteBubble(
     isTranscribing: Boolean = false,
     onRequestTranscription: (() -> Unit)? = null,
     isSelectionMode: Boolean = false,
-    onToggleSelect: () -> Unit = {}
+    onToggleSelect: () -> Unit = {},
+    downloadState: FileDownloadStateUi? = null,
+    onStartDownload: ((onReady: (String) -> Unit) -> Unit)? = null,
+    onCancelDownload: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var resolvedUrl by remember(videoNote.fileId, videoNote.remoteId) { mutableStateOf<String?>(null) }
     var resolving by remember(videoNote.fileId, videoNote.remoteId) { mutableStateOf(false) }
-    val playableLocal = videoNote.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+    val playableLocal = downloadState?.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+        ?: videoNote.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
     val playableRemote = videoNote.remoteUrl?.takeIf { it.isNotBlank() } ?: resolvedUrl
     val playableSource = playableLocal ?: playableRemote
+    val isDownloading = downloadState?.isDownloading == true
 
     // Keep player alive once activated so pausing freezes the exact frame and resuming continues seamlessly
     var activated by remember(videoNote.fileId, playableSource) { mutableStateOf(false) }
@@ -864,6 +988,8 @@ fun VideoNoteBubble(
     }
 
     val latestPlayableSource by rememberUpdatedState(playableSource)
+    val latestPlayableLocal by rememberUpdatedState(playableLocal)
+    val latestIsDownloading by rememberUpdatedState(isDownloading)
     val latestActivated by rememberUpdatedState(activated)
     val latestPlaying by rememberUpdatedState(playing)
     val latestPlayer by rememberUpdatedState(activePlayer)
@@ -878,7 +1004,22 @@ fun VideoNoteBubble(
     }
 
     val triggerActivateOrToggle: () -> Unit = {
-        if (latestPlayableSource != null) {
+        if (latestIsDownloading) {
+            onCancelDownload?.invoke()
+        } else if (latestPlayableLocal != null) {
+            if (!latestActivated) {
+                activated = true
+                playing = true
+            } else {
+                playing = !latestPlaying
+            }
+        } else if (onStartDownload != null) {
+            onStartDownload { localFile ->
+                resolvedUrl = localFile
+                activated = true
+                playing = true
+            }
+        } else if (latestPlayableSource != null) {
             if (!latestActivated) {
                 activated = true
                 playing = true
@@ -1193,28 +1334,14 @@ fun VideoNoteBubble(
                             modifier = Modifier.fillMaxSize()
                         )
                     }
-                    Surface(
-                        shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.52f),
-                        modifier = Modifier.size(52.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            if (resolving) {
-                                CircularProgressIndicator(
-                                    color = Color.White,
-                                    strokeWidth = 2.5.dp,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = if (playableSource != null) Icons.Rounded.PlayArrow else Icons.Rounded.Download,
-                                    contentDescription = strings.videoNoteLabel,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(28.dp)
-                                )
-                            }
-                        }
-                    }
+                    FluxTelegramDownloadBadge(
+                        downloadState = downloadState,
+                        isBusy = resolving,
+                        isReady = playableLocal != null || (onStartDownload == null && playableSource != null),
+                        isPlaying = false,
+                        badgeSize = 54.dp,
+                        showStatusPill = true
+                    )
                 }
             }
         }
@@ -1826,14 +1953,21 @@ fun AudioTrackBubble(
     strings: FluxStrings,
     onPlayClick: (String) -> Unit,
     onDownloadFile: (Int) -> Unit,
-    onResolveUrl: (suspend () -> String?)? = null
+    onResolveUrl: (suspend () -> String?)? = null,
+    downloadState: FileDownloadStateUi? = null,
+    onStartDownload: ((onReady: (String) -> Unit) -> Unit)? = null,
+    onCancelDownload: (() -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
     var resolvedUrl by remember(audio.fileId, audio.remoteId) { mutableStateOf<String?>(null) }
     var resolving by remember(audio.fileId, audio.remoteId) { mutableStateOf(false) }
-    val playableSource = audio.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+    val localReady = downloadState?.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+        ?: audio.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+    val playableSource = localReady
         ?: audio.remoteUrl?.takeIf { it.isNotBlank() }
         ?: resolvedUrl
+    val isDownloading = downloadState?.isDownloading == true
+    val dlStatusText = remember(downloadState) { formatTelegramDownloadStatus(downloadState) }
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -1841,7 +1975,16 @@ fun AudioTrackBubble(
         modifier = Modifier
             .fillMaxWidth()
             .clickable {
-                if (playableSource != null) {
+                if (isDownloading) {
+                    onCancelDownload?.invoke()
+                } else if (localReady != null) {
+                    onPlayClick(localReady)
+                } else if (onStartDownload != null) {
+                    onStartDownload { localFile ->
+                        resolvedUrl = localFile
+                        onPlayClick(localFile)
+                    }
+                } else if (playableSource != null) {
                     onPlayClick(playableSource)
                 } else if (onResolveUrl != null && !resolving) {
                     resolving = true
@@ -1861,31 +2004,16 @@ fun AudioTrackBubble(
             }
             .padding(vertical = 4.dp)
     ) {
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(40.dp)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                if (resolving) {
-                    CircularProgressIndicator(
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(18.dp)
-                    )
-                } else {
-                    Icon(
-                        imageVector = when {
-                            playableSource == null -> Icons.Rounded.Download
-                            isPlaying -> Icons.Rounded.Pause
-                            else -> Icons.Rounded.PlayArrow
-                        },
-                        contentDescription = strings.audioLabel,
-                        tint = MaterialTheme.colorScheme.onPrimary
-                    )
-                }
-            }
-        }
+        FluxTelegramDownloadBadge(
+            downloadState = downloadState,
+            isBusy = resolving,
+            isReady = localReady != null || (onStartDownload == null && playableSource != null),
+            isPlaying = isPlaying,
+            badgeSize = 42.dp,
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+            showStatusPill = false
+        )
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = audio.title.ifBlank { strings.audioLabel },
@@ -1895,12 +2023,12 @@ fun AudioTrackBubble(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = buildString {
+                text = dlStatusText ?: buildString {
                     if (audio.performer.isNotBlank()) append("${audio.performer} • ")
                     append(MaxUiHelpers.formatDuration(audio.durationSec))
                 },
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (isDownloading) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1978,14 +2106,21 @@ fun VoiceMessageBubble(
     onDownloadFallback: (Int) -> Unit,
     transcription: String? = null,
     isTranscribing: Boolean = false,
-    onRequestTranscription: (() -> Unit)? = null
+    onRequestTranscription: (() -> Unit)? = null,
+    downloadState: FileDownloadStateUi? = null,
+    onStartDownload: ((onReady: (String) -> Unit) -> Unit)? = null,
+    onCancelDownload: (() -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
     var resolvedVoiceUrl by remember(messageId, media.remoteId) { mutableStateOf<String?>(null) }
     var resolvingVoice by remember(messageId, media.remoteId) { mutableStateOf(false) }
-    val voiceSource = media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+    val localReady = downloadState?.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+        ?: media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+    val voiceSource = localReady
         ?: media.remoteUrl?.takeIf { it.isNotBlank() }
         ?: resolvedVoiceUrl
+    val isDownloading = downloadState?.isDownloading == true
+    val dlStatusText = remember(downloadState) { formatTelegramDownloadStatus(downloadState) }
 
     val effectiveDurationMs = when {
         isActive && durationMs > 0 -> durationMs
@@ -2017,7 +2152,16 @@ fun VoiceMessageBubble(
     val totalSec = (effectiveDurationMs / 1000).coerceAtLeast(media.durationSec)
 
     val triggerPlayOrResolve: () -> Unit = {
-        if (voiceSource != null) {
+        if (isDownloading) {
+            onCancelDownload?.invoke()
+        } else if (localReady != null) {
+            onTogglePlayPause(localReady)
+        } else if (onStartDownload != null) {
+            onStartDownload { localFile ->
+                resolvedVoiceUrl = localFile
+                onTogglePlayPause(localFile)
+            }
+        } else if (voiceSource != null) {
             onTogglePlayPause(voiceSource)
         } else if (!resolvingVoice) {
             resolvingVoice = true
@@ -2042,34 +2186,17 @@ fun VoiceMessageBubble(
             .defaultMinSize(minHeight = 48.dp)
             .padding(vertical = 2.dp)
     ) {
-        Surface(
-            shape = CircleShape,
-            color = primaryColor,
-            modifier = Modifier
-                .size(42.dp)
-                .clickable(onClick = triggerPlayOrResolve)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                if (resolvingVoice || (isActive && isBuffering)) {
-                    CircularProgressIndicator(
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        strokeWidth = 2.2.dp,
-                        modifier = Modifier.size(19.dp)
-                    )
-                } else {
-                    Icon(
-                        imageVector = when {
-                            voiceSource == null -> Icons.Rounded.Download
-                            isActive && isPlaying -> Icons.Rounded.Pause
-                            else -> Icons.Rounded.PlayArrow
-                        },
-                        contentDescription = strings.voiceLabel,
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-            }
-        }
+        FluxTelegramDownloadBadge(
+            downloadState = downloadState,
+            isBusy = resolvingVoice || (isActive && isBuffering),
+            isReady = localReady != null || (onStartDownload == null && voiceSource != null),
+            isPlaying = isActive && isPlaying,
+            badgeSize = 42.dp,
+            containerColor = primaryColor,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+            showStatusPill = false,
+            onClick = triggerPlayOrResolve
+        )
 
         Column(
             modifier = Modifier.weight(1f),
@@ -2152,15 +2279,15 @@ fun VoiceMessageBubble(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val timeLabel = if (isActive || dragFraction != null) {
-                    "${MaxUiHelpers.formatDuration(playedSec)} / ${MaxUiHelpers.formatDuration(totalSec)}"
-                } else {
-                    MaxUiHelpers.formatDuration(totalSec)
+                val timeLabel = when {
+                    dlStatusText != null -> dlStatusText
+                    isActive || dragFraction != null -> "${MaxUiHelpers.formatDuration(playedSec)} / ${MaxUiHelpers.formatDuration(totalSec)}"
+                    else -> MaxUiHelpers.formatDuration(totalSec)
                 }
                 Text(
                     text = timeLabel,
                     style = MaterialTheme.typography.labelSmall,
-                    color = bubbleTextColor.copy(alpha = 0.78f)
+                    color = if (dlStatusText != null) primaryColor else bubbleTextColor.copy(alpha = 0.78f)
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -2567,7 +2694,8 @@ fun InlineKeyboardMarkupView(
     rows: List<List<InlineButtonUi>>,
     onCallbackClick: (ByteArray) -> Unit,
     onUrlClick: (String) -> Unit,
-    onWebAppClick: (InlineButtonUi) -> Unit
+    onWebAppClick: (InlineButtonUi) -> Unit,
+    onCallbackButtonClick: ((InlineButtonUi) -> Unit)? = null
 ) {
     val context = LocalContext.current
     Column(
@@ -2585,7 +2713,13 @@ fun InlineKeyboardMarkupView(
                     OutlinedButton(
                         onClick = {
                             when (btn.kind) {
-                                InlineButtonTypeKind.CALLBACK -> onCallbackClick(btn.callbackData)
+                                InlineButtonTypeKind.CALLBACK -> {
+                                    if (onCallbackButtonClick != null) {
+                                        onCallbackButtonClick(btn)
+                                    } else {
+                                        onCallbackClick(btn.callbackData)
+                                    }
+                                }
                                 InlineButtonTypeKind.URL -> {
                                     // Always route URL buttons through Flux in-app link handler (max.ru opens natively, web opens in Flux WebView)
                                     onUrlClick(btn.url)
@@ -2838,6 +2972,7 @@ fun MiniAppWebViewDialog(
     var mainFrameError by remember(url) { mutableStateOf<String?>(null) }
     val openedAtElapsedMs = remember(url) { SystemClock.elapsedRealtime() }
     var hasLoadedMainPage by remember(url) { mutableStateOf(false) }
+    var hasUserInteracted by remember(url) { mutableStateOf(false) }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -3035,6 +3170,10 @@ fun MiniAppWebViewDialog(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.MATCH_PARENT
                                 )
+                                setOnTouchListener { _, _ ->
+                                    hasUserInteracted = true
+                                    false
+                                }
                                 settings.apply {
                                     javaScriptEnabled = true
                                     domStorageEnabled = true
@@ -3143,7 +3282,7 @@ fun MiniAppWebViewDialog(
                                                 "WebAppClose", "web_app_close" -> {
                                                     // Prevent premature auto-close while channel or bot Mini App initializes
                                                     val elapsed = SystemClock.elapsedRealtime() - openedAtElapsedMs
-                                                    if (hasLoadedMainPage && elapsed > 2_500L) {
+                                                    if (hasLoadedMainPage && hasUserInteracted && elapsed > 1_200L) {
                                                         onDismiss()
                                                     }
                                                 }
@@ -3248,7 +3387,7 @@ fun MiniAppWebViewDialog(
                                                     if (rawLink.isNotBlank()) {
                                                         if (isMiniAppInternalAuthOrServiceUrl(rawLink)) {
                                                             sanitizeMiniAppUrl(rawLink)?.let { wvInstance.loadUrl(it) }
-                                                        } else {
+                                                        } else if (hasUserInteracted) {
                                                             onDismiss()
                                                             onOpenInAppLink?.invoke(rawLink)
                                                         }
@@ -3259,8 +3398,10 @@ fun MiniAppWebViewDialog(
                                                     if (isMiniAppInternalAuthOrServiceUrl(rawLink)) {
                                                         sanitizeMiniAppUrl(rawLink)?.let { wvInstance.loadUrl(it) }
                                                     } else if (isFluxInAppMaxLink(rawLink)) {
-                                                        onDismiss()
-                                                        onOpenInAppLink?.invoke(rawLink)
+                                                        if (hasUserInteracted) {
+                                                            onDismiss()
+                                                            onOpenInAppLink?.invoke(rawLink)
+                                                        }
                                                     } else {
                                                         val link = sanitizeMiniAppUrl(rawLink)
                                                         if (link != null) {
@@ -3308,7 +3449,7 @@ fun MiniAppWebViewDialog(
                                             !isMiniAppInternalAuthOrServiceUrl(targetStr) &&
                                             !targetStr.contains("WebAppData=", ignoreCase = true) &&
                                             !targetStr.contains("startapp=", ignoreCase = true)
-                                        if (isMainFrame && isMaxDeepLink && (request.hasGesture() || hasLoadedMainPage)) {
+                                        if (isMainFrame && isMaxDeepLink && request.hasGesture()) {
                                             onDismiss()
                                             onOpenInAppLink?.invoke(targetStr)
                                             return true
@@ -3323,7 +3464,7 @@ fun MiniAppWebViewDialog(
                                             }
                                             "max", "oneme" -> {
                                                 // Keep MAX deep links inside Flux instead of bouncing out to ru.oneme.app
-                                                if (isMainFrame && onOpenInAppLink != null && (request.hasGesture() || hasLoadedMainPage)) {
+                                                if (isMainFrame && onOpenInAppLink != null && request.hasGesture()) {
                                                     onDismiss()
                                                     onOpenInAppLink.invoke(targetStr)
                                                 }

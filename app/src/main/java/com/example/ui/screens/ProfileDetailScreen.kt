@@ -148,6 +148,8 @@ fun ProfileDetailScreen(
     onSetChatNoForwards: (Long, Boolean) -> Unit = { _, _ -> },
     onSavePhoto: suspend (String) -> Boolean = { false },
     onShowToast: (String) -> Unit,
+    onSubscribeChannel: ((Long, String) -> Unit)? = null,
+    onUnsubscribeChannel: ((Long) -> Unit)? = null,
     initialUserId: Long = 0L
 ) {
     val badgesSnap by FluxBadgesService.snapshot.collectAsState()
@@ -337,7 +339,7 @@ fun ProfileDetailScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        val isUserOnline = up?.status == UserStatusUi.ONLINE
+                        val isUserOnline = up?.status == UserStatusUi.ONLINE && up.isBot != true
                         val heroPhotos = remember(up?.photoUrls, up?.avatarLocalPath, cp?.photoUrls, cp?.avatarLocalPath) {
                             buildList {
                                 up?.photoUrls?.forEach { if (it.isNotBlank() && it !in this) add(it) }
@@ -428,8 +430,12 @@ fun ProfileDetailScreen(
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         val sub = when {
+                            up != null && up.isBot -> "Бот"
                             up != null -> MaxUiHelpers.formatLastSeen(up.lastSeenSeconds, up.status, strings)
-                            cp?.kind == ChatKind.CHANNEL -> "${cp.memberCount} ${strings.subscribers}"
+                            cp?.kind == ChatKind.CHANNEL -> buildString {
+                                append("${cp.memberCount} ${strings.subscribers}")
+                                if (cp.isSubscribed) append(" • Вы подписаны")
+                            }
                             cp != null -> "${cp.memberCount} ${strings.members}"
                             else -> ""
                         }
@@ -729,19 +735,41 @@ fun ProfileDetailScreen(
                                 Text("Поделиться")
                             }
                         }
-                        OutlinedButton(
-                            onClick = {
-                                onLeaveOrDelete(chatId)
-                                onBack()
-                            },
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.ExitToApp, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(strings.leaveChatAction)
+                        if (cp.kind == ChatKind.CHANNEL && !cp.isSubscribed) {
+                            Button(
+                                onClick = {
+                                    onSubscribeChannel?.invoke(chatId, cp.inviteLink)
+                                    chatProfile = cp.copy(isSubscribed = true)
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("profile_subscribe_channel_button")
+                            ) {
+                                Text("Подписаться", fontWeight = FontWeight.SemiBold)
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    if (cp.kind == ChatKind.CHANNEL && onUnsubscribeChannel != null) {
+                                        onUnsubscribeChannel(chatId)
+                                        chatProfile = cp.copy(isSubscribed = false)
+                                    } else {
+                                        onLeaveOrDelete(chatId)
+                                        onBack()
+                                    }
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("profile_leave_or_unsubscribe_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.ExitToApp, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (cp.kind == ChatKind.CHANNEL) "Отписаться" else strings.leaveChatAction)
+                            }
                         }
                     }
                     if (cp.canEditInfo) {

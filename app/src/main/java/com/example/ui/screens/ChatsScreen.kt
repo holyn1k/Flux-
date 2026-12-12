@@ -298,21 +298,24 @@ fun ChatsScreen(
         }
     }
 
-    val archivedChats = remember(chats) { chats.filter { it.isArchived } }
-    val localChatIdsSet = remember(chats) { chats.map { it.id }.toSet() }
-    val localPeerIdsSet = remember(chats) { chats.mapNotNull { it.peerUserId }.filter { it > 0L }.toSet() }
+    val subscribedOrActiveChats = remember(chats) {
+        chats.filter { !(it.kind == ChatKind.CHANNEL && !it.isSubscribed) }
+    }
+    val archivedChats = remember(subscribedOrActiveChats) { subscribedOrActiveChats.filter { it.isArchived } }
+    val localChatIdsSet = remember(subscribedOrActiveChats) { subscribedOrActiveChats.map { it.id }.toSet() }
+    val localPeerIdsSet = remember(subscribedOrActiveChats) { subscribedOrActiveChats.mapNotNull { it.peerUserId }.filter { it > 0L }.toSet() }
 
-    val displayedChats = remember(chats, chatFolders, selectedTab, selectedFolderId, searchQuery) {
+    val displayedChats = remember(subscribedOrActiveChats, chatFolders, selectedTab, selectedFolderId, searchQuery) {
         val base = if (searchQuery.isNotBlank()) {
             val q = searchQuery.trim()
             val cleanQ = q.removePrefix("@").trim()
-            chats.filter { c ->
+            subscribedOrActiveChats.filter { c ->
                 c.title.contains(q, ignoreCase = true) ||
                     (cleanQ.isNotBlank() && c.title.contains(cleanQ, ignoreCase = true)) ||
                     c.lastMessagePreview.contains(q, ignoreCase = true)
             }
         } else {
-            chats.filter { !it.isArchived }
+            subscribedOrActiveChats.filter { !it.isArchived }
         }
         val activeFolder = selectedFolderId?.let { fid -> chatFolders.firstOrNull { it.id == fid } }
         val folderFiltered = if (searchQuery.isBlank() && activeFolder != null && activeFolder.chatIds.isNotEmpty()) {
@@ -347,11 +350,11 @@ fun ChatsScreen(
         }
     }
 
-    val unreadChatsCount = remember(chats) {
-        chats.count { !it.isArchived && it.unreadCount > 0 }
+    val unreadChatsCount = remember(subscribedOrActiveChats) {
+        subscribedOrActiveChats.count { !it.isArchived && it.unreadCount > 0 }
     }
-    val channelsCount = remember(chats) {
-        chats.count { !it.isArchived && it.kind == ChatKind.CHANNEL }
+    val channelsCount = remember(subscribedOrActiveChats) {
+        subscribedOrActiveChats.count { !it.isArchived && it.kind == ChatKind.CHANNEL }
     }
 
     var archiveRevealed by remember { mutableStateOf(false) }
@@ -1038,7 +1041,7 @@ fun ChatsScreen(
                                                 title = gChat.title,
                                                 localPath = gChat.avatarLocalPath,
                                                 size = 46.dp,
-                                                isOnline = gChat.isOnline
+                                                isOnline = gChat.isOnline && !gChat.isBot
                                             )
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Row(
@@ -1333,7 +1336,7 @@ fun ChatsScreen(
                                     title = archChat.title,
                                     localPath = archChat.avatarLocalPath,
                                     size = 44.dp,
-                                    isOnline = archChat.isOnline
+                                    isOnline = archChat.isOnline && !archChat.isBot
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -1663,7 +1666,7 @@ private fun ChatRowItem(
                     title = chat.title,
                     localPath = chat.avatarLocalPath,
                     size = if (compactMode) 42.dp else 52.dp,
-                    isOnline = chat.isOnline,
+                    isOnline = chat.isOnline && !chat.isBot,
                     isSavedMessages = chat.kind == ChatKind.SAVED_MESSAGES
                 )
 

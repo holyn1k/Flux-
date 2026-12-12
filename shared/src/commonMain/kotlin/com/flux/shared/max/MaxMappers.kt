@@ -137,6 +137,10 @@ object MaxMappers {
                 ?: existing?.webAppUrl
         )
 
+        val isBot = "BOT" in options ||
+            (obj.boolOrNull("bot") ?: existing?.isBot ?: false) ||
+            !webAppUrl.isNullOrBlank()
+
         return MaxUser(
             id = id,
             firstName = firstName.ifBlank { existing?.firstName.orEmpty() },
@@ -148,9 +152,9 @@ object MaxMappers {
             bio = obj.str("description") ?: obj.str("bio") ?: existing?.bio.orEmpty(),
             avatarUrl = avatar,
             photoUrls = dedupPhotos,
-            isOnline = isOnline,
-            lastSeenSeconds = if (lastSeenSec > 0L) lastSeenSec else existing?.lastSeenSeconds ?: 0L,
-            isBot = "BOT" in options || (obj.boolOrNull("bot") ?: existing?.isBot ?: false) || !webAppUrl.isNullOrBlank(),
+            isOnline = if (isBot) false else isOnline,
+            lastSeenSeconds = if (isBot) 0L else if (lastSeenSec > 0L) lastSeenSec else existing?.lastSeenSeconds ?: 0L,
+            isBot = isBot,
             isContact = "CONTACT" in options || (obj.boolOrNull("contact") ?: existing?.isContact ?: false),
             isBlocked = "BLOCKED" in options || (obj.boolOrNull("blocked") ?: existing?.isBlocked ?: false),
             isVerified = "OFFICIAL" in options ||
@@ -398,6 +402,23 @@ object MaxMappers {
             (obj.obj("options")?.boolOrNull("PROTECT_CONTENT") == true) ||
             (obj.obj("options")?.boolOrNull("RESTRICT_SAVING") == true)
 
+        val isLeftOrRemoved = statusStr in setOf("LEFT", "REMOVED", "CLOSED", "BANNED", "KICKED", "INACTIVE") ||
+            (obj.boolOrNull("left") == true) ||
+            (obj.boolOrNull("isLeft") == true)
+        val explicitSubscribed = obj.boolOrNull("isSubscribed")
+            ?: obj.boolOrNull("subscribed")
+            ?: obj.boolOrNull("isMember")
+            ?: obj.boolOrNull("member")
+        val hasMeInParticipants = myUserId > 0L && (myUserId in participantIds || myUserId == ownerId || myUserId in adminIds)
+        val hasJoinTime = (obj.longOrNull("joinTime") ?: 0L) > 0L
+        val isSubscribed = when {
+            isLeftOrRemoved -> false
+            explicitSubscribed != null -> explicitSubscribed
+            kind == MaxChatKind.CHANNEL && !hasMeInParticipants && !hasJoinTime && statusStr.isNotBlank() && statusStr != "ACTIVE" && statusStr != "ARCHIVED" -> false
+            else -> true
+        }
+        val allowPresence = kind == MaxChatKind.DIALOG && peerUser?.isBot != true
+
         return MaxChat(
             id = id,
             title = title,
@@ -412,7 +433,7 @@ object MaxMappers {
             isLastOutgoing = parsedLastMsg?.isOutgoing == true,
             isLastRead = parsedLastMsg?.isRead ?: false,
             peerUserId = if (kind == MaxChatKind.DIALOG || kind == MaxChatKind.BOT) peerId else null,
-            isOnline = if (kind == MaxChatKind.DIALOG || kind == MaxChatKind.BOT) (peerUser?.isOnline == true) else false,
+            isOnline = if (allowPresence) (peerUser?.isOnline == true) else false,
             isVerified = isVerified,
             memberCount = memberCount,
             description = obj.str("description").orEmpty(),
@@ -430,8 +451,9 @@ object MaxMappers {
             adminIds = adminIds,
             isAdmin = isAdmin,
             canWrite = canWrite,
-            lastSeenSeconds = if (kind == MaxChatKind.DIALOG || kind == MaxChatKind.BOT) (peerUser?.lastSeenSeconds ?: 0L) else 0L,
-            noForwards = noForwards
+            lastSeenSeconds = if (allowPresence) (peerUser?.lastSeenSeconds ?: 0L) else 0L,
+            noForwards = noForwards,
+            isSubscribed = isSubscribed
         )
     }
 
@@ -516,6 +538,8 @@ object MaxMappers {
         var replyPreview: MaxReplyPreview? = null
         var forwardedFrom: String? = null
         var forwardedFromUserId: Long? = null
+        var forwardedFromChatId: Long? = null
+        var forwardedFromMessageId: Long? = null
         val linkObj = obj.obj("link")
         if (linkObj != null) {
             val linkType = linkObj.str("type")?.uppercase().orEmpty()
@@ -533,6 +557,8 @@ object MaxMappers {
             if (linkType == "FORWARD") {
                 forwardedFrom = linkedSenderName
                 if (linkedSenderId > 0L) forwardedFromUserId = linkedSenderId
+                forwardedFromChatId = linkObj.longOrNull("chatId") ?: linkedMsg?.longOrNull("chatId")
+                forwardedFromMessageId = linkedMsg?.longOrNull("id") ?: linkObj.longOrNull("messageId")
                 // Unwrap forwarded message content (including nested forwards) so forwarded messages are fully readable
                 var sourceMsg = linkedMsg
                 var depth = 0
@@ -679,6 +705,8 @@ object MaxMappers {
             views = views,
             forwardedFrom = forwardedFrom,
             forwardedFromUserId = forwardedFromUserId,
+            forwardedFromChatId = forwardedFromChatId,
+            forwardedFromMessageId = forwardedFromMessageId,
             replyTo = replyPreview,
             attachments = attachments,
             reactions = reactions,
@@ -1074,11 +1102,15 @@ object MaxMappers {
                                     ?: webAppObj?.str("url")
                                     ?: ""
                                 val resolvedPayload = bObj.str("payload")
+                                    ?: bObj["payload"]?.let { el ->
+                                        runCatching { el.jsonPrimitive.contentOrNull }.getOrNull() ?: el.toString()
+                                    }
                                     ?: bObj.str("data")
                                     ?: bObj.str("callbackData")
                                     ?: bObj.str("callback")
                                     ?: bObj.str("id")
                                     ?: ""
+                                val resolvedIntent = bObj.str("intent")?.uppercase()?.takeIf { it.isNotBlank() } ?: "DEFAULT"
                                 val resolvedBotId = bObj.longOrNull("botId")
                                     ?: bObj.longOrNull("webAppId")
                                     ?: bObj.longOrNull("contactId")
@@ -1105,7 +1137,9 @@ object MaxMappers {
                                     (resolvedUrl.contains("startapp", ignoreCase = true) || resolvedUrl.contains("/app", ignoreCase = true))
                                 val normalizedType = when {
                                     rawType in setOf("WEB_APP", "WEBAPP", "OPEN_APP", "MINI_APP", "APP", "QUICK_APP") -> "WEB_APP"
-                                    bObj.str("webAppUrl") != null || webAppObj != null || resolvedBotId > 0L || isMaxStartAppLink -> "WEB_APP"
+                                    rawType == "CALLBACK" && webAppObj == null && bObj.str("webAppUrl") == null && !isMaxStartAppLink -> "CALLBACK"
+                                    bObj.str("webAppUrl") != null || webAppObj != null || isMaxStartAppLink -> "WEB_APP"
+                                    resolvedBotId > 0L && resolvedPayload.isBlank() -> "WEB_APP"
                                     rawType in setOf("URL", "LINK") -> "URL"
                                     resolvedUrl.isNotBlank() && resolvedPayload.isBlank() -> "URL"
                                     else -> rawType
@@ -1116,7 +1150,8 @@ object MaxMappers {
                                     payload = resolvedPayload,
                                     url = resolvedUrl,
                                     botId = resolvedBotId,
-                                    startParam = resolvedStartParam
+                                    startParam = resolvedStartParam,
+                                    intent = resolvedIntent
                                 )
                             }
                             if (row.isNotEmpty()) buttonRows.add(row)

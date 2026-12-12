@@ -106,7 +106,10 @@ struct ChatDetailScreen: View {
     }
 
     private func exportMessageFile(_ msg: FluxMessageItem) {
-        guard !isExportingFile else { return }
+        if FluxMediaDownloadManager.shared.state(for: msg.id)?.isDownloading == true {
+            FluxMediaDownloadManager.shared.cancel(messageId: msg.id)
+            return
+        }
         isExportingFile = true
         Task {
             let localUrl = await maxClient.downloadMessageFileForExport(msg)
@@ -224,7 +227,7 @@ struct ChatDetailScreen: View {
 
                 replyEditBanner
 
-                if liveChat.isChannel && !liveChat.canWrite && !isSupportOnlyBannedMode {
+                if liveChat.isChannel && (!liveChat.canWrite || !liveChat.isSubscribed) && !isSupportOnlyBannedMode {
                     channelSubscriberMuteBar
                 } else if audioRecorder.isRecording || isLockedRecording {
                     lockedOrActiveRecordingBar
@@ -411,13 +414,13 @@ struct ChatDetailScreen: View {
                                                 initials: String(user.fullName.prefix(1)),
                                                 size: 36,
                                                 palette: palette,
-                                                isOnline: user.isOnline
+                                                isOnline: user.isBot ? false : user.isOnline
                                             )
                                             VStack(alignment: .leading, spacing: 2) {
                                                 Text(user.fullName)
                                                     .font(.subheadline.weight(.medium))
                                                     .foregroundStyle(.primary)
-                                                if user.isOnline {
+                                                if !user.isBot && user.isOnline {
                                                     Text(strings.online)
                                                         .font(.caption2)
                                                         .foregroundStyle(palette.primary)
@@ -453,7 +456,7 @@ struct ChatDetailScreen: View {
                                                 initials: String(user.fullName.prefix(1)),
                                                 size: 36,
                                                 palette: palette,
-                                                isOnline: user.isOnline
+                                                isOnline: user.isBot ? false : user.isOnline
                                             )
                                             Text(user.fullName)
                                                 .font(.subheadline.weight(.medium))
@@ -737,7 +740,7 @@ struct ChatDetailScreen: View {
                                     initials: String(user.fullName.prefix(1)),
                                     size: 38,
                                     palette: palette,
-                                    isOnline: user.isOnline
+                                    isOnline: user.isBot ? false : user.isOnline
                                 )
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(user.fullName).font(.subheadline.bold())
@@ -790,7 +793,7 @@ struct ChatDetailScreen: View {
             }
         } else {
             let payload = button.payload.isEmpty ? button.text : button.payload
-            maxClient.sendBotCallback(chatId: chat.id, messageId: message.id, payload: payload)
+            maxClient.sendBotCallback(chatId: chat.id, messageId: message.id, payload: payload, intent: button.intent)
         }
     }
 
@@ -870,7 +873,7 @@ struct ChatDetailScreen: View {
                                 initials: chat.initials,
                                 size: 38,
                                 palette: palette,
-                                isOnline: chat.isOnline
+                                isOnline: chat.isBot ? false : chat.isOnline
                             )
                             VStack(alignment: .leading, spacing: 1) {
                                 HStack(spacing: 4) {
@@ -899,7 +902,7 @@ struct ChatDetailScreen: View {
                                 HStack(spacing: 6) {
                                     Text(isSupportOnlyBannedMode ? "Поддержка разблокировки" : chatHeaderSubtitle)
                                         .font(.caption2)
-                                        .foregroundStyle(chat.typingText != nil || chat.isOnline ? palette.primary : .secondary)
+                                        .foregroundStyle(chat.typingText != nil || (!chat.isBot && chat.isOnline) ? palette.primary : .secondary)
                                     if !isSupportOnlyBannedMode && badgeStore.isUserBanned(chat.peerUserId) {
                                         Text("Заблокирован в Flux")
                                             .font(.system(size: 9, weight: .bold))
@@ -998,8 +1001,19 @@ struct ChatDetailScreen: View {
                                     systemImage: "clock"
                                 )
                             }
-                            Button(chat.isMuted ? strings.unmute : strings.mute) {
-                                maxClient.toggleMute(chatId: chat.id, muted: !chat.isMuted)
+                            Button(liveChat.isMuted ? strings.unmute : strings.mute) {
+                                maxClient.toggleMute(chatId: liveChat.id, muted: !liveChat.isMuted)
+                            }
+                            if liveChat.isChannel {
+                                if liveChat.isSubscribed {
+                                    Button("Отписаться от канала", role: .destructive) {
+                                        Task { _ = await maxClient.unsubscribeFromChannel(chatId: liveChat.id) }
+                                    }
+                                } else {
+                                    Button("Подписаться на канал") {
+                                        Task { _ = await maxClient.subscribeToChannel(chatId: liveChat.id, inviteLink: liveChat.inviteLink) }
+                                    }
+                                }
                             }
                             Button("\(strings.autoDeleteTimer): 24h") {
                                 maxClient.setChatAutoDelete(chatId: chat.id, ttlSeconds: 86_400)
@@ -1020,11 +1034,14 @@ struct ChatDetailScreen: View {
     }
 
     private var chatHeaderSubtitle: String {
-        if let typing = chat.typingText { return typing }
-        if chat.isBot { return "Бот MAX" }
-        if chat.isChannel { return strings.channels }
-        if chat.isGroup { return strings.groups }
-        return chat.isOnline ? strings.online : strings.connected
+        if let typing = liveChat.typingText { return typing }
+        if liveChat.isBot { return "Бот" }
+        if liveChat.isChannel {
+            let subs = liveChat.memberCount > 0 ? "\(liveChat.memberCount) подп." : strings.channels
+            return liveChat.isSubscribed ? "\(subs) • Вы подписаны" : subs
+        }
+        if liveChat.isGroup { return strings.groups }
+        return liveChat.isOnline ? strings.online : strings.connected
     }
 
     private var messagesScrollArea: some View {
@@ -1168,6 +1185,12 @@ struct ChatDetailScreen: View {
                         if blocked && swipeBackOffset > 0 {
                             swipeBackOffset = 0
                         }
+                    },
+                    onRetryFailed: {
+                        maxClient.retryFailedMessage(chatId: chat.id, messageId: msg.id)
+                    },
+                    onCancelFailed: {
+                        maxClient.cancelFailedMessage(chatId: chat.id, messageId: msg.id)
                     }
                 )
                 .frame(maxWidth: .infinity)
@@ -1228,6 +1251,19 @@ struct ChatDetailScreen: View {
 
     @ViewBuilder
     private func messageContextMenu(for msg: FluxMessageItem) -> some View {
+        if msg.isOutgoing && msg.isFailed {
+            Button {
+                maxClient.retryFailedMessage(chatId: chat.id, messageId: msg.id)
+            } label: {
+                Label("Повторить отправку", systemImage: "arrow.clockwise")
+            }
+            Button(role: .destructive) {
+                maxClient.cancelFailedMessage(chatId: chat.id, messageId: msg.id)
+            } label: {
+                Label("Отменить отправку", systemImage: "xmark.circle")
+            }
+            Divider()
+        }
         ForEach(["👍", "❤️", "🔥", "😂", "😮", "😢"], id: \.self) { emoji in
             Button {
                 maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: emoji)
@@ -1334,27 +1370,66 @@ struct ChatDetailScreen: View {
     }
 
     private var channelSubscriberMuteBar: some View {
-        Button {
-            maxClient.toggleMute(chatId: liveChat.id, muted: !liveChat.isMuted)
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: liveChat.isMuted ? "bell.fill" : "bell.slash.fill")
-                    .font(.headline)
-                Text(liveChat.isMuted ? "Включить уведомления" : "Выключить уведомления")
-                    .font(.subheadline.weight(.semibold))
+        Group {
+            if !liveChat.isSubscribed {
+                Button {
+                    Task {
+                        _ = await maxClient.subscribeToChannel(chatId: liveChat.id, inviteLink: liveChat.inviteLink)
+                    }
+                } label: {
+                    Text("Подписаться")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(palette.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.plain)
+            } else {
+                HStack(spacing: 10) {
+                    Button {
+                        maxClient.toggleMute(chatId: liveChat.id, muted: !liveChat.isMuted)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: liveChat.isMuted ? "bell.fill" : "bell.slash.fill")
+                                .font(.subheadline)
+                            Text(liveChat.isMuted ? "Включить звук" : "Выключить звук")
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(palette.primary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.plain)
+
+                    if !liveChat.canWrite {
+                        Button(role: .destructive) {
+                            Task {
+                                _ = await maxClient.unsubscribeFromChannel(chatId: liveChat.id)
+                            }
+                        } label: {
+                            Text("Отписаться")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.red)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10)
             }
-            .foregroundStyle(palette.primary)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
-            .background(.ultraThinMaterial)
-            .overlay(
-                Rectangle()
-                    .frame(height: 0.5)
-                    .foregroundStyle(Color.primary.opacity(0.10)),
-                alignment: .top
-            )
         }
-        .buttonStyle(.plain)
+        .background(.ultraThinMaterial)
+        .overlay(
+            Rectangle()
+                .frame(height: 0.5)
+                .foregroundStyle(Color.primary.opacity(0.10)),
+            alignment: .top
+        )
     }
 
     @ViewBuilder
@@ -1730,11 +1805,48 @@ private struct MessageBubble: View {
     var onOpenLocation: ((FluxViewingLocationItem) -> Void)? = nil
     var onSaveFile: (() -> Void)? = nil
     var onOwnBubbleRightSwipeChanged: ((Bool) -> Void)? = nil
+    var onRetryFailed: (() -> Void)? = nil
+    var onCancelFailed: (() -> Void)? = nil
+
+    @ObservedObject private var downloadManager = FluxMediaDownloadManager.shared
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 6) {
             if msg.isOutgoing {
-                Spacer(minLength: 48)
+                Spacer(minLength: msg.isFailed ? 14 : 48)
+                if msg.isFailed {
+                    Button {
+                        let gen = UIImpactFeedbackGenerator(style: .light)
+                        gen.impactOccurred()
+                        onRetryFailed?()
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(Color.red)
+                                .frame(width: 30, height: 30)
+                                .shadow(color: Color.red.opacity(0.28), radius: 3, x: 0, y: 1)
+                            Image(systemName: "exclamationmark")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Ошибка отправки — нажмите для повтора или удерживайте для отмены")
+                    .contextMenu {
+                        Button {
+                            onRetryFailed?()
+                        } label: {
+                            Label("Повторить отправку", systemImage: "arrow.clockwise")
+                        }
+                        Button(role: .destructive) {
+                            onCancelFailed?()
+                        } label: {
+                            Label("Отменить отправку", systemImage: "xmark.circle")
+                        }
+                    }
+                }
             } else {
                 Button {
                     onOpenSenderProfile?(msg.senderId)
@@ -1960,6 +2072,9 @@ private struct MessageBubble: View {
     }
 
     private var bubbleBorderColor: Color {
+        if !isFramelessMedia && msg.isFailed {
+            return Color.red.opacity(0.65)
+        }
         if !isFramelessMedia && msg.isDeletedByPeer {
             return Color.red.opacity(0.50)
         }
@@ -1970,7 +2085,7 @@ private struct MessageBubble: View {
     }
 
     private var bubbleBorderWidth: CGFloat {
-        if !isFramelessMedia && msg.isDeletedByPeer { return 1.2 }
+        if !isFramelessMedia && (msg.isFailed || msg.isDeletedByPeer) { return 1.2 }
         if !isFramelessMedia && isGlassDesign { return 1.0 }
         return 0
     }
@@ -2031,8 +2146,14 @@ private struct MessageBubble: View {
         } else if msg.isVideoNote {
             FluxVideoNoteBubble(msg: msg, palette: palette)
         } else if msg.isVideo && msg.mediaItems.count <= 1 {
+            let dlState = downloadManager.state(for: msg.id)
+            let isVideoCached = (msg.videoLocalPath != nil && !(msg.videoLocalPath?.isEmpty ?? true) && FileManager.default.fileExists(atPath: msg.videoLocalPath!)) || (dlState?.localPath != nil)
             Button {
-                onOpenVideo?()
+                if dlState?.isDownloading == true {
+                    downloadManager.cancel(messageId: msg.id)
+                } else {
+                    onOpenVideo?()
+                }
             } label: {
                 ZStack {
                     if let thumb = msg.videoThumbUrl, !thumb.isEmpty {
@@ -2051,15 +2172,19 @@ private struct MessageBubble: View {
                             .frame(width: 236, height: 176)
                     }
 
-                    Circle()
-                        .fill(Color.black.opacity(0.55))
-                        .frame(width: 54, height: 54)
-                        .overlay(
-                            Image(systemName: "play.fill")
-                                .font(.title2)
-                                .foregroundStyle(.white)
-                                .offset(x: 2)
-                        )
+                    FluxTelegramDownloadBadge(
+                        progress: dlState,
+                        isBusy: false,
+                        isReady: isVideoCached || (dlState == nil),
+                        isPlaying: false,
+                        size: 54,
+                        backgroundColor: Color.black.opacity(0.58),
+                        foregroundColor: .white,
+                        showStatusPill: true,
+                        onCancel: {
+                            downloadManager.cancel(messageId: msg.id)
+                        }
+                    )
 
                     VStack {
                         HStack {
@@ -2082,7 +2207,9 @@ private struct MessageBubble: View {
                     .padding(8)
                 }
                 .frame(width: 236, height: 176)
+                .clipped()
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(.plain)
         } else if msg.isAudio {
@@ -2169,7 +2296,9 @@ private struct MessageBubble: View {
                         }
                     }
                     .frame(width: 112, height: 112)
+                    .clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                     .onTapGesture {
                         if !allUrls.isEmpty {
                             onOpenPhotos(allUrls, idx)
@@ -2178,6 +2307,7 @@ private struct MessageBubble: View {
                 }
             }
             .frame(maxWidth: 230)
+            .clipped()
         } else if (msg.photoUrl != nil && !(msg.photoUrl?.isEmpty ?? true)) || (msg.photoLocalPath != nil && !(msg.photoLocalPath?.isEmpty ?? true)) {
             let targetSrc = msg.photoUrl ?? msg.photoLocalPath ?? ""
             FluxRemoteImageView(
@@ -2188,6 +2318,7 @@ private struct MessageBubble: View {
             .frame(width: 230, height: 220)
             .clipped()
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .onTapGesture {
                 if !targetSrc.isEmpty {
                     onOpenPhotos([targetSrc], 0)
@@ -2222,38 +2353,70 @@ private struct MessageBubble: View {
                 palette: palette
             )
         } else if msg.isDocument {
+            let docDl = downloadManager.state(for: msg.id)
+            let isDocDownloading = docDl?.isDownloading == true
+            let isDocReady = (msg.fileLocalPath != nil && !(msg.fileLocalPath?.isEmpty ?? true)) || (docDl?.localPath != nil)
             Button {
-                onSaveFile?()
+                if isDocDownloading {
+                    downloadManager.cancel(messageId: msg.id)
+                } else {
+                    onSaveFile?()
+                }
             } label: {
                 HStack(spacing: 10) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(msg.isOutgoing ? Color.white.opacity(0.22) : palette.primary.opacity(0.14))
-                            .frame(width: 40, height: 40)
-                        Image(systemName: "doc.fill")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(msg.isOutgoing ? .white : palette.primary)
+                    if isDocDownloading {
+                        FluxTelegramDownloadBadge(
+                            progress: docDl,
+                            isBusy: false,
+                            isReady: false,
+                            isPlaying: false,
+                            size: 40,
+                            backgroundColor: msg.isOutgoing ? Color.white.opacity(0.24) : palette.primary.opacity(0.16),
+                            foregroundColor: msg.isOutgoing ? .white : palette.primary,
+                            showStatusPill: false,
+                            onCancel: {
+                                downloadManager.cancel(messageId: msg.id)
+                            }
+                        )
+                    } else {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(msg.isOutgoing ? Color.white.opacity(0.22) : palette.primary.opacity(0.14))
+                                .frame(width: 40, height: 40)
+                            Image(systemName: isDocReady ? "doc.fill" : "arrow.down.doc.fill")
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(msg.isOutgoing ? .white : palette.primary)
+                        }
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(msg.fileName.isEmpty ? "Файл" : msg.fileName)
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
-                        HStack(spacing: 6) {
-                            if msg.fileSizeBytes > 0 {
-                                Text(ByteCountFormatter.string(fromByteCount: msg.fileSizeBytes, countStyle: .file))
-                                    .font(.caption2)
-                                    .opacity(0.8)
+                        if let statusText = docDl?.statusText {
+                            Text(statusText)
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .opacity(0.92)
+                                .lineLimit(1)
+                        } else {
+                            HStack(spacing: 6) {
+                                if msg.fileSizeBytes > 0 {
+                                    Text(ByteCountFormatter.string(fromByteCount: msg.fileSizeBytes, countStyle: .file))
+                                        .font(.caption2)
+                                        .opacity(0.8)
+                                }
+                                Text(isDocReady ? "Открыть" : "Скачать")
+                                    .font(.caption2.bold())
+                                    .opacity(0.9)
                             }
-                            Text("Сохранить")
-                                .font(.caption2.bold())
-                                .opacity(0.9)
                         }
                     }
                     Spacer(minLength: 4)
-                    Image(systemName: "arrow.down.circle.fill")
-                        .font(.title3)
-                        .foregroundStyle(msg.isOutgoing ? .white.opacity(0.92) : palette.primary)
+                    if !isDocDownloading {
+                        Image(systemName: isDocReady ? "square.and.arrow.up.circle.fill" : "arrow.down.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(msg.isOutgoing ? .white.opacity(0.92) : palette.primary)
+                    }
                 }
                 .padding(.vertical, 4)
                 .frame(minWidth: 190)
@@ -2311,6 +2474,7 @@ private struct MessageBubble: View {
             if msg.isOutgoing {
                 Image(systemName: outgoingStatusIcon)
                     .font(.caption2)
+                    .foregroundStyle(msg.isFailed ? Color.red : Color.white.opacity(0.85))
             }
         }
         .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.80) : Color.secondary)
@@ -2404,14 +2568,29 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
     let onOpenInAppLink: (String) -> Void
     let onClose: () -> Void
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler, UIGestureRecognizerDelegate {
         var lastReloadToken: Int = 0
+        let openedAt = Date()
+        var hasLoadedMainPage: Bool = false
+        var hasUserInteracted: Bool = false
         let onOpenInAppLink: (String) -> Void
         let onClose: () -> Void
 
         init(onOpenInAppLink: @escaping (String) -> Void, onClose: @escaping () -> Void) {
             self.onOpenInAppLink = onOpenInAppLink
             self.onClose = onClose
+        }
+
+        @objc func handleWebViewInteraction() {
+            hasUserInteracted = true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            hasLoadedMainPage = true
         }
 
         func webView(
@@ -2424,7 +2603,13 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
                 return
             }
             let absStr = url.absoluteString
-            if isIosFluxInAppMaxLink(absStr) {
+            let lower = absStr.lowercased()
+            let isUserLinkClick = navigationAction.navigationType == .linkActivated
+            let isAuthOrMiniAppBootstrap = lower.contains("webappdata=") ||
+                lower.contains("startapp=") ||
+                lower.contains("/auth") ||
+                lower.contains("oauth")
+            if isUserLinkClick && isIosFluxInAppMaxLink(absStr) && !isAuthOrMiniAppBootstrap {
                 DispatchQueue.main.async {
                     self.onClose()
                     self.onOpenInAppLink(absStr)
@@ -2439,7 +2624,15 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
                     webView.load(URLRequest(url: upgraded))
                 }
                 decisionHandler(.cancel)
-            } else if scheme == "mailto" || scheme == "tel" || scheme == "gosuslugi" || scheme == "esia" || scheme == "max" || scheme == "oneme" {
+            } else if scheme == "max" || scheme == "oneme" {
+                if isUserLinkClick {
+                    DispatchQueue.main.async {
+                        self.onClose()
+                        self.onOpenInAppLink(absStr)
+                    }
+                }
+                decisionHandler(.cancel)
+            } else if scheme == "mailto" || scheme == "tel" || scheme == "gosuslugi" || scheme == "esia" {
                 UIApplication.shared.open(url)
                 decisionHandler(.cancel)
             } else {
@@ -2451,16 +2644,21 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
             guard let dict = message.body as? [String: Any],
                   let eventType = dict["type"] as? String else { return }
             if eventType == "WebAppClose" || eventType == "web_app_close" {
-                DispatchQueue.main.async { self.onClose() }
+                let elapsed = Date().timeIntervalSince(openedAt)
+                if hasLoadedMainPage && hasUserInteracted && elapsed > 1.2 {
+                    DispatchQueue.main.async { self.onClose() }
+                }
             } else if eventType == "WebAppOpenLink" || eventType == "web_app_open_link",
                       let dataStr = dict["data"] as? String,
                       let data = dataStr.data(using: .utf8),
                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let linkStr = obj["url"] as? String {
                 if isIosFluxInAppMaxLink(linkStr) {
-                    DispatchQueue.main.async {
-                        self.onClose()
-                        self.onOpenInAppLink(linkStr)
+                    if hasUserInteracted {
+                        DispatchQueue.main.async {
+                            self.onClose()
+                            self.onOpenInAppLink(linkStr)
+                        }
                     }
                 } else if let safeUrl = sanitizeIosMiniAppUrl(linkStr) {
                     DispatchQueue.main.async { UIApplication.shared.open(safeUrl) }
@@ -2523,6 +2721,10 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
+        let interactionTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleWebViewInteraction))
+        interactionTap.cancelsTouchesInView = false
+        interactionTap.delegate = context.coordinator
+        webView.addGestureRecognizer(interactionTap)
         webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MaxApp/26.37.1 Flux/1.0"
         if let safeUrl = sanitizeIosMiniAppUrl(urlString) {
             webView.load(URLRequest(url: safeUrl))
@@ -3057,7 +3259,7 @@ struct FluxProfileDetailSheet: View {
                                 .onTapGesture { lightbox = FluxLightboxPayload(urls: [first], initialIndex: 0) }
                         } else {
                             VStack(spacing: 10) {
-                                FluxAvatarView(urlString: chat.avatarUrl, initials: chat.initials, size: 104, palette: palette, isOnline: chat.isOnline)
+                                FluxAvatarView(urlString: chat.avatarUrl, initials: chat.initials, size: 104, palette: palette, isOnline: chat.isBot ? false : chat.isOnline)
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 28)
@@ -3086,7 +3288,16 @@ struct FluxProfileDetailSheet: View {
                                 .font(.subheadline)
                                 .foregroundStyle(palette.primary)
                         }
-                        Text(chat.isGroup ? "Участников: \(max(chat.memberCount, members.count))" : (chat.isOnline ? "В сети" : "MAX"))
+                        let profileSubtitle: String = {
+                            if liveChat.isBot { return "Бот" }
+                            if liveChat.isChannel {
+                                let base = "Подписчиков: \(max(liveChat.memberCount, members.count))"
+                                return liveChat.isSubscribed ? "\(base) • Вы подписаны" : base
+                            }
+                            if liveChat.isGroup { return "Участников: \(max(liveChat.memberCount, members.count))" }
+                            return liveChat.isOnline ? "В сети" : "MAX"
+                        }()
+                        Text(profileSubtitle)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -3116,7 +3327,7 @@ struct FluxProfileDetailSheet: View {
                                                 typingText: nil,
                                                 avatarUrl: chat.avatarUrl,
                                                 peerUserId: uid,
-                                                isOnline: chat.isOnline,
+                                                isOnline: chat.isBot ? false : chat.isOnline,
                                                 isVerified: chat.isVerified,
                                                 memberCount: 0
                                             )
@@ -3252,19 +3463,32 @@ struct FluxProfileDetailSheet: View {
                                     Label("Очистить", systemImage: "xmark.bin.fill")
                                         .font(.caption.bold())
                                 }
-                                Button(role: .destructive) {
-                                    if chat.isGroup || chat.isChannel {
-                                        maxClient.leaveChat(chatId: chat.id)
-                                    } else {
-                                        maxClient.deleteChat(chatId: chat.id)
+                                if liveChat.isChannel && !liveChat.isSubscribed {
+                                    Button {
+                                        Task { _ = await maxClient.subscribeToChannel(chatId: liveChat.id, inviteLink: liveChat.inviteLink) }
+                                    } label: {
+                                        Label("Подписаться", systemImage: "plus.circle.fill")
+                                            .font(.caption.bold())
+                                            .foregroundStyle(palette.primary)
                                     }
-                                    dismiss()
-                                } label: {
-                                    Label(
-                                        (chat.isGroup || chat.isChannel) ? "Покинуть" : "Удалить",
-                                        systemImage: (chat.isGroup || chat.isChannel) ? "rectangle.portrait.and.arrow.right" : "trash"
-                                    )
-                                    .font(.caption.bold())
+                                } else {
+                                    Button(role: .destructive) {
+                                        if liveChat.isChannel {
+                                            Task { _ = await maxClient.unsubscribeFromChannel(chatId: liveChat.id) }
+                                        } else if liveChat.isGroup {
+                                            maxClient.leaveChat(chatId: liveChat.id)
+                                            dismiss()
+                                        } else {
+                                            maxClient.deleteChat(chatId: liveChat.id)
+                                            dismiss()
+                                        }
+                                    } label: {
+                                        Label(
+                                            liveChat.isChannel ? "Отписаться" : (liveChat.isGroup ? "Покинуть" : "Удалить"),
+                                            systemImage: (liveChat.isGroup || liveChat.isChannel) ? "rectangle.portrait.and.arrow.right" : "trash"
+                                        )
+                                        .font(.caption.bold())
+                                    }
                                 }
                             }
                         }
@@ -3359,7 +3583,7 @@ struct FluxProfileDetailSheet: View {
                                             initials: String(contact.fullName.prefix(1)),
                                             size: 38,
                                             palette: palette,
-                                            isOnline: contact.isOnline
+                                            isOnline: contact.isBot ? false : contact.isOnline
                                         )
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(contact.fullName).font(.subheadline.bold()).foregroundStyle(.primary)
@@ -3575,7 +3799,7 @@ struct FluxProfileDetailSheet: View {
                 ForEach(members) { m in
                     let isOwnerRole = m.role.uppercased() == "OWNER" || m.role.uppercased() == "CREATOR"
                     HStack(spacing: 12) {
-                        FluxAvatarView(urlString: m.user.avatarUrl, initials: String(m.user.fullName.prefix(1)), size: 40, palette: palette, isOnline: m.user.isOnline)
+                        FluxAvatarView(urlString: m.user.avatarUrl, initials: String(m.user.fullName.prefix(1)), size: 40, palette: palette, isOnline: m.user.isBot ? false : m.user.isOnline)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(m.user.fullName).font(.subheadline.bold())
                             if isOwnerRole {
@@ -3729,6 +3953,7 @@ private struct FluxVideoPlayerSheet: View {
     let msg: FluxMessageItem
     let palette: FluxPalette
 
+    @ObservedObject private var downloadManager = FluxMediaDownloadManager.shared
     @State private var player: AVPlayer? = nil
     @State private var errorText: String? = nil
     @State private var isLoading = true
@@ -3757,11 +3982,27 @@ private struct FluxVideoPlayerSheet: View {
                 FluxAspectVideoPlayerRepresentable(player: player, fillMode: fillCrop)
                     .ignoresSafeArea()
             } else if isLoading {
+                let dlState = downloadManager.state(for: msg.id)
                 VStack(spacing: 12) {
-                    ProgressView().tint(.white)
-                    Text("Загрузка видео…")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.8))
+                    FluxTelegramDownloadBadge(
+                        progress: dlState,
+                        isBusy: dlState?.isDownloading != true,
+                        isReady: false,
+                        isPlaying: false,
+                        size: 64,
+                        backgroundColor: Color.white.opacity(0.16),
+                        foregroundColor: .white,
+                        showStatusPill: true,
+                        onCancel: {
+                            downloadManager.cancel(messageId: msg.id)
+                            dismiss()
+                        }
+                    )
+                    if dlState?.statusText == nil {
+                        Text("Загрузка видео…")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.8))
+                    }
                 }
             } else {
                 VStack(spacing: 12) {
@@ -4001,13 +4242,23 @@ private struct FluxVideoPlayerSheet: View {
             return
         }
 
-        if let cached = await FluxMediaSession.shared.downloadToCacheFile(
-            urlString: remoteUrl,
-            cacheKey: "vid_\(msg.chatId)_\(msg.id)_\(msg.videoId)",
-            fileExtension: "mp4"
-        ) {
+        let urlToLoad = remoteUrl
+        let cached = await FluxMediaDownloadManager.shared.startOrReuse(
+            messageId: msg.id,
+            totalHint: msg.fileSizeBytes
+        ) { onProgress in
+            await FluxMediaSession.shared.downloadToCacheFile(
+                urlString: urlToLoad,
+                cacheKey: "vid_\(msg.chatId)_\(msg.id)_\(msg.videoId)",
+                fileExtension: "mp4",
+                onProgress: onProgress
+            )
+        }
+        if let cached {
             let p = AVPlayer(url: cached)
             configurePlayer(p)
+        } else if Task.isCancelled {
+            isLoading = false
         } else if let direct = URL(string: remoteUrl) {
             let p = AVPlayer(url: direct)
             configurePlayer(p)

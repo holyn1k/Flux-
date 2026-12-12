@@ -100,7 +100,6 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FlashOn
-import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.GifBox
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HideImage
@@ -118,8 +117,10 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Poll
+import androidx.compose.material.icons.rounded.PriorityHigh
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SmartToy
@@ -182,6 +183,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
@@ -206,6 +208,8 @@ import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -248,6 +252,7 @@ import com.example.ui.components.LocationBubble
 import com.example.ui.components.MiniAppWebViewDialog
 import com.example.ui.components.RichFormattedMessageText
 import com.example.ui.components.StickerBubbleView
+import com.example.ui.components.FluxTelegramDownloadBadge
 import com.example.ui.components.TypingDotsIndicator
 import com.example.ui.components.VideoNoteBubble
 import com.example.ui.components.VoiceMessageBubble
@@ -263,6 +268,38 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
+
+/**
+ * Strictly bounds photo/video/GIF containers within [minHeight]..[maxHeight] while filling
+ * available bubble width, preventing tall portrait media from overflowing onto captions,
+ * reactions, or adjacent messages.
+ */
+private fun Modifier.boundedMediaAspectRatio(
+    aspectRatio: Float,
+    minHeight: Dp,
+    maxHeight: Dp
+): Modifier = this.layout { measurable, constraints ->
+    val safeRatio = if (aspectRatio.isFinite() && aspectRatio > 0f) {
+        aspectRatio.coerceIn(0.55f, 1.95f)
+    } else {
+        1.33f
+    }
+    val maxW = if (constraints.hasBoundedWidth && constraints.maxWidth > 0) {
+        constraints.maxWidth
+    } else {
+        600
+    }
+    val minH = minHeight.roundToPx().coerceAtLeast(1)
+    val maxH = maxHeight.roundToPx().coerceAtLeast(minH)
+        .let { if (constraints.hasBoundedHeight) minOf(it, constraints.maxHeight) else it }
+    val idealH = (maxW / safeRatio).roundToInt()
+    val targetH = idealH.coerceIn(minH, maxH)
+    val targetW = maxW.coerceIn(constraints.minWidth, maxW)
+    val placeable = measurable.measure(Constraints.fixed(targetW, targetH))
+    layout(targetW, targetH) {
+        placeable.placeRelative(0, 0)
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -377,7 +414,14 @@ fun ChatDetailScreen(
     onSendScheduledMessageNow: (Long, Long) -> Unit = { _, _ -> },
     onFetchBotCommands: (Long) -> Unit = {},
     onSendLiveLocation: (Long, Double, Double, Int, Double, String) -> Unit = { _, _, _, _, _, _ -> },
-    onStopLiveLocation: (Long) -> Unit = {}
+    onStopLiveLocation: (Long) -> Unit = {},
+    onTriggerCallbackWithIntent: ((Long, Long, ByteArray, String) -> Unit)? = null,
+    onDownloadMediaForMessage: ((Long, Long, MessageMediaUi, (String) -> Unit) -> Unit)? = null,
+    onCancelMediaDownload: ((Long) -> Unit)? = null,
+    onSubscribeChannel: ((Long) -> Unit)? = null,
+    onUnsubscribeChannel: ((Long) -> Unit)? = null,
+    onRetryFailedMessage: (Long, Long) -> Unit = { _, _ -> },
+    onCancelFailedMessage: (Long, Long) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -426,8 +470,6 @@ fun ChatDetailScreen(
     var entitiesVersion by remember { mutableIntStateOf(0) }
     var lastNonEmptySelection by remember { mutableStateOf<TextRange?>(null) }
     var replyingTo by remember { mutableStateOf<MessageItemUi?>(null) }
-    var replyQuoteText by remember { mutableStateOf<String?>(null) }
-    var quoteDialogMessage by remember { mutableStateOf<MessageItemUi?>(null) }
     val isCopyProtected = chat?.noForwards == true
     var editingMessage by remember { mutableStateOf<MessageItemUi?>(null) }
     var forwardSourceMessages by remember { mutableStateOf<List<MessageItemUi>>(emptyList()) }
@@ -940,7 +982,7 @@ fun ChatDetailScreen(
                 containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0),
         bottomBar = {
-            val isReadOnlyChannel = chat?.kind == ChatKind.CHANNEL && !chat.canWrite && !isSupportOnlyBannedMode
+            val isReadOnlyChannel = chat?.kind == ChatKind.CHANNEL && (!chat.canWrite || !chat.isSubscribed) && !isSupportOnlyBannedMode
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -954,35 +996,84 @@ fun ChatDetailScreen(
                 )
 
                 if (isReadOnlyChannel && chat != null) {
-                    val muted = chat.isMuted
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onToggleMute(chatId, !muted) }
-                            .padding(horizontal = 16.dp, vertical = 14.dp)
-                            .testTag("channel_toggle_mute_bar"),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = if (muted) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (muted) "Включить уведомления" else "Выключить уведомления",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                    if (!chat.isSubscribed) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Button(
+                                onClick = { onSubscribeChannel?.invoke(chatId) },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 46.dp)
+                                    .testTag("channel_subscribe_bar_button")
+                            ) {
+                                Text(
+                                    text = "Подписаться",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    } else {
+                        val muted = chat.isMuted
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onToggleMute(chatId, !muted) }
+                                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                                    .testTag("channel_toggle_mute_bar"),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (muted) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (muted) "Включить звук" else "Выключить звук",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (onUnsubscribeChannel != null && !chat.canWrite) {
+                                TextButton(
+                                    onClick = { onUnsubscribeChannel(chatId) },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("channel_unsubscribe_bar_button")
+                                ) {
+                                    Text(
+                                        text = "Отписаться",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
                     }
                 } else {
-                // Reply, Quote, or Edit preview strip
+                // Reply or Edit preview strip
                 val activeBanner = editingMessage ?: replyingTo
                 if (activeBanner != null) {
-                    val activeQuote = if (editingMessage == null) replyQuoteText?.takeIf { it.isNotBlank() } else null
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -991,21 +1082,10 @@ fun ChatDetailScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        if (activeQuote != null) {
-                            Box(
-                                modifier = Modifier
-                                    .width(3.dp)
-                                    .height(34.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(MaterialTheme.colorScheme.primary)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = when {
                                     editingMessage != null -> strings.edit
-                                    activeQuote != null -> "Цитата • ${activeBanner.senderName}"
                                     else -> "${strings.reply}: ${activeBanner.senderName}"
                                 },
                                 style = MaterialTheme.typography.labelMedium,
@@ -1013,17 +1093,15 @@ fun ChatDetailScreen(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = activeQuote?.let { "«$it»" } ?: activeBanner.text.ifBlank { strings.photoLabel },
+                                text = activeBanner.text.ifBlank { strings.photoLabel },
                                 style = MaterialTheme.typography.bodySmall,
-                                fontStyle = if (activeQuote != null) FontStyle.Italic else FontStyle.Normal,
-                                maxLines = if (activeQuote != null) 2 else 1,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                         IconButton(onClick = {
                             val wasEditing = editingMessage != null
                             replyingTo = null
-                            replyQuoteText = null
                             editingMessage = null
                             if (wasEditing) {
                                 inputField = TextFieldValue("")
@@ -1509,22 +1587,11 @@ fun ChatDetailScreen(
                                 }
                                 editingMessage = null
                             } else {
-                                val quotePrefix = replyQuoteText?.trim()?.takeIf { it.isNotBlank() }
-                                    ?.let { "«$it»\n\n" }
-                                    .orEmpty()
-                                val finalText = quotePrefix + trimmedText
-                                val finalEntities = if (quotePrefix.isNotEmpty()) {
-                                    val shift = quotePrefix.length
-                                    listOf(TextEntityUi(0, quotePrefix.length - 2, TextEntityKind.ITALIC)) +
-                                        trimmedEntities.map { it.copy(offset = it.offset + shift) }
-                                } else {
-                                    trimmedEntities
-                                }
-                                if (finalEntities.isNotEmpty() || selectedTopicId != null) {
+                                if (trimmedEntities.isNotEmpty() || selectedTopicId != null) {
                                     onSendFormatted(
                                         chatId,
-                                        finalText,
-                                        finalEntities,
+                                        trimmedText,
+                                        trimmedEntities,
                                         replyingTo?.id,
                                         false,
                                         null,
@@ -1533,10 +1600,9 @@ fun ChatDetailScreen(
                                         null
                                     )
                                 } else {
-                                    onSendText(chatId, finalText, replyingTo?.id)
+                                    onSendText(chatId, trimmedText, replyingTo?.id)
                                 }
                                 replyingTo = null
-                                replyQuoteText = null
                             }
                             inputField = TextFieldValue("")
                             onSaveDraft(chatId, "")
@@ -1681,11 +1747,12 @@ fun ChatDetailScreen(
                             isSelected = msg.id in selectedMessageIds,
                             isCurrentUserOwner = isCurrentUserOwner,
                             isCopyProtected = isCopyProtected,
-                            onQuote = {
-                                if (!isCopyProtected && msg.text.isNotBlank()) {
-                                    quoteDialogMessage = msg
-                                }
-                            },
+                            onStartMediaDownload = if (onDownloadMediaForMessage != null) {
+                                { media, onReady -> onDownloadMediaForMessage(chatId, msg.id, media, onReady) }
+                            } else null,
+                            onCancelMediaDownload = if (onCancelMediaDownload != null) {
+                                { onCancelMediaDownload(msg.id) }
+                            } else null,
                             onToggleSelect = {
                                 selectedMessageIds = if (msg.id in selectedMessageIds) {
                                     selectedMessageIds - msg.id
@@ -1967,6 +2034,13 @@ fun ChatDetailScreen(
                         onCallbackClick = { data ->
                             onTriggerCallback(chatId, msg.id, data)
                         },
+                        onCallbackButtonClick = { btn ->
+                            if (onTriggerCallbackWithIntent != null) {
+                                onTriggerCallbackWithIntent(chatId, msg.id, btn.callbackData, btn.intent)
+                            } else {
+                                onTriggerCallback(chatId, msg.id, btn.callbackData)
+                            }
+                        },
                         onWebAppClick = { btn ->
                             scope.launch {
                                 val targetBotId = btn.botId.takeIf { it > 0L } ?: (chat?.peerUserId ?: 0L)
@@ -1995,12 +2069,10 @@ fun ChatDetailScreen(
                         onTranslate = { onTranslateMessage(chatId, msg.id) },
                         onReply = {
                             editingMessage = null
-                            replyQuoteText = null
                             replyingTo = msg
                         },
                         onEdit = {
                             replyingTo = null
-                            replyQuoteText = null
                             editingMessage = msg
                             inputField = TextFieldValue(msg.text)
                             pendingEntities.clear()
@@ -2021,7 +2093,9 @@ fun ChatDetailScreen(
                         },
                         onPin = { onPinMessage(chatId, msg.id) },
                         onDelete = { forAll -> onDeleteMessage(chatId, msg.id, forAll) },
-                        onToggleReaction = { emoji, chosen -> onToggleReaction(chatId, msg.id, emoji, chosen) }
+                        onToggleReaction = { emoji, chosen -> onToggleReaction(chatId, msg.id, emoji, chosen) },
+                        onRetryFailed = { onRetryFailedMessage(chatId, msg.id) },
+                        onCancelFailed = { onCancelFailedMessage(chatId, msg.id) }
                     )
                     }
                 }
@@ -2348,7 +2422,7 @@ fun ChatDetailScreen(
                                 title = chat?.title.orEmpty(),
                                 localPath = chat?.avatarLocalPath,
                                 size = if (visual.chatDesignStyle == ChatDesignStyle.MODERN) 40.dp else 42.dp,
-                                isOnline = chat?.isOnline == true,
+                                isOnline = chat?.isOnline == true && chat.isBot != true,
                                 isSavedMessages = chat?.kind == ChatKind.SAVED_MESSAGES
                             )
 
@@ -2403,7 +2477,11 @@ fun ChatDetailScreen(
                                 val subtitle = when {
                                     isSupportOnlyBannedMode -> "Поддержка разблокировки"
                                     typingTxt != null -> typingTxt
-                                    chat?.kind == ChatKind.CHANNEL -> "${chat.memberCount} ${strings.subscribers}"
+                                    chat?.isBot == true -> "Бот"
+                                    chat?.kind == ChatKind.CHANNEL -> buildString {
+                                        append("${chat.memberCount} ${strings.subscribers}")
+                                        if (chat.isSubscribed) append(" • Вы подписаны")
+                                    }
                                     chat?.kind == ChatKind.GROUP || chat?.kind == ChatKind.SUPERGROUP -> "${chat.memberCount} ${strings.members}"
                                     chat?.isOnline == true -> strings.online
                                     lastSeenSec > 0 -> MaxUiHelpers.formatLastSeen(
@@ -2423,7 +2501,7 @@ fun ChatDetailScreen(
                                     Text(
                                         text = subtitle,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (typingTxt != null || chat?.isOnline == true)
+                                        color = if (typingTxt != null || (chat?.isOnline == true && chat.isBot != true))
                                             MaterialTheme.colorScheme.primary
                                         else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
                                     )
@@ -2559,6 +2637,35 @@ fun ChatDetailScreen(
                                                 onToggleMute(chatId, !chat.isMuted)
                                             }
                                         )
+                                        if (chat.kind == ChatKind.CHANNEL) {
+                                            if (chat.isSubscribed && onUnsubscribeChannel != null) {
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            "Отписаться от канала",
+                                                            color = MaterialTheme.colorScheme.error
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        showTopMenu = false
+                                                        onUnsubscribeChannel(chatId)
+                                                    }
+                                                )
+                                            } else if (!chat.isSubscribed && onSubscribeChannel != null) {
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            "Подписаться на канал",
+                                                            color = MaterialTheme.colorScheme.primary
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        showTopMenu = false
+                                                        onSubscribeChannel(chatId)
+                                                    }
+                                                )
+                                            }
+                                        }
                                     }
                                     DropdownMenuItem(
                                         leadingIcon = { Icon(Icons.Rounded.Schedule, contentDescription = null) },
@@ -3104,74 +3211,6 @@ fun ChatDetailScreen(
         )
     }
 
-    quoteDialogMessage?.let { qMsg ->
-        val fullText = qMsg.text.trim()
-        var quoteRange by remember(qMsg.id) { mutableStateOf(0f..fullText.length.coerceAtLeast(1).toFloat()) }
-        var customQuoteText by remember(qMsg.id) { mutableStateOf(fullText) }
-        AlertDialog(
-            onDismissRequest = { quoteDialogMessage = null },
-            title = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(Icons.Rounded.FormatQuote, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Text("Цитировать фрагмент", fontWeight = FontWeight.Bold)
-                }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Выберите часть текста для цитаты:",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    if (fullText.length > 1) {
-                        androidx.compose.material3.RangeSlider(
-                            value = quoteRange,
-                            onValueChange = { r ->
-                                val s = r.start.toInt().coerceIn(0, fullText.length - 1)
-                                val e = r.endInclusive.toInt().coerceIn(s + 1, fullText.length)
-                                quoteRange = s.toFloat()..e.toFloat()
-                                customQuoteText = fullText.substring(s, e).trim()
-                            },
-                            valueRange = 0f..fullText.length.toFloat()
-                        )
-                    }
-                    OutlinedTextField(
-                        value = customQuoteText,
-                        onValueChange = { customQuoteText = it },
-                        label = { Text("Текст цитаты") },
-                        minLines = 2,
-                        maxLines = 5,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("partial_quote_input")
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val excerpt = customQuoteText.trim().ifBlank { fullText }
-                        editingMessage = null
-                        replyingTo = qMsg
-                        replyQuoteText = excerpt
-                        quoteDialogMessage = null
-                    },
-                    modifier = Modifier.testTag("confirm_partial_quote_button")
-                ) {
-                    Text("Цитировать")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { quoteDialogMessage = null }) {
-                    Text(strings.cancel)
-                }
-            }
-        )
-    }
-
     if (showStickersSheet) {
         StickersPickerSheet(
             strings = strings,
@@ -3610,7 +3649,7 @@ fun ChatDetailScreen(
                                         title = user.fullName,
                                         localPath = user.avatarUrl,
                                         size = 38.dp,
-                                        isOnline = user.isOnline
+                                        isOnline = user.isOnline && !user.isBot
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
@@ -3620,7 +3659,7 @@ fun ChatDetailScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        if (user.isOnline) {
+                                        if (user.isOnline && !user.isBot) {
                                             Text(
                                                 text = strings.online,
                                                 style = MaterialTheme.typography.labelSmall,
@@ -3697,7 +3736,7 @@ fun ChatDetailScreen(
                                         title = user.fullName,
                                         localPath = user.avatarUrl,
                                         size = 38.dp,
-                                        isOnline = user.isOnline
+                                        isOnline = user.isOnline && !user.isBot
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
@@ -3707,7 +3746,7 @@ fun ChatDetailScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        if (user.isOnline) {
+                                        if (user.isOnline && !user.isBot) {
                                             Text(
                                                 text = strings.online,
                                                 style = MaterialTheme.typography.labelSmall,
@@ -3895,7 +3934,8 @@ private fun MessageBubbleRow(
     isSelected: Boolean = false,
     isCurrentUserOwner: Boolean = false,
     isCopyProtected: Boolean = false,
-    onQuote: () -> Unit = {},
+    onStartMediaDownload: ((MessageMediaUi, (String) -> Unit) -> Unit)? = null,
+    onCancelMediaDownload: (() -> Unit)? = null,
     onToggleSelect: () -> Unit = {},
     onStartSelection: () -> Unit = {},
     onCancelPollVote: () -> Unit = {},
@@ -3931,6 +3971,7 @@ private fun MessageBubbleRow(
     onPlayAudioTrack: (String, String, String) -> Unit,
     onOpenUserChat: (Long) -> Unit,
     onCallbackClick: (ByteArray) -> Unit,
+    onCallbackButtonClick: ((com.example.data.InlineButtonUi) -> Unit)? = null,
     onWebAppClick: (com.example.data.InlineButtonUi) -> Unit,
     onOpenComments: () -> Unit,
     onTranslate: () -> Unit,
@@ -3940,7 +3981,9 @@ private fun MessageBubbleRow(
     onForward: () -> Unit,
     onPin: () -> Unit,
     onDelete: (Boolean) -> Unit,
-    onToggleReaction: (String, Boolean) -> Unit
+    onToggleReaction: (String, Boolean) -> Unit,
+    onRetryFailed: () -> Unit = {},
+    onCancelFailed: () -> Unit = {}
 ) {
     val fluxColors = LocalFluxColors.current
     val haptic = LocalHapticFeedback.current
@@ -3950,6 +3993,7 @@ private fun MessageBubbleRow(
     val swipeOffset = remember { Animatable(0f) }
     var triggeredHaptic by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
+    var showFailedErrorMenu by remember(message.id) { mutableStateOf(false) }
     var mediaSpoilerRevealed by remember(message.id) { mutableStateOf(false) }
     var showDoubleTapHeart by remember(message.id) { mutableStateOf(false) }
     LaunchedEffect(showDoubleTapHeart) {
@@ -4185,6 +4229,83 @@ private fun MessageBubbleRow(
                     )
                 }
             }
+            if (message.isOutgoing && message.sendingStateFailed) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterVertically)
+                        .padding(end = 2.dp)
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .combinedClickable(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onRetryFailed()
+                            },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                showFailedErrorMenu = true
+                            }
+                        )
+                        .testTag("message_failed_error_badge_${message.id}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.error,
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.PriorityHigh,
+                                contentDescription = "Ошибка отправки — нажмите для повтора или удерживайте для отмены",
+                                tint = MaterialTheme.colorScheme.onError,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = showFailedErrorMenu,
+                        onDismissRequest = { showFailedErrorMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            text = { Text("Повторить отправку") },
+                            onClick = {
+                                showFailedErrorMenu = false
+                                onRetryFailed()
+                            },
+                            modifier = Modifier.testTag("failed_menu_retry_${message.id}")
+                        )
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            text = {
+                                Text(
+                                    text = "Отменить отправку",
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            onClick = {
+                                showFailedErrorMenu = false
+                                onCancelFailed()
+                            },
+                            modifier = Modifier.testTag("failed_menu_cancel_${message.id}")
+                        )
+                    }
+                }
+            }
             Box(
                 modifier = Modifier.onGloballyPositioned { coords ->
                     if (message.isOutgoing) {
@@ -4219,6 +4340,7 @@ private fun MessageBubbleRow(
                     border = when {
                         isFramelessMedia -> null
                         isSelected -> BorderStroke(1.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
+                        message.sendingStateFailed -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.70f))
                         message.isDeletedByPeer -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f))
                         visual.isGlassActive -> BorderStroke(0.85.dp, Color.White.copy(alpha = if (message.isOutgoing) 0.36f else 0.24f))
                         visual.chatDesignStyle == ChatDesignStyle.MODERN && !message.isOutgoing -> BorderStroke(0.6.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
@@ -4501,11 +4623,15 @@ private fun MessageBubbleRow(
                                         1.33f
                                     }
                                 }
+                                val isPhotoLoading = photoPainter.state is coil.compose.AsyncImagePainter.State.Loading
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 100.dp, max = 360.dp)
-                                        .aspectRatio(computedAspect, matchHeightConstraintsFirst = false)
+                                        .boundedMediaAspectRatio(
+                                            aspectRatio = computedAspect,
+                                            minHeight = 100.dp,
+                                            maxHeight = 340.dp
+                                        )
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
                                         .clickable {
@@ -4513,11 +4639,16 @@ private fun MessageBubbleRow(
                                                 onToggleSelect()
                                             } else if (hideSpoiler) {
                                                 mediaSpoilerRevealed = true
+                                            } else if (documentDownloadState?.isDownloading == true) {
+                                                onCancelMediaDownload?.invoke()
                                             } else {
-                                                val target = (photoModel as? File)?.absolutePath ?: media.remoteUrl
+                                                val target = documentDownloadState?.localPath?.takeIf { File(it).exists() }
+                                                    ?: (photoModel as? File)?.absolutePath
+                                                    ?: media.remoteUrl
                                                 if (!target.isNullOrBlank()) onPhotoClick(target)
                                             }
-                                        }
+                                        },
+                                    contentAlignment = Alignment.Center
                                 ) {
                                     Image(
                                         painter = photoPainter,
@@ -4525,6 +4656,15 @@ private fun MessageBubbleRow(
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
                                     )
+                                    if (!hideSpoiler && (isPhotoLoading || documentDownloadState?.isDownloading == true)) {
+                                        FluxTelegramDownloadBadge(
+                                            downloadState = documentDownloadState,
+                                            isBusy = isPhotoLoading,
+                                            isReady = false,
+                                            badgeSize = 48.dp,
+                                            showStatusPill = documentDownloadState?.isDownloading == true
+                                        )
+                                    }
                                     if (hideSpoiler) {
                                         Box(
                                             modifier = Modifier
@@ -4549,13 +4689,23 @@ private fun MessageBubbleRow(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(140.dp)
-                                        .clickable { onDownloadFile(media.fileId) }
+                                        .clickable {
+                                            if (documentDownloadState?.isDownloading == true) {
+                                                onCancelMediaDownload?.invoke()
+                                            } else if (onStartMediaDownload != null) {
+                                                onStartMediaDownload(media) { localPath -> onPhotoClick(localPath) }
+                                            } else {
+                                                onDownloadFile(media.fileId)
+                                            }
+                                        }
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Icon(Icons.Rounded.Download, contentDescription = null)
-                                            Text(strings.photoLabel)
-                                        }
+                                        FluxTelegramDownloadBadge(
+                                            downloadState = documentDownloadState,
+                                            isReady = false,
+                                            badgeSize = 50.dp,
+                                            showStatusPill = true
+                                        )
                                     }
                                 }
                             }
@@ -4585,13 +4735,19 @@ private fun MessageBubbleRow(
                                     { onRequestVoiceTranscription(media.remoteId) }
                                 } else null,
                                 isSelectionMode = isSelectionMode,
-                                onToggleSelect = onToggleSelect
+                                onToggleSelect = onToggleSelect,
+                                downloadState = documentDownloadState,
+                                onStartDownload = if (onStartMediaDownload != null) {
+                                    { onReady -> onStartMediaDownload(media, onReady) }
+                                } else null,
+                                onCancelDownload = onCancelMediaDownload
                             )
                         }
 
                         is MessageMediaUi.Animation -> {
-                            val animSource = remember(media.localPath, media.remoteUrl) {
-                                media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+                            val animSource = remember(media.localPath, media.remoteUrl, documentDownloadState?.localPath) {
+                                documentDownloadState?.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+                                    ?: media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
                                     ?: media.remoteUrl?.takeIf { it.isNotBlank() }
                             }
                             val animAspect = if (media.width > 0 && media.height > 0) {
@@ -4606,8 +4762,11 @@ private fun MessageBubbleRow(
                                     fillCrop = true,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 110.dp, max = 320.dp)
-                                        .aspectRatio(animAspect, matchHeightConstraintsFirst = false)
+                                        .boundedMediaAspectRatio(
+                                            aspectRatio = animAspect,
+                                            minHeight = 110.dp,
+                                            maxHeight = 320.dp
+                                        )
                                         .clip(RoundedCornerShape(12.dp))
                                 )
                             } else {
@@ -4617,13 +4776,23 @@ private fun MessageBubbleRow(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(120.dp)
-                                        .clickable { onDownloadFile(media.fileId) }
+                                        .clickable {
+                                            if (documentDownloadState?.isDownloading == true) {
+                                                onCancelMediaDownload?.invoke()
+                                            } else if (onStartMediaDownload != null) {
+                                                onStartMediaDownload(media) { _ -> }
+                                            } else {
+                                                onDownloadFile(media.fileId)
+                                            }
+                                        }
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Icon(Icons.Rounded.Download, contentDescription = null)
-                                            Text(strings.gifLabel)
-                                        }
+                                        FluxTelegramDownloadBadge(
+                                            downloadState = documentDownloadState,
+                                            isReady = false,
+                                            badgeSize = 48.dp,
+                                            showStatusPill = true
+                                        )
                                     }
                                 }
                             }
@@ -4631,8 +4800,10 @@ private fun MessageBubbleRow(
                         }
 
                         is MessageMediaUi.Audio -> {
-                            val audioSource = remember(media.localPath, media.remoteUrl) {
-                                media.localPath?.takeIf { File(it).exists() } ?: media.remoteUrl
+                            val audioSource = remember(media.localPath, media.remoteUrl, documentDownloadState?.localPath) {
+                                documentDownloadState?.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+                                    ?: media.localPath?.takeIf { File(it).exists() }
+                                    ?: media.remoteUrl
                             }
                             AudioTrackBubble(
                                 audio = media,
@@ -4640,7 +4811,12 @@ private fun MessageBubbleRow(
                                 strings = strings,
                                 onPlayClick = { p -> onPlayAudioTrack(p, media.title, media.performer) },
                                 onDownloadFile = onDownloadFile,
-                                onResolveUrl = { onResolveMediaUrl(media) }
+                                onResolveUrl = { onResolveMediaUrl(media) },
+                                downloadState = documentDownloadState,
+                                onStartDownload = if (onStartMediaDownload != null) {
+                                    { onReady -> onStartMediaDownload(media, onReady) }
+                                } else null,
+                                onCancelDownload = onCancelMediaDownload
                             )
                         }
 
@@ -4681,7 +4857,12 @@ private fun MessageBubbleRow(
                                 isTranscribing = isTranscribingVoice,
                                 onRequestTranscription = if (media.remoteId > 0L) {
                                     { onRequestVoiceTranscription(media.remoteId) }
-                                } else null
+                                } else null,
+                                downloadState = documentDownloadState,
+                                onStartDownload = if (onStartMediaDownload != null) {
+                                    { onReady -> onStartMediaDownload(media, onReady) }
+                                } else null,
+                                onCancelDownload = onCancelMediaDownload
                             )
                         }
 
@@ -4691,7 +4872,13 @@ private fun MessageBubbleRow(
                                 downloadState = documentDownloadState,
                                 bubbleTextColor = bubbleText,
                                 strings = strings,
-                                onClick = { onDocumentClick(media) },
+                                onClick = {
+                                    if (documentDownloadState?.isDownloading == true) {
+                                        onCancelMediaDownload?.invoke()
+                                    } else {
+                                        onDocumentClick(media)
+                                    }
+                                },
                                 isUploading = message.isSending || uploadProgress != null,
                                 uploadProgress = uploadProgress
                             )
@@ -4702,12 +4889,14 @@ private fun MessageBubbleRow(
                             val videoContext = LocalContext.current
                             var resolvedVideoUrl by remember(message.id, media.remoteId) { mutableStateOf<String?>(null) }
                             var resolvingVideo by remember(message.id, media.remoteId) { mutableStateOf(false) }
-                            val localVideoPath = remember(media.localPath) {
-                                media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+                            val localVideoPath = remember(media.localPath, documentDownloadState?.localPath) {
+                                documentDownloadState?.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+                                    ?: media.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
                             }
                             val videoSource = localVideoPath
                                 ?: media.remoteUrl?.takeIf { it.isNotBlank() }
                                 ?: resolvedVideoUrl
+                            val isDownloadingVideo = documentDownloadState?.isDownloading == true
                             val hideSpoiler = media.hasSpoiler && !mediaSpoilerRevealed
                             val isShortAutoPlay = media.durationSec in 1..5 && !hideSpoiler
 
@@ -4768,8 +4957,11 @@ private fun MessageBubbleRow(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 120.dp, max = 360.dp)
-                                    .aspectRatio(videoAspect, matchHeightConstraintsFirst = false)
+                                    .boundedMediaAspectRatio(
+                                        aspectRatio = videoAspect,
+                                        minHeight = 120.dp,
+                                        maxHeight = 340.dp
+                                    )
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(Color(0xFF1A1D24))
                                     .clickable {
@@ -4777,6 +4969,15 @@ private fun MessageBubbleRow(
                                             onToggleSelect()
                                         } else if (hideSpoiler) {
                                             mediaSpoilerRevealed = true
+                                        } else if (isDownloadingVideo) {
+                                            onCancelMediaDownload?.invoke()
+                                        } else if (localVideoPath != null) {
+                                            onVideoClick(localVideoPath)
+                                        } else if (onStartMediaDownload != null) {
+                                            onStartMediaDownload(media) { localFile ->
+                                                resolvedVideoUrl = localFile
+                                                onVideoClick(localFile)
+                                            }
                                         } else if (videoSource != null) {
                                             onVideoClick(videoSource)
                                         } else if (!resolvingVideo) {
@@ -4838,28 +5039,14 @@ private fun MessageBubbleRow(
                                             }
                                         }
                                     } else {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = Color.Black.copy(alpha = 0.56f),
-                                            modifier = Modifier.size(48.dp)
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                if (resolvingVideo) {
-                                                    CircularProgressIndicator(
-                                                        color = Color.White,
-                                                        strokeWidth = 2.5.dp,
-                                                        modifier = Modifier.size(22.dp)
-                                                    )
-                                                } else {
-                                                    Icon(
-                                                        imageVector = if (videoSource != null) Icons.Rounded.PlayArrow else Icons.Rounded.Download,
-                                                        contentDescription = strings.videoLabel,
-                                                        tint = Color.White,
-                                                        modifier = Modifier.size(28.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
+                                        FluxTelegramDownloadBadge(
+                                            downloadState = documentDownloadState,
+                                            isBusy = resolvingVideo,
+                                            isReady = localVideoPath != null || (onStartMediaDownload == null && videoSource != null),
+                                            isPlaying = false,
+                                            badgeSize = 54.dp,
+                                            showStatusPill = true
+                                        )
                                         Surface(
                                             shape = RoundedCornerShape(8.dp),
                                             color = Color.Black.copy(alpha = 0.6f),
@@ -5076,7 +5263,8 @@ private fun MessageBubbleRow(
                             rows = message.inlineButtons,
                             onCallbackClick = onCallbackClick,
                             onUrlClick = onOpenInAppLink,
-                            onWebAppClick = onWebAppClick
+                            onWebAppClick = onWebAppClick,
+                            onCallbackButtonClick = onCallbackButtonClick
                         )
                     }
 
@@ -5271,6 +5459,19 @@ private fun MessageBubbleRow(
                     }
                 }
                 HorizontalDivider()
+                if (message.isOutgoing && message.sendingStateFailed) {
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                        text = { Text("Повторить отправку") },
+                        onClick = { showMenu = false; onRetryFailed() }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.Close, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                        text = { Text("Отменить отправку", color = MaterialTheme.colorScheme.error) },
+                        onClick = { showMenu = false; onCancelFailed() }
+                    )
+                    HorizontalDivider()
+                }
                 DropdownMenuItem(
                     leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = null) },
                     text = { Text(strings.reply) },
@@ -5301,11 +5502,6 @@ private fun MessageBubbleRow(
                     )
                 }
                 if (message.text.isNotBlank() && !isCopyProtected) {
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.FormatQuote, contentDescription = null) },
-                        text = { Text("Цитировать") },
-                        onClick = { showMenu = false; onQuote() }
-                    )
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
                         text = { Text(strings.copy) },
