@@ -17,6 +17,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -82,6 +83,7 @@ import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Close
@@ -764,7 +766,9 @@ fun ChatDetailScreen(
         else rawEffectiveMessages.filterNot { it.id.toString() in badgesSnap.deleted }
     }
     val listState = rememberLazyListState()
-    val reversedMessages = remember(effectiveMessages) { effectiveMessages.asReversed() }
+    val reversedMessages = remember(effectiveMessages) {
+        effectiveMessages.distinctBy { it.id }.asReversed()
+    }
     val allChatPhotoPaths = remember(effectiveMessages) {
         effectiveMessages.flatMap { m ->
             val list = if (m.attachments.isNotEmpty()) m.attachments else listOf(m.media)
@@ -2021,10 +2025,11 @@ fun ChatDetailScreen(
                     }
                 }
 
-                if (reversedMessages.isNotEmpty()) {
-                    item {
-                        LaunchedEffect(reversedMessages.last().id) {
-                            onLoadOlder(chatId, reversedMessages.last().id)
+                val oldestMsgId = reversedMessages.lastOrNull()?.id
+                if (reversedMessages.size >= 15 && oldestMsgId != null) {
+                    item(key = "load_older_sentinel") {
+                        LaunchedEffect(oldestMsgId) {
+                            onLoadOlder(chatId, oldestMsgId)
                         }
                     }
                 }
@@ -2053,7 +2058,9 @@ fun ChatDetailScreen(
             }
         }
 
+        val isSelectionHeaderActive = selectedMessageIds.isNotEmpty()
         val headerBgColor = when {
+            isSelectionHeaderActive -> Color.Transparent
             visual.isGlassActive -> MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
             visual.chatDesignStyle == ChatDesignStyle.MODERN -> MaterialTheme.colorScheme.surface.copy(alpha = 0.98f)
             else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
@@ -2066,9 +2073,26 @@ fun ChatDetailScreen(
                 .zIndex(2f)
                 .onSizeChanged { topOverlayHeightPx = it.height }
         ) {
-            if (selectedMessageIds.isNotEmpty()) {
+            if (isSelectionHeaderActive) {
+                val selCount = selectedMessageIds.size
+                val selWord = when {
+                    selCount % 100 in 11..14 -> "сообщений"
+                    selCount % 10 == 1 -> "сообщение"
+                    selCount % 10 in 2..4 -> "сообщения"
+                    else -> "сообщений"
+                }
+                val selBarShape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)
+                val selBarBg = MaterialTheme.colorScheme.surfaceContainerHigh.copy(
+                    alpha = if (visual.isGlassActive) 0.94f else 0.99f
+                )
                 Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (visual.isGlassActive) 0.86f else 0.96f),
+                    shape = selBarShape,
+                    color = selBarBg,
+                    shadowElevation = 8.dp,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -2076,7 +2100,8 @@ fun ChatDetailScreen(
                             .fillMaxWidth()
                             .statusBarsPadding()
                             .padding(horizontal = 8.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         IconButton(
                             onClick = { selectedMessageIds = emptySet() },
@@ -2084,14 +2109,60 @@ fun ChatDetailScreen(
                                 .minimumInteractiveComponentSize()
                                 .testTag("selection_clear_button")
                         ) {
-                            Icon(Icons.Rounded.Close, contentDescription = strings.cancel)
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = strings.cancel,
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
                         }
-                        Text(
-                            text = "Выбрано: ${selectedMessageIds.size}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f)
-                        )
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 2.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary
+                            ) {
+                                Text(
+                                    text = selCount.toString(),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = "Выбрано",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "$selCount $selWord",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
                         if (!isCopyProtected) {
                             IconButton(
                                 onClick = {
@@ -2105,11 +2176,20 @@ fun ChatDetailScreen(
                                     .minimumInteractiveComponentSize()
                                     .testTag("selection_forward_button")
                             ) {
-                                Icon(
-                                    Icons.AutoMirrored.Rounded.Forward,
-                                    contentDescription = strings.forward,
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.Forward,
+                                        contentDescription = strings.forward,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
                             }
                             IconButton(
                                 onClick = {
@@ -2125,7 +2205,20 @@ fun ChatDetailScreen(
                                     .minimumInteractiveComponentSize()
                                     .testTag("selection_copy_button")
                             ) {
-                                Icon(Icons.Rounded.ContentCopy, contentDescription = strings.copy)
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.ContentCopy,
+                                        contentDescription = strings.copy,
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                             val exportableSelected = effectiveMessages.firstOrNull {
                                 it.id in selectedMessageIds && isExportableFileMessage(it)
@@ -2140,11 +2233,20 @@ fun ChatDetailScreen(
                                         .minimumInteractiveComponentSize()
                                         .testTag("selection_save_file_button")
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.Download,
-                                        contentDescription = "Сохранить в Загрузки",
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Download,
+                                            contentDescription = "Сохранить в Загрузки",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2161,11 +2263,20 @@ fun ChatDetailScreen(
                                     .minimumInteractiveComponentSize()
                                     .testTag("selection_delete_all_button")
                             ) {
-                                Icon(
-                                    Icons.Rounded.DeleteOutline,
-                                    contentDescription = strings.deleteForAll,
-                                    tint = MaterialTheme.colorScheme.error
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.DeleteOutline,
+                                        contentDescription = strings.deleteForAll,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
                             }
                         }
                         if (isCurrentUserOwner) {
@@ -2180,11 +2291,20 @@ fun ChatDetailScreen(
                                     .minimumInteractiveComponentSize()
                                     .testTag("selection_delete_flux_button")
                             ) {
-                                Icon(
-                                    Icons.Rounded.DeleteForever,
-                                    contentDescription = "Удалить для Флакса",
-                                    tint = MaterialTheme.colorScheme.error
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.DeleteForever,
+                                        contentDescription = "Удалить для Флакса",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -2278,14 +2398,15 @@ fun ChatDetailScreen(
                                     )
                                 }
                                 val typingTxt = chat?.typingIndicatorText
+                                val lastSeenSec = chat?.lastSeenSeconds ?: 0
                                 val subtitle = when {
                                     isSupportOnlyBannedMode -> "Поддержка разблокировки"
                                     typingTxt != null -> typingTxt
                                     chat?.kind == ChatKind.CHANNEL -> "${chat.memberCount} ${strings.subscribers}"
                                     chat?.kind == ChatKind.GROUP || chat?.kind == ChatKind.SUPERGROUP -> "${chat.memberCount} ${strings.members}"
                                     chat?.isOnline == true -> strings.online
-                                    (chat?.lastSeenSeconds ?: 0) > 0 -> MaxUiHelpers.formatLastSeen(
-                                        lastSeenSeconds = chat!!.lastSeenSeconds,
+                                    lastSeenSec > 0 -> MaxUiHelpers.formatLastSeen(
+                                        lastSeenSeconds = lastSeenSec,
                                         status = com.example.data.UserStatusUi.OFFLINE,
                                         strings = strings
                                     )
@@ -3853,11 +3974,15 @@ private fun MessageBubbleRow(
         else -> baseBubbleBg
     }
     val bubbleText = if (message.isOutgoing) fluxColors.outgoingBubbleText else fluxColors.incomingBubbleText
-    val highlightBg = when {
-        isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
-        isHighlighted -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-        else -> Color.Transparent
-    }
+    val highlightBg by animateColorAsState(
+        targetValue = when {
+            isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.13f)
+            isHighlighted -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+            else -> Color.Transparent
+        },
+        animationSpec = tween(160),
+        label = "msg_row_select_bg"
+    )
 
     // Track exact own-bubble horizontal bounds so swipe left-to-right works everywhere EXCEPT on own message bubbles
     var rowLeftInRoot by remember(message.id) { mutableStateOf(0f) }
@@ -3962,6 +4087,27 @@ private fun MessageBubbleRow(
             }
         }
 
+        if (isSelected) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 2.dp, top = 4.dp, bottom = 4.dp)
+                    .width(3.5.dp)
+                    .height(34.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+            )
+        }
+
+        val visualAlbumItemsForBubble = remember(message.attachments) {
+            message.attachments.filter { it is MessageMediaUi.Photo || it is MessageMediaUi.Video }
+        }
+        val isDirectMediaBubble = message.media is MessageMediaUi.VideoNote ||
+            message.media is MessageMediaUi.Photo ||
+            message.media is MessageMediaUi.Video ||
+            message.media is MessageMediaUi.Animation ||
+            visualAlbumItemsForBubble.size > 1
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -3977,28 +4123,50 @@ private fun MessageBubbleRow(
                         if (isSelectionMode) onToggleSelect() else onStartSelection()
                     }
                 )
-                .padding(vertical = 2.dp),
+                .padding(vertical = 2.dp, horizontal = 4.dp),
             horizontalArrangement = if (message.isOutgoing) Arrangement.End else Arrangement.Start,
             verticalAlignment = Alignment.Bottom
         ) {
             if (isSelectionMode) {
+                val checkScale by animateFloatAsState(
+                    targetValue = if (isSelected) 1f else 0.92f,
+                    animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+                    label = "msg_check_scale"
+                )
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterVertically)
-                        .padding(end = 8.dp)
-                        .size(26.dp)
+                        .padding(start = 6.dp, end = 8.dp)
+                        .size(28.dp)
                         .clip(CircleShape)
                         .clickable { onToggleSelect() }
                         .testTag("message_select_checkbox_${message.id}"),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                        contentDescription = "Выбрать сообщение",
-                        tint = if (isSelected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                        modifier = Modifier.size(22.dp)
-                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isSelected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                        border = if (isSelected) null else BorderStroke(
+                            1.8.dp,
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.78f)
+                        ),
+                        shadowElevation = if (isSelected) 2.dp else 0.dp,
+                        modifier = Modifier
+                            .size(23.dp)
+                            .scale(checkScale)
+                    ) {
+                        if (isSelected) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Выбрано",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
             if (!message.isOutgoing && showSenderAvatar) {
@@ -4049,6 +4217,7 @@ private fun MessageBubbleRow(
                     shadowElevation = if (visual.chatDesignStyle == ChatDesignStyle.MODERN && !isFramelessMedia) 0.8.dp else 0.dp,
                     border = when {
                         isFramelessMedia -> null
+                        isSelected -> BorderStroke(1.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
                         message.isDeletedByPeer -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f))
                         visual.isGlassActive -> BorderStroke(0.85.dp, Color.White.copy(alpha = if (message.isOutgoing) 0.36f else 0.24f))
                         visual.chatDesignStyle == ChatDesignStyle.MODERN && !message.isOutgoing -> BorderStroke(0.6.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
@@ -4059,7 +4228,13 @@ private fun MessageBubbleRow(
                         .widthIn(min = 84.dp, max = 314.dp)
                         .defaultMinSize(minHeight = 46.dp)
                         .combinedClickable(
-                            onClick = { if (isSelectionMode) onToggleSelect() else showMenu = true },
+                            onClick = {
+                                if (isSelectionMode) {
+                                    onToggleSelect()
+                                } else if (!isDirectMediaBubble) {
+                                    showMenu = true
+                                }
+                            },
                             onDoubleClick = { if (isSelectionMode) onToggleSelect() else triggerQuickReaction() },
                             onLongClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -4225,6 +4400,8 @@ private fun MessageBubbleRow(
                                     media = lead,
                                     photoContext = photoContext,
                                     strings = strings,
+                                    isSelectionMode = isSelectionMode,
+                                    onToggleSelect = onToggleSelect,
                                     onPhotoClick = onPhotoClick,
                                     onVideoClick = onVideoClick,
                                     onDownloadFile = onDownloadFile,
@@ -4246,6 +4423,8 @@ private fun MessageBubbleRow(
                                         media = leftItem,
                                         photoContext = photoContext,
                                         strings = strings,
+                                        isSelectionMode = isSelectionMode,
+                                        onToggleSelect = onToggleSelect,
                                         onPhotoClick = onPhotoClick,
                                         onVideoClick = onVideoClick,
                                         onDownloadFile = onDownloadFile,
@@ -4259,6 +4438,8 @@ private fun MessageBubbleRow(
                                             media = rightItem,
                                             photoContext = photoContext,
                                             strings = strings,
+                                            isSelectionMode = isSelectionMode,
+                                            onToggleSelect = onToggleSelect,
                                             onPhotoClick = onPhotoClick,
                                             onVideoClick = onVideoClick,
                                             onDownloadFile = onDownloadFile,
@@ -4303,13 +4484,20 @@ private fun MessageBubbleRow(
                                 }
                                 val photoPainter = rememberAsyncImagePainter(model = photoRequest)
                                 val intrinsic = photoPainter.intrinsicSize
-                                val computedAspect = when {
-                                    intrinsic.width > 1f && intrinsic.height > 1f &&
-                                        !intrinsic.width.isNaN() && !intrinsic.height.isNaN() ->
-                                        (intrinsic.width / intrinsic.height).coerceIn(0.55f, 1.95f)
-                                    media.width > 0 && media.height > 0 ->
-                                        (media.width.toFloat() / media.height.toFloat()).coerceIn(0.55f, 1.95f)
-                                    else -> 1.33f
+                                val computedAspect = remember(intrinsic, media.width, media.height) {
+                                    val candidate = when {
+                                        intrinsic.width.isFinite() && intrinsic.height.isFinite() &&
+                                            intrinsic.width > 1f && intrinsic.height > 1f ->
+                                            intrinsic.width / intrinsic.height
+                                        media.width > 0 && media.height > 0 ->
+                                            media.width.toFloat() / media.height.toFloat()
+                                        else -> 1.33f
+                                    }
+                                    if (candidate.isFinite() && candidate > 0f) {
+                                        candidate.coerceIn(0.55f, 1.95f)
+                                    } else {
+                                        1.33f
+                                    }
                                 }
                                 Box(
                                     modifier = Modifier
@@ -4319,8 +4507,11 @@ private fun MessageBubbleRow(
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
                                         .clickable {
-                                            if (hideSpoiler) mediaSpoilerRevealed = true
-                                            else {
+                                            if (isSelectionMode) {
+                                                onToggleSelect()
+                                            } else if (hideSpoiler) {
+                                                mediaSpoilerRevealed = true
+                                            } else {
                                                 val target = (photoModel as? File)?.absolutePath ?: media.remoteUrl
                                                 if (!target.isNullOrBlank()) onPhotoClick(target)
                                             }
@@ -4390,7 +4581,9 @@ private fun MessageBubbleRow(
                                 isTranscribing = isTranscribingVoice,
                                 onRequestTranscription = if (media.remoteId > 0L) {
                                     { onRequestVoiceTranscription(media.remoteId) }
-                                } else null
+                                } else null,
+                                isSelectionMode = isSelectionMode,
+                                onToggleSelect = onToggleSelect
                             )
                         }
 
@@ -4553,13 +4746,21 @@ private fun MessageBubbleRow(
                             }
                             val thumbPainter = if (thumbRequest != null) rememberAsyncImagePainter(model = thumbRequest) else null
                             val thumbIntrinsic = thumbPainter?.intrinsicSize
-                            val videoAspect = when {
-                                media.width > 0 && media.height > 0 ->
-                                    (media.width.toFloat() / media.height.toFloat()).coerceIn(0.55f, 1.95f)
-                                thumbIntrinsic != null && thumbIntrinsic.width > 1f && thumbIntrinsic.height > 1f &&
-                                    !thumbIntrinsic.width.isNaN() && !thumbIntrinsic.height.isNaN() ->
-                                    (thumbIntrinsic.width / thumbIntrinsic.height).coerceIn(0.55f, 1.95f)
-                                else -> 16f / 9f
+                            val videoAspect = remember(thumbIntrinsic, media.width, media.height) {
+                                val candidate = when {
+                                    media.width > 0 && media.height > 0 ->
+                                        media.width.toFloat() / media.height.toFloat()
+                                    thumbIntrinsic != null &&
+                                        thumbIntrinsic.width.isFinite() && thumbIntrinsic.height.isFinite() &&
+                                        thumbIntrinsic.width > 1f && thumbIntrinsic.height > 1f ->
+                                        thumbIntrinsic.width / thumbIntrinsic.height
+                                    else -> 16f / 9f
+                                }
+                                if (candidate.isFinite() && candidate > 0f) {
+                                    candidate.coerceIn(0.55f, 1.95f)
+                                } else {
+                                    16f / 9f
+                                }
                             }
 
                             Box(
@@ -4570,7 +4771,9 @@ private fun MessageBubbleRow(
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(Color(0xFF1A1D24))
                                     .clickable {
-                                        if (hideSpoiler) {
+                                        if (isSelectionMode) {
+                                            onToggleSelect()
+                                        } else if (hideSpoiler) {
                                             mediaSpoilerRevealed = true
                                         } else if (videoSource != null) {
                                             onVideoClick(videoSource)
@@ -4823,7 +5026,7 @@ private fun MessageBubbleRow(
                     if (fluxGifUrl != null) {
                         FluxGifBubble(
                             gifUrl = fluxGifUrl,
-                            onClick = { onPhotoClick(fluxGifUrl) }
+                            onClick = { if (isSelectionMode) onToggleSelect() else onPhotoClick(fluxGifUrl) }
                         )
                     } else if (message.text.isNotBlank()) {
                         RichFormattedMessageText(
@@ -4834,11 +5037,11 @@ private fun MessageBubbleRow(
                             linkColor = MaterialTheme.colorScheme.primary,
                             strings = strings,
                             onOpenInAppLink = onOpenInAppLink,
-                            onNonLinkTap = { showMenu = true },
-                            onDoubleTap = triggerQuickReaction,
+                            onNonLinkTap = { if (isSelectionMode) onToggleSelect() else showMenu = true },
+                            onDoubleTap = { if (isSelectionMode) onToggleSelect() else triggerQuickReaction() },
                             onLongPress = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                showMenu = true
+                                if (isSelectionMode) onToggleSelect() else onStartSelection()
                             }
                         )
                     }
@@ -5260,6 +5463,8 @@ private fun AlbumMediaTile(
     media: MessageMediaUi,
     photoContext: android.content.Context,
     strings: FluxStrings,
+    isSelectionMode: Boolean = false,
+    onToggleSelect: () -> Unit = {},
     onPhotoClick: (String) -> Unit,
     onVideoClick: (String) -> Unit,
     onDownloadFile: (Int) -> Unit,
@@ -5298,8 +5503,12 @@ private fun AlbumMediaTile(
                         .clip(RoundedCornerShape(8.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                         .clickable {
-                            val target = (model as? File)?.absolutePath ?: media.remoteUrl
-                            if (!target.isNullOrBlank()) onPhotoClick(target)
+                            if (isSelectionMode) {
+                                onToggleSelect()
+                            } else {
+                                val target = (model as? File)?.absolutePath ?: media.remoteUrl
+                                if (!target.isNullOrBlank()) onPhotoClick(target)
+                            }
                         }
                 ) {
                     Image(
@@ -5314,7 +5523,9 @@ private fun AlbumMediaTile(
                     modifier = modifier
                         .clip(RoundedCornerShape(8.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .clickable { onDownloadFile(media.fileId) },
+                        .clickable {
+                            if (isSelectionMode) onToggleSelect() else onDownloadFile(media.fileId)
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(Icons.Rounded.Download, contentDescription = strings.photoLabel)
@@ -5330,15 +5541,19 @@ private fun AlbumMediaTile(
                     .clip(RoundedCornerShape(8.dp))
                     .background(Color(0xFF141822))
                     .clickable {
-                        val existing = media.localPath?.takeIf { File(it).exists() }
-                            ?: media.remoteUrl?.takeIf { it.isNotBlank() }
-                        if (!existing.isNullOrBlank()) {
-                            onVideoClick(existing)
+                        if (isSelectionMode) {
+                            onToggleSelect()
                         } else {
-                            scope.launch {
-                                val resolved = onResolveMediaUrl(media)
-                                if (!resolved.isNullOrBlank()) onVideoClick(resolved)
-                                else onDownloadFile(media.fileId)
+                            val existing = media.localPath?.takeIf { File(it).exists() }
+                                ?: media.remoteUrl?.takeIf { it.isNotBlank() }
+                            if (!existing.isNullOrBlank()) {
+                                onVideoClick(existing)
+                            } else {
+                                scope.launch {
+                                    val resolved = onResolveMediaUrl(media)
+                                    if (!resolved.isNullOrBlank()) onVideoClick(resolved)
+                                    else onDownloadFile(media.fileId)
+                                }
                             }
                         }
                     },

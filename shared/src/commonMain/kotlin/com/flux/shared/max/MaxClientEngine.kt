@@ -3,6 +3,7 @@ package com.flux.shared.max
 import com.flux.shared.SharedCancellable
 import com.flux.shared.SharedFormatting
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -74,7 +75,10 @@ class MaxClientEngine {
         private const val RESPONSE_TIMEOUT_MS = 22_000L
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scopeExceptionHandler = CoroutineExceptionHandler { _, _ ->
+        // Guard Main dispatcher scope from crashing on transient async exceptions
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + scopeExceptionHandler)
     private val storage = PlatformStorage()
     private val binarySocket = PlatformBinarySocket()
     private val webSocket = PlatformWebSocket()
@@ -4844,19 +4848,21 @@ class MaxClientEngine {
                 }
             }
             scope.launch {
-                var openedChat = _chats.value.firstOrNull { it.id == chatId }
-                if (openedChat == null || isPlaceholderChatTitle(openedChat.title)) {
-                    openedChat = fetchOrRefreshChat(chatId) ?: openedChat
-                }
-                refreshChatHistory(chatId)
-                markChatRead(chatId)
-                openedChat = _chats.value.firstOrNull { it.id == chatId } ?: openedChat
-                val botUid = openedChat?.peerUserId ?: 0L
-                if (openedChat != null && openedChat.kind == MaxChatKind.BOT && openedChat.webAppUrl.isNullOrBlank() && botUid > 0L) {
-                    probeBotWebAppUrl(botUid, chatId)
-                }
-                if (openedChat != null && openedChat.kind == MaxChatKind.CHANNEL && openedChat.linkedChatId == null) {
-                    refreshChatInfo(chatId)
+                runCatching {
+                    var openedChat = _chats.value.firstOrNull { it.id == chatId }
+                    if (openedChat == null || isPlaceholderChatTitle(openedChat.title)) {
+                        openedChat = fetchOrRefreshChat(chatId) ?: openedChat
+                    }
+                    refreshChatHistory(chatId)
+                    markChatRead(chatId)
+                    openedChat = _chats.value.firstOrNull { it.id == chatId } ?: openedChat
+                    val botUid = openedChat?.peerUserId ?: 0L
+                    if (openedChat != null && openedChat.kind == MaxChatKind.BOT && openedChat.webAppUrl.isNullOrBlank() && botUid > 0L) {
+                        probeBotWebAppUrl(botUid, chatId)
+                    }
+                    if (openedChat != null && openedChat.kind == MaxChatKind.CHANNEL && openedChat.linkedChatId == null) {
+                        refreshChatInfo(chatId)
+                    }
                 }
             }
         }
@@ -6097,67 +6103,169 @@ class MaxClientEngine {
             scope.launch {
                 val uploadedAttaches = mutableListOf<JsonObject>()
                 val uploadedLocals = mutableListOf<String?>()
+                val uploadedKinds = mutableListOf<String>()
+                val uploadedDurations = mutableListOf<Int>()
 
                 for (item in batch) {
                     val isVideo = item.kind == "VIDEO"
-                    val initRes = if (isVideo) {
-                        sendRequest(
-                            MaxOpcode.VIDEO_UPLOAD,
-                            buildJsonObject {
-                                put("uploaderType", JsonPrimitive(0))
-                                put("type", JsonPrimitive(0))
-                                put("count", JsonPrimitive(1))
-                            }
-                        )
-                    } else {
-                        sendRequest(MaxOpcode.PHOTO_UPLOAD, buildJsonObject { put("count", JsonPrimitive(1)) })
-                    }
-                    val initPayload = initRes.getOrNull() ?: continue
-                    val infoObj = initPayload.arr("info")?.firstOrNull()?.asObjOrNull()
-                    val uploadUrl = initPayload.str("url") ?: infoObj?.str("url") ?: continue
-                    val uploadedBody = platformHttpUpload(
-                        uploadUrl = uploadUrl,
-                        fieldName = "file",
-                        fileName = item.fileName,
-                        mimeType = item.mimeType,
-                        bytes = item.bytes
-                    ) ?: continue
-                    val parsedUpload = runCatching {
-                        if (uploadedBody.trim().startsWith("{")) {
-                            MaxPacketCodec.json.decodeFromString(JsonObject.serializer(), uploadedBody)
-                        } else null
-                    }.getOrNull()
+                    var itemAttach: JsonObject? = null
+                    for (uploadAttempt in 0 until 2) {
+                        if (uploadAttempt > 0) delay(350L)
+                        val initRes = if (isVideo) {
+                            sendRequest(
+                                MaxOpcode.VIDEO_UPLOAD,
+                                buildJsonObject {
+                                    put("uploaderType", JsonPrimitive(0))
+                                    put("type", JsonPrimitive(0))
+                                    put("count", JsonPrimitive(1))
+                                }
+                            )
+                        } else {
+                            sendRequest(MaxOpcode.PHOTO_UPLOAD, buildJsonObject { put("count", JsonPrimitive(1)) })
+                        }
+                        val initPayload = initRes.getOrNull() ?: continue
+                        val infoObj = initPayload.arr("info")?.firstOrNull()?.asObjOrNull()
+                            ?: initPayload.obj("info")
+                        val uploadUrl = initPayload.str("url") ?: infoObj?.str("url") ?: continue
+                        val uploadedBody = platformHttpUpload(
+                            uploadUrl = uploadUrl,
+                            fieldName = "file",
+                            fileName = item.fileName,
+                            mimeType = item.mimeType,
+                            bytes = item.bytes
+                        ) ?: continue
+                        val parsedUpload = runCatching {
+                            val trimmed = uploadedBody.trim()
+                            if (trimmed.startsWith("{")) {
+                                MaxPacketCodec.json.decodeFromString(JsonObject.serializer(), trimmed)
+                            } else null
+                        }.getOrNull()
 
-                    val attachJson = if (isVideo) {
-                        buildJsonObject {
-                            put("_type", JsonPrimitive("VIDEO"))
-                            put("videoType", JsonPrimitive(0))
+                        if (isVideo) {
                             val vidId = infoObj?.longOrNull("videoId")
                                 ?: parsedUpload?.longOrNull("videoId")
                                 ?: infoObj?.longOrNull("id")
                                 ?: 0L
-                            if (vidId > 0L) put("videoId", JsonPrimitive(vidId))
-                            val token = infoObj?.str("token") ?: parsedUpload?.str("token").orEmpty()
-                            if (token.isNotBlank()) put("token", JsonPrimitive(token))
-                            if (item.durationSec > 0) put("duration", JsonPrimitive(item.durationSec * 1000L))
-                        }
-                    } else {
-                        val token = parsedUpload?.obj("photos")?.values?.firstOrNull()?.asObjOrNull()?.str("token")
-                            ?: parsedUpload?.str("token").orEmpty()
-                        if (token.isBlank()) continue
-                        buildJsonObject {
-                            put("_type", JsonPrimitive("PHOTO"))
-                            put("photoToken", JsonPrimitive(token))
+                            val token = infoObj?.str("token")
+                                ?: initPayload.str("token")
+                                ?: parsedUpload?.str("token")
+                                ?: ""
+                            if (vidId > 0L || token.isNotBlank()) {
+                                itemAttach = buildJsonObject {
+                                    put("_type", JsonPrimitive("VIDEO"))
+                                    put("videoType", JsonPrimitive(0))
+                                    if (vidId > 0L) put("videoId", JsonPrimitive(vidId))
+                                    if (token.isNotBlank()) put("token", JsonPrimitive(token))
+                                    if (item.durationSec > 0) put("duration", JsonPrimitive(item.durationSec * 1000L))
+                                }
+                                break
+                            }
+                        } else {
+                            val photoEntry = parsedUpload?.obj("photos")?.values?.firstOrNull()?.asObjOrNull()
+                            val token = photoEntry?.str("token")
+                                ?: parsedUpload?.str("photoToken")
+                                ?: parsedUpload?.str("token")
+                                ?: infoObj?.str("token")
+                                ?: initPayload.str("token")
+                                ?: ""
+                            if (token.isNotBlank()) {
+                                itemAttach = buildJsonObject {
+                                    put("_type", JsonPrimitive("PHOTO"))
+                                    put("photoToken", JsonPrimitive(token))
+                                }
+                                break
+                            }
                         }
                     }
-                    uploadedAttaches.add(attachJson)
-                    uploadedLocals.add(item.localPath)
+                    if (itemAttach != null) {
+                        uploadedAttaches.add(itemAttach)
+                        uploadedLocals.add(item.localPath)
+                        uploadedKinds.add(item.kind)
+                        uploadedDurations.add(item.durationSec)
+                    }
                 }
 
                 if (uploadedAttaches.isEmpty()) {
                     markOptimisticFailed(chatId, cid)
                     _errors.tryEmit("Не удалось загрузить медиа на сервер MAX")
                     return@launch
+                }
+
+                suspend fun sendSingleUploadedAttach(
+                    attach: JsonObject,
+                    localPath: String?,
+                    kind: String,
+                    durationSec: Int,
+                    singleCaption: String,
+                    singleReplyId: Long?,
+                    idxOffset: Int
+                ): Result<JsonObject> {
+                    val singleCid = -(Random.nextLong(100_000L, 9_999_999_999L) + idxOffset)
+                    val singleTsMs = platformEpochMillis() + idxOffset
+                    val singleOptAttach = if (kind == "VIDEO") {
+                        MaxAttachment.Video(localPath = localPath, durationSec = durationSec, isVideoNote = false)
+                    } else {
+                        MaxAttachment.Photo(localPath = localPath)
+                    }
+                    val singleOptMsg = MaxMessage(
+                        id = singleCid,
+                        chatId = chatId,
+                        senderId = myId,
+                        senderName = _currentUser.value?.fullName ?: "Вы",
+                        senderAvatarUrl = _currentUser.value?.avatarUrl,
+                        isOutgoing = true,
+                        text = singleCaption,
+                        timestampSec = singleTsMs / 1000L,
+                        timestampMs = singleTsMs,
+                        isSending = true,
+                        attachments = listOf(singleOptAttach)
+                    )
+                    upsertMessage(chatId, singleOptMsg)
+                    val singlePayload = buildJsonObject {
+                        put("chatId", JsonPrimitive(chatId))
+                        put("message", buildJsonObject {
+                            put("isLive", JsonPrimitive(false))
+                            put("detectShare", JsonPrimitive(false))
+                            if (singleCaption.isNotEmpty()) put("text", JsonPrimitive(singleCaption))
+                            put("cid", JsonPrimitive(singleCid))
+                            put("elements", JsonArray(emptyList()))
+                            put("attaches", buildJsonArray { add(attach) })
+                            if (singleReplyId != null && singleReplyId > 0L) {
+                                put("link", buildJsonObject {
+                                    put("type", JsonPrimitive("REPLY"))
+                                    put("messageId", JsonPrimitive(singleReplyId.toString()))
+                                })
+                            }
+                        })
+                        put("notify", JsonPrimitive(true))
+                    }
+                    val singleRes = sendRequestWithNotReadyRetry(
+                        opcode = MaxOpcode.MSG_SEND,
+                        payload = singlePayload,
+                        maxAttempts = 15,
+                        retryDelayMs = 1_000L
+                    )
+                    singleRes.onSuccess { p ->
+                        val curMyId = _currentUser.value?.id ?: 0L
+                        val parsed = p.obj("message")?.let { MaxMappers.parseMessage(it, chatId, curMyId, usersById) }
+                        if (parsed != null) {
+                            val patched = parsed.attachments.map { att ->
+                                when (att) {
+                                    is MaxAttachment.Photo -> att.copy(localPath = localPath ?: att.localPath)
+                                    is MaxAttachment.Video -> att.copy(localPath = localPath ?: att.localPath)
+                                    else -> att
+                                }
+                            }
+                            val finalMsg = parsed.copy(attachments = patched.ifEmpty { listOf(singleOptAttach) })
+                            replaceOptimisticMessage(chatId, singleCid, finalMsg)
+                            updateChatFromIncomingMessage(chatId, finalMsg)
+                        } else {
+                            replaceOptimisticMessage(chatId, singleCid, singleOptMsg.copy(isSending = false))
+                        }
+                    }.onFailure {
+                        markOptimisticFailed(chatId, singleCid)
+                    }
+                    return singleRes
                 }
 
                 val msgObj = buildJsonObject {
@@ -6184,10 +6292,12 @@ class MaxClientEngine {
                     maxAttempts = 20,
                     retryDelayMs = 1_000L
                 )
-                sendRes.onSuccess { p ->
+                if (sendRes.isSuccess) {
+                    val p = sendRes.getOrThrow()
                     val curMyId = _currentUser.value?.id ?: 0L
                     val parsed = p.obj("message")?.let { MaxMappers.parseMessage(it, chatId, curMyId, usersById) }
                     if (parsed != null) {
+                        val keptCount = parsed.attachments.size.coerceAtMost(uploadedAttaches.size)
                         val patched = parsed.attachments.mapIndexed { idx, att ->
                             val lp = uploadedLocals.getOrNull(idx)
                             when (att) {
@@ -6199,12 +6309,54 @@ class MaxClientEngine {
                         val finalMsg = parsed.copy(attachments = patched.ifEmpty { optimisticAttaches })
                         replaceOptimisticMessage(chatId, cid, finalMsg)
                         updateChatFromIncomingMessage(chatId, finalMsg)
+
+                        // MAX sometimes accepts only the 1st attachment in multi-attach MSG_SEND and drops the rest.
+                        // Immediately dispatch any dropped items as individual messages using their already-uploaded CDN tokens.
+                        if (keptCount in 1 until uploadedAttaches.size) {
+                            for (idx in keptCount until uploadedAttaches.size) {
+                                delay(140L)
+                                sendSingleUploadedAttach(
+                                    attach = uploadedAttaches[idx],
+                                    localPath = uploadedLocals.getOrNull(idx),
+                                    kind = uploadedKinds.getOrElse(idx) { "PHOTO" },
+                                    durationSec = uploadedDurations.getOrElse(idx) { 0 },
+                                    singleCaption = "",
+                                    singleReplyId = null,
+                                    idxOffset = idx + 1
+                                )
+                            }
+                        }
                     } else {
                         replaceOptimisticMessage(chatId, cid, optimisticMsg.copy(isSending = false))
                     }
-                }.onFailure { err ->
-                    markOptimisticFailed(chatId, cid)
-                    _errors.tryEmit(err.message ?: "Ошибка отправки альбома")
+                } else {
+                    // Fallback: MAX rejected multi-attach MSG_SEND -> remove multi-bubble & send each uploaded photo/video individually
+                    val curMap = _messagesByChat.value.toMutableMap()
+                    curMap[chatId] = curMap[chatId].orEmpty().filterNot { it.id == cid }
+                    _messagesByChat.value = curMap
+
+                    var anySent = false
+                    var lastErr: Throwable? = sendRes.exceptionOrNull()
+                    for (idx in uploadedAttaches.indices) {
+                        if (idx > 0) delay(140L)
+                        val sRes = sendSingleUploadedAttach(
+                            attach = uploadedAttaches[idx],
+                            localPath = uploadedLocals.getOrNull(idx),
+                            kind = uploadedKinds.getOrElse(idx) { "PHOTO" },
+                            durationSec = uploadedDurations.getOrElse(idx) { 0 },
+                            singleCaption = if (idx == 0) batchCaption else "",
+                            singleReplyId = if (idx == 0) batchReplyId else null,
+                            idxOffset = idx + 1
+                        )
+                        if (sRes.isSuccess) {
+                            anySent = true
+                        } else {
+                            lastErr = sRes.exceptionOrNull()
+                        }
+                    }
+                    if (!anySent) {
+                        _errors.tryEmit(lastErr?.message ?: "Ошибка отправки альбома")
+                    }
                 }
             }
         }
@@ -8965,108 +9117,173 @@ class MaxClientEngine {
         }
 
         val cid = platformEpochMillis()
-        var postRes: Result<JsonObject> = Result.failure(IllegalStateException("Не удалось опубликовать историю"))
-
-        var uploadedOk = false
-        for (plan in uploadPlans) {
-            if (runCatching { uploadWithPlan(plan) }.getOrDefault(false)) {
-                uploadedOk = true
-                break
-            }
-        }
-
-        if (uploadedOk) {
-            // Give MAX CDN time to index the uploaded media before STORIES_SEND
-            delay(if (isVideo) 1_600L else 600L)
+        fun buildStoryPayloads(planOffset: Long): List<JsonObject> {
+            val baseCid = cid + planOffset * 100L
+            val mediaTokenOnly = buildMediaObj(includePhotoId = false)
+            val mediaTokenDualType = buildMediaObj(includePhotoId = false, includeTypeField = true)
             val mediaFull = buildMediaObj(includePhotoId = true)
             val mediaBothTypes = buildMediaObj(includePhotoId = true, includeTypeField = true)
-            val mediaTokenOnly = buildMediaObj(includePhotoId = false)
             val trimmedCaption = caption.trim()
-            val storyPayloads = listOf(
-                // 1. Standard MAX MSG_SEND-style payload with text + empty elements + attaches + privacy
-                buildJsonObject {
-                    put("cid", JsonPrimitive(cid))
-                    put("text", JsonPrimitive(trimmedCaption))
-                    put("elements", JsonArray(emptyList()))
-                    put("attaches", buildJsonArray { add(mediaFull) })
-                    put("privacy", JsonPrimitive("ALL"))
-                },
-                // 2. Same without privacy
-                buildJsonObject {
-                    put("cid", JsonPrimitive(cid + 1L))
-                    put("text", JsonPrimitive(trimmedCaption))
-                    put("elements", JsonArray(emptyList()))
-                    put("attaches", buildJsonArray { add(mediaFull) })
-                },
-                // 3. media object with text + elements + privacy
-                buildJsonObject {
-                    put("cid", JsonPrimitive(cid + 2L))
-                    put("media", mediaBothTypes)
-                    put("text", JsonPrimitive(trimmedCaption))
-                    put("elements", JsonArray(emptyList()))
-                    put("privacy", JsonPrimitive("ALL"))
-                },
-                // 4. media object without elements/privacy
-                buildJsonObject {
-                    put("cid", JsonPrimitive(cid + 3L))
-                    put("media", mediaFull)
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                },
-                // 5. attaches with owner object + elements + privacy
-                buildJsonObject {
+            return buildList {
+                // 1. owner + clean media (photoToken / videoId+token), NO raw-string privacy
+                add(buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("cid", JsonPrimitive(cid + 4L))
+                    put("cid", JsonPrimitive(baseCid))
+                    put("media", mediaTokenOnly)
                     put("text", JsonPrimitive(trimmedCaption))
                     put("elements", JsonArray(emptyList()))
-                    put("attaches", buildJsonArray { add(mediaFull) })
-                    put("privacy", JsonPrimitive("ALL"))
-                },
-                // 6. Nested "story" wrapper object
-                buildJsonObject {
-                    put("story", buildJsonObject {
-                        put("cid", JsonPrimitive(cid + 5L))
-                        put("media", mediaFull)
-                        put("text", JsonPrimitive(trimmedCaption))
-                        put("elements", JsonArray(emptyList()))
-                        put("privacy", JsonPrimitive("ALL"))
-                    })
-                },
-                // 7. Token-only attaches
-                buildJsonObject {
-                    put("cid", JsonPrimitive(cid + 6L))
+                })
+                // 2. owner + clean media with both _type and type (no photoId)
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("cid", JsonPrimitive(baseCid + 1L))
+                    put("media", mediaTokenDualType)
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                })
+                // 3. owner + clean media (minimal keys)
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("cid", JsonPrimitive(baseCid + 2L))
+                    put("media", mediaTokenOnly)
+                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
+                })
+                // 4. owner + singular "attach" object (no privacy)
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("cid", JsonPrimitive(baseCid + 3L))
+                    put("attach", mediaTokenOnly)
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                })
+                // 5. owner + attaches[] with clean token-only media (NO raw-string privacy)
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("cid", JsonPrimitive(baseCid + 4L))
                     put("text", JsonPrimitive(trimmedCaption))
                     put("elements", JsonArray(emptyList()))
                     put("attaches", buildJsonArray { add(mediaTokenOnly) })
-                },
-                // 8. Flat fields (photoId+photoToken / videoId+videoToken)
-                buildJsonObject {
+                })
+                // 6. owner + media with "type" field only (no "_type")
+                add(buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("cid", JsonPrimitive(cid + 7L))
+                    put("cid", JsonPrimitive(baseCid + 5L))
+                    put("media", buildJsonObject {
+                        put("type", JsonPrimitive(if (isVideo) "VIDEO" else "PHOTO"))
+                        if (isVideo) {
+                            if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
+                            if (videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
+                        } else {
+                            if (photoToken.isNotBlank()) put("photoToken", JsonPrimitive(photoToken))
+                        }
+                    })
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                })
+                // 7. cid + media without owner
+                add(buildJsonObject {
+                    put("cid", JsonPrimitive(baseCid + 6L))
+                    put("media", mediaTokenOnly)
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                })
+                // 8. cid + attaches[] without owner or privacy
+                add(buildJsonObject {
+                    put("cid", JsonPrimitive(baseCid + 7L))
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                    put("attaches", buildJsonArray { add(mediaTokenOnly) })
+                })
+                // 9. owner + media + structured privacy object { type: "ALL" }
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("cid", JsonPrimitive(baseCid + 8L))
+                    put("media", mediaTokenOnly)
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                    put("privacy", buildJsonObject { put("type", JsonPrimitive("ALL")) })
+                })
+                // 10. owner + attaches[] + integer privacy enum (0)
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("cid", JsonPrimitive(baseCid + 9L))
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                    put("attaches", buildJsonArray { add(mediaTokenOnly) })
+                    put("privacy", JsonPrimitive(0))
+                })
+                // 11. Nested "story" wrapper with owner & clean media
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("story", buildJsonObject {
+                        put("cid", JsonPrimitive(baseCid + 10L))
+                        put("media", mediaTokenOnly)
+                        put("text", JsonPrimitive(trimmedCaption))
+                        put("elements", JsonArray(emptyList()))
+                    })
+                })
+                // 12. owner + attaches[] with full media (type + photoId + token)
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("cid", JsonPrimitive(baseCid + 11L))
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                    put("attaches", buildJsonArray { add(mediaBothTypes) })
+                })
+                // 13. owner + mediaFull with photoId + token
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("cid", JsonPrimitive(baseCid + 12L))
+                    put("media", mediaFull)
+                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
+                })
+                // 14. Flat top-level token fields
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("cid", JsonPrimitive(baseCid + 13L))
                     if (isVideo) {
                         if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
                         if (videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
                     } else {
-                        if (photoId > 0L) put("photoId", JsonPrimitive(photoId))
                         if (photoToken.isNotBlank()) put("photoToken", JsonPrimitive(photoToken))
+                        else if (photoId > 0L) put("photoId", JsonPrimitive(photoId))
                     }
                     put("text", JsonPrimitive(trimmedCaption))
                     put("elements", JsonArray(emptyList()))
-                }
-            )
+                })
+            }
+        }
 
-            val sendGen = connectionGeneration
+        var postRes: Result<JsonObject> = Result.failure(IllegalStateException("Не удалось опубликовать историю"))
+        var anyMediaUploaded = false
+        val sendGen = connectionGeneration
+
+        for ((planIdx, plan) in uploadPlans.withIndex()) {
+            if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated || connectionGeneration != sendGen) {
+                break
+            }
+            val planUploaded = runCatching { uploadWithPlan(plan) }.getOrDefault(false)
+            if (!planUploaded) continue
+            anyMediaUploaded = true
+
+            // Give MAX CDN time to index the uploaded media before STORIES_SEND
+            delay(if (isVideo) 1_500L else 550L)
+
+            val storyPayloads = buildStoryPayloads(planIdx.toLong())
+            var fatalStop = false
             for ((idx, payload) in storyPayloads.withIndex()) {
                 if (idx > 0) {
                     if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated || connectionGeneration != sendGen) {
+                        fatalStop = true
                         break
                     }
-                    delay(120L)
+                    delay(90L)
                 }
                 postRes = sendRequestWithNotReadyRetry(
                     opcode = MaxOpcode.STORIES_SEND,
                     payload = payload,
-                    maxAttempts = if (idx == 0) (if (isVideo) 8 else 3) else 1,
-                    retryDelayMs = if (isVideo) 1_100L else 800L
+                    maxAttempts = if (idx == 0) (if (isVideo) 6 else 3) else 1,
+                    retryDelayMs = if (isVideo) 1_000L else 700L
                 )
                 if (postRes.isSuccess) break
                 val errLow = postRes.exceptionOrNull()?.message.orEmpty().lowercase()
@@ -9078,12 +9295,14 @@ class MaxClientEngine {
                     errLow.contains("forbidden") ||
                     errLow.contains("denied")
                 ) {
+                    fatalStop = true
                     break
                 }
             }
+            if (postRes.isSuccess || fatalStop) break
         }
 
-        if (photoToken.isBlank() && photoId <= 0L && videoToken.isBlank() && videoId <= 0L) {
+        if (!anyMediaUploaded && photoToken.isBlank() && photoId <= 0L && videoToken.isBlank() && videoId <= 0L) {
             _errors.tryEmit(uploadErrorDetail ?: "Не удалось загрузить медиафайл истории на сервер MAX")
             return null
         }

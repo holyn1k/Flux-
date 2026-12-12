@@ -1012,8 +1012,10 @@ fun FluxRootApp(
                     val liveChat = remember(chats, chatId) {
                         chats.firstOrNull { it.id == chatId } ?: viewModel.getChatById(chatId)
                     }
-                    if (liveChat != null) {
-                        lastKnownChat = liveChat
+                    LaunchedEffect(liveChat) {
+                        if (liveChat != null) {
+                            lastKnownChat = liveChat
+                        }
                     }
                     val chat = liveChat ?: lastKnownChat
                     val msgs = activeMessages[chatId].orEmpty()

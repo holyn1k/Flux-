@@ -683,17 +683,35 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                 val isVideo = mime.startsWith("video/", ignoreCase = true)
                 val file = MaxUiHelpers.copyUriToTempFile(app, uri, if (isVideo) "album_vid_$idx" else "album_img_$idx")
                     ?: continue
-                val bytes = runCatching { file.readBytes() }.getOrNull() ?: continue
-                if (bytes.isEmpty()) continue
-                items.add(
-                    com.flux.shared.max.MaxMediaUploadItem(
-                        kind = if (isVideo) "VIDEO" else "PHOTO",
-                        fileName = file.name,
-                        mimeType = mime,
-                        bytes = bytes,
-                        localPath = file.absolutePath
+                if (isVideo) {
+                    val bytes = runCatching { file.readBytes() }.getOrNull() ?: continue
+                    if (bytes.isEmpty()) continue
+                    items.add(
+                        com.flux.shared.max.MaxMediaUploadItem(
+                            kind = "VIDEO",
+                            fileName = file.name.ifBlank { "video_$idx.mp4" },
+                            mimeType = if (mime.contains("video/", ignoreCase = true)) mime else "video/mp4",
+                            bytes = bytes,
+                            localPath = file.absolutePath
+                        )
                     )
-                )
+                } else {
+                    val normalizedBytes = normalizeAlbumPhotoToJpeg(file) ?: continue
+                    val jpgFile = runCatching {
+                        java.io.File(file.parentFile, "album_norm_${System.currentTimeMillis()}_$idx.jpg").apply {
+                            writeBytes(normalizedBytes)
+                        }
+                    }.getOrNull() ?: file
+                    items.add(
+                        com.flux.shared.max.MaxMediaUploadItem(
+                            kind = "PHOTO",
+                            fileName = "photo_${System.currentTimeMillis()}_$idx.jpg",
+                            mimeType = "image/jpeg",
+                            bytes = normalizedBytes,
+                            localPath = jpgFile.absolutePath
+                        )
+                    )
+                }
             }
             if (items.isEmpty()) {
                 _toastMessage.tryEmit("Не удалось прочитать выбранные медиа")
@@ -707,6 +725,54 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                 replyToMessageId = replyToId
             )
         }
+    }
+
+    private fun normalizeAlbumPhotoToJpeg(file: File, maxDimPx: Int = 2048): ByteArray? {
+        val rawBytes = runCatching { file.readBytes() }.getOrNull() ?: return null
+        if (rawBytes.isEmpty()) return null
+        return runCatching {
+            val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(file.absolutePath, opts)
+            if (opts.outWidth <= 0 || opts.outHeight <= 0) return@runCatching rawBytes
+            val maxDim = maxOf(opts.outWidth, opts.outHeight)
+            var sample = 1
+            while (maxDim / sample > maxDimPx) sample *= 2
+            var bmp = android.graphics.BitmapFactory.decodeFile(
+                file.absolutePath,
+                android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+            ) ?: return@runCatching rawBytes
+
+            val rotationDeg = runCatching {
+                val exif = android.media.ExifInterface(file.absolutePath)
+                when (exif.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)) {
+                    android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
+                }
+            }.getOrDefault(0f)
+            if (rotationDeg != 0f) {
+                val matrix = android.graphics.Matrix().apply { postRotate(rotationDeg) }
+                val rotated = android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+                if (rotated !== bmp) bmp.recycle()
+                bmp = rotated
+            }
+
+            val scaled = if (maxOf(bmp.width, bmp.height) > maxDimPx) {
+                val scale = maxDimPx.toFloat() / maxOf(bmp.width, bmp.height).toFloat()
+                android.graphics.Bitmap.createScaledBitmap(
+                    bmp,
+                    (bmp.width * scale).toInt().coerceAtLeast(1),
+                    (bmp.height * scale).toInt().coerceAtLeast(1),
+                    true
+                ).also { if (it !== bmp) bmp.recycle() }
+            } else bmp
+
+            val baos = java.io.ByteArrayOutputStream()
+            scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, baos)
+            scaled.recycle()
+            baos.toByteArray().takeIf { it.isNotEmpty() } ?: rawBytes
+        }.getOrElse { rawBytes }
     }
 
     fun sendDocumentUri(chatId: Long, uri: Uri) {

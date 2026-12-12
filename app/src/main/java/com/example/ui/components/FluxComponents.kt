@@ -521,7 +521,7 @@ fun FluxAvatar(
             .joinToString("") { it.first().uppercaseChar().toString() }
             .ifEmpty { "F" }
     }
-    val fallbackBg = AVATAR_BG_PALETTE[abs(title.hashCode()) % AVATAR_BG_PALETTE.size]
+    val fallbackBg = AVATAR_BG_PALETTE[(title.hashCode() and Int.MAX_VALUE) % AVATAR_BG_PALETTE.size]
 
     Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
         val ringModifier = if (hasUnreadStory) {

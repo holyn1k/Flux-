@@ -177,7 +177,9 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import com.example.data.GifItemUi
@@ -782,7 +784,9 @@ fun VideoNoteBubble(
     messageId: Long = 0L,
     transcription: String? = null,
     isTranscribing: Boolean = false,
-    onRequestTranscription: (() -> Unit)? = null
+    onRequestTranscription: (() -> Unit)? = null,
+    isSelectionMode: Boolean = false,
+    onToggleSelect: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -819,17 +823,19 @@ fun VideoNoteBubble(
     val activePlayer = remember(activated, playableSource) {
         if (!activated || playableSource == null) null
         else {
-            val uri = if (playableSource.startsWith("http", ignoreCase = true)) {
-                Uri.parse(playableSource)
-            } else {
-                Uri.fromFile(File(playableSource))
-            }
-            ExoPlayer.Builder(context).build().apply {
-                setMediaItem(MediaItem.fromUri(uri))
-                repeatMode = Player.REPEAT_MODE_ONE
-                prepare()
-                playWhenReady = true
-            }
+            runCatching {
+                val uri = if (playableSource.startsWith("http", ignoreCase = true)) {
+                    Uri.parse(playableSource)
+                } else {
+                    Uri.fromFile(File(playableSource))
+                }
+                ExoPlayer.Builder(context).build().apply {
+                    setMediaItem(MediaItem.fromUri(uri))
+                    repeatMode = Player.REPEAT_MODE_ONE
+                    prepare()
+                    playWhenReady = true
+                }
+            }.getOrNull()
         }
     }
 
@@ -862,6 +868,8 @@ fun VideoNoteBubble(
     val latestPlaying by rememberUpdatedState(playing)
     val latestPlayer by rememberUpdatedState(activePlayer)
     val latestDurationMs by rememberUpdatedState(durationMs)
+    val latestIsSelectionMode by rememberUpdatedState(isSelectionMode)
+    val latestOnToggleSelect by rememberUpdatedState(onToggleSelect)
 
     val progressFraction = if (isScrubbing) {
         scrubFraction
@@ -903,6 +911,31 @@ fun VideoNoteBubble(
                     val touchSlopPx = viewConfiguration.touchSlop
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        // Consume down immediately so tapping/pausing/holding the video circle
+                        // never leaks through to parent message bubble click handlers.
+                        down.consume()
+
+                        if (latestIsSelectionMode) {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                    ?: event.changes.firstOrNull()
+                                    ?: break
+                                if (!change.pressed) {
+                                    change.consume()
+                                    val upDist = kotlin.math.hypot(
+                                        (change.position.x - down.position.x).toDouble(),
+                                        (change.position.y - down.position.y).toDouble()
+                                    ).toFloat()
+                                    if (upDist <= touchSlopPx * 1.5f) {
+                                        latestOnToggleSelect()
+                                    }
+                                    break
+                                }
+                            }
+                            return@awaitEachGesture
+                        }
+
                         val downPos = down.position
                         val cx = size.width / 2f
                         val cy = size.height / 2f
@@ -930,7 +963,6 @@ fun VideoNoteBubble(
                             val seekMs = (frac * latestDurationMs).toLong()
                             currentPosMs = seekMs
                             latestPlayer?.seekTo(seekMs)
-                            down.consume()
                         }
 
                         var dragged = startedScrub
@@ -952,6 +984,7 @@ fun VideoNoteBubble(
                                     ?: event.changes.firstOrNull()
                                     ?: break
                                 if (!change.pressed) {
+                                    change.consume()
                                     if (!dragged && !activated2x) {
                                         triggerActivateOrToggle()
                                     }
@@ -1073,22 +1106,59 @@ fun VideoNoteBubble(
                             }
                         }
                     }
-                    // Speed 2x indicator badge while holding
+                    // Minimalist SVG-style 2x fast-forward pill while holding
                     if (isSpeed2x) {
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = CircleShape,
                             color = Color.Black.copy(alpha = 0.72f),
+                            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.24f)),
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .padding(top = 14.dp)
                         ) {
-                            Text(
-                                text = "2x ⏩",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
+                            ) {
+                                Text(
+                                    text = "2x",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                                Canvas(modifier = Modifier.size(width = 14.dp, height = 10.dp)) {
+                                    val h = size.height
+                                    val w = size.width
+                                    val midY = h / 2f
+                                    val triW = w * 0.44f
+                                    val leftTri = Path().apply {
+                                        moveTo(0f, h * 0.12f)
+                                        lineTo(triW, midY)
+                                        lineTo(0f, h * 0.88f)
+                                        close()
+                                    }
+                                    val rightStart = w * 0.48f
+                                    val rightTri = Path().apply {
+                                        moveTo(rightStart, h * 0.12f)
+                                        lineTo(rightStart + triW, midY)
+                                        lineTo(rightStart, h * 0.88f)
+                                        close()
+                                    }
+                                    drawPath(path = leftTri, color = Color.White)
+                                    drawPath(
+                                        path = leftTri,
+                                        color = Color.White,
+                                        style = Stroke(width = 1.1.dp.toPx(), join = StrokeJoin.Round)
+                                    )
+                                    drawPath(path = rightTri, color = Color.White)
+                                    drawPath(
+                                        path = rightTri,
+                                        color = Color.White,
+                                        style = Stroke(width = 1.1.dp.toPx(), join = StrokeJoin.Round)
+                                    )
+                                }
+                            }
                         }
                     }
                     // Live seek time overlay while scrubbing the circular ring
@@ -1293,18 +1363,34 @@ fun InlineLoopingVideoBox(
         return
     }
     val player = remember(path) {
-        val uri = if (path.startsWith("http", ignoreCase = true) || path.startsWith("content://", ignoreCase = true)) {
-            Uri.parse(path)
-        } else {
-            Uri.fromFile(File(path))
+        runCatching {
+            val uri = if (path.startsWith("http", ignoreCase = true) || path.startsWith("content://", ignoreCase = true)) {
+                Uri.parse(path)
+            } else {
+                Uri.fromFile(File(path))
+            }
+            ExoPlayer.Builder(context).build().apply {
+                setMediaItem(MediaItem.fromUri(uri))
+                repeatMode = Player.REPEAT_MODE_ALL
+                volume = if (muted) 0f else 1f
+                prepare()
+                playWhenReady = isVisible
+            }
+        }.getOrNull()
+    }
+    if (player == null) {
+        Box(
+            modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = "Воспроизвести",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(28.dp)
+            )
         }
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(uri))
-            repeatMode = Player.REPEAT_MODE_ALL
-            volume = if (muted) 0f else 1f
-            prepare()
-            playWhenReady = isVisible
-        }
+        return
     }
     LaunchedEffect(player, isVisible) {
         player.playWhenReady = isVisible
