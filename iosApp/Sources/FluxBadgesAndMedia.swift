@@ -944,6 +944,7 @@ struct FluxStoryComposerSheet: View {
     private func publishStory() {
         isPublishing = true
         statusMessage = nil
+        maxClient.authError = nil
         Task {
             let ok: Bool
             if let vid = selectedVideoData {
@@ -957,7 +958,7 @@ struct FluxStoryComposerSheet: View {
             if ok {
                 dismiss()
             } else {
-                statusMessage = maxClient.authError ?? "Сервер MAX отклонил публикацию истории"
+                statusMessage = maxClient.authError ?? "Не удалось опубликовать историю — проверьте подключение и формат файла"
             }
         }
     }

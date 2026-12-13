@@ -9413,11 +9413,12 @@ class MaxClientEngine {
         val uploadPlans = if (isVideo) {
             listOf(
                 StoryUploadPlan(
-                    "video_plain",
+                    "video_komet",
                     MaxOpcode.VIDEO_UPLOAD,
                     buildJsonObject {
-                        put("count", JsonPrimitive(1))
+                        put("uploaderType", JsonPrimitive(0))
                         put("type", JsonPrimitive(0))
+                        put("count", JsonPrimitive(1))
                     }
                 ),
                 StoryUploadPlan(
@@ -9426,6 +9427,13 @@ class MaxClientEngine {
                     buildJsonObject {
                         put("count", JsonPrimitive(1))
                         put("story", JsonPrimitive(true))
+                    }
+                ),
+                StoryUploadPlan(
+                    "video_plain",
+                    MaxOpcode.VIDEO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
                     }
                 )
             )
@@ -9436,7 +9444,6 @@ class MaxClientEngine {
                     MaxOpcode.PHOTO_UPLOAD,
                     buildJsonObject {
                         put("count", JsonPrimitive(1))
-                        put("profile", JsonPrimitive(false))
                     }
                 ),
                 StoryUploadPlan(
@@ -9445,6 +9452,14 @@ class MaxClientEngine {
                     buildJsonObject {
                         put("count", JsonPrimitive(1))
                         put("story", JsonPrimitive(true))
+                    }
+                ),
+                StoryUploadPlan(
+                    "photo_non_profile",
+                    MaxOpcode.PHOTO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
+                        put("profile", JsonPrimitive(false))
                     }
                 )
             )
@@ -9532,7 +9547,12 @@ class MaxClientEngine {
         val resolvedW = width.takeIf { it > 0 } ?: 1080
         val resolvedH = height.takeIf { it > 0 } ?: 1920
 
-        fun buildMediaObj(includePhotoId: Boolean, includeTypeField: Boolean = false, includeDims: Boolean = false): JsonObject = if (isVideo) {
+        fun buildMediaObj(
+            includePhotoId: Boolean = false,
+            useGenericTokenKey: Boolean = false,
+            includeTypeField: Boolean = false,
+            includeDims: Boolean = false
+        ): JsonObject = if (isVideo) {
             buildJsonObject {
                 put("_type", JsonPrimitive("VIDEO"))
                 if (includeTypeField) put("type", JsonPrimitive("VIDEO"))
@@ -9548,7 +9568,13 @@ class MaxClientEngine {
             buildJsonObject {
                 put("_type", JsonPrimitive("PHOTO"))
                 if (includeTypeField) put("type", JsonPrimitive("PHOTO"))
-                if (photoToken.isNotBlank()) put("photoToken", JsonPrimitive(photoToken))
+                if (photoToken.isNotBlank()) {
+                    if (useGenericTokenKey) {
+                        put("token", JsonPrimitive(photoToken))
+                    } else {
+                        put("photoToken", JsonPrimitive(photoToken))
+                    }
+                }
                 if (photoId > 0L && (includePhotoId || photoToken.isBlank())) put("photoId", JsonPrimitive(photoId))
                 if (includeDims) {
                     put("width", JsonPrimitive(resolvedW))
@@ -9557,42 +9583,154 @@ class MaxClientEngine {
             }
         }
 
-        fun buildOwnerObj(): JsonObject = buildJsonObject {
+        fun buildOwnerObj(stringType: Boolean = false): JsonObject = buildJsonObject {
             put("ownerId", JsonPrimitive(myOwnerId))
-            put("type", JsonPrimitive(0))
+            if (stringType) put("type", JsonPrimitive("USER")) else put("type", JsonPrimitive(0))
         }
 
         val cid = platformEpochMillis()
         fun buildStoryPayloads(planOffset: Long): List<JsonObject> {
             val baseCid = cid + planOffset * 100L
-            val mediaTokenOnly = buildMediaObj(includePhotoId = false)
+            val mediaAttach = buildMediaObj(includePhotoId = false)
+            val mediaGenericToken = buildMediaObj(includePhotoId = false, useGenericTokenKey = true)
             val mediaWithDims = buildMediaObj(includePhotoId = false, includeDims = true)
-            val mediaTokenDualType = buildMediaObj(includePhotoId = false, includeTypeField = true)
             val mediaFull = buildMediaObj(includePhotoId = true, includeDims = true)
             val trimmedCaption = caption.trim()
             return buildList {
-                // 1. Official MAX STORIES_SEND: owner + cid + media (with dimensions) + optional text/elements
+                // 1. Clean MAX STORIES_SEND without cid: owner + media + optional text/elements
                 add(buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("cid", JsonPrimitive(baseCid))
-                    put("media", mediaWithDims)
+                    put("media", mediaAttach)
                     if (trimmedCaption.isNotEmpty()) {
                         put("text", JsonPrimitive(trimmedCaption))
                         put("elements", JsonArray(emptyList()))
                     }
                 })
-                // 2. owner + cid + media (clean token) + text + elements
+                // 2. Clean MAX STORIES_SEND without owner or cid (server infers self from session)
                 add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("cid", JsonPrimitive(baseCid + 1L))
-                    put("media", mediaTokenOnly)
-                    put("text", JsonPrimitive(trimmedCaption))
-                    put("elements", JsonArray(emptyList()))
+                    put("media", mediaAttach)
+                    if (trimmedCaption.isNotEmpty()) {
+                        put("text", JsonPrimitive(trimmedCaption))
+                        put("elements", JsonArray(emptyList()))
+                    }
                 })
-                // 3. owner + cid + photo/video keyed object (OneMe/MAX story attach schema)
+                // 3. owner + attaches[] without cid (TamTam/OneMe attach list)
                 add(buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("cid", JsonPrimitive(baseCid + 2L))
+                    put("attaches", buildJsonArray { add(mediaAttach) })
+                    if (trimmedCaption.isNotEmpty()) {
+                        put("text", JsonPrimitive(trimmedCaption))
+                        put("elements", JsonArray(emptyList()))
+                    }
+                })
+                // 4. attaches[] only without owner or cid
+                add(buildJsonObject {
+                    put("attaches", buildJsonArray { add(mediaAttach) })
+                    if (trimmedCaption.isNotEmpty()) {
+                        put("text", JsonPrimitive(trimmedCaption))
+                        put("elements", JsonArray(emptyList()))
+                    }
+                })
+                // 5. owner + media using generic "token" key (no cid)
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("media", mediaGenericToken)
+                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
+                })
+                // 6. owner + attach (singular) without cid
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("attach", mediaAttach)
+                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
+                })
+                // 7. owner + media + privacy object (no cid)
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("media", mediaWithDims)
+                    put("privacy", buildJsonObject { put("type", JsonPrimitive("ALL")) })
+                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
+                })
+                // 8. owner + media + visibility / lifetime
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("media", mediaAttach)
+                    put("visibility", JsonPrimitive("ALL"))
+                    put("lifetime", JsonPrimitive(86400))
+                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
+                })
+                // 9. owner + cid + media + privacy
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("cid", JsonPrimitive(baseCid))
+                    put("media", mediaAttach)
+                    put("privacy", JsonPrimitive("ALL"))
+                    if (trimmedCaption.isNotEmpty()) {
+                        put("text", JsonPrimitive(trimmedCaption))
+                        put("elements", JsonArray(emptyList()))
+                    }
+                })
+                // 10. owner (string type "USER") + media
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = true))
+                    put("media", mediaAttach)
+                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
+                })
+                // 11. Flat ownerId + ownerType + media
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) {
+                        put("ownerId", JsonPrimitive(myOwnerId))
+                        put("ownerType", JsonPrimitive(0))
+                    }
+                    put("media", mediaAttach)
+                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
+                })
+                // 12. Nested story object without cid
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("story", buildJsonObject {
+                        put("media", mediaAttach)
+                        if (trimmedCaption.isNotEmpty()) {
+                            put("text", JsonPrimitive(trimmedCaption))
+                            put("elements", JsonArray(emptyList()))
+                        }
+                    })
+                })
+                // 13. Nested story object with cid + attaches[]
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("story", buildJsonObject {
+                        put("cid", JsonPrimitive(baseCid + 1L))
+                        put("attaches", buildJsonArray { add(mediaAttach) })
+                        if (trimmedCaption.isNotEmpty()) {
+                            put("text", JsonPrimitive(trimmedCaption))
+                            put("elements", JsonArray(emptyList()))
+                        }
+                    })
+                })
+                // 14. Plural stories[] array
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("stories", buildJsonArray {
+                        add(buildJsonObject {
+                            put("cid", JsonPrimitive(baseCid + 2L))
+                            put("media", mediaAttach)
+                            if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
+                        })
+                    })
+                })
+                // 15. MSG_SEND-like message wrapper
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("message", buildJsonObject {
+                        put("cid", JsonPrimitive(baseCid + 3L))
+                        put("text", JsonPrimitive(trimmedCaption))
+                        put("elements", JsonArray(emptyList()))
+                        put("attaches", buildJsonArray { add(mediaAttach) })
+                    })
+                })
+                // 16. Keyed photo / video object without cid
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
                     if (isVideo) {
                         put("video", buildJsonObject {
                             if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
@@ -9607,67 +9745,9 @@ class MaxClientEngine {
                     }
                     if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
                 })
-                // 4. owner + cid + attaches[] (MSG_SEND attach style)
+                // 17. Flat top-level token fields without cid
                 add(buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("cid", JsonPrimitive(baseCid + 3L))
-                    put("attaches", buildJsonArray { add(mediaTokenOnly) })
-                    if (trimmedCaption.isNotEmpty()) {
-                        put("text", JsonPrimitive(trimmedCaption))
-                        put("elements", JsonArray(emptyList()))
-                    }
-                })
-                // 5. owner + cid + content object
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("cid", JsonPrimitive(baseCid + 4L))
-                    put("content", mediaTokenDualType)
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                })
-                // 6. owner + cid + media with "type" field only + dimensions
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("cid", JsonPrimitive(baseCid + 5L))
-                    put("media", buildJsonObject {
-                        put("type", JsonPrimitive(if (isVideo) "VIDEO" else "PHOTO"))
-                        if (isVideo) {
-                            if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
-                            if (videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
-                        } else {
-                            if (photoToken.isNotBlank()) put("photoToken", JsonPrimitive(photoToken))
-                            if (photoId > 0L) put("photoId", JsonPrimitive(photoId))
-                        }
-                        put("width", JsonPrimitive(resolvedW))
-                        put("height", JsonPrimitive(resolvedH))
-                    })
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                })
-                // 7. owner + cid + attach (singular)
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("cid", JsonPrimitive(baseCid + 6L))
-                    put("attach", mediaTokenOnly)
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                })
-                // 8. cid + media without owner (server infers owner from session)
-                add(buildJsonObject {
-                    put("cid", JsonPrimitive(baseCid + 7L))
-                    put("media", mediaWithDims)
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                })
-                // 9. Nested "story" wrapper with owner & media
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("story", buildJsonObject {
-                        put("cid", JsonPrimitive(baseCid + 8L))
-                        put("media", mediaFull)
-                        if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                    })
-                })
-                // 10. Flat top-level token fields + privacy
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("cid", JsonPrimitive(baseCid + 9L))
                     if (isVideo) {
                         if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
                         if (videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
@@ -9676,7 +9756,16 @@ class MaxClientEngine {
                         if (photoId > 0L) put("photoId", JsonPrimitive(photoId))
                     }
                     if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                    put("privacy", buildJsonObject { put("type", JsonPrimitive("ALL")) })
+                })
+                // 18. Full media with cid & dimensions (legacy)
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("cid", JsonPrimitive(baseCid + 4L))
+                    put("media", mediaFull)
+                    if (trimmedCaption.isNotEmpty()) {
+                        put("text", JsonPrimitive(trimmedCaption))
+                        put("elements", JsonArray(emptyList()))
+                    }
                 })
             }
         }
@@ -9694,39 +9783,64 @@ class MaxClientEngine {
             anyMediaUploaded = true
 
             // Give MAX CDN time to index the uploaded media before STORIES_SEND
-            delay(if (isVideo) 1_200L else 450L)
+            delay(if (isVideo) 1_100L else 400L)
 
             val storyPayloads = buildStoryPayloads(planIdx.toLong())
-            var fatalStop = false
+            var socketDropped = false
+            var allProtoOrMethodErr = true
             for ((idx, payload) in storyPayloads.withIndex()) {
                 if (idx > 0) {
                     if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated || connectionGeneration != sendGen) {
-                        fatalStop = true
+                        socketDropped = true
                         break
                     }
-                    delay(80L)
+                    delay(45L)
                 }
                 postRes = sendRequestWithNotReadyRetry(
                     opcode = MaxOpcode.STORIES_SEND,
                     payload = payload,
-                    maxAttempts = if (idx == 0) (if (isVideo) 5 else 3) else 1,
+                    maxAttempts = if (isVideo) 8 else 5,
                     retryDelayMs = if (isVideo) 900L else 600L
                 )
                 if (postRes.isSuccess) break
-                val errLow = postRes.exceptionOrNull()?.message.orEmpty().lowercase()
+                val ex = postRes.exceptionOrNull()
+                val errCode = (ex as? MaxProtocolException)?.errorCode?.lowercase().orEmpty()
+                val errLow = "${errCode} ${ex?.message.orEmpty().lowercase()}"
+                if (!errLow.contains("proto.payload") && !errLow.contains("method.not.found")) {
+                    allProtoOrMethodErr = false
+                }
                 if (connectionGeneration != sendGen ||
                     errLow.contains("переподключается") ||
                     errLow.contains("разорвано") ||
-                    errLow.contains("нет подключения") ||
-                    errLow.contains("feature.disabled") ||
-                    errLow.contains("forbidden") ||
-                    errLow.contains("denied")
+                    errLow.contains("нет подключения")
                 ) {
-                    fatalStop = true
+                    socketDropped = true
+                    break
+                }
+                if (errLow.contains("feature.disabled")) {
                     break
                 }
             }
-            if (postRes.isSuccess || fatalStop) break
+            // Fallback probe on opcode 216 if shard maps STORIES_SEND to 216
+            if (postRes.isFailure && !socketDropped && allProtoOrMethodErr && isSocketOpen && handshakeCompleted && connectionGeneration == sendGen) {
+                for (altPayload in storyPayloads.take(4)) {
+                    if (!isSocketOpen || !handshakeCompleted || connectionGeneration != sendGen) {
+                        socketDropped = true
+                        break
+                    }
+                    val altRes = sendRequestWithNotReadyRetry(
+                        opcode = MaxOpcode.NOTIF_STORIES_UPDATE,
+                        payload = altPayload,
+                        maxAttempts = 3,
+                        retryDelayMs = 600L
+                    )
+                    if (altRes.isSuccess) {
+                        postRes = altRes
+                        break
+                    }
+                }
+            }
+            if (postRes.isSuccess || socketDropped) break
         }
 
         if (!anyMediaUploaded && photoToken.isBlank() && photoId <= 0L && videoToken.isBlank() && videoId <= 0L) {
@@ -9737,10 +9851,15 @@ class MaxClientEngine {
         val responsePayload = postRes.getOrElse { err ->
             val code = (err as? MaxProtocolException)?.errorCode.orEmpty()
             val detail = listOf(code, err.message.orEmpty()).filter { it.isNotBlank() }.distinct().joinToString(": ")
-            val friendly = if (detail.contains("proto.payload", ignoreCase = true)) {
-                "Сервер MAX отклонил формат публикации истории (proto.payload). Попробуйте фото в формате JPG или повторите чуть позже."
-            } else {
-                "Не удалось опубликовать историю: ${detail.ifBlank { uploadErrorDetail ?: "сервер MAX отклонил запрос" }}"
+            val friendly = when {
+                detail.contains("feature.disabled", ignoreCase = true) ||
+                    detail.contains("forbidden", ignoreCase = true) ||
+                    detail.contains("denied", ignoreCase = true) ->
+                    "MAX временно ограничил публикацию историй для этого аккаунта ($code)"
+                detail.contains("proto.payload", ignoreCase = true) ->
+                    "Сервер MAX отклонил формат публикации истории (proto.payload). Проверьте подключение или обновите протокол MAX."
+                else ->
+                    "Не удалось опубликовать историю: ${detail.ifBlank { uploadErrorDetail ?: "сервер MAX отклонил запрос" }}"
             }
             _errors.tryEmit(friendly)
             return null
@@ -9789,6 +9908,32 @@ class MaxClientEngine {
         durationSec: Int,
         onComplete: (MaxStory?) -> Unit
     ) {
+        postStoryBytesWithSizeAsync(
+            isVideo = isVideo,
+            fileName = fileName,
+            mimeType = mimeType,
+            bytes = bytes,
+            caption = caption,
+            localPath = localPath,
+            durationSec = durationSec,
+            width = 0,
+            height = 0,
+            onComplete = onComplete
+        )
+    }
+
+    fun postStoryBytesWithSizeAsync(
+        isVideo: Boolean,
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray,
+        caption: String,
+        localPath: String?,
+        durationSec: Int,
+        width: Int,
+        height: Int,
+        onComplete: (MaxStory?) -> Unit
+    ) {
         scope.launch {
             val posted = runCatching {
                 postStoryBytes(
@@ -9798,7 +9943,9 @@ class MaxClientEngine {
                     bytes = bytes,
                     caption = caption,
                     localPath = localPath,
-                    durationSec = durationSec
+                    durationSec = durationSec,
+                    width = width,
+                    height = height
                 )
             }.getOrNull()
             onComplete(posted)

@@ -2839,15 +2839,22 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                         true
                     ).also { if (it !== bmp) bmp.recycle() }
                 } else bmp
-                // Flatten onto opaque RGB canvas so alpha/PNG/HEIC never rejects on MAX CDN
+                // Flatten onto opaque RGB canvas with even dimensions so MAX CDN never rejects
+                val evenW = (scaled.width and 1.inv()).coerceAtLeast(2)
+                val evenH = (scaled.height and 1.inv()).coerceAtLeast(2)
                 val opaque = android.graphics.Bitmap.createBitmap(
-                    scaled.width,
-                    scaled.height,
+                    evenW,
+                    evenH,
                     android.graphics.Bitmap.Config.ARGB_8888
                 )
                 val canvas = android.graphics.Canvas(opaque)
                 canvas.drawColor(android.graphics.Color.BLACK)
-                canvas.drawBitmap(scaled, 0f, 0f, null)
+                canvas.drawBitmap(
+                    scaled,
+                    null,
+                    android.graphics.Rect(0, 0, evenW, evenH),
+                    android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+                )
                 outW = opaque.width
                 outH = opaque.height
                 scaled.recycle()
@@ -2882,15 +2889,44 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             }
             _toastMessage.tryEmit("Публикация видеоистории…")
             val savedCopy = FluxCacheManager.persistStoryCopy(app, f)
+            var vidW = 720
+            var vidH = 1280
+            var actualDur = durationSec.toInt()
+            runCatching {
+                val mmr = android.media.MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(f.absolutePath)
+                    val w = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                    val h = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                    val rot = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                    val durMs = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                    if (w > 0 && h > 0) {
+                        if (rot == 90 || rot == 270) {
+                            vidW = (h and 1.inv()).coerceAtLeast(2)
+                            vidH = (w and 1.inv()).coerceAtLeast(2)
+                        } else {
+                            vidW = (w and 1.inv()).coerceAtLeast(2)
+                            vidH = (h and 1.inv()).coerceAtLeast(2)
+                        }
+                    }
+                    if (durMs > 0L) {
+                        actualDur = ((durMs + 999L) / 1000L).toInt().coerceIn(1, 60)
+                    }
+                } finally {
+                    mmr.release()
+                }
+            }
             val bytes = f.readBytes()
             val posted = max.postStoryBytes(
                 isVideo = true,
-                fileName = f.name,
+                fileName = if (f.name.endsWith(".mp4", ignoreCase = true)) f.name else "story_${System.currentTimeMillis()}.mp4",
                 mimeType = "video/mp4",
                 bytes = bytes,
                 caption = caption,
                 localPath = savedCopy?.absolutePath ?: path,
-                durationSec = durationSec.toInt().coerceAtLeast(1)
+                durationSec = actualDur.coerceAtLeast(1),
+                width = vidW,
+                height = vidH
             )
             if (posted != null) {
                 _toastMessage.tryEmit("Видеоистория опубликована в MAX")

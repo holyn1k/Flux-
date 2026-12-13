@@ -130,6 +130,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Contrast
+import androidx.media3.effect.Crop
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.RgbAdjustment
 import androidx.media3.effect.RgbFilter
@@ -176,11 +177,16 @@ private enum class MediaFilterPreset(val label: String) {
     MONO("Ч/Б")
 }
 
-private enum class CropAspectMode(val label: String, val ratio: Float?) {
-    FREE("Свободно", null),
-    SQUARE("1:1", 1f),
-    FOUR_THREE("4:3", 4f / 3f),
-    SIXTEEN_NINE("16:9", 16f / 9f)
+private data class NormalizedCropRect(
+    val left: Float = 0f,
+    val top: Float = 0f,
+    val right: Float = 1f,
+    val bottom: Float = 1f
+) {
+    val isFullFrame: Boolean
+        get() = left <= 0.005f && top <= 0.005f && right >= 0.995f && bottom >= 0.995f
+    val widthFraction: Float get() = (right - left).coerceAtLeast(0.15f)
+    val heightFraction: Float get() = (bottom - top).coerceAtLeast(0.15f)
 }
 
 private data class NormStroke(
@@ -267,7 +273,9 @@ private fun InAppPhotoViewerEditor(
     // Synchronous editing state for current image
     val currentPath = safePaths[pagerState.currentPage]
     var rotationDegrees by remember(currentPath) { mutableIntStateOf(0) }
-    var cropMode by remember(currentPath) { mutableStateOf(CropAspectMode.FREE) }
+    var isCropMode by remember(currentPath) { mutableStateOf(false) }
+    var draftCrop by remember(currentPath) { mutableStateOf(NormalizedCropRect()) }
+    var appliedCrop by remember(currentPath) { mutableStateOf<NormalizedCropRect?>(null) }
     var filterPreset by remember(currentPath) { mutableStateOf(MediaFilterPreset.ORIGINAL) }
     var brightness by remember(currentPath) { mutableFloatStateOf(0f) } // -0.4..0.4
     var contrast by remember(currentPath) { mutableFloatStateOf(1f) } // 0.6..1.6
@@ -289,6 +297,23 @@ private fun InAppPhotoViewerEditor(
 
     val previewBitmap = remember(currentPath) {
         decodeSampledBitmap(currentPath, 1600)
+    }
+
+    // Rotated full bitmap (used while freeform cropping) and rotated+cropped preview bitmap
+    val rotatedPreviewBitmap = remember(previewBitmap, rotationDegrees) {
+        val src = previewBitmap ?: return@remember null
+        if (rotationDegrees % 360 == 0) src
+        else runCatching {
+            val m = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
+            Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+        }.getOrDefault(src)
+    }
+
+    val displayEditBitmap = remember(rotatedPreviewBitmap, appliedCrop, isCropMode) {
+        val base = rotatedPreviewBitmap ?: return@remember null
+        val crop = if (isCropMode) null else appliedCrop
+        if (crop == null || crop.isFullFrame) base
+        else cropBitmapByNormalizedRect(base, crop)
     }
 
     Column(
@@ -411,21 +436,17 @@ private fun InAppPhotoViewerEditor(
                 }
             } else {
                 // Interactive Editing Surface
-                if (previewBitmap != null) {
-                    val rotatedAspect = remember(previewBitmap, rotationDegrees, cropMode) {
-                        cropMode.ratio ?: run {
-                            val w = previewBitmap.width.toFloat()
-                            val h = previewBitmap.height.toFloat()
-                            if (rotationDegrees % 180 != 0) (h / w).coerceIn(0.4f, 2.2f)
-                            else (w / h).coerceIn(0.4f, 2.2f)
-                        }
+                if (displayEditBitmap != null) {
+                    val displayAspect = remember(displayEditBitmap) {
+                        (displayEditBitmap.width.toFloat() / displayEditBitmap.height.toFloat().coerceAtLeast(1f))
+                            .coerceIn(0.35f, 2.8f)
                     }
 
                     BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(12.dp)
-                            .aspectRatio(rotatedAspect, matchHeightConstraintsFirst = true)
+                            .aspectRatio(displayAspect, matchHeightConstraintsFirst = true)
                             .clip(RoundedCornerShape(12.dp))
                             .background(Color.Black),
                         contentAlignment = Alignment.Center
@@ -434,23 +455,29 @@ private fun InAppPhotoViewerEditor(
                         val boxH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
 
                         Image(
-                            bitmap = previewBitmap.asImageBitmap(),
+                            bitmap = displayEditBitmap.asImageBitmap(),
                             contentDescription = null,
-                            contentScale = if (cropMode.ratio != null) ContentScale.Crop else ContentScale.Fit,
+                            contentScale = ContentScale.FillBounds,
                             colorFilter = ColorFilter.colorMatrix(
                                 androidx.compose.ui.graphics.ColorMatrix(colorMatrixArray)
                             ),
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer { rotationZ = rotationDegrees.toFloat() }
+                            modifier = Modifier.fillMaxSize()
                         )
 
-                        // Drawing Canvas
+                        if (isCropMode) {
+                            FreeformCropOverlay(
+                                cropRect = draftCrop,
+                                onCropChange = { draftCrop = it },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
+                        // Drawing Canvas (disabled while actively adjusting crop frame)
                         Canvas(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .then(
-                                    if (activeToolTab == 1) {
+                                    if (activeToolTab == 1 && !isCropMode) {
                                         Modifier.pointerInput(brushColor, brushWidthNorm) {
                                             detectDragGestures(
                                                 onDragStart = { pos ->
@@ -561,31 +588,80 @@ private fun InAppPhotoViewerEditor(
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
                     EditorToolTabButton(Icons.Rounded.Crop, strings.cropRotate, activeToolTab == 0) { activeToolTab = 0 }
-                    EditorToolTabButton(Icons.Rounded.Brush, strings.drawBrush, activeToolTab == 1) { activeToolTab = 1 }
+                    EditorToolTabButton(Icons.Rounded.Brush, strings.drawBrush, activeToolTab == 1) {
+                        isCropMode = false
+                        activeToolTab = 1
+                    }
                     EditorToolTabButton(Icons.Rounded.TextFields, strings.addText, activeToolTab == 2) {
+                        isCropMode = false
                         activeToolTab = 2
                         showAddTextDialog = true
                     }
-                    EditorToolTabButton(Icons.Rounded.AutoFixHigh, strings.filtersLabel, activeToolTab == 3) { activeToolTab = 3 }
+                    EditorToolTabButton(Icons.Rounded.AutoFixHigh, strings.filtersLabel, activeToolTab == 3) {
+                        isCropMode = false
+                        activeToolTab = 3
+                    }
                 }
 
                 when (activeToolTab) {
                     0 -> {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            item {
+                        if (isCropMode) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextButton(onClick = { isCropMode = false }) {
+                                    Text("Отмена", color = Color.White.copy(alpha = 0.8f))
+                                }
+                                TextButton(onClick = { draftCrop = NormalizedCropRect() }) {
+                                    Text("Сбросить", color = Color(0xFFFFD54F))
+                                }
+                                Spacer(modifier = Modifier.weight(1f))
+                                Button(
+                                    onClick = {
+                                        appliedCrop = if (draftCrop.isFullFrame) null else draftCrop
+                                        isCropMode = false
+                                    },
+                                    modifier = Modifier.testTag("photo_crop_apply_button")
+                                ) {
+                                    Text("Применить")
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 FilterChip(
-                                    selected = false,
-                                    onClick = { rotationDegrees = (rotationDegrees + 90) % 360 },
+                                    selected = appliedCrop != null,
+                                    onClick = {
+                                        draftCrop = appliedCrop ?: NormalizedCropRect()
+                                        isCropMode = true
+                                    },
+                                    label = { Text(if (appliedCrop != null) "Обрезано · Изменить" else "Обрезать") },
+                                    leadingIcon = { Icon(Icons.Rounded.Crop, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    modifier = Modifier.testTag("photo_crop_start_button")
+                                )
+                                FilterChip(
+                                    selected = rotationDegrees != 0,
+                                    onClick = {
+                                        rotationDegrees = (rotationDegrees + 90) % 360
+                                        appliedCrop = null
+                                        draftCrop = NormalizedCropRect()
+                                    },
                                     label = { Text("90° (${rotationDegrees}°)") },
                                     leadingIcon = { Icon(Icons.Rounded.RotateRight, contentDescription = null, modifier = Modifier.size(16.dp)) }
                                 )
-                            }
-                            items(CropAspectMode.entries) { mode ->
-                                FilterChip(
-                                    selected = cropMode == mode,
-                                    onClick = { cropMode = mode },
-                                    label = { Text(mode.label) }
-                                )
+                                if (appliedCrop != null) {
+                                    TextButton(onClick = {
+                                        appliedCrop = null
+                                        draftCrop = NormalizedCropRect()
+                                    }) {
+                                        Text("Сброс", color = Color(0xFFFF8A80))
+                                    }
+                                }
                             }
                         }
                     }
@@ -703,11 +779,12 @@ private fun InAppPhotoViewerEditor(
                 onClick = {
                     scope.launch {
                         exporting = true
+                        val finalCrop = if (isCropMode && !draftCrop.isFullFrame) draftCrop else appliedCrop
                         val outPath = renderEditedPhoto(
                             context = context,
                             srcPath = currentPath,
                             rotationDegrees = rotationDegrees,
-                            cropRatio = cropMode.ratio,
+                            cropRect = finalCrop,
                             colorMatrix = colorMatrixArray,
                             strokes = strokes.toList(),
                             textOverlays = textOverlays.toList()
@@ -725,11 +802,12 @@ private fun InAppPhotoViewerEditor(
                 onClick = {
                     scope.launch {
                         exporting = true
+                        val finalCrop = if (isCropMode && !draftCrop.isFullFrame) draftCrop else appliedCrop
                         val outPath = renderEditedPhoto(
                             context = context,
                             srcPath = currentPath,
                             rotationDegrees = rotationDegrees,
-                            cropRatio = cropMode.ratio,
+                            cropRect = finalCrop,
                             colorMatrix = colorMatrixArray,
                             strokes = strokes.toList(),
                             textOverlays = textOverlays.toList()
@@ -795,7 +873,8 @@ private fun InAppPhotoViewerEditor(
 }
 
 private enum class VideoEditTab(val label: String) {
-    TRIM("Обрезка"),
+    TRIM("Длина"),
+    CROP("Кадр"),
     QUALITY("Качество"),
     FILTER("Фильтр")
 }
@@ -845,6 +924,9 @@ private fun InAppVideoPlayerEditor(
     var trimStartSec by remember(videoPath) { mutableFloatStateOf(0f) }
     var trimEndSec by remember(videoPath) { mutableFloatStateOf((totalDurationMs / 1000f).coerceAtLeast(1f)) }
     var rotationDegrees by remember(videoPath) { mutableIntStateOf(0) }
+    var isVideoCropMode by remember(videoPath) { mutableStateOf(false) }
+    var draftVideoCrop by remember(videoPath) { mutableStateOf(NormalizedCropRect()) }
+    var appliedVideoCrop by remember(videoPath) { mutableStateOf<NormalizedCropRect?>(null) }
     var filterPreset by remember(videoPath) { mutableStateOf(MediaFilterPreset.ORIGINAL) }
     var qualityPreset by remember(videoPath) { mutableStateOf(VideoQualityPreset.ORIGINAL) }
     var muteAudio by remember(videoPath) { mutableStateOf(false) }
@@ -1011,13 +1093,17 @@ private fun InAppVideoPlayerEditor(
                     .size(width = fitW, height = fitH)
                     .clip(RoundedCornerShape(14.dp))
                     .background(Color.Black)
-                    .clickable {
-                        if (exoPlayer.isPlaying) {
-                            exoPlayer.pause()
-                        } else {
-                            exoPlayer.play()
-                        }
-                    },
+                    .then(
+                        if (!isVideoCropMode) {
+                            Modifier.clickable {
+                                if (exoPlayer.isPlaying) {
+                                    exoPlayer.pause()
+                                } else {
+                                    exoPlayer.play()
+                                }
+                            }
+                        } else Modifier
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 AndroidView(
@@ -1046,7 +1132,34 @@ private fun InAppVideoPlayerEditor(
                     )
                 }
 
-                if (!isPlaying && !exporting) {
+                if (isVideoCropMode) {
+                    FreeformCropOverlay(
+                        cropRect = draftVideoCrop,
+                        onCropChange = { draftVideoCrop = it },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (appliedVideoCrop != null) {
+                    val committed = appliedVideoCrop!!
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val l = committed.left * size.width
+                        val t = committed.top * size.height
+                        val r = committed.right * size.width
+                        val b = committed.bottom * size.height
+                        val dim = Color.Black.copy(alpha = 0.62f)
+                        drawRect(dim, topLeft = Offset.Zero, size = androidx.compose.ui.geometry.Size(size.width, t))
+                        drawRect(dim, topLeft = Offset(0f, b), size = androidx.compose.ui.geometry.Size(size.width, (size.height - b).coerceAtLeast(0f)))
+                        drawRect(dim, topLeft = Offset(0f, t), size = androidx.compose.ui.geometry.Size(l, (b - t).coerceAtLeast(0f)))
+                        drawRect(dim, topLeft = Offset(r, t), size = androidx.compose.ui.geometry.Size((size.width - r).coerceAtLeast(0f), (b - t).coerceAtLeast(0f)))
+                        drawRect(
+                            color = Color.White.copy(alpha = 0.85f),
+                            topLeft = Offset(l, t),
+                            size = androidx.compose.ui.geometry.Size((r - l).coerceAtLeast(1f), (b - t).coerceAtLeast(1f)),
+                            style = Stroke(width = 1.5.dp.toPx())
+                        )
+                    }
+                }
+
+                if (!isPlaying && !exporting && !isVideoCropMode) {
                     Surface(
                         shape = CircleShape,
                         color = Color.Black.copy(alpha = 0.56f),
@@ -1064,7 +1177,7 @@ private fun InAppVideoPlayerEditor(
                 }
             }
 
-            // Compact unobtrusive duration + quality badge at bottom-start of preview
+            // Compact unobtrusive duration + quality + crop badge at bottom-start of preview
             val clipDurSec = (trimEndSec - trimStartSec).toInt().coerceAtLeast(1)
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -1074,7 +1187,7 @@ private fun InAppVideoPlayerEditor(
                     .padding(10.dp)
             ) {
                 Text(
-                    text = "${MaxUiHelpers.formatDuration(clipDurSec)} • ${qualityPreset.shortLabel}${if (muteAudio) " • Без звука" else ""}",
+                    text = "${MaxUiHelpers.formatDuration(clipDurSec)} • ${qualityPreset.shortLabel}${if (appliedVideoCrop != null) " • Обрезано" else ""}${if (muteAudio) " • Без звука" else ""}",
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.White.copy(alpha = 0.92f),
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -1146,17 +1259,28 @@ private fun InAppVideoPlayerEditor(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        VideoEditTab.entries.forEach { tab ->
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        items(VideoEditTab.entries) { tab ->
                             FilterChip(
                                 selected = activeEditTab == tab,
-                                onClick = { activeEditTab = tab },
+                                onClick = {
+                                    if (tab != VideoEditTab.CROP) isVideoCropMode = false
+                                    activeEditTab = tab
+                                },
                                 label = { Text(tab.label, style = MaterialTheme.typography.labelMedium) }
                             )
                         }
                     }
                     IconButton(
-                        onClick = { rotationDegrees = (rotationDegrees + 90) % 360 },
+                        onClick = {
+                            rotationDegrees = (rotationDegrees + 90) % 360
+                            appliedVideoCrop = null
+                            draftVideoCrop = NormalizedCropRect()
+                            isVideoCropMode = false
+                        },
                         modifier = Modifier.size(38.dp)
                     ) {
                         Icon(
@@ -1200,6 +1324,57 @@ private fun InAppVideoPlayerEditor(
                             },
                             valueRange = 0f..maxSec
                         )
+                    }
+                    VideoEditTab.CROP -> {
+                        if (isVideoCropMode) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextButton(onClick = { isVideoCropMode = false }) {
+                                    Text("Отмена", color = Color.White.copy(alpha = 0.8f))
+                                }
+                                TextButton(onClick = { draftVideoCrop = NormalizedCropRect() }) {
+                                    Text("Сбросить", color = Color(0xFFFFD54F))
+                                }
+                                Spacer(modifier = Modifier.weight(1f))
+                                Button(
+                                    onClick = {
+                                        appliedVideoCrop = if (draftVideoCrop.isFullFrame) null else draftVideoCrop
+                                        isVideoCropMode = false
+                                    },
+                                    modifier = Modifier.testTag("video_crop_apply_button")
+                                ) {
+                                    Text("Применить")
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FilterChip(
+                                    selected = appliedVideoCrop != null,
+                                    onClick = {
+                                        draftVideoCrop = appliedVideoCrop ?: NormalizedCropRect()
+                                        isVideoCropMode = true
+                                    },
+                                    label = { Text(if (appliedVideoCrop != null) "Кадр обрезан · Изменить" else "Обрезать кадр") },
+                                    leadingIcon = { Icon(Icons.Rounded.Crop, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    modifier = Modifier.testTag("video_crop_start_button")
+                                )
+                                if (appliedVideoCrop != null) {
+                                    TextButton(onClick = {
+                                        appliedVideoCrop = null
+                                        draftVideoCrop = NormalizedCropRect()
+                                    }) {
+                                        Text("Сбросить", color = Color(0xFFFF8A80))
+                                    }
+                                }
+                            }
+                        }
                     }
                     VideoEditTab.QUALITY -> {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1280,9 +1455,11 @@ private fun InAppVideoPlayerEditor(
                             showMoreActions = false
                             scope.launch {
                                 exporting = true
+                                val finalCrop = if (isVideoCropMode && !draftVideoCrop.isFullFrame) draftVideoCrop else appliedVideoCrop
                                 val isUnmodified = trimStartSec <= 0.1f &&
                                     trimEndSec >= (totalDurationMs / 1000f) - 0.2f &&
                                     rotationDegrees == 0 &&
+                                    finalCrop == null &&
                                     filterPreset == MediaFilterPreset.ORIGINAL &&
                                     qualityPreset == VideoQualityPreset.ORIGINAL &&
                                     !muteAudio
@@ -1295,6 +1472,7 @@ private fun InAppVideoPlayerEditor(
                                         startMs = (trimStartSec * 1000f).toLong(),
                                         endMs = (trimEndSec * 1000f).toLong(),
                                         rotationDegrees = rotationDegrees,
+                                        cropRect = finalCrop,
                                         filter = filterPreset,
                                         muteAudio = muteAudio,
                                         maxHeight = qualityPreset.maxHeight
@@ -1313,12 +1491,14 @@ private fun InAppVideoPlayerEditor(
                             showMoreActions = false
                             scope.launch {
                                 exporting = true
+                                val finalCrop = if (isVideoCropMode && !draftVideoCrop.isFullFrame) draftVideoCrop else appliedVideoCrop
                                 val outPath = transformVideoWithMedia3(
                                     context = context,
                                     srcPath = videoPath,
                                     startMs = (trimStartSec * 1000f).toLong(),
                                     endMs = ((trimStartSec + (trimEndSec - trimStartSec).coerceAtMost(59f)) * 1000f).toLong(),
                                     rotationDegrees = rotationDegrees,
+                                    cropRect = finalCrop,
                                     filter = filterPreset,
                                     muteAudio = muteAudio,
                                     maxHeight = 480
@@ -1336,9 +1516,11 @@ private fun InAppVideoPlayerEditor(
                 onClick = {
                     scope.launch {
                         exporting = true
+                        val finalCrop = if (isVideoCropMode && !draftVideoCrop.isFullFrame) draftVideoCrop else appliedVideoCrop
                         val isUnmodified = trimStartSec <= 0.1f &&
                             trimEndSec >= (totalDurationMs / 1000f) - 0.2f &&
                             rotationDegrees == 0 &&
+                            finalCrop == null &&
                             filterPreset == MediaFilterPreset.ORIGINAL &&
                             qualityPreset == VideoQualityPreset.ORIGINAL &&
                             !muteAudio
@@ -1351,6 +1533,7 @@ private fun InAppVideoPlayerEditor(
                                 startMs = (trimStartSec * 1000f).toLong(),
                                 endMs = (trimEndSec * 1000f).toLong(),
                                 rotationDegrees = rotationDegrees,
+                                cropRect = finalCrop,
                                 filter = filterPreset,
                                 muteAudio = muteAudio,
                                 maxHeight = qualityPreset.maxHeight
@@ -1400,6 +1583,165 @@ private fun EditorToolTabButton(
             maxLines = 1
         )
     }
+}
+
+private enum class CropDragHandle {
+    NONE, TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT, LEFT, RIGHT, TOP, BOTTOM, MOVE
+}
+
+@Composable
+private fun FreeformCropOverlay(
+    cropRect: NormalizedCropRect,
+    onCropChange: (NormalizedCropRect) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var activeHandle by remember { mutableStateOf(CropDragHandle.NONE) }
+    val latestCrop = androidx.compose.runtime.rememberUpdatedState(cropRect)
+    val latestOnChange = androidx.compose.runtime.rememberUpdatedState(onCropChange)
+
+    Canvas(
+        modifier = modifier
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { start ->
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val h = size.height.toFloat().coerceAtLeast(1f)
+                        val r = latestCrop.value
+                        val lPx = r.left * w
+                        val tPx = r.top * h
+                        val rPx = r.right * w
+                        val bPx = r.bottom * h
+                        val cornerTol = 44.dp.toPx()
+                        val edgeTol = 30.dp.toPx()
+
+                        fun near(x: Float, y: Float) =
+                            kotlin.math.hypot((start.x - x).toDouble(), (start.y - y).toDouble()) <= cornerTol
+
+                        activeHandle = when {
+                            near(lPx, tPx) -> CropDragHandle.TOP_LEFT
+                            near(rPx, tPx) -> CropDragHandle.TOP_RIGHT
+                            near(lPx, bPx) -> CropDragHandle.BOTTOM_LEFT
+                            near(rPx, bPx) -> CropDragHandle.BOTTOM_RIGHT
+                            kotlin.math.abs(start.x - lPx) <= edgeTol && start.y in tPx..bPx -> CropDragHandle.LEFT
+                            kotlin.math.abs(start.x - rPx) <= edgeTol && start.y in tPx..bPx -> CropDragHandle.RIGHT
+                            kotlin.math.abs(start.y - tPx) <= edgeTol && start.x in lPx..rPx -> CropDragHandle.TOP
+                            kotlin.math.abs(start.y - bPx) <= edgeTol && start.x in lPx..rPx -> CropDragHandle.BOTTOM
+                            start.x in lPx..rPx && start.y in tPx..bPx -> CropDragHandle.MOVE
+                            else -> CropDragHandle.NONE
+                        }
+                    },
+                    onDragEnd = { activeHandle = CropDragHandle.NONE },
+                    onDragCancel = { activeHandle = CropDragHandle.NONE },
+                    onDrag = { change, dragAmount ->
+                        if (activeHandle == CropDragHandle.NONE) return@detectDragGestures
+                        change.consume()
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val h = size.height.toFloat().coerceAtLeast(1f)
+                        val dx = dragAmount.x / w
+                        val dy = dragAmount.y / h
+                        val minSpan = 0.15f
+                        val c = latestCrop.value
+                        val next = when (activeHandle) {
+                            CropDragHandle.TOP_LEFT -> c.copy(
+                                left = (c.left + dx).coerceIn(0f, c.right - minSpan),
+                                top = (c.top + dy).coerceIn(0f, c.bottom - minSpan)
+                            )
+                            CropDragHandle.TOP_RIGHT -> c.copy(
+                                right = (c.right + dx).coerceIn(c.left + minSpan, 1f),
+                                top = (c.top + dy).coerceIn(0f, c.bottom - minSpan)
+                            )
+                            CropDragHandle.BOTTOM_LEFT -> c.copy(
+                                left = (c.left + dx).coerceIn(0f, c.right - minSpan),
+                                bottom = (c.bottom + dy).coerceIn(c.top + minSpan, 1f)
+                            )
+                            CropDragHandle.BOTTOM_RIGHT -> c.copy(
+                                right = (c.right + dx).coerceIn(c.left + minSpan, 1f),
+                                bottom = (c.bottom + dy).coerceIn(c.top + minSpan, 1f)
+                            )
+                            CropDragHandle.LEFT -> c.copy(left = (c.left + dx).coerceIn(0f, c.right - minSpan))
+                            CropDragHandle.RIGHT -> c.copy(right = (c.right + dx).coerceIn(c.left + minSpan, 1f))
+                            CropDragHandle.TOP -> c.copy(top = (c.top + dy).coerceIn(0f, c.bottom - minSpan))
+                            CropDragHandle.BOTTOM -> c.copy(bottom = (c.bottom + dy).coerceIn(c.top + minSpan, 1f))
+                            CropDragHandle.MOVE -> {
+                                val spanW = c.right - c.left
+                                val spanH = c.bottom - c.top
+                                val nl = (c.left + dx).coerceIn(0f, 1f - spanW)
+                                val nt = (c.top + dy).coerceIn(0f, 1f - spanH)
+                                NormalizedCropRect(nl, nt, nl + spanW, nt + spanH)
+                            }
+                            CropDragHandle.NONE -> c
+                        }
+                        latestOnChange.value(next)
+                    }
+                )
+            }
+    ) {
+        val l = cropRect.left * size.width
+        val t = cropRect.top * size.height
+        val r = cropRect.right * size.width
+        val b = cropRect.bottom * size.height
+        val cw = (r - l).coerceAtLeast(1f)
+        val ch = (b - t).coerceAtLeast(1f)
+
+        // Darkened mask outside crop box
+        val mask = Color.Black.copy(alpha = 0.58f)
+        drawRect(mask, topLeft = Offset.Zero, size = androidx.compose.ui.geometry.Size(size.width, t))
+        drawRect(mask, topLeft = Offset(0f, b), size = androidx.compose.ui.geometry.Size(size.width, (size.height - b).coerceAtLeast(0f)))
+        drawRect(mask, topLeft = Offset(0f, t), size = androidx.compose.ui.geometry.Size(l, ch))
+        drawRect(mask, topLeft = Offset(r, t), size = androidx.compose.ui.geometry.Size((size.width - r).coerceAtLeast(0f), ch))
+
+        // 3x3 rule-of-thirds grid
+        val gridColor = Color.White.copy(alpha = 0.36f)
+        val gridW = 1.dp.toPx()
+        for (i in 1..2) {
+            val gx = l + cw * (i / 3f)
+            val gy = t + ch * (i / 3f)
+            drawLine(gridColor, Offset(gx, t), Offset(gx, b), strokeWidth = gridW)
+            drawLine(gridColor, Offset(l, gy), Offset(r, gy), strokeWidth = gridW)
+        }
+
+        // Crisp border
+        drawRect(
+            color = Color.White,
+            topLeft = Offset(l, t),
+            size = androidx.compose.ui.geometry.Size(cw, ch),
+            style = Stroke(width = 1.8.dp.toPx())
+        )
+
+        // Bold L-shaped corner handles + edge midpoint pills
+        val arm = minOf(22.dp.toPx(), cw * 0.3f, ch * 0.3f)
+        val hStroke = 4.dp.toPx()
+        // Top-Left
+        drawLine(Color.White, Offset(l, t), Offset(l + arm, t), strokeWidth = hStroke, cap = StrokeCap.Round)
+        drawLine(Color.White, Offset(l, t), Offset(l, t + arm), strokeWidth = hStroke, cap = StrokeCap.Round)
+        // Top-Right
+        drawLine(Color.White, Offset(r, t), Offset(r - arm, t), strokeWidth = hStroke, cap = StrokeCap.Round)
+        drawLine(Color.White, Offset(r, t), Offset(r, t + arm), strokeWidth = hStroke, cap = StrokeCap.Round)
+        // Bottom-Left
+        drawLine(Color.White, Offset(l, b), Offset(l + arm, b), strokeWidth = hStroke, cap = StrokeCap.Round)
+        drawLine(Color.White, Offset(l, b), Offset(l, b - arm), strokeWidth = hStroke, cap = StrokeCap.Round)
+        // Bottom-Right
+        drawLine(Color.White, Offset(r, b), Offset(r - arm, b), strokeWidth = hStroke, cap = StrokeCap.Round)
+        drawLine(Color.White, Offset(r, b), Offset(r, b - arm), strokeWidth = hStroke, cap = StrokeCap.Round)
+        // Edge midpoint handles
+        val midArm = arm * 0.65f
+        val mx = (l + r) / 2f
+        val my = (t + b) / 2f
+        drawLine(Color.White, Offset(mx - midArm / 2f, t), Offset(mx + midArm / 2f, t), strokeWidth = hStroke, cap = StrokeCap.Round)
+        drawLine(Color.White, Offset(mx - midArm / 2f, b), Offset(mx + midArm / 2f, b), strokeWidth = hStroke, cap = StrokeCap.Round)
+        drawLine(Color.White, Offset(l, my - midArm / 2f), Offset(l, my + midArm / 2f), strokeWidth = hStroke, cap = StrokeCap.Round)
+        drawLine(Color.White, Offset(r, my - midArm / 2f), Offset(r, my + midArm / 2f), strokeWidth = hStroke, cap = StrokeCap.Round)
+    }
+}
+
+private fun cropBitmapByNormalizedRect(source: Bitmap, rect: NormalizedCropRect): Bitmap {
+    val l = (rect.left * source.width).roundToInt().coerceIn(0, (source.width - 2).coerceAtLeast(0))
+    val t = (rect.top * source.height).roundToInt().coerceIn(0, (source.height - 2).coerceAtLeast(0))
+    val r = (rect.right * source.width).roundToInt().coerceIn(l + 2, source.width)
+    val b = (rect.bottom * source.height).roundToInt().coerceIn(t + 2, source.height)
+    return runCatching {
+        Bitmap.createBitmap(source, l, t, (r - l).coerceAtLeast(2), (b - t).coerceAtLeast(2))
+    }.getOrDefault(source)
 }
 
 private fun decodeSampledBitmap(path: String, maxDim: Int): Bitmap? {
@@ -1458,7 +1800,7 @@ private suspend fun renderEditedPhoto(
     context: Context,
     srcPath: String,
     rotationDegrees: Int,
-    cropRatio: Float?,
+    cropRect: NormalizedCropRect?,
     colorMatrix: FloatArray,
     strokes: List<NormStroke>,
     textOverlays: List<TextOverlayItem>
@@ -1468,16 +1810,8 @@ private suspend fun renderEditedPhoto(
         val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
         val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
 
-        val cropped = if (cropRatio != null) {
-            val curRatio = rotated.width.toFloat() / rotated.height.toFloat()
-            val (cw, ch) = if (curRatio > cropRatio) {
-                (rotated.height * cropRatio).toInt() to rotated.height
-            } else {
-                rotated.width to (rotated.width / cropRatio).toInt()
-            }
-            val left = ((rotated.width - cw) / 2).coerceAtLeast(0)
-            val top = ((rotated.height - ch) / 2).coerceAtLeast(0)
-            Bitmap.createBitmap(rotated, left, top, cw.coerceAtLeast(1), ch.coerceAtLeast(1))
+        val cropped = if (cropRect != null && !cropRect.isFullFrame) {
+            cropBitmapByNormalizedRect(rotated, cropRect)
         } else {
             rotated
         }
@@ -1548,6 +1882,7 @@ private suspend fun transformVideoWithMedia3(
     startMs: Long,
     endMs: Long,
     rotationDegrees: Int,
+    cropRect: NormalizedCropRect? = null,
     filter: MediaFilterPreset,
     muteAudio: Boolean,
     maxHeight: Int? = null
@@ -1564,11 +1899,19 @@ private suspend fun transformVideoWithMedia3(
             .build()
 
         val videoEffects = buildList<Effect> {
-            if (maxHeight != null) {
-                add(Presentation.createForShortSide(maxHeight))
-            }
             if (rotationDegrees != 0) {
                 add(ScaleAndRotateTransformation.Builder().setRotationDegrees(rotationDegrees.toFloat()).build())
+            }
+            if (cropRect != null && !cropRect.isFullFrame) {
+                // Media3 Crop takes OpenGL NDC [-1..1] with bottom < top (Y+ is up)
+                val leftNdc = (cropRect.left * 2f - 1f).coerceIn(-1f, 0.85f)
+                val rightNdc = (cropRect.right * 2f - 1f).coerceIn(leftNdc + 0.1f, 1f)
+                val bottomNdc = (1f - cropRect.bottom * 2f).coerceIn(-1f, 0.85f)
+                val topNdc = (1f - cropRect.top * 2f).coerceIn(bottomNdc + 0.1f, 1f)
+                add(Crop(leftNdc, rightNdc, bottomNdc, topNdc))
+            }
+            if (maxHeight != null) {
+                add(Presentation.createForShortSide(maxHeight))
             }
             when (filter) {
                 MediaFilterPreset.MONO -> add(RgbFilter.createGrayscaleFilter())

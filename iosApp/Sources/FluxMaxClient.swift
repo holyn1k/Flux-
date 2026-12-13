@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import UIKit
+import AVFoundation
 import UserNotifications
 import FluxShared
 
@@ -1531,65 +1532,127 @@ final class FluxMaxClient: ObservableObject {
     // MARK: - iOS Stories
 
     func postPhotoStory(data: Data, caption: String) async -> Bool {
-        let normalizedData = Self.normalizeStoryPhotoJpeg(data)
+        authError = nil
+        let normalized = Self.normalizeStoryPhotoJpeg(data)
         let fileName = "story_\(Int(Date().timeIntervalSince1970)).jpg"
-        let localPath = persistStoryFile(data: normalizedData, fileName: fileName)
-        let kBytes = Self.toKotlinBytes(normalizedData)
+        let localPath = persistStoryFile(data: normalized.data, fileName: fileName)
+        let kBytes = Self.toKotlinBytes(normalized.data)
         return await withCheckedContinuation { cont in
-            engine.postStoryBytesAsync(
+            engine.postStoryBytesWithSizeAsync(
                 isVideo: false,
                 fileName: fileName,
                 mimeType: "image/jpeg",
                 bytes: kBytes,
                 caption: caption,
                 localPath: localPath,
-                durationSec: 0
+                durationSec: 0,
+                width: Int32(normalized.width),
+                height: Int32(normalized.height)
             ) { posted in
                 cont.resume(returning: posted != nil)
             }
         }
     }
 
-    private static func normalizeStoryPhotoJpeg(_ rawData: Data) -> Data {
-        guard let image = UIImage(data: rawData) else { return rawData }
+    private static func normalizeStoryPhotoJpeg(_ rawData: Data) -> (data: Data, width: Int, height: Int) {
+        guard let image = UIImage(data: rawData) else { return (rawData, 1080, 1920) }
         let maxDim: CGFloat = 1920
         let size = image.size
         let longest = max(size.width, size.height)
         let targetSize: CGSize
         if longest > maxDim, longest > 0 {
             let scale = maxDim / longest
-            targetSize = CGSize(width: max(1, floor(size.width * scale)), height: max(1, floor(size.height * scale)))
+            targetSize = CGSize(width: max(2, floor(size.width * scale)), height: max(2, floor(size.height * scale)))
         } else {
-            targetSize = CGSize(width: max(1, floor(size.width)), height: max(1, floor(size.height)))
+            targetSize = CGSize(width: max(2, floor(size.width)), height: max(2, floor(size.height)))
         }
+        // Even dimensions keep MAX/OneMe media transcoder happy
+        let evenW = max(2, Int(targetSize.width) & ~1)
+        let evenH = max(2, Int(targetSize.height) & ~1)
+        let finalSize = CGSize(width: evenW, height: evenH)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
-        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        let renderer = UIGraphicsImageRenderer(size: finalSize, format: format)
         let targetImage = renderer.image { ctx in
             UIColor.black.setFill()
-            ctx.fill(CGRect(origin: .zero, size: targetSize))
-            image.draw(in: CGRect(origin: .zero, size: targetSize))
+            ctx.fill(CGRect(origin: .zero, size: finalSize))
+            image.draw(in: CGRect(origin: .zero, size: finalSize))
         }
-        return targetImage.jpegData(compressionQuality: 0.88) ?? rawData
+        return (targetImage.jpegData(compressionQuality: 0.88) ?? rawData, evenW, evenH)
     }
 
     func postVideoStory(data: Data, caption: String) async -> Bool {
+        authError = nil
+        let prepared = await Self.normalizeStoryVideoMp4(data)
         let fileName = "story_\(Int(Date().timeIntervalSince1970)).mp4"
-        let localPath = persistStoryFile(data: data, fileName: fileName)
-        let kBytes = Self.toKotlinBytes(data)
+        let localPath = persistStoryFile(data: prepared.data, fileName: fileName)
+        let kBytes = Self.toKotlinBytes(prepared.data)
         return await withCheckedContinuation { cont in
-            engine.postStoryBytesAsync(
+            engine.postStoryBytesWithSizeAsync(
                 isVideo: true,
                 fileName: fileName,
                 mimeType: "video/mp4",
                 bytes: kBytes,
                 caption: caption,
                 localPath: localPath,
-                durationSec: 15
+                durationSec: Int32(max(1, prepared.durationSec)),
+                width: Int32(prepared.width),
+                height: Int32(prepared.height)
             ) { posted in
                 cont.resume(returning: posted != nil)
             }
+        }
+    }
+
+    private static func normalizeStoryVideoMp4(_ rawData: Data) async -> (data: Data, width: Int, height: Int, durationSec: Int) {
+        let tmpDir = FileManager.default.temporaryDirectory
+        let token = UUID().uuidString
+        // iOS PhotosPicker often hands back QuickTime .mov or HEVC streams; transcode to standard H.264 .mp4 for MAX.
+        let srcUrl = tmpDir.appendingPathComponent("story_src_\(token).mov")
+        let dstUrl = tmpDir.appendingPathComponent("story_out_\(token).mp4")
+        defer {
+            try? FileManager.default.removeItem(at: srcUrl)
+            try? FileManager.default.removeItem(at: dstUrl)
+        }
+        do {
+            try rawData.write(to: srcUrl, options: .atomic)
+            let asset = AVURLAsset(url: srcUrl)
+            let duration = CMTimeGetSeconds(asset.duration)
+            let durSec = (duration.isFinite && duration > 0) ? max(1, min(60, Int(ceil(duration)))) : 15
+            var width = 720
+            var height = 1280
+            if let track = asset.tracks(withMediaType: .video).first {
+                let transformed = track.naturalSize.applying(track.preferredTransform)
+                let w = Int(abs(transformed.width))
+                let h = Int(abs(transformed.height))
+                if w > 0, h > 0 {
+                    width = max(2, w & ~1)
+                    height = max(2, h & ~1)
+                }
+            }
+            let preset = AVAssetExportSession.exportPresets(compatibleWith: asset).contains(AVAssetExportPreset1280x720)
+                ? AVAssetExportPreset1280x720
+                : AVAssetExportPresetHighestQuality
+            if let exporter = AVAssetExportSession(asset: asset, presetName: preset) {
+                exporter.outputURL = dstUrl
+                exporter.outputFileType = .mp4
+                exporter.shouldOptimizeForNetworkUse = true
+                if duration.isFinite && duration > 60 {
+                    exporter.timeRange = CMTimeRange(start: .zero, duration: CMTime(seconds: 60, preferredTimescale: 600))
+                }
+                let ok: Bool = await withCheckedContinuation { cont in
+                    exporter.exportAsynchronously {
+                        cont.resume(returning: exporter.status == .completed)
+                    }
+                }
+                if ok, let mp4Data = try? Data(contentsOf: dstUrl), !mp4Data.isEmpty {
+                    return (mp4Data, width, height, durSec)
+                }
+            }
+            return (rawData, width, height, durSec)
+        } catch {
+            return (rawData, 720, 1280, 15)
         }
     }
 

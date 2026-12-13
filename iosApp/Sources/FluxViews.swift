@@ -470,11 +470,25 @@ private struct AuthFlowScreen: View {
     let palette: FluxPalette
     let animSpeed: String
 
-    @State private var phoneInput = ""
+    @State private var selectedCountry: FluxCountryOption = FluxCountryOption.russia
+    @State private var localPhoneDigits = ""
+    @State private var showCountryPicker = false
     @State private var codeInput = ""
     @State private var passwordInput = ""
     @State private var firstNameInput = ""
     @State private var lastNameInput = ""
+
+    private var formattedLocalPhone: String {
+        FluxCountryOption.formatLocalDigits(localPhoneDigits, country: selectedCountry)
+    }
+
+    private var fullE164Phone: String {
+        "+\(selectedCountry.dialDigits)\(localPhoneDigits)"
+    }
+
+    private var canSubmitPhone: Bool {
+        localPhoneDigits.count >= max(7, selectedCountry.maxDigits - 2) && !maxClient.isAuthBusy
+    }
 
     var body: some View {
         NavigationStack {
@@ -514,6 +528,9 @@ private struct AuthFlowScreen: View {
                 .padding(18)
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
+            .sheet(isPresented: $showCountryPicker) {
+                FluxCountryPickerSheet(selectedCountry: $selectedCountry, palette: palette)
+            }
         }
     }
 
@@ -532,22 +549,93 @@ private struct AuthFlowScreen: View {
             case .phoneNumber:
                 Text(strings.enterPhoneNumber)
                     .font(.title3.bold())
-                TextField("+7 999 000 00 00", text: $phoneInput)
+
+                // Sleek country selector + auto "+7" phone field matching Android AuthScreens
+                HStack(spacing: 0) {
+                    Button {
+                        showCountryPicker = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(selectedCountry.flag)
+                                .font(.title3)
+                            Text("+\(selectedCountry.dialDigits)")
+                                .font(.system(size: 18, weight: .bold).monospacedDigit())
+                                .foregroundStyle(.primary)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 14)
+                        .background(palette.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.leading, 6)
+                    .padding(.vertical, 6)
+
+                    TextField(
+                        selectedCountry.placeholder,
+                        text: Binding(
+                            get: { formattedLocalPhone },
+                            set: { newValue in
+                                handlePhoneInputChange(newValue)
+                            }
+                        )
+                    )
                     .keyboardType(.phonePad)
-                    .font(.title3)
-                    .padding()
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
-                Button {
-                    maxClient.submitPhone(phoneInput)
-                } label: {
-                    Text(strings.continueAction)
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 15)
-                        .background(palette.primary, in: RoundedRectangle(cornerRadius: 16))
-                        .foregroundStyle(.white)
+                    .textContentType(.telephoneNumber)
+                    .font(.system(size: 19, weight: .semibold).monospacedDigit())
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 14)
+
+                    if !localPhoneDigits.isEmpty {
+                        Button {
+                            localPhoneDigits = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 17))
+                                .foregroundStyle(.secondary.opacity(0.75))
+                                .padding(.trailing, 12)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-                .disabled(maxClient.isAuthBusy)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(palette.primary.opacity(localPhoneDigits.isEmpty ? 0.16 : 0.48), lineWidth: 1.2)
+                )
+
+                HStack(spacing: 6) {
+                    Text(selectedCountry.flag)
+                    Text("\(selectedCountry.name) • +\(selectedCountry.dialDigits)\(formattedLocalPhone.isEmpty ? "" : " " + formattedLocalPhone)")
+                        .font(.caption.weight(.medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 2)
+
+                Button {
+                    maxClient.submitPhone(fullE164Phone)
+                } label: {
+                    HStack(spacing: 8) {
+                        if maxClient.isAuthBusy {
+                            ProgressView()
+                                .tint(.white)
+                                .scaleEffect(0.85)
+                        }
+                        Text(strings.continueAction)
+                            .font(.headline)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 15)
+                    .background(
+                        canSubmitPhone ? palette.primary : palette.primary.opacity(0.42),
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    )
+                    .foregroundStyle(.white)
+                }
+                .disabled(!canSubmitPhone)
 
                 Button {
                     maxClient.requestQrAuth()
@@ -556,7 +644,7 @@ private struct AuthFlowScreen: View {
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
-                        .background(palette.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+                        .background(palette.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .disabled(maxClient.isAuthBusy)
 
@@ -684,12 +772,125 @@ private struct AuthFlowScreen: View {
         }
     }
 
+    private func handlePhoneInputChange(_ raw: String) {
+        var digits = raw.filter(\.isNumber)
+        // Smart paste handling for Russian numbers starting with 7/8 (+7999... or 8999...)
+        if selectedCountry.dialDigits == "7" && digits.count == 11 && (digits.hasPrefix("7") || digits.hasPrefix("8")) {
+            digits = String(digits.dropFirst())
+        } else if digits.count > selectedCountry.maxDigits && digits.hasPrefix(selectedCountry.dialDigits) {
+            digits = String(digits.dropFirst(selectedCountry.dialDigits.count))
+        }
+        localPhoneDigits = String(digits.prefix(selectedCountry.maxDigits))
+    }
+
     private var connectionLabel: String {
         switch maxClient.connectionStatus {
         case .ready: return strings.connected
         case .updating: return strings.updating
         case .waitingForNetwork: return strings.waitingNetwork
         case .connecting: return strings.connecting
+        }
+    }
+}
+
+private struct FluxCountryOption: Identifiable, Equatable {
+    let id: String
+    let flag: String
+    let name: String
+    let dialDigits: String
+    let maxDigits: Int
+    let placeholder: String
+
+    static let russia = FluxCountryOption(id: "RU", flag: "🇷🇺", name: "Россия", dialDigits: "7", maxDigits: 10, placeholder: "(999) 123-45-67")
+
+    static let catalog: [FluxCountryOption] = [
+        .russia,
+        FluxCountryOption(id: "BY", flag: "🇧🇾", name: "Беларусь", dialDigits: "375", maxDigits: 9, placeholder: "(29) 123-45-67"),
+        FluxCountryOption(id: "KZ", flag: "🇰🇿", name: "Казахстан", dialDigits: "7", maxDigits: 10, placeholder: "(701) 123-45-67"),
+        FluxCountryOption(id: "UZ", flag: "🇺🇿", name: "Узбекистан", dialDigits: "998", maxDigits: 9, placeholder: "90 123-45-67"),
+        FluxCountryOption(id: "UA", flag: "🇺🇦", name: "Украина", dialDigits: "380", maxDigits: 9, placeholder: "(50) 123-45-67"),
+        FluxCountryOption(id: "AM", flag: "🇦🇲", name: "Армения", dialDigits: "374", maxDigits: 8, placeholder: "91 123-456"),
+        FluxCountryOption(id: "GE", flag: "🇬🇪", name: "Грузия", dialDigits: "995", maxDigits: 9, placeholder: "555 12-34-56"),
+        FluxCountryOption(id: "AZ", flag: "🇦🇿", name: "Азербайджан", dialDigits: "994", maxDigits: 9, placeholder: "50 123-45-67"),
+        FluxCountryOption(id: "KG", flag: "🇰🇬", name: "Кыргызстан", dialDigits: "996", maxDigits: 9, placeholder: "555 12-34-56"),
+        FluxCountryOption(id: "TJ", flag: "🇹🇯", name: "Таджикистан", dialDigits: "992", maxDigits: 9, placeholder: "90 123-45-67"),
+        FluxCountryOption(id: "TR", flag: "🇹🇷", name: "Турция", dialDigits: "90", maxDigits: 10, placeholder: "(532) 123-45-67"),
+        FluxCountryOption(id: "AE", flag: "🇦🇪", name: "ОАЭ", dialDigits: "971", maxDigits: 9, placeholder: "50 123-4567"),
+        FluxCountryOption(id: "DE", flag: "🇩🇪", name: "Германия", dialDigits: "49", maxDigits: 11, placeholder: "151 12345678"),
+        FluxCountryOption(id: "GB", flag: "🇬🇧", name: "Великобритания", dialDigits: "44", maxDigits: 10, placeholder: "7700 900123"),
+        FluxCountryOption(id: "US", flag: "🇺🇸", name: "США", dialDigits: "1", maxDigits: 10, placeholder: "(201) 555-0123")
+    ]
+
+    static func formatLocalDigits(_ digits: String, country: FluxCountryOption) -> String {
+        let chars = Array(digits)
+        guard !chars.isEmpty else { return "" }
+        if country.dialDigits == "7" || country.dialDigits == "1" {
+            var out = ""
+            for (idx, ch) in chars.enumerated() {
+                if idx == 0 { out.append("(") }
+                out.append(ch)
+                if idx == 2 && chars.count > 3 { out.append(") ") }
+                else if idx == 5 && chars.count > 6 { out.append("-") }
+                else if idx == 7 && chars.count > 8 { out.append("-") }
+            }
+            return out
+        }
+        var out = ""
+        for (idx, ch) in chars.enumerated() {
+            if idx == 2 || idx == 5 || idx == 7 { out.append(" ") }
+            out.append(ch)
+        }
+        return out
+    }
+}
+
+private struct FluxCountryPickerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var selectedCountry: FluxCountryOption
+    let palette: FluxPalette
+    @State private var query = ""
+
+    private var filtered: [FluxCountryOption] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return FluxCountryOption.catalog }
+        return FluxCountryOption.catalog.filter {
+            $0.name.lowercased().contains(q) || "+\($0.dialDigits)".contains(q) || $0.dialDigits.contains(q)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List(filtered) { country in
+                Button {
+                    selectedCountry = country
+                    dismiss()
+                } label: {
+                    HStack(spacing: 12) {
+                        Text(country.flag)
+                            .font(.title2)
+                        Text(country.name)
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text("+\(country.dialDigits)")
+                            .font(.subheadline.bold().monospacedDigit())
+                            .foregroundStyle(selectedCountry.id == country.id ? palette.primary : .secondary)
+                        if selectedCountry.id == country.id {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(palette.primary)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+            .searchable(text: $query, prompt: "Страна или код (+7)")
+            .navigationTitle("Выберите страну")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Закрыть") { dismiss() }
+                }
+            }
         }
     }
 }
@@ -704,6 +905,78 @@ func generateQrImage(_ string: String) -> UIImage? {
     return UIImage(cgImage: cg)
 }
 
+// MARK: - Android-Exact Signature Diagonal-Striped Flux Edge Rail ("С полоской")
+
+private struct FluxEdgeRailView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage("flux_theme_mode") private var themeMode: String = "system"
+    let label: String
+    let isLeftEdge: Bool
+    let onTap: () -> Void
+
+    var body: some View {
+        let dark = (themeMode == "dark") || (themeMode != "light" && colorScheme == .dark)
+        let railBase = dark
+            ? Color(red: 0x21 / 255.0, green: 0x1C / 255.0, blue: 0x38 / 255.0)
+            : Color(red: 0xE9 / 255.0, green: 0xE2 / 255.0, blue: 0xFF / 255.0)
+        let stripePrimary = dark
+            ? Color(red: 0x9F / 255.0, green: 0x84 / 255.0, blue: 0xFF / 255.0).opacity(0.34)
+            : Color(red: 0x7B / 255.0, green: 0x5C / 255.0, blue: 0xE6 / 255.0).opacity(0.36)
+        let stripeSecondary = dark
+            ? Color(red: 0x6B / 255.0, green: 0x53 / 255.0, blue: 0xCC / 255.0).opacity(0.22)
+            : Color(red: 0xAB / 255.0, green: 0x92 / 255.0, blue: 0xFF / 255.0).opacity(0.26)
+        let accentBorder = dark
+            ? Color(red: 0x9F / 255.0, green: 0x84 / 255.0, blue: 0xFF / 255.0).opacity(0.55)
+            : Color(red: 0x7B / 255.0, green: 0x5C / 255.0, blue: 0xE6 / 255.0).opacity(0.65)
+        let labelColor = dark
+            ? Color(red: 0xE6 / 255.0, green: 0xDC / 255.0, blue: 0xFF / 255.0)
+            : Color(red: 0x3E / 255.0, green: 0x22 / 255.0, blue: 0x8F / 255.0)
+
+        Button(action: onTap) {
+            ZStack {
+                Canvas { context, size in
+                    context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(railBase))
+                    let step: CGFloat = 26
+                    let strokeW: CGFloat = step * 0.42
+                    let slope: CGFloat = size.width * 0.85
+                    var y: CGFloat = -size.width
+                    var idx = 0
+                    while y < size.height + size.width {
+                        var path = Path()
+                        path.move(to: CGPoint(x: 0, y: y))
+                        path.addLine(to: CGPoint(x: size.width, y: y + slope))
+                        context.stroke(
+                            path,
+                            with: .color(idx % 2 == 0 ? stripePrimary : stripeSecondary),
+                            lineWidth: strokeW
+                        )
+                        y += step
+                        idx += 1
+                    }
+                    let borderX: CGFloat = isLeftEdge ? (size.width - 0.8) : 0.8
+                    var borderPath = Path()
+                    borderPath.move(to: CGPoint(x: borderX, y: 0))
+                    borderPath.addLine(to: CGPoint(x: borderX, y: size.height))
+                    context.stroke(borderPath, with: .color(accentBorder), lineWidth: 1.6)
+                }
+                .ignoresSafeArea(edges: [.top, .bottom])
+
+                Text(label)
+                    .font(.system(size: 14, weight: .bold))
+                    .tracking(0.6)
+                    .foregroundStyle(labelColor)
+                    .fixedSize()
+                    .rotationEffect(.degrees(isLeftEdge ? -90 : 90))
+            }
+            .frame(width: 48)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+}
+
 // MARK: - Main Tabbed Shell
 
 private struct MainShellScreen: View {
@@ -714,6 +987,9 @@ private struct MainShellScreen: View {
     let animSpeed: String
 
     @State private var currentTab = 0
+    @State private var railPage = 0
+    @State private var showRailContactsSheet = false
+    @State private var showRailCallsSheet = false
     @State private var navPath: [FluxChatItem] = []
 
     var body: some View {
@@ -721,62 +997,55 @@ private struct MainShellScreen: View {
             ZStack(alignment: .top) {
                 let totalUnread = maxClient.chats.filter { !$0.isArchived && !$0.isMuted }.reduce(0) { $0 + $1.unreadCount }
                 if navBarStyle == "rail" {
-                    HStack(spacing: 0) {
-                        // Signature Striped Flux Edge Rail (matching Android "С полоской")
-                        ZStack {
-                            FluxStripeBackground(palette: palette)
-                                .ignoresSafeArea(edges: [.top, .bottom])
-                            VStack(spacing: 14) {
-                                Text("FLUX")
-                                    .font(.system(size: 10, weight: .black, design: .rounded))
-                                    .tracking(1.6)
-                                    .foregroundStyle(palette.primary)
-                                    .padding(.top, 10)
-
-                                railButton(tab: 0, icon: "bubble.left.and.bubble.right.fill", label: "Чаты", badge: totalUnread)
-                                railButton(tab: 1, icon: "phone.fill", label: "Звонки", badge: 0)
-                                railButton(tab: 2, icon: "qrcode.viewfinder", label: "Поиск", badge: 0)
-                                railButton(tab: 3, icon: "gearshape.fill", label: "Опции", badge: 0)
-
-                                Spacer()
-
-                                Circle()
-                                    .fill(maxClient.connectionStatus == .ready ? Color.green : palette.primary)
-                                    .frame(width: 8, height: 8)
-                                    .padding(.bottom, 12)
+                    // Exact Android 2-page swipeable split with vertical diagonal-striped edge rails ("С полоской")
+                    TabView(selection: $railPage) {
+                        HStack(spacing: 0) {
+                            ChatsTabView(
+                                strings: strings,
+                                palette: palette,
+                                animSpeed: animSpeed,
+                                showRailQuickActions: true,
+                                onOpenContacts: { showRailContactsSheet = true },
+                                onOpenCalls: { showRailCallsSheet = true }
+                            ) { chat, msgId in
+                                maxClient.pendingJumpMessageId = msgId
+                                navPath.append(chat)
                             }
-                            .padding(.vertical, 8)
-                        }
-                        .frame(width: 60)
-                        .overlay(
-                            Rectangle()
-                                .frame(width: 0.6)
-                                .foregroundStyle(palette.primary.opacity(0.24)),
-                            alignment: .trailing
-                        )
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                        Group {
-                            switch currentTab {
-                            case 0:
-                                ChatsTabView(strings: strings, palette: palette, animSpeed: animSpeed) { chat, msgId in
-                                    maxClient.pendingJumpMessageId = msgId
-                                    navPath.append(chat)
-                                }
-                            case 1:
-                                CallsHistoryTabView(strings: strings, palette: palette)
-                            case 2:
-                                DiscoveryQrTabView(strings: strings, palette: palette) { chat in
-                                    navPath.append(chat)
-                                }
-                            default:
-                                SettingsScreen(strings: strings, palette: palette) { chat in
-                                    currentTab = 0
-                                    navPath.append(chat)
+                            FluxEdgeRailView(
+                                label: strings.settings,
+                                isLeftEdge: false
+                            ) {
+                                withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                                    railPage = 1
                                 }
                             }
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .tag(0)
+
+                        HStack(spacing: 0) {
+                            FluxEdgeRailView(
+                                label: strings.chatsAndCommunities,
+                                isLeftEdge: true
+                            ) {
+                                withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                                    railPage = 0
+                                }
+                            }
+
+                            SettingsScreen(strings: strings, palette: palette) { chat in
+                                withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                                    railPage = 0
+                                }
+                                navPath.append(chat)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                        .tag(1)
                     }
+                    .tabViewStyle(.page(indexDisplayMode: .never))
+                    .ignoresSafeArea(edges: .bottom)
                 } else {
                     TabView(selection: $currentTab) {
                         ChatsTabView(strings: strings, palette: palette, animSpeed: animSpeed) { chat, msgId in
@@ -795,11 +1064,12 @@ private struct MainShellScreen: View {
                             }
                             .tag(1)
 
-                        DiscoveryQrTabView(strings: strings, palette: palette) { chat in
+                        ContactsTabView(strings: strings, palette: palette) { chat in
+                            currentTab = 0
                             navPath.append(chat)
                         }
                         .tabItem {
-                            Label(strings.discoveryTitle, systemImage: "qrcode.viewfinder")
+                            Label("Контакты", systemImage: "person.2.fill")
                         }
                         .tag(2)
 
@@ -844,55 +1114,42 @@ private struct MainShellScreen: View {
             .navigationDestination(for: FluxChatItem.self) { chat in
                 ChatDetailScreen(chat: chat, strings: strings, palette: palette)
             }
+            .sheet(isPresented: $showRailContactsSheet) {
+                NavigationStack {
+                    ContactsTabView(strings: strings, palette: palette) { chat in
+                        showRailContactsSheet = false
+                        railPage = 0
+                        navPath.append(chat)
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Закрыть") { showRailContactsSheet = false }
+                        }
+                    }
+                }
+                .environmentObject(maxClient)
+            }
+            .sheet(isPresented: $showRailCallsSheet) {
+                NavigationStack {
+                    CallsHistoryTabView(strings: strings, palette: palette)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Закрыть") { showRailCallsSheet = false }
+                            }
+                        }
+                }
+                .environmentObject(maxClient)
+            }
             .onChange(of: maxClient.pendingDeepLinkChat) { target in
                 guard let target else { return }
                 currentTab = 0
+                railPage = 0
                 if navPath.last?.id != target.id {
                     navPath.append(target)
                 }
                 maxClient.pendingDeepLinkChat = nil
             }
         }
-    }
-
-    @ViewBuilder
-    private func railButton(tab: Int, icon: String, label: String, badge: Int) -> some View {
-        let selected = currentTab == tab
-        Button {
-            withAnimation(FluxMotion.spring(speed: animSpeed)) {
-                currentTab = tab
-            }
-        } label: {
-            VStack(spacing: 3) {
-                ZStack(alignment: .topTrailing) {
-                    Image(systemName: icon)
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(selected ? .white : .primary.opacity(0.75))
-                        .frame(width: 42, height: 36)
-                        .background(
-                            selected
-                                ? AnyShapeStyle(LinearGradient(colors: [palette.primary, palette.secondary], startPoint: .topLeading, endPoint: .bottomTrailing))
-                                : AnyShapeStyle(Color(.systemBackground).opacity(0.45)),
-                            in: RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        )
-                        .shadow(color: selected ? palette.primary.opacity(0.35) : .clear, radius: 6, x: 0, y: 3)
-                    if badge > 0 {
-                        Text(badge > 99 ? "99+" : "\(badge)")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(Color.red, in: Capsule())
-                            .offset(x: 4, y: -3)
-                    }
-                }
-                Text(label)
-                    .font(.system(size: 9, weight: selected ? .bold : .medium))
-                    .foregroundStyle(selected ? palette.primary : .secondary)
-                    .lineLimit(1)
-            }
-        }
-        .buttonStyle(.plain)
     }
 }
 
@@ -906,6 +1163,9 @@ private struct ChatsTabView: View {
     let strings: FluxStrings
     let palette: FluxPalette
     let animSpeed: String
+    var showRailQuickActions: Bool = false
+    var onOpenContacts: (() -> Void)? = nil
+    var onOpenCalls: (() -> Void)? = nil
     var onOpenChatAtMessage: ((FluxChatItem, Int64) -> Void)? = nil
 
     @State private var selectedFilter = "all"
@@ -984,12 +1244,34 @@ private struct ChatsTabView: View {
                         }
                         .buttonStyle(.plain)
                         Spacer()
+                        if showRailQuickActions {
+                            if let onOpenCalls {
+                                Button(action: onOpenCalls) {
+                                    Image(systemName: "phone.fill")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(.primary)
+                                        .frame(width: 34, height: 34)
+                                        .background(Color.primary.opacity(0.06), in: Circle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            if let onOpenContacts {
+                                Button(action: onOpenContacts) {
+                                    Image(systemName: "person.2.fill")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(.primary)
+                                        .frame(width: 34, height: 34)
+                                        .background(Color.primary.opacity(0.06), in: Circle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                         Button {
                             withAnimation(FluxMotion.spring(speed: animSpeed)) { isSearching.toggle() }
                             if !isSearching { searchQuery = "" }
                         } label: {
                             Image(systemName: isSearching ? "xmark" : "magnifyingglass")
-                                .frame(width: 36, height: 36)
+                                .frame(width: 34, height: 34)
                                 .background(Color.primary.opacity(0.06), in: Circle())
                         }
                         Button {
@@ -997,7 +1279,7 @@ private struct ChatsTabView: View {
                         } label: {
                             Image(systemName: "square.and.pencil")
                                 .foregroundStyle(palette.primary)
-                                .frame(width: 36, height: 36)
+                                .frame(width: 34, height: 34)
                                 .background(Color.primary.opacity(0.06), in: Circle())
                         }
                     }
@@ -1664,301 +1946,279 @@ private struct CallsHistoryTabView: View {
     }
 }
 
-// MARK: - Discovery & MAX QR Tab
+// MARK: - Contacts Tab (Replaces QR Tab in No-Stripe Bottom Bar & Quick Access in Rail Mode)
 
-private struct DiscoveryQrTabView: View {
+private struct ContactsTabView: View {
     @EnvironmentObject private var maxClient: FluxMaxClient
     let strings: FluxStrings
     let palette: FluxPalette
     let onOpenChat: (FluxChatItem) -> Void
 
-    @State private var phoneQuery = ""
+    @State private var searchQuery = ""
     @State private var foundUser: FluxUserItem? = nil
+    @State private var isLookingUp = false
     @State private var lookupDone = false
-    @State private var qrApproveInput = ""
-    @State private var qrApproveStatus: String? = nil
-    @State private var directLinkInput = ""
-    @State private var showQrScanner = false
     @State private var showPhoneContacts = false
 
+    private var sortedContacts: [FluxUserItem] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let filtered = maxClient.contacts.filter { user in
+            guard !q.isEmpty else { return true }
+            return user.fullName.lowercased().contains(q) ||
+                user.username.lowercased().contains(q) ||
+                user.phone.lowercased().contains(q) ||
+                "\(user.id)".contains(q)
+        }
+        return filtered.sorted { lhs, rhs in
+            if lhs.isOnline != rhs.isOnline { return lhs.isOnline && !rhs.isOnline }
+            return lhs.fullName.localizedCaseInsensitiveCompare(rhs.fullName) == .orderedAscending
+        }
+    }
+
+    private func openDialog(for user: FluxUserItem) {
+        Task {
+            if let cid = await maxClient.openOrCreateDialog(userId: user.id) {
+                let chat = maxClient.chats.first(where: { $0.id == cid }) ?? FluxChatItem(
+                    id: cid,
+                    title: user.fullName,
+                    lastMessage: "",
+                    lastTimestamp: 0,
+                    unreadCount: 0,
+                    isPinned: false,
+                    isMuted: false,
+                    isGroup: false,
+                    isChannel: false,
+                    isBot: user.isBot,
+                    isSaved: false,
+                    isLastOutgoing: false,
+                    isLastRead: false,
+                    typingText: nil,
+                    avatarUrl: user.avatarUrl,
+                    peerUserId: user.id,
+                    isOnline: user.isOnline,
+                    isVerified: user.isVerified,
+                    memberCount: 2
+                )
+                onOpenChat(chat)
+            }
+        }
+    }
+
     var body: some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                FluxTranslucentHeader(palette: palette) {
-                    HStack {
-                        Text(strings.discoveryTitle)
+        VStack(spacing: 0) {
+            FluxTranslucentHeader(palette: palette) {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Контакты")
                             .font(.headline.bold())
-                        Spacer()
+                        Text("\(maxClient.contacts.count) в MAX")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button {
+                        showPhoneContacts = true
+                    } label: {
+                        Label("Из iPhone", systemImage: "person.crop.circle.badge.plus")
+                            .font(.caption.bold())
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 7)
+                            .background(palette.primary.opacity(0.14), in: Capsule())
+                            .foregroundStyle(palette.primary)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                    TextField("Имя, @ник, телефон (+7...) или ID", text: $searchQuery)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled(true)
+                        .onChange(of: searchQuery) { _ in
+                            lookupDone = false
+                            foundUser = nil
+                        }
+                    if !searchQuery.isEmpty {
                         Button {
-                            showQrScanner = true
+                            searchQuery = ""
+                            foundUser = nil
+                            lookupDone = false
                         } label: {
-                            Label("Сканер", systemImage: "qrcode.viewfinder")
-                                .font(.caption.bold())
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(palette.primary.opacity(0.14), in: Capsule())
-                                .foregroundStyle(palette.primary)
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
                     }
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(Color(.systemBackground).opacity(0.95), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.top, 8)
+            }
 
-                // Quick iOS action pills: Scan QR & Phone Contacts Sync
-                HStack(spacing: 12) {
-                    Button {
-                        showQrScanner = true
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "camera.viewfinder")
-                                .font(.title3)
-                                .foregroundStyle(palette.primary)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text("Сканировать QR")
-                                    .font(.caption.bold())
-                                    .foregroundStyle(.primary)
-                                Text("Камерой iPhone")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                        }
-                        .padding(14)
-                        .fluxCard(cornerRadius: 18)
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        showPhoneContacts = true
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "person.2.fill")
-                                .font(.title3)
-                                .foregroundStyle(Color.green)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text("Контакты")
-                                    .font(.caption.bold())
-                                    .foregroundStyle(.primary)
-                                Text("MAX и iPhone")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                        }
-                        .padding(14)
-                        .fluxCard(cornerRadius: 18)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 16)
-
-                // My MAX QR Card
-                VStack(spacing: 12) {
-                    Text(strings.myQrCard)
-                        .font(.headline)
-                    let qrPayload = maxClient.me.username.isEmpty
-                        ? "https://max.ru/u/\(maxClient.me.id)"
-                        : "https://max.ru/\(maxClient.me.username)"
-                    if let img = generateQrImage(qrPayload) {
-                        Image(uiImage: img)
-                            .interpolation(.none)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 170, height: 170)
-                            .padding(10)
-                            .background(Color.white, in: RoundedRectangle(cornerRadius: 18))
-                    }
-                    HStack(spacing: 5) {
-                        Text(maxClient.me.fullName)
-                            .font(.subheadline.bold())
-                        if maxClient.me.isVerified {
-                            FluxVerifiedBadgeView(size: 14)
-                        }
-                        FluxBadgeView(
-                            userId: maxClient.me.id,
-                            displayName: maxClient.me.fullName,
-                            size: 17,
-                            palette: palette
-                        )
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .padding(18)
-                .fluxCard(cornerRadius: 20)
-                .padding(.horizontal, 16)
-
-                // Direct max.ru link opener
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Прямая ссылка MAX (max.ru)")
-                        .font(.headline)
-                    HStack {
-                        TextField("https://max.ru/...", text: $directLinkInput)
-                            .autocapitalization(.none)
-                            .disableAutocorrection(true)
-                            .padding(12)
-                            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
-                        Button {
-                            Task {
-                                await maxClient.handleDeepLink(url: directLinkInput)
-                                directLinkInput = ""
-                            }
-                        } label: {
-                            Image(systemName: "arrow.right")
-                                .font(.headline)
-                                .foregroundStyle(.white)
-                                .padding(12)
-                                .background(palette.primary, in: Circle())
-                        }
-                    }
-                }
-                .padding(18)
-                .fluxCard(cornerRadius: 20)
-                .padding(.horizontal, 16)
-
-                // Find by phone or Digital ID
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Поиск по номеру или цифровому ID")
-                        .font(.headline)
-                    HStack {
-                        TextField("Номер телефона или ID (напр. 12345678)", text: $phoneQuery)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled(true)
-                            .padding(12)
-                            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
-                        Button {
-                            Task {
-                                let trimmed = phoneQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-                                if let byId = await maxClient.findUserByIdQuery(trimmed) {
-                                    foundUser = byId
-                                } else {
-                                    foundUser = await maxClient.findUserByPhone(trimmed)
-                                }
-                                lookupDone = true
-                            }
-                        } label: {
-                            Image(systemName: "magnifyingglass")
-                                .font(.headline)
-                                .foregroundStyle(.white)
-                                .padding(12)
-                                .background(palette.primary, in: Circle())
-                        }
-                    }
-                    if let user = foundUser {
-                        HStack(spacing: 10) {
-                            FluxAvatarView(
-                                urlString: user.avatarUrl,
-                                initials: String(user.fullName.prefix(1)),
-                                size: 42,
-                                palette: palette,
-                                isOnline: user.isOnline
-                            )
-                            HStack(spacing: 5) {
-                                Text(user.fullName)
-                                    .font(.subheadline.bold())
-                                if user.isVerified {
-                                    FluxVerifiedBadgeView(size: 13)
-                                }
-                                FluxBadgeView(
-                                    userId: user.id,
-                                    displayName: user.fullName,
-                                    size: 16,
-                                    palette: palette
-                                )
-                            }
-                            Spacer()
-                            Button(strings.writeMessage) {
-                                Task {
-                                    if let cid = await maxClient.openOrCreateDialog(userId: user.id) {
-                                        let chat = maxClient.chats.first(where: { $0.id == cid }) ?? FluxChatItem(
-                                            id: cid,
-                                            title: user.fullName,
-                                            lastMessage: "",
-                                            lastTimestamp: 0,
-                                            unreadCount: 0,
-                                            isPinned: false,
-                                            isMuted: false,
-                                            isGroup: false,
-                                            isChannel: false,
-                                            isBot: false,
-                                            isSaved: false,
-                                            isLastOutgoing: false,
-                                            isLastRead: false,
-                                            typingText: nil,
-                                            avatarUrl: user.avatarUrl,
-                                            peerUserId: user.id,
-                                            isOnline: user.isOnline,
-                                            isVerified: user.isVerified,
-                                            memberCount: 2
-                                        )
-                                        onOpenChat(chat)
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    // Global phone / Digital ID lookup action whenever the user types a number or ID
+                    let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.count >= 4 {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 10) {
+                                Image(systemName: "person.badge.magnifyingglass")
+                                    .foregroundStyle(palette.primary)
+                                Text("Найти в MAX по номеру или ID")
+                                    .font(.subheadline.weight(.semibold))
+                                Spacer()
+                                Button {
+                                    isLookingUp = true
+                                    Task {
+                                        if let byId = await maxClient.findUserByIdQuery(trimmed) {
+                                            foundUser = byId
+                                        } else {
+                                            foundUser = await maxClient.findUserByPhone(trimmed)
+                                        }
+                                        isLookingUp = false
+                                        lookupDone = true
+                                    }
+                                } label: {
+                                    if isLookingUp {
+                                        ProgressView().scaleEffect(0.8)
+                                    } else {
+                                        Text("Найти")
+                                            .font(.caption.bold())
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .background(palette.primary, in: Capsule())
+                                            .foregroundStyle(.white)
                                     }
                                 }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(palette.primary)
-                        }
-                        .padding(.top, 4)
-                    } else if lookupDone {
-                        Text("Пользователь не найден")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .padding(18)
-                .fluxCard(cornerRadius: 20)
-                .padding(.horizontal, 16)
 
-                // Approve QR login on Desktop/Web
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(strings.scanOrApproveQr)
-                        .font(.headline)
-                    TextField(strings.qrLinkPlaceholder, text: $qrApproveInput)
-                        .padding(12)
-                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
-                    Button {
-                        Task {
-                            let err = await maxClient.approveQrLogin(qrApproveInput)
-                            qrApproveStatus = err ?? strings.qrApprovedSuccess
+                            if let user = foundUser {
+                                contactRow(user: user)
+                            } else if lookupDone {
+                                Text("Пользователь не найден")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
-                    } label: {
-                        Text(strings.approveQrAction)
-                            .font(.subheadline.bold())
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(palette.primary, in: RoundedRectangle(cornerRadius: 14))
-                            .foregroundStyle(.white)
+                        .padding(14)
+                        .fluxCard(cornerRadius: 18)
+                        .padding(.horizontal, 16)
                     }
-                    if let status = qrApproveStatus {
-                        Text(status)
-                            .font(.caption)
-                            .foregroundStyle(status == strings.qrApprovedSuccess ? Color.green : Color.red)
+
+                    if sortedContacts.isEmpty {
+                        VStack(spacing: 12) {
+                            Image(systemName: "person.2.slash")
+                                .font(.system(size: 42))
+                                .foregroundStyle(palette.primary.opacity(0.7))
+                            Text(searchQuery.isEmpty ? "Список контактов пуст" : "Никого не найдено")
+                                .font(.headline)
+                            Text("Синхронизируйте контакты из iPhone или введите номер телефона выше, чтобы начать переписку.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 28)
+                            Button {
+                                showPhoneContacts = true
+                            } label: {
+                                Label("Открыть контакты iPhone", systemImage: "person.crop.circle.badge.plus")
+                                    .font(.subheadline.bold())
+                                    .padding(.horizontal, 18)
+                                    .padding(.vertical, 10)
+                                    .background(palette.primary, in: Capsule())
+                                    .foregroundStyle(.white)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.top, 52)
+                    } else {
+                        ForEach(sortedContacts) { user in
+                            contactRow(user: user)
+                                .padding(.horizontal, 16)
+                        }
                     }
                 }
-                .padding(18)
-                .fluxCard(cornerRadius: 20)
-                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
             }
-            .padding(.bottom, 24)
         }
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
-        .fullScreenCover(isPresented: $showQrScanner) {
-            FluxQrScannerSheet(palette: palette) { scanned in
-                if scanned.lowercased().contains("auth") || scanned.lowercased().contains("qr") {
-                    qrApproveInput = scanned
-                    Task {
-                        let err = await maxClient.approveQrLogin(scanned)
-                        qrApproveStatus = err ?? strings.qrApprovedSuccess
-                    }
-                } else {
-                    Task { await maxClient.handleDeepLink(url: scanned) }
-                }
-            }
-        }
         .sheet(isPresented: $showPhoneContacts) {
             FluxPhoneContactsSheet(palette: palette) { chat in
                 onOpenChat(chat)
             }
             .environmentObject(maxClient)
         }
+    }
+
+    @ViewBuilder
+    private func contactRow(user: FluxUserItem) -> some View {
+        HStack(spacing: 12) {
+            Button {
+                openDialog(for: user)
+            } label: {
+                HStack(spacing: 12) {
+                    FluxAvatarView(
+                        urlString: user.avatarUrl,
+                        initials: String(user.fullName.prefix(1)).ifEmpty("F"),
+                        size: 46,
+                        palette: palette,
+                        isOnline: user.isOnline
+                    )
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Text(user.fullName)
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            if user.isVerified {
+                                FluxVerifiedBadgeView(size: 13)
+                            }
+                            FluxBadgeView(
+                                userId: user.id,
+                                displayName: user.fullName,
+                                size: 15,
+                                palette: palette
+                            )
+                        }
+                        Text(user.isOnline ? "В сети" : (!user.username.isEmpty ? "@\(user.username)" : (!user.phone.isEmpty ? user.phone : "MAX")))
+                            .font(.caption)
+                            .foregroundStyle(user.isOnline ? palette.primary : .secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                }
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                openDialog(for: user)
+            } label: {
+                Image(systemName: "bubble.left.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(palette.primary)
+                    .frame(width: 34, height: 34)
+                    .background(palette.primary.opacity(0.12), in: Circle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                Task {
+                    await maxClient.startCall(userId: user.id, peerName: user.fullName, isVideo: false)
+                }
+            } label: {
+                Image(systemName: "phone.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.green)
+                    .frame(width: 34, height: 34)
+                    .background(Color.green.opacity(0.12), in: Circle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .fluxCard(cornerRadius: 18)
     }
 }
 

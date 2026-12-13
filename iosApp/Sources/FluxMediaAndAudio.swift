@@ -158,6 +158,7 @@ final class FluxMediaSession {
         urlString: String,
         cacheKey: String,
         fileExtension: String,
+        forceRefresh: Bool = false,
         onProgress: ((Int64, Int64) -> Void)? = nil
     ) async -> URL? {
         let fm = FileManager.default
@@ -166,7 +167,11 @@ final class FluxMediaSession {
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let safeKey = cacheKey.replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
         let target = dir.appendingPathComponent("\(safeKey).\(fileExtension)")
-        if fm.fileExists(atPath: target.path),
+        if forceRefresh {
+            try? fm.removeItem(at: target)
+        }
+        if !forceRefresh,
+           fm.fileExists(atPath: target.path),
            let attrs = try? fm.attributesOfItem(atPath: target.path),
            let size = attrs[.size] as? NSNumber,
            size.int64Value > 128 {
@@ -180,8 +185,13 @@ final class FluxMediaSession {
         try? fm.removeItem(at: partFile)
         do {
             let (asyncBytes, resp) = try await session.bytes(for: req)
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 200
+            let httpResp = resp as? HTTPURLResponse
+            let code = httpResp?.statusCode ?? 200
             guard code >= 200 && code < 300 else { return nil }
+            let mime = (httpResp?.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+            if mime.contains("text/html") {
+                return nil
+            }
             let totalBytes = max(resp.expectedContentLength, 0)
             if let onProgress {
                 await MainActor.run { onProgress(0, totalBytes) }
@@ -190,18 +200,18 @@ final class FluxMediaSession {
             let handle = try FileHandle(forWritingTo: partFile)
             defer { try? handle.close() }
             var chunk = Data()
-            chunk.reserveCapacity(32 * 1024)
+            chunk.reserveCapacity(8 * 1024)
             var downloaded: Int64 = 0
             var lastEmit = Date.distantPast
             for try await byte in asyncBytes {
                 try Task.checkCancellation()
                 chunk.append(byte)
-                if chunk.count >= 32 * 1024 {
+                if chunk.count >= 4 * 1024 {
                     try handle.write(contentsOf: chunk)
                     downloaded += Int64(chunk.count)
                     chunk.removeAll(keepingCapacity: true)
                     let now = Date()
-                    if let onProgress, now.timeIntervalSince(lastEmit) >= 0.08 {
+                    if let onProgress, now.timeIntervalSince(lastEmit) >= 0.05 {
                         lastEmit = now
                         let dlSnap = downloaded
                         await MainActor.run { onProgress(dlSnap, totalBytes) }
@@ -381,55 +391,59 @@ struct FluxTelegramDownloadBadge: View {
         let activeProgress = progress?.fraction
         let statusLabel = progress?.statusText
 
-        VStack(spacing: 5) {
-            ZStack {
+        let circleContent = ZStack {
+            Circle()
+                .fill(backgroundColor)
+                .frame(width: size, height: size)
+
+            if isDownloading || isBusy {
                 Circle()
-                    .fill(backgroundColor)
-                    .frame(width: size, height: size)
+                    .stroke(foregroundColor.opacity(0.24), lineWidth: 3)
+                    .frame(width: size - 6, height: size - 6)
 
-                if isDownloading || isBusy {
+                if let frac = activeProgress {
                     Circle()
-                        .stroke(foregroundColor.opacity(0.24), lineWidth: 3)
+                        .trim(from: 0, to: CGFloat(frac))
+                        .stroke(foregroundColor, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                         .frame(width: size - 6, height: size - 6)
-
-                    if let frac = activeProgress {
-                        Circle()
-                            .trim(from: 0, to: CGFloat(frac))
-                            .stroke(foregroundColor, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                            .frame(width: size - 6, height: size - 6)
-                            .rotationEffect(.degrees(-90))
-                            .animation(.linear(duration: 0.1), value: frac)
-                    } else {
-                        Circle()
-                            .trim(from: 0, to: 0.30)
-                            .stroke(foregroundColor, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                            .frame(width: size - 6, height: size - 6)
-                            .rotationEffect(.degrees(spinAngle))
-                            .onAppear {
-                                spinAngle = 0
-                                withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
-                                    spinAngle = 360
-                                }
-                            }
-                    }
-
-                    if isDownloading {
-                        Image(systemName: "xmark")
-                            .font(.system(size: size * 0.34, weight: .bold))
-                            .foregroundStyle(foregroundColor)
-                    }
+                        .rotationEffect(.degrees(-90))
+                        .animation(.linear(duration: 0.1), value: frac)
                 } else {
-                    Image(systemName: !isReady ? "arrow.down" : (isPlaying ? "pause.fill" : "play.fill"))
-                        .font(.system(size: size * 0.42, weight: .bold))
+                    Circle()
+                        .trim(from: 0, to: 0.30)
+                        .stroke(foregroundColor, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .frame(width: size - 6, height: size - 6)
+                        .rotationEffect(.degrees(spinAngle))
+                        .onAppear {
+                            spinAngle = 0
+                            withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
+                                spinAngle = 360
+                            }
+                        }
+                }
+
+                if isDownloading {
+                    Image(systemName: "xmark")
+                        .font(.system(size: size * 0.34, weight: .bold))
                         .foregroundStyle(foregroundColor)
-                        .offset(x: (isReady && !isPlaying) ? 1.5 : 0)
                 }
+            } else {
+                Image(systemName: !isReady ? "arrow.down" : (isPlaying ? "pause.fill" : "play.fill"))
+                    .font(.system(size: size * 0.42, weight: .bold))
+                    .foregroundStyle(foregroundColor)
+                    .offset(x: (isReady && !isPlaying) ? 1.5 : 0)
             }
-            .contentShape(Circle())
-            .onTapGesture {
-                if isDownloading, let onCancel {
-                    onCancel()
-                }
+        }
+
+        VStack(spacing: 5) {
+            // CRITICAL: Only attach .onTapGesture when actively downloading AND an explicit onCancel callback was provided.
+            // Attaching .onTapGesture unconditionally swallows taps when FluxTelegramDownloadBadge is inside a SwiftUI Button!
+            if isDownloading, let onCancel {
+                circleContent
+                    .contentShape(Circle())
+                    .onTapGesture { onCancel() }
+            } else {
+                circleContent
             }
 
             if showStatusPill, let statusLabel {
@@ -613,7 +627,7 @@ struct FluxRemoteImageView: View {
     }
 }
 
-// MARK: - Voice Message Player (AVAudioPlayer + Komet AUDIO_PLAY 301 Resolution)
+// MARK: - Voice Message Player (AVAudioPlayer + AVPlayer Fallback + Komet AUDIO_PLAY 301 Resolution)
 
 @MainActor
 final class FluxVoicePlayerManager: NSObject, ObservableObject, AVAudioPlayerDelegate {
@@ -626,59 +640,168 @@ final class FluxVoicePlayerManager: NSObject, ObservableObject, AVAudioPlayerDel
     @Published var currentTimeSec: Double = 0.0
     @Published var durationSec: Double = 0.0
     @Published var playbackRate: Float = 1.0
+    @Published var failedMessageIds: Set<Int64> = []
 
     private var audioPlayer: AVAudioPlayer? = nil
+    private var avPlayer: AVPlayer? = nil
+    private var avEndObserver: NSObjectProtocol? = nil
     private var timer: Timer? = nil
 
     func togglePlay(msg: FluxMessageItem, maxClient: FluxMaxClient) {
-        if playingMessageId == msg.id, let player = audioPlayer {
-            if player.isPlaying {
-                player.pause()
-                isPlaying = false
-                stopTimer()
-            } else {
-                player.enableRate = true
-                player.rate = playbackRate
-                player.play()
-                isPlaying = true
-                startTimer()
+        if playingMessageId == msg.id {
+            if let player = audioPlayer {
+                if player.isPlaying {
+                    player.pause()
+                    isPlaying = false
+                    stopTimer()
+                } else {
+                    player.enableRate = true
+                    player.rate = playbackRate
+                    player.play()
+                    isPlaying = true
+                    startTimer()
+                }
+                return
             }
-            return
+            if let av = avPlayer {
+                if isPlaying {
+                    av.pause()
+                    isPlaying = false
+                    stopTimer()
+                } else {
+                    av.play()
+                    av.rate = playbackRate
+                    isPlaying = true
+                    startTimer()
+                }
+                return
+            }
         }
 
         stop()
+        failedMessageIds.remove(msg.id)
         playingMessageId = msg.id
         isBuffering = true
         durationSec = Double(max(1, msg.audioDurationSec))
 
         Task {
-            let localUrl = await resolveLocalAudioFile(msg: msg, maxClient: maxClient)
+            var localUrl = await resolveLocalAudioFile(msg: msg, maxClient: maxClient, forceRefresh: false)
             guard self.playingMessageId == msg.id else { return }
-            guard let localUrl else {
-                self.isBuffering = false
-                self.playingMessageId = nil
+            if let url = localUrl, self.startPlayback(url: url, msg: msg) {
                 return
             }
-            do {
-                let session = AVAudioSession.sharedInstance()
-                try session.setCategory(.playback, mode: .default, options: [.duckOthers])
-                try session.setActive(true)
-                let player = try AVAudioPlayer(contentsOf: localUrl)
-                player.delegate = self
-                player.enableRate = true
-                player.rate = self.playbackRate
-                player.prepareToPlay()
-                self.audioPlayer = player
-                self.durationSec = player.duration > 0 ? player.duration : Double(max(1, msg.audioDurationSec))
-                self.isBuffering = false
-                self.isPlaying = player.play()
-                self.startTimer()
-            } catch {
-                self.isBuffering = false
+            // Cached file may have been expired/corrupt or wrong format — clear cache and resolve a fresh URL once.
+            if let badUrl = localUrl {
+                try? FileManager.default.removeItem(at: badUrl)
+            }
+            localUrl = await resolveLocalAudioFile(msg: msg, maxClient: maxClient, forceRefresh: true)
+            guard self.playingMessageId == msg.id else { return }
+            if let url = localUrl, self.startPlayback(url: url, msg: msg) {
+                return
+            }
+            // Last resort: try streaming directly via AVPlayer from fresh resolved URL
+            if let fresh = await maxClient.resolveAudioUrl(
+                chatId: msg.chatId,
+                messageId: msg.id,
+                audioId: msg.audioId,
+                token: msg.audioToken
+            ), let remoteUrl = URL(string: fresh) {
+                guard self.playingMessageId == msg.id else { return }
+                if self.startAvPlayerPlayback(url: remoteUrl, msg: msg) {
+                    return
+                }
+            }
+            self.isBuffering = false
+            self.isPlaying = false
+            self.playingMessageId = nil
+            self.failedMessageIds.insert(msg.id)
+        }
+    }
+
+    private func startPlayback(url: URL, msg: FluxMessageItem) -> Bool {
+        let preparedUrl = ensureMatchingAudioExtension(for: url)
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [.duckOthers])
+            try session.setActive(true)
+            let player = try AVAudioPlayer(contentsOf: preparedUrl)
+            player.delegate = self
+            player.enableRate = true
+            player.rate = playbackRate
+            guard player.prepareToPlay() else {
+                return startAvPlayerPlayback(url: preparedUrl, msg: msg)
+            }
+            self.audioPlayer = player
+            self.durationSec = player.duration > 0 ? player.duration : Double(max(1, msg.audioDurationSec))
+            self.isBuffering = false
+            self.isPlaying = player.play()
+            self.startTimer()
+            return self.isPlaying
+        } catch {
+            return startAvPlayerPlayback(url: preparedUrl, msg: msg)
+        }
+    }
+
+    private func startAvPlayerPlayback(url: URL, msg: FluxMessageItem) -> Bool {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [.duckOthers])
+            try session.setActive(true)
+        } catch {}
+        let item = AVPlayerItem(url: url)
+        let av = AVPlayer(playerItem: item)
+        self.avPlayer = av
+        if let obs = avEndObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        avEndObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
                 self.isPlaying = false
-                self.playingMessageId = nil
+                self.progress = 0.0
+                self.currentTimeSec = 0.0
+                self.stopTimer()
+                self.avPlayer?.seek(to: .zero)
             }
         }
+        av.play()
+        av.rate = playbackRate
+        self.durationSec = Double(max(1, msg.audioDurationSec))
+        self.isBuffering = false
+        self.isPlaying = true
+        self.startTimer()
+        return true
+    }
+
+    private func ensureMatchingAudioExtension(for url: URL) -> URL {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return url }
+        defer { try? handle.close() }
+        let header = (try? handle.read(upToCount: 16)) ?? Data()
+        guard header.count >= 4 else { return url }
+        let bytes = [UInt8](header)
+        let detectedExt: String?
+        if header.count >= 8 && bytes[4] == 0x66 && bytes[5] == 0x74 && bytes[6] == 0x79 && bytes[7] == 0x70 {
+            detectedExt = "m4a" // ISO BMFF / MP4 / M4A
+        } else if (bytes[0] == 0x49 && bytes[1] == 0x44 && bytes[2] == 0x33) ||
+                    (bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0) {
+            detectedExt = (bytes[0] == 0xFF && (bytes[1] == 0xF1 || bytes[1] == 0xF9)) ? "aac" : "mp3"
+        } else if bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46 {
+            detectedExt = "wav"
+        } else if bytes[0] == 0x63 && bytes[1] == 0x61 && bytes[2] == 0x66 && bytes[3] == 0x66 {
+            detectedExt = "caf"
+        } else {
+            detectedExt = nil
+        }
+        guard let ext = detectedExt, url.pathExtension.lowercased() != ext else { return url }
+        let renamed = url.deletingPathExtension().appendingPathExtension(ext)
+        if !FileManager.default.fileExists(atPath: renamed.path) {
+            try? FileManager.default.copyItem(at: url, to: renamed)
+        }
+        return FileManager.default.fileExists(atPath: renamed.path) ? renamed : url
     }
 
     func cycleRate() {
@@ -693,20 +816,40 @@ final class FluxVoicePlayerManager: NSObject, ObservableObject, AVAudioPlayerDel
             player.enableRate = true
             player.rate = playbackRate
         }
+        if let av = avPlayer, isPlaying {
+            av.rate = playbackRate
+        }
     }
 
     func seek(to fraction: Double) {
-        guard let player = audioPlayer, player.duration > 0 else { return }
         let clamped = min(max(fraction, 0.0), 1.0)
-        player.currentTime = player.duration * clamped
-        currentTimeSec = player.currentTime
-        progress = clamped
+        if let player = audioPlayer, player.duration > 0 {
+            player.currentTime = player.duration * clamped
+            currentTimeSec = player.currentTime
+            progress = clamped
+            return
+        }
+        if let av = avPlayer {
+            let dur = CMTimeGetSeconds(av.currentItem?.duration ?? .invalid)
+            let effDur = (dur.isFinite && dur > 0) ? dur : durationSec
+            guard effDur > 0 else { return }
+            let target = effDur * clamped
+            av.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+            currentTimeSec = target
+            progress = clamped
+        }
     }
 
     func stop() {
         stopTimer()
         audioPlayer?.stop()
         audioPlayer = nil
+        avPlayer?.pause()
+        avPlayer = nil
+        if let obs = avEndObserver {
+            NotificationCenter.default.removeObserver(obs)
+            avEndObserver = nil
+        }
         playingMessageId = nil
         isPlaying = false
         isBuffering = false
@@ -714,16 +857,17 @@ final class FluxVoicePlayerManager: NSObject, ObservableObject, AVAudioPlayerDel
         currentTimeSec = 0.0
     }
 
-    private func resolveLocalAudioFile(msg: FluxMessageItem, maxClient: FluxMaxClient) async -> URL? {
-        if let lp = msg.audioLocalPath, !lp.isEmpty, FileManager.default.fileExists(atPath: lp) {
+    private func resolveLocalAudioFile(msg: FluxMessageItem, maxClient: FluxMaxClient, forceRefresh: Bool) async -> URL? {
+        if !forceRefresh, let lp = msg.audioLocalPath, !lp.isEmpty, FileManager.default.fileExists(atPath: lp) {
             return URL(fileURLWithPath: lp)
         }
         return await FluxMediaDownloadManager.shared.startOrReuse(messageId: msg.id) { onProgress in
-            if let direct = msg.audioUrl, direct.hasPrefix("http") {
+            if !forceRefresh, let direct = msg.audioUrl, direct.hasPrefix("http") {
                 if let downloaded = await FluxMediaSession.shared.downloadToCacheFile(
                     urlString: direct,
                     cacheKey: "voice_\(msg.id)",
                     fileExtension: "m4a",
+                    forceRefresh: false,
                     onProgress: onProgress
                 ) {
                     return downloaded
@@ -740,6 +884,7 @@ final class FluxVoicePlayerManager: NSObject, ObservableObject, AVAudioPlayerDel
                     urlString: fresh,
                     cacheKey: "voice_\(msg.id)_resolved",
                     fileExtension: "m4a",
+                    forceRefresh: forceRefresh,
                     onProgress: onProgress
                 )
             }
@@ -751,11 +896,25 @@ final class FluxVoicePlayerManager: NSObject, ObservableObject, AVAudioPlayerDel
         stopTimer()
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, let player = self.audioPlayer else { return }
-                self.currentTimeSec = player.currentTime
-                if player.duration > 0 {
-                    self.durationSec = player.duration
-                    self.progress = player.currentTime / player.duration
+                guard let self else { return }
+                if let player = self.audioPlayer {
+                    self.currentTimeSec = player.currentTime
+                    if player.duration > 0 {
+                        self.durationSec = player.duration
+                        self.progress = player.currentTime / player.duration
+                    }
+                } else if let av = self.avPlayer {
+                    let cur = CMTimeGetSeconds(av.currentTime())
+                    let dur = CMTimeGetSeconds(av.currentItem?.duration ?? .invalid)
+                    if cur.isFinite && cur >= 0 {
+                        self.currentTimeSec = cur
+                    }
+                    if dur.isFinite && dur > 0 {
+                        self.durationSec = dur
+                        self.progress = min(1.0, max(0.0, self.currentTimeSec / dur))
+                    } else if self.durationSec > 0 {
+                        self.progress = min(1.0, max(0.0, self.currentTimeSec / self.durationSec))
+                    }
                 }
             }
         }
@@ -792,12 +951,31 @@ struct FluxVoiceMessageBubble: View {
         0.84, 0.46, 0.70, 0.34
     ]
 
+    private func cachedVoiceExists() -> Bool {
+        if let lp = msg.audioLocalPath, !lp.isEmpty, FileManager.default.fileExists(atPath: lp) {
+            return true
+        }
+        if let path = downloadManager.state(for: msg.id)?.localPath, FileManager.default.fileExists(atPath: path) {
+            return true
+        }
+        if let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            let dir = caches.appendingPathComponent("flux_media_files", isDirectory: true)
+            for name in ["voice_\(msg.id).m4a", "voice_\(msg.id)_resolved.m4a"] {
+                if FileManager.default.fileExists(atPath: dir.appendingPathComponent(name).path) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     var body: some View {
         let transcript = maxClient.voiceTranscriptions[msg.id]
         let isTranscribing = maxClient.transcribingMessageIds.contains(msg.id)
         let dlState = downloadManager.state(for: msg.id)
-        let hasLocalAudio = (msg.audioLocalPath.map { !$0.isEmpty && FileManager.default.fileExists(atPath: $0) } ?? false) ||
-            (dlState?.localPath.map { FileManager.default.fileExists(atPath: $0) } ?? false)
+        let isDownloadingNow = dlState?.isDownloading == true || (isActive && player.isBuffering)
+        let hasLocalAudio = cachedVoiceExists()
+        let didFail = player.failedMessageIds.contains(msg.id)
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 Button {
@@ -811,9 +989,9 @@ struct FluxVoiceMessageBubble: View {
                     FluxTelegramDownloadBadge(
                         progress: dlState,
                         isBusy: isActive && player.isBuffering,
-                        isReady: hasLocalAudio || isActive,
+                        isReady: hasLocalAudio || (isActive && !player.isBuffering),
                         isPlaying: isActive && player.isPlaying,
-                        size: 42,
+                        size: 44,
                         backgroundColor: msg.isOutgoing ? Color.white.opacity(0.24) : palette.primary.opacity(0.16),
                         foregroundColor: msg.isOutgoing ? .white : palette.primary,
                         showStatusPill: false
@@ -841,8 +1019,11 @@ struct FluxVoiceMessageBubble: View {
                         .gesture(
                             DragGesture(minimumDistance: 0)
                                 .onEnded { value in
-                                    guard isActive, geo.size.width > 0 else { return }
-                                    player.seek(to: Double(value.location.x / geo.size.width))
+                                    if isActive, geo.size.width > 0 {
+                                        player.seek(to: Double(value.location.x / geo.size.width))
+                                    } else {
+                                        player.togglePlay(msg: msg, maxClient: maxClient)
+                                    }
                                 }
                         )
                     }
@@ -851,8 +1032,18 @@ struct FluxVoiceMessageBubble: View {
                     HStack(spacing: 6) {
                         if let dlText = dlState?.statusText {
                             Text(dlText)
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.92) : palette.primary)
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.95) : palette.primary)
+                                .lineLimit(1)
+                        } else if isDownloadingNow {
+                            Text("Загрузка…")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(msg.isOutgoing ? Color.white.opacity(0.95) : palette.primary)
+                                .lineLimit(1)
+                        } else if didFail {
+                            Text("Ошибка · Нажмите снова")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(msg.isOutgoing ? Color.yellow : Color.red)
                                 .lineLimit(1)
                         } else {
                             let displaySec = isActive && (player.isPlaying || player.currentTimeSec > 0)

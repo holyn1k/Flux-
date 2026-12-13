@@ -978,29 +978,169 @@ private struct FluxDrawStroke: Identifiable {
     let width: CGFloat
 }
 
+private func fluxIsFullCropRect(_ r: CGRect) -> Bool {
+    r.minX <= 0.005 && r.minY <= 0.005 && r.maxX >= 0.995 && r.maxY >= 0.995
+}
+
+private struct FluxFreeformCropOverlay: View {
+    @Binding var cropRect: CGRect // normalized 0...1
+    let frameSize: CGSize
+
+    private enum Handle {
+        case none, topLeft, topRight, bottomLeft, bottomRight, left, right, top, bottom, move
+    }
+
+    @State private var activeHandle: Handle = .none
+    @State private var dragStartRect: CGRect = .zero
+
+    var body: some View {
+        let w = max(1, frameSize.width)
+        let h = max(1, frameSize.height)
+        let l = cropRect.minX * w
+        let t = cropRect.minY * h
+        let r = cropRect.maxX * w
+        let b = cropRect.maxY * h
+        let cw = max(1, r - l)
+        let ch = max(1, b - t)
+
+        Canvas { ctx, size in
+            let mask = Color.black.opacity(0.58)
+            ctx.fill(Path(CGRect(x: 0, y: 0, width: size.width, height: t)), with: .color(mask))
+            ctx.fill(Path(CGRect(x: 0, y: b, width: size.width, height: max(0, size.height - b))), with: .color(mask))
+            ctx.fill(Path(CGRect(x: 0, y: t, width: l, height: ch)), with: .color(mask))
+            ctx.fill(Path(CGRect(x: r, y: t, width: max(0, size.width - r), height: ch)), with: .color(mask))
+
+            // 3x3 rule-of-thirds grid
+            let gridColor = Color.white.opacity(0.36)
+            for i in 1...2 {
+                var vLine = Path()
+                let gx = l + cw * CGFloat(i) / 3.0
+                vLine.move(to: CGPoint(x: gx, y: t))
+                vLine.addLine(to: CGPoint(x: gx, y: b))
+                ctx.stroke(vLine, with: .color(gridColor), lineWidth: 1)
+
+                var hLine = Path()
+                let gy = t + ch * CGFloat(i) / 3.0
+                hLine.move(to: CGPoint(x: l, y: gy))
+                hLine.addLine(to: CGPoint(x: r, y: gy))
+                ctx.stroke(hLine, with: .color(gridColor), lineWidth: 1)
+            }
+
+            // Crisp border
+            ctx.stroke(Path(CGRect(x: l, y: t, width: cw, height: ch)), with: .color(.white), lineWidth: 1.8)
+
+            // Bold L-shaped corners + edge midpoint handles
+            let arm = min(22, cw * 0.3, ch * 0.3)
+            let style = StrokeStyle(lineWidth: 4, lineCap: .round)
+            func strokeSeg(_ p1: CGPoint, _ p2: CGPoint) {
+                var p = Path()
+                p.move(to: p1)
+                p.addLine(to: p2)
+                ctx.stroke(p, with: .color(.white), style: style)
+            }
+            strokeSeg(CGPoint(x: l, y: t), CGPoint(x: l + arm, y: t))
+            strokeSeg(CGPoint(x: l, y: t), CGPoint(x: l, y: t + arm))
+            strokeSeg(CGPoint(x: r, y: t), CGPoint(x: r - arm, y: t))
+            strokeSeg(CGPoint(x: r, y: t), CGPoint(x: r, y: t + arm))
+            strokeSeg(CGPoint(x: l, y: b), CGPoint(x: l + arm, y: b))
+            strokeSeg(CGPoint(x: l, y: b), CGPoint(x: l, y: b - arm))
+            strokeSeg(CGPoint(x: r, y: b), CGPoint(x: r - arm, y: b))
+            strokeSeg(CGPoint(x: r, y: b), CGPoint(x: r, y: b - arm))
+
+            let midArm = arm * 0.65
+            let mx = (l + r) / 2
+            let my = (t + b) / 2
+            strokeSeg(CGPoint(x: mx - midArm / 2, y: t), CGPoint(x: mx + midArm / 2, y: t))
+            strokeSeg(CGPoint(x: mx - midArm / 2, y: b), CGPoint(x: mx + midArm / 2, y: b))
+            strokeSeg(CGPoint(x: l, y: my - midArm / 2), CGPoint(x: l, y: my + midArm / 2))
+            strokeSeg(CGPoint(x: r, y: my - midArm / 2), CGPoint(x: r, y: my + midArm / 2))
+        }
+        .frame(width: w, height: h)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                .onChanged { val in
+                    if activeHandle == .none {
+                        dragStartRect = cropRect
+                        let p = val.startLocation
+                        let sl = dragStartRect.minX * w
+                        let st = dragStartRect.minY * h
+                        let sr = dragStartRect.maxX * w
+                        let sb = dragStartRect.maxY * h
+                        let cornerTol: CGFloat = 38
+                        let edgeTol: CGFloat = 26
+                        func near(_ x: CGFloat, _ y: CGFloat) -> Bool {
+                            hypot(p.x - x, p.y - y) <= cornerTol
+                        }
+                        if near(sl, st) { activeHandle = .topLeft }
+                        else if near(sr, st) { activeHandle = .topRight }
+                        else if near(sl, sb) { activeHandle = .bottomLeft }
+                        else if near(sr, sb) { activeHandle = .bottomRight }
+                        else if abs(p.x - sl) <= edgeTol && p.y >= st && p.y <= sb { activeHandle = .left }
+                        else if abs(p.x - sr) <= edgeTol && p.y >= st && p.y <= sb { activeHandle = .right }
+                        else if abs(p.y - st) <= edgeTol && p.x >= sl && p.x <= sr { activeHandle = .top }
+                        else if abs(p.y - sb) <= edgeTol && p.x >= sl && p.x <= sr { activeHandle = .bottom }
+                        else if p.x >= sl && p.x <= sr && p.y >= st && p.y <= sb { activeHandle = .move }
+                        else { activeHandle = .none }
+                    }
+                    guard activeHandle != .none else { return }
+                    let dx = val.translation.width / w
+                    let dy = val.translation.height / h
+                    let minSpan: CGFloat = 0.15
+                    var nl = dragStartRect.minX
+                    var nt = dragStartRect.minY
+                    var nr = dragStartRect.maxX
+                    var nb = dragStartRect.maxY
+
+                    switch activeHandle {
+                    case .topLeft:
+                        nl = min(max(0, dragStartRect.minX + dx), dragStartRect.maxX - minSpan)
+                        nt = min(max(0, dragStartRect.minY + dy), dragStartRect.maxY - minSpan)
+                    case .topRight:
+                        nr = max(min(1, dragStartRect.maxX + dx), dragStartRect.minX + minSpan)
+                        nt = min(max(0, dragStartRect.minY + dy), dragStartRect.maxY - minSpan)
+                    case .bottomLeft:
+                        nl = min(max(0, dragStartRect.minX + dx), dragStartRect.maxX - minSpan)
+                        nb = max(min(1, dragStartRect.maxY + dy), dragStartRect.minY + minSpan)
+                    case .bottomRight:
+                        nr = max(min(1, dragStartRect.maxX + dx), dragStartRect.minX + minSpan)
+                        nb = max(min(1, dragStartRect.maxY + dy), dragStartRect.minY + minSpan)
+                    case .left:
+                        nl = min(max(0, dragStartRect.minX + dx), dragStartRect.maxX - minSpan)
+                    case .right:
+                        nr = max(min(1, dragStartRect.maxX + dx), dragStartRect.minX + minSpan)
+                    case .top:
+                        nt = min(max(0, dragStartRect.minY + dy), dragStartRect.maxY - minSpan)
+                    case .bottom:
+                        nb = max(min(1, dragStartRect.maxY + dy), dragStartRect.minY + minSpan)
+                    case .move:
+                        let sw = dragStartRect.width
+                        let sh = dragStartRect.height
+                        nl = min(max(0, dragStartRect.minX + dx), 1 - sw)
+                        nt = min(max(0, dragStartRect.minY + dy), 1 - sh)
+                        nr = nl + sw
+                        nb = nt + sh
+                    case .none:
+                        break
+                    }
+                    cropRect = CGRect(x: nl, y: nt, width: max(minSpan, nr - nl), height: max(minSpan, nb - nt))
+                }
+                .onEnded { _ in
+                    activeHandle = .none
+                }
+        )
+    }
+}
+
 struct FluxIosPhotoEditorView: View {
     @Environment(\.dismiss) private var dismiss
     let originalData: Data
     let palette: FluxPalette
     let onSend: (Data, String) -> Void
 
-    private enum CropPreset: String, CaseIterable {
-        case original = "Оригинал"
-        case square = "1:1"
-        case fourThree = "4:3"
-        case sixteenNine = "16:9"
-
-        var ratio: CGFloat? {
-            switch self {
-            case .original: return nil
-            case .square: return 1.0
-            case .fourThree: return 4.0 / 3.0
-            case .sixteenNine: return 16.0 / 9.0
-            }
-        }
-    }
-
-    @State private var cropPreset: CropPreset = .original
+    @State private var isCropMode = false
+    @State private var draftCropRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+    @State private var appliedCropRect = CGRect(x: 0, y: 0, width: 1, height: 1)
     @State private var rotationQuarterTurns: Int = 0
     @State private var isDrawingMode = false
     @State private var strokes: [FluxDrawStroke] = []
@@ -1027,15 +1167,16 @@ struct FluxIosPhotoEditorView: View {
         UIImage(data: originalData) ?? UIImage()
     }
 
-    private var transformedPreviewImage: UIImage {
-        renderCroppedAndRotated(image: baseImage, quarterTurns: rotationQuarterTurns, ratio: cropPreset.ratio)
+    private var previewImage: UIImage {
+        let cropToApply: CGRect? = isCropMode ? nil : (fluxIsFullCropRect(appliedCropRect) ? nil : appliedCropRect)
+        return renderRotatedAndCropped(image: baseImage, quarterTurns: rotationQuarterTurns, normalizedCrop: cropToApply)
     }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 GeometryReader { geo in
-                    let previewImg = transformedPreviewImage
+                    let previewImg = previewImage
                     let fitted = fittedImageSize(imageSize: previewImg.size, container: geo.size)
                     ZStack {
                         Color.black.ignoresSafeArea()
@@ -1046,46 +1187,50 @@ struct FluxIosPhotoEditorView: View {
                                 .aspectRatio(contentMode: .fit)
                                 .frame(width: fitted.width, height: fitted.height)
 
-                            Canvas { ctx, _ in
-                                for stroke in strokes {
-                                    drawStroke(stroke.points, color: stroke.color, width: stroke.width, in: &ctx)
-                                }
-                                if !currentPoints.isEmpty {
-                                    drawStroke(currentPoints, color: paletteColors[brushColorIndex].0, width: brushWidth, in: &ctx)
-                                }
-                            }
-                            .frame(width: fitted.width, height: fitted.height)
-                            .gesture(
-                                DragGesture(minimumDistance: 0)
-                                    .onChanged { val in
-                                        guard isDrawingMode else { return }
-                                        currentPoints.append(val.location)
+                            if isCropMode {
+                                FluxFreeformCropOverlay(cropRect: $draftCropRect, frameSize: fitted)
+                            } else {
+                                Canvas { ctx, _ in
+                                    for stroke in strokes {
+                                        drawStroke(stroke.points, color: stroke.color, width: stroke.width, in: &ctx)
                                     }
-                                    .onEnded { _ in
-                                        guard isDrawingMode, !currentPoints.isEmpty else { return }
-                                        let c = paletteColors[brushColorIndex]
-                                        strokes.append(FluxDrawStroke(points: currentPoints, color: c.0, uiColor: c.1, width: brushWidth))
-                                        currentPoints = []
+                                    if !currentPoints.isEmpty {
+                                        drawStroke(currentPoints, color: paletteColors[brushColorIndex].0, width: brushWidth, in: &ctx)
                                     }
-                            )
+                                }
+                                .frame(width: fitted.width, height: fitted.height)
+                                .gesture(
+                                    DragGesture(minimumDistance: 0)
+                                        .onChanged { val in
+                                            guard isDrawingMode else { return }
+                                            currentPoints.append(val.location)
+                                        }
+                                        .onEnded { _ in
+                                            guard isDrawingMode, !currentPoints.isEmpty else { return }
+                                            let c = paletteColors[brushColorIndex]
+                                            strokes.append(FluxDrawStroke(points: currentPoints, color: c.0, uiColor: c.1, width: brushWidth))
+                                            currentPoints = []
+                                        }
+                                )
 
-                            if !overlayText.isEmpty {
-                                Text(overlayText)
-                                    .font(.title2.bold())
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                    .position(x: overlayTextPos.x * fitted.width, y: overlayTextPos.y * fitted.height)
-                                    .gesture(
-                                        DragGesture()
-                                            .onChanged { val in
-                                                overlayTextPos = CGPoint(
-                                                    x: max(0.08, min(0.92, val.location.x / max(1, fitted.width))),
-                                                    y: max(0.08, min(0.92, val.location.y / max(1, fitted.height)))
-                                                )
-                                            }
-                                    )
+                                if !overlayText.isEmpty {
+                                    Text(overlayText)
+                                        .font(.title2.bold())
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        .position(x: overlayTextPos.x * fitted.width, y: overlayTextPos.y * fitted.height)
+                                        .gesture(
+                                            DragGesture()
+                                                .onChanged { val in
+                                                    overlayTextPos = CGPoint(
+                                                        x: max(0.08, min(0.92, val.location.x / max(1, fitted.width))),
+                                                        y: max(0.08, min(0.92, val.location.y / max(1, fitted.height)))
+                                                    )
+                                                }
+                                        )
+                                }
                             }
                         }
                         .frame(width: fitted.width, height: fitted.height)
@@ -1097,77 +1242,130 @@ struct FluxIosPhotoEditorView: View {
                 }
 
                 VStack(spacing: 10) {
-                    // Crop & tools bar
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(CropPreset.allCases, id: \.self) { preset in
+                    if isCropMode {
+                        HStack(spacing: 10) {
+                            Button("Отмена") {
+                                isCropMode = false
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .buttonStyle(.plain)
+
+                            Button("Сбросить") {
+                                draftCropRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.yellow)
+                            .buttonStyle(.plain)
+
+                            Spacer()
+
+                            Button {
+                                appliedCropRect = draftCropRect
+                                isCropMode = false
+                            } label: {
+                                Label("Применить", systemImage: "checkmark")
+                                    .font(.subheadline.bold())
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 8)
+                                    .background(palette.primary, in: Capsule())
+                                    .foregroundStyle(.white)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 14)
+                    } else {
+                        // Tools bar — freeform crop opens ONLY when user taps "Обрезать"
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
                                 Button {
-                                    cropPreset = preset
+                                    isDrawingMode = false
+                                    draftCropRect = appliedCropRect
+                                    isCropMode = true
                                 } label: {
-                                    Text(preset.rawValue)
+                                    let cropped = !fluxIsFullCropRect(appliedCropRect)
+                                    Label(cropped ? "Обрезано" : "Обрезать", systemImage: "crop")
                                         .font(.caption.bold())
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(cropPreset == preset ? palette.primary : Color.white.opacity(0.14), in: Capsule())
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 7)
+                                        .background(cropped ? palette.primary : Color.white.opacity(0.14), in: Capsule())
                                         .foregroundStyle(.white)
                                 }
                                 .buttonStyle(.plain)
-                            }
-                            Button {
-                                rotationQuarterTurns = (rotationQuarterTurns + 1) % 4
-                            } label: {
-                                Label("Поворот", systemImage: "rotate.right")
-                                    .font(.caption.bold())
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(Color.white.opacity(0.14), in: Capsule())
-                                    .foregroundStyle(.white)
-                            }
-                            .buttonStyle(.plain)
 
-                            Button {
-                                isDrawingMode.toggle()
-                            } label: {
-                                Label("Кисть", systemImage: "pencil.tip")
-                                    .font(.caption.bold())
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(isDrawingMode ? palette.primary : Color.white.opacity(0.14), in: Capsule())
-                                    .foregroundStyle(.white)
-                            }
-                            .buttonStyle(.plain)
+                                if !fluxIsFullCropRect(appliedCropRect) {
+                                    Button {
+                                        appliedCropRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+                                        draftCropRect = appliedCropRect
+                                    } label: {
+                                        Text("Сбросить")
+                                            .font(.caption.bold())
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 7)
+                                            .background(Color.red.opacity(0.32), in: Capsule())
+                                            .foregroundStyle(.white)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
 
-                            Button {
-                                tempTextInput = overlayText
-                                showTextAlert = true
-                            } label: {
-                                Label("Текст", systemImage: "textformat")
-                                    .font(.caption.bold())
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(!overlayText.isEmpty ? palette.primary : Color.white.opacity(0.14), in: Capsule())
-                                    .foregroundStyle(.white)
-                            }
-                            .buttonStyle(.plain)
-
-                            if !strokes.isEmpty {
                                 Button {
-                                    _ = strokes.popLast()
+                                    rotationQuarterTurns = (rotationQuarterTurns + 1) % 4
+                                    appliedCropRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+                                    draftCropRect = appliedCropRect
                                 } label: {
-                                    Image(systemName: "arrow.uturn.backward")
+                                    Label("Поворот", systemImage: "rotate.right")
                                         .font(.caption.bold())
                                         .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
+                                        .padding(.vertical, 7)
                                         .background(Color.white.opacity(0.14), in: Capsule())
                                         .foregroundStyle(.white)
                                 }
                                 .buttonStyle(.plain)
+
+                                Button {
+                                    isDrawingMode.toggle()
+                                } label: {
+                                    Label("Кисть", systemImage: "pencil.tip")
+                                        .font(.caption.bold())
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 7)
+                                        .background(isDrawingMode ? palette.primary : Color.white.opacity(0.14), in: Capsule())
+                                        .foregroundStyle(.white)
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    tempTextInput = overlayText
+                                    showTextAlert = true
+                                } label: {
+                                    Label("Текст", systemImage: "textformat")
+                                        .font(.caption.bold())
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 7)
+                                        .background(!overlayText.isEmpty ? palette.primary : Color.white.opacity(0.14), in: Capsule())
+                                        .foregroundStyle(.white)
+                                }
+                                .buttonStyle(.plain)
+
+                                if !strokes.isEmpty {
+                                    Button {
+                                        _ = strokes.popLast()
+                                    } label: {
+                                        Image(systemName: "arrow.uturn.backward")
+                                            .font(.caption.bold())
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 7)
+                                            .background(Color.white.opacity(0.14), in: Capsule())
+                                            .foregroundStyle(.white)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
                             }
+                            .padding(.horizontal, 12)
                         }
-                        .padding(.horizontal, 12)
                     }
 
-                    if isDrawingMode {
+                    if isDrawingMode && !isCropMode {
                         HStack(spacing: 10) {
                             ForEach(0..<paletteColors.count, id: \.self) { idx in
                                 Circle()
@@ -1244,45 +1442,50 @@ struct FluxIosPhotoEditorView: View {
         return CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
     }
 
-    private func renderCroppedAndRotated(image: UIImage, quarterTurns: Int, ratio: CGFloat?) -> UIImage {
-        var img = image
-        if quarterTurns % 4 != 0 {
-            let radians = CGFloat(quarterTurns) * .pi / 2
-            let newSize = (quarterTurns % 2 == 1) ? CGSize(width: img.size.height, height: img.size.width) : img.size
-            let renderer = UIGraphicsImageRenderer(size: newSize)
-            img = renderer.image { ctx in
-                ctx.cgContext.translateBy(x: newSize.width / 2, y: newSize.height / 2)
-                ctx.cgContext.rotate(by: radians)
-                img.draw(in: CGRect(x: -img.size.width / 2, y: -img.size.height / 2, width: img.size.width, height: img.size.height))
-            }
+    private func renderRotatedAndCropped(image: UIImage, quarterTurns: Int, normalizedCrop: CGRect?) -> UIImage {
+        // Normalize orientation upright first so CGImage cropping matches visual coordinates 1:1
+        let baseSize = CGSize(width: max(2, image.size.width), height: max(2, image.size.height))
+        let rotSize = (quarterTurns % 2 == 1) ? CGSize(width: baseSize.height, height: baseSize.width) : baseSize
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: rotSize, format: fmt)
+        var img = renderer.image { ctx in
+            let radians = CGFloat(quarterTurns % 4) * .pi / 2
+            ctx.cgContext.translateBy(x: rotSize.width / 2, y: rotSize.height / 2)
+            ctx.cgContext.rotate(by: radians)
+            image.draw(in: CGRect(x: -baseSize.width / 2, y: -baseSize.height / 2, width: baseSize.width, height: baseSize.height))
         }
-        if let r = ratio, let cg = img.cgImage {
+        if let norm = normalizedCrop, !fluxIsFullCropRect(norm), let cg = img.cgImage {
             let w = CGFloat(cg.width)
             let h = CGFloat(cg.height)
-            let currentRatio = w / max(1, h)
-            let cropRect: CGRect
-            if currentRatio > r {
-                let targetW = h * r
-                cropRect = CGRect(x: (w - targetW) / 2, y: 0, width: targetW, height: h)
-            } else {
-                let targetH = w / r
-                cropRect = CGRect(x: 0, y: (h - targetH) / 2, width: w, height: targetH)
-            }
-            if let cropped = cg.cropping(to: cropRect.integral) {
-                img = UIImage(cgImage: cropped, scale: img.scale, orientation: .up)
+            let pxRect = CGRect(
+                x: max(0, min(w - 2, floor(norm.minX * w))),
+                y: max(0, min(h - 2, floor(norm.minY * h))),
+                width: max(2, floor(norm.width * w)),
+                height: max(2, floor(norm.height * h))
+            ).intersection(CGRect(x: 0, y: 0, width: w, height: h))
+            if pxRect.width >= 2, pxRect.height >= 2, let cropped = cg.cropping(to: pxRect.integral) {
+                img = UIImage(cgImage: cropped, scale: 1, orientation: .up)
             }
         }
         return img
     }
 
     private func flattenEditedImage() -> Data {
-        let base = transformedPreviewImage
+        let finalCrop = isCropMode ? draftCropRect : appliedCropRect
+        let base = renderRotatedAndCropped(
+            image: baseImage,
+            quarterTurns: rotationQuarterTurns,
+            normalizedCrop: fluxIsFullCropRect(finalCrop) ? nil : finalCrop
+        )
         let outSize = base.size
         guard outSize.width > 0 && outSize.height > 0 else { return originalData }
         let scaleX = outSize.width / max(1, canvasSize.width)
         let scaleY = outSize.height / max(1, canvasSize.height)
 
-        let renderer = UIGraphicsImageRenderer(size: outSize)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: outSize, format: fmt)
         let composed = renderer.image { ctx in
             base.draw(in: CGRect(origin: .zero, size: outSize))
             let cg = ctx.cgContext
@@ -1318,7 +1521,7 @@ struct FluxIosPhotoEditorView: View {
 }
 
 // =============================================================================
-// 6. iOS Pre-Send Video Editor (Trim + Quality Compression + Mute + Caption)
+// 6. iOS Pre-Send Video Editor (Trim + Freeform Crop + Quality + Mute + Caption)
 // =============================================================================
 
 struct FluxPendingVideoEditItem: Identifiable {
@@ -1348,94 +1551,197 @@ struct FluxIosVideoEditorView: View {
 
     @State private var player: AVPlayer? = nil
     @State private var totalDuration: Double = 1.0
+    @State private var videoDisplaySize: CGSize = CGSize(width: 720, height: 1280)
     @State private var startSec: Double = 0.0
     @State private var endSec: Double = 1.0
     @State private var quality: QualityPreset = .p720
     @State private var muteAudio = false
+    @State private var isCropMode = false
+    @State private var draftCropRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+    @State private var appliedCropRect = CGRect(x: 0, y: 0, width: 1, height: 1)
     @State private var caption = ""
     @State private var isExporting = false
     @State private var exportError: String? = nil
 
+    private func fittedVideoSize(in container: CGSize) -> CGSize {
+        guard videoDisplaySize.width > 0, videoDisplaySize.height > 0, container.width > 0, container.height > 0 else {
+            return CGSize(width: max(100, container.width), height: max(100, container.height))
+        }
+        let scale = min(container.width / videoDisplaySize.width, container.height / videoDisplaySize.height)
+        return CGSize(width: videoDisplaySize.width * scale, height: videoDisplaySize.height * scale)
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                ZStack {
-                    Color.black
-                    if let player {
-                        VideoPlayer(player: player)
-                    } else {
-                        ProgressView().tint(.white)
-                    }
-                    if isExporting {
-                        Color.black.opacity(0.6)
-                        VStack(spacing: 10) {
-                            ProgressView().tint(.white).scaleEffect(1.2)
-                            Text("Сжатие и обрезка видео…")
-                                .font(.subheadline.bold())
-                                .foregroundStyle(.white)
+                GeometryReader { geo in
+                    let fitted = fittedVideoSize(in: geo.size)
+                    ZStack {
+                        Color.black
+                        if let player {
+                            ZStack {
+                                VideoPlayer(player: player)
+                                    .frame(width: fitted.width, height: fitted.height)
+                                    .allowsHitTesting(!isCropMode)
+
+                                if isCropMode {
+                                    FluxFreeformCropOverlay(cropRect: $draftCropRect, frameSize: fitted)
+                                } else if !fluxIsFullCropRect(appliedCropRect) {
+                                    Canvas { ctx, size in
+                                        let l = appliedCropRect.minX * size.width
+                                        let t = appliedCropRect.minY * size.height
+                                        let r = appliedCropRect.maxX * size.width
+                                        let b = appliedCropRect.maxY * size.height
+                                        let mask = Color.black.opacity(0.62)
+                                        ctx.fill(Path(CGRect(x: 0, y: 0, width: size.width, height: t)), with: .color(mask))
+                                        ctx.fill(Path(CGRect(x: 0, y: b, width: size.width, height: max(0, size.height - b))), with: .color(mask))
+                                        ctx.fill(Path(CGRect(x: 0, y: t, width: l, height: max(0, b - t))), with: .color(mask))
+                                        ctx.fill(Path(CGRect(x: r, y: t, width: max(0, size.width - r), height: max(0, b - t))), with: .color(mask))
+                                        ctx.stroke(Path(CGRect(x: l, y: t, width: max(1, r - l), height: max(1, b - t))), with: .color(.white.opacity(0.85)), lineWidth: 1.5)
+                                    }
+                                    .frame(width: fitted.width, height: fitted.height)
+                                    .allowsHitTesting(false)
+                                }
+                            }
+                            .frame(width: fitted.width, height: fitted.height)
+                        } else {
+                            ProgressView().tint(.white)
+                        }
+                        if isExporting {
+                            Color.black.opacity(0.6)
+                            VStack(spacing: 10) {
+                                ProgressView().tint(.white).scaleEffect(1.2)
+                                Text("Обработка и обрезка видео…")
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(.white)
+                            }
                         }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 VStack(spacing: 12) {
                     if let err = exportError {
                         Text(err).font(.caption).foregroundStyle(.red)
                     }
 
-                    HStack {
-                        Text("Обрезка: \(formatSec(startSec)) — \(formatSec(endSec))")
-                            .font(.caption.monospaced().bold())
-                            .foregroundStyle(.white)
-                        Spacer()
-                        Text("Длительность: \(formatSec(max(0.5, endSec - startSec)))")
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.white.opacity(0.75))
-                    }
+                    if isCropMode {
+                        HStack(spacing: 10) {
+                            Button("Отмена") {
+                                isCropMode = false
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .buttonStyle(.plain)
 
-                    VStack(spacing: 6) {
-                        HStack {
-                            Text("Начало").font(.caption2).foregroundStyle(.white.opacity(0.7)).frame(width: 48, alignment: .leading)
-                            Slider(value: $startSec, in: 0...max(0.5, endSec - 0.5))
-                                .tint(palette.primary)
-                                .onChange(of: startSec) { s in
-                                    player?.seek(to: CMTime(seconds: s, preferredTimescale: 600))
-                                }
-                        }
-                        HStack {
-                            Text("Конец").font(.caption2).foregroundStyle(.white.opacity(0.7)).frame(width: 48, alignment: .leading)
-                            Slider(value: $endSec, in: min(totalDuration, startSec + 0.5)...max(totalDuration, startSec + 0.6))
-                                .tint(palette.primary)
-                        }
-                    }
+                            Button("Сбросить") {
+                                draftCropRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.yellow)
+                            .buttonStyle(.plain)
 
-                    HStack(spacing: 8) {
-                        ForEach(QualityPreset.allCases, id: \.self) { q in
+                            Spacer()
+
                             Button {
-                                quality = q
+                                appliedCropRect = draftCropRect
+                                isCropMode = false
                             } label: {
-                                Text(q.rawValue)
-                                    .font(.caption.bold())
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(quality == q ? palette.primary : Color.white.opacity(0.14), in: Capsule())
+                                Label("Применить", systemImage: "checkmark")
+                                    .font(.subheadline.bold())
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 8)
+                                    .background(palette.primary, in: Capsule())
                                     .foregroundStyle(.white)
                             }
                             .buttonStyle(.plain)
                         }
-                        Spacer()
-                        Button {
-                            muteAudio.toggle()
-                            player?.isMuted = muteAudio
-                        } label: {
-                            Label(muteAudio ? "Без звука" : "Со звуком", systemImage: muteAudio ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                                .font(.caption.bold())
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(muteAudio ? Color.red.opacity(0.8) : Color.white.opacity(0.14), in: Capsule())
+                    } else {
+                        HStack {
+                            Text("Длина: \(formatSec(startSec)) — \(formatSec(endSec))")
+                                .font(.caption.monospaced().bold())
                                 .foregroundStyle(.white)
+                            Spacer()
+                            Text("Итого: \(formatSec(max(0.5, endSec - startSec)))")
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.white.opacity(0.75))
                         }
-                        .buttonStyle(.plain)
+
+                        VStack(spacing: 6) {
+                            HStack {
+                                Text("Начало").font(.caption2).foregroundStyle(.white.opacity(0.7)).frame(width: 48, alignment: .leading)
+                                Slider(value: $startSec, in: 0...max(0.5, endSec - 0.5))
+                                    .tint(palette.primary)
+                                    .onChange(of: startSec) { s in
+                                        player?.seek(to: CMTime(seconds: s, preferredTimescale: 600))
+                                    }
+                            }
+                            HStack {
+                                Text("Конец").font(.caption2).foregroundStyle(.white.opacity(0.7)).frame(width: 48, alignment: .leading)
+                                Slider(value: $endSec, in: min(totalDuration, startSec + 0.5)...max(totalDuration, startSec + 0.6))
+                                    .tint(palette.primary)
+                            }
+                        }
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                Button {
+                                    draftCropRect = appliedCropRect
+                                    isCropMode = true
+                                } label: {
+                                    let cropped = !fluxIsFullCropRect(appliedCropRect)
+                                    Label(cropped ? "Кадр обрезан" : "Обрезать", systemImage: "crop")
+                                        .font(.caption.bold())
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 6)
+                                        .background(cropped ? palette.primary : Color.white.opacity(0.14), in: Capsule())
+                                        .foregroundStyle(.white)
+                                }
+                                .buttonStyle(.plain)
+
+                                if !fluxIsFullCropRect(appliedCropRect) {
+                                    Button {
+                                        appliedCropRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+                                        draftCropRect = appliedCropRect
+                                    } label: {
+                                        Text("Сброс")
+                                            .font(.caption.bold())
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(Color.red.opacity(0.32), in: Capsule())
+                                            .foregroundStyle(.white)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+
+                                ForEach(QualityPreset.allCases, id: \.self) { q in
+                                    Button {
+                                        quality = q
+                                    } label: {
+                                        Text(q.rawValue)
+                                            .font(.caption.bold())
+                                            .padding(.horizontal, 11)
+                                            .padding(.vertical, 6)
+                                            .background(quality == q ? palette.primary : Color.white.opacity(0.14), in: Capsule())
+                                            .foregroundStyle(.white)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+
+                                Button {
+                                    muteAudio.toggle()
+                                    player?.isMuted = muteAudio
+                                } label: {
+                                    Label(muteAudio ? "Без звука" : "Со звуком", systemImage: muteAudio ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                        .font(.caption.bold())
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(muteAudio ? Color.red.opacity(0.8) : Color.white.opacity(0.14), in: Capsule())
+                                        .foregroundStyle(.white)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                     }
 
                     HStack(spacing: 10) {
@@ -1480,6 +1786,14 @@ struct FluxIosVideoEditorView: View {
                 totalDuration = safeDur
                 startSec = 0
                 endSec = safeDur
+                if let vTrack = try? await asset.loadTracks(withMediaType: .video).first {
+                    let nat = (try? await vTrack.load(.naturalSize)) ?? CGSize(width: 720, height: 1280)
+                    let tr = (try? await vTrack.load(.preferredTransform)) ?? .identity
+                    let transformed = CGRect(origin: .zero, size: nat).applying(tr)
+                    if transformed.width > 0 && transformed.height > 0 {
+                        videoDisplaySize = CGSize(width: abs(transformed.width), height: abs(transformed.height))
+                    }
+                }
                 let p = AVPlayer(url: videoURL)
                 player = p
                 p.play()
@@ -1508,24 +1822,62 @@ struct FluxIosVideoEditorView: View {
             end: CMTime(seconds: endSec, preferredTimescale: 600)
         )
 
+        let finalCrop = isCropMode ? draftCropRect : appliedCropRect
+        let hasCrop = !fluxIsFullCropRect(finalCrop)
+
         let exportAsset: AVAsset
-        if muteAudio {
+        var videoComposition: AVMutableVideoComposition? = nil
+
+        if muteAudio || hasCrop {
             let comp = AVMutableComposition()
             if let vTrack = try? await asset.loadTracks(withMediaType: .video).first,
-               let compTrack = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) {
-                try? compTrack.insertTimeRange(timeRange, of: vTrack, at: .zero)
-                if let prefTransform = try? await vTrack.load(.preferredTransform) {
-                    compTrack.preferredTransform = prefTransform
+               let compVideo = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) {
+                try? compVideo.insertTimeRange(timeRange, of: vTrack, at: .zero)
+                let prefTransform = (try? await vTrack.load(.preferredTransform)) ?? .identity
+                if hasCrop {
+                    let natSize = (try? await vTrack.load(.naturalSize)) ?? videoDisplaySize
+                    let orientedBounds = CGRect(origin: .zero, size: natSize).applying(prefTransform)
+                    let baseW = max(16, abs(orientedBounds.width))
+                    let baseH = max(16, abs(orientedBounds.height))
+                    let normalizedBase = prefTransform.concatenating(
+                        CGAffineTransform(translationX: -orientedBounds.origin.x, y: -orientedBounds.origin.y)
+                    )
+                    let cropX = floor(finalCrop.minX * baseW)
+                    let cropY = floor(finalCrop.minY * baseH)
+                    let cropW = CGFloat(max(16, Int(floor(finalCrop.width * baseW)) & ~1))
+                    let cropH = CGFloat(max(16, Int(floor(finalCrop.height * baseH)) & ~1))
+                    let finalTransform = normalizedBase.concatenating(
+                        CGAffineTransform(translationX: -cropX, y: -cropY)
+                    )
+
+                    let vc = AVMutableVideoComposition()
+                    vc.renderSize = CGSize(width: cropW, height: cropH)
+                    vc.frameDuration = CMTime(value: 1, timescale: 30)
+                    let instruction = AVMutableVideoCompositionInstruction()
+                    instruction.timeRange = CMTimeRange(start: .zero, duration: timeRange.duration)
+                    let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: compVideo)
+                    layerInstruction.setTransform(finalTransform, at: .zero)
+                    instruction.layerInstructions = [layerInstruction]
+                    vc.instructions = [instruction]
+                    videoComposition = vc
+                } else {
+                    compVideo.preferredTransform = prefTransform
                 }
+            }
+            if !muteAudio,
+               let aTrack = try? await asset.loadTracks(withMediaType: .audio).first,
+               let compAudio = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
+                try? compAudio.insertTimeRange(timeRange, of: aTrack, at: .zero)
             }
             exportAsset = comp
         } else {
             exportAsset = asset
         }
 
-        let preset = AVAssetExportSession.exportPresets(compatibleWith: exportAsset).contains(quality.avPreset)
-            ? quality.avPreset
-            : AVAssetExportPresetMediumQuality
+        let desiredPreset = (videoComposition != nil) ? AVAssetExportPresetHighestQuality : quality.avPreset
+        let preset = AVAssetExportSession.exportPresets(compatibleWith: exportAsset).contains(desiredPreset)
+            ? desiredPreset
+            : AVAssetExportPresetHighestQuality
 
         guard let session = AVAssetExportSession(asset: exportAsset, presetName: preset) else {
             if let raw = try? Data(contentsOf: videoURL), !raw.isEmpty {
@@ -1540,7 +1892,10 @@ struct FluxIosVideoEditorView: View {
         session.outputURL = outUrl
         session.outputFileType = .mp4
         session.shouldOptimizeForNetworkUse = true
-        if !muteAudio {
+        if let vc = videoComposition {
+            session.videoComposition = vc
+        }
+        if !muteAudio && !hasCrop {
             session.timeRange = timeRange
         }
 
