@@ -1259,43 +1259,119 @@ struct FluxStoryViewerSheet: View {
 func fluxFormatAttributedText(
     text: String,
     entities: [FluxTextEntityItem],
-    isOutgoing: Bool
+    isOutgoing: Bool,
+    fontSize: CGFloat = 16,
+    revealedSpoilers: Bool = false
 ) -> AttributedString {
-    var attr = AttributedString(text)
-    guard !entities.isEmpty else { return attr }
-    let utf16 = text.utf16
-    let totalCount = utf16.count
+    let baseFont = Font.system(size: fontSize)
+    var effectiveText = text
+    var effectiveEntities = entities
 
-    for entity in entities {
-        let startOffset = max(0, min(entity.offset, totalCount))
-        let endOffset = max(startOffset, min(entity.offset + entity.length, totalCount))
-        guard endOffset > startOffset else { continue }
-        guard let startIdx = utf16.index(utf16.startIndex, offsetBy: startOffset, limitedBy: utf16.endIndex),
-              let endIdx = utf16.index(utf16.startIndex, offsetBy: endOffset, limitedBy: utf16.endIndex),
-              let strStart = String.Index(startIdx, within: text),
-              let strEnd = String.Index(endIdx, within: text),
+    // Fallback: if message arrived with raw markdown markers and no parsed entities, parse cleanly on iOS too.
+    if effectiveEntities.isEmpty && !text.isEmpty && FluxGifProtocol.shared.extractGifUrl(text: text) == nil {
+        let parsed = MaxMappers.shared.parseMarkdownEntities(rawText: text)
+        if let clean = parsed.first as? String,
+           let rawList = parsed.second as? [MaxTextEntity],
+           !rawList.isEmpty {
+            effectiveText = clean
+            effectiveEntities = rawList.map { e in
+                let k: FluxTextEntityKind
+                switch e.kind {
+                case .bold: k = .bold
+                case .italic: k = .italic
+                case .underline: k = .underline
+                case .strikethrough: k = .strikethrough
+                case .code: k = .code
+                case .spoiler: k = .spoiler
+                case .url: k = .url
+                default: k = .bold
+                }
+                return FluxTextEntityItem(offset: Int(e.offset), length: Int(e.length), kind: k, url: e.url)
+            }
+        }
+    }
+
+    var attr = AttributedString(effectiveText)
+    attr.font = baseFont
+    guard !effectiveEntities.isEmpty else { return attr }
+
+    let utf16 = effectiveText.utf16
+    let totalCount = utf16.count
+    guard totalCount > 0 else { return attr }
+
+    // Collect all boundary offsets so overlapping styles (e.g. Bold + Italic + Underline) combine cleanly.
+    var boundaries = Set<Int>([0, totalCount])
+    for entity in effectiveEntities {
+        let s = max(0, min(entity.offset, totalCount))
+        let e = max(s, min(entity.offset + entity.length, totalCount))
+        if e > s {
+            boundaries.insert(s)
+            boundaries.insert(e)
+        }
+    }
+    let sortedBounds = boundaries.sorted()
+
+    for idx in 0..<(sortedBounds.count - 1) {
+        let segStart = sortedBounds[idx]
+        let segEnd = sortedBounds[idx + 1]
+        guard segEnd > segStart else { continue }
+
+        let active = effectiveEntities.filter { entity in
+            let s = max(0, min(entity.offset, totalCount))
+            let e = max(s, min(entity.offset + entity.length, totalCount))
+            return s <= segStart && e >= segEnd
+        }
+        guard !active.isEmpty else { continue }
+
+        guard let startIdx = utf16.index(utf16.startIndex, offsetBy: segStart, limitedBy: utf16.endIndex),
+              let endIdx = utf16.index(utf16.startIndex, offsetBy: segEnd, limitedBy: utf16.endIndex),
+              let strStart = String.Index(startIdx, within: effectiveText),
+              let strEnd = String.Index(endIdx, within: effectiveText),
               let attrStart = AttributedString.Index(strStart, within: attr),
               let attrEnd = AttributedString.Index(strEnd, within: attr) else {
             continue
         }
+
         let range = attrStart..<attrEnd
-        switch entity.kind {
-        case .bold:
-            attr[range].inlinePresentationIntent = .stronglyEmphasized
-        case .italic:
-            attr[range].inlinePresentationIntent = .emphasized
-        case .underline:
+        let isBold = active.contains { $0.kind == .bold }
+        let isItalic = active.contains { $0.kind == .italic }
+        let isUnderline = active.contains { $0.kind == .underline }
+        let isStrike = active.contains { $0.kind == .strikethrough }
+        let isCode = active.contains { $0.kind == .code }
+        let isSpoiler = active.contains { $0.kind == .spoiler }
+        let urlEntity = active.first { $0.kind == .url }
+
+        var segFont = Font.system(
+            size: isCode ? max(12, fontSize - 1) : fontSize,
+            weight: isBold ? .bold : .regular,
+            design: isCode ? .monospaced : .default
+        )
+        if isItalic {
+            segFont = segFont.italic()
+        }
+        attr[range].font = segFont
+
+        if isUnderline || urlEntity != nil {
             attr[range].underlineStyle = .single
-        case .strikethrough:
+        }
+        if isStrike {
             attr[range].strikethroughStyle = .single
-        case .code:
-            attr[range].inlinePresentationIntent = .code
+        }
+        if isCode {
             attr[range].backgroundColor = isOutgoing ? Color.white.opacity(0.18) : Color.primary.opacity(0.08)
-        case .spoiler:
-            attr[range].backgroundColor = isOutgoing ? Color.white.opacity(0.28) : Color.primary.opacity(0.16)
-        case .url:
-            attr[range].underlineStyle = .single
-            if let url = URL(string: entity.url.isEmpty ? String(text[strStart..<strEnd]) : entity.url) {
+        }
+        if isSpoiler {
+            if revealedSpoilers {
+                attr[range].backgroundColor = isOutgoing ? Color.white.opacity(0.16) : Color.primary.opacity(0.09)
+            } else {
+                // True spoiler mask until tapped: hide glyph ink inside a solid tinted bar
+                attr[range].foregroundColor = .clear
+                attr[range].backgroundColor = isOutgoing ? Color.white.opacity(0.45) : Color.secondary.opacity(0.45)
+            }
+        }
+        if let urlEntity {
+            let rawUrl = urlEntity.url.isEmpty ? String(effectiveText[strStart..<strEnd]) : urlEntity.url
+            if let url = URL(string: rawUrl) {
                 attr[range].link = url
             }
         }

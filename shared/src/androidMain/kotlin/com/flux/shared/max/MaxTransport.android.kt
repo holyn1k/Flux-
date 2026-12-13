@@ -1280,28 +1280,29 @@ actual suspend fun platformHttpUpload(
                 }
                 if (bestFallback == null) bestFallback = raw ?: rawNoRange ?: rawMime
             } else if (isAudioEndpoint && urlLower.contains("uploadaudio")) {
-                // au.oneme.ru/uploadAudio accepts multipart ("file"/"data") or raw binary with Content-Range
-                val mp1 = tryMultipart(client, fieldName)
-                if (isUploadBodyValid(mp1, expectPhotoToken = false)) {
-                    if (boundNet != null) MaxNetworkRouter.markWorkingDirectNetwork(boundNet)
-                    return@runCatching mp1
-                }
+                // au.oneme.ru/uploadAudio natively accepts raw binary with Content-Range (like vu./fu.),
+                // with multipart ("file"/"data") fallback for shards expecting form-data.
                 val raw = tryRawBinary(client, contentTypeOverride = "application/octet-stream", includeContentRange = true)
                 if (isUploadBodyValid(raw, expectPhotoToken = false)) {
                     if (boundNet != null) MaxNetworkRouter.markWorkingDirectNetwork(boundNet)
                     return@runCatching raw
                 }
-                val rawMime = tryRawBinary(client, contentTypeOverride = mimeType, includeContentRange = false)
+                val rawMime = tryRawBinary(client, contentTypeOverride = mimeType, includeContentRange = true)
                 if (isUploadBodyValid(rawMime, expectPhotoToken = false)) {
                     if (boundNet != null) MaxNetworkRouter.markWorkingDirectNetwork(boundNet)
                     return@runCatching rawMime
+                }
+                val mp1 = tryMultipart(client, fieldName)
+                if (isUploadBodyValid(mp1, expectPhotoToken = false)) {
+                    if (boundNet != null) MaxNetworkRouter.markWorkingDirectNetwork(boundNet)
+                    return@runCatching mp1
                 }
                 val mp2 = if (fieldName != "data") tryMultipart(client, "data") else null
                 if (isUploadBodyValid(mp2, expectPhotoToken = false)) {
                     if (boundNet != null) MaxNetworkRouter.markWorkingDirectNetwork(boundNet)
                     return@runCatching mp2
                 }
-                if (bestFallback == null) bestFallback = mp1 ?: raw ?: rawMime ?: mp2
+                if (bestFallback == null) bestFallback = raw ?: rawMime ?: mp1 ?: mp2
             } else {
                 // vu.mycdn.me / vu.okcdn.ru (voice, video notes, videos):
                 // raw binary with Content-Range FIRST (matching Komet/kolibri), then raw with mimeType, then multipart

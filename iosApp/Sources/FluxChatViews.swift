@@ -48,6 +48,7 @@ struct ChatDetailScreen: View {
     var onSupportBack: (() -> Void)? = nil
 
     @State private var draftText = ""
+    @State private var activeDraftStyles: Set<FluxTextEntityKind> = []
     @State private var replyingTo: FluxMessageItem? = nil
     @State private var editingMessage: FluxMessageItem? = nil
     @State private var forwardingMessages: [FluxMessageItem] = []
@@ -229,7 +230,7 @@ struct ChatDetailScreen: View {
 
                 if liveChat.isChannel && (!liveChat.canWrite || !liveChat.isSubscribed) && !isSupportOnlyBannedMode {
                     channelSubscriberMuteBar
-                } else if audioRecorder.isRecording || isLockedRecording {
+                } else if isLockedRecording {
                     lockedOrActiveRecordingBar
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 } else {
@@ -1464,12 +1465,17 @@ struct ChatDetailScreen: View {
         }
     }
 
+    private func formatVoiceTimer(_ seconds: Int) -> String {
+        let clamped = max(0, seconds)
+        return String(format: "%02d:%02d", clamped / 60, clamped % 60)
+    }
+
     private var lockedOrActiveRecordingBar: some View {
         HStack(spacing: 12) {
             Circle()
                 .fill(Color.red)
                 .frame(width: 10, height: 10)
-            Text(SharedFormatting.shared.formatDuration(seconds: Int32(audioRecorder.elapsedSec)))
+            Text(formatVoiceTimer(audioRecorder.elapsedSec))
                 .font(.headline)
                 .monospacedDigit()
                 .foregroundStyle(.red)
@@ -1540,12 +1546,25 @@ struct ChatDetailScreen: View {
         }
     }
 
+    private func buildActiveDraftEntities(for text: String) -> [FluxTextEntityItem] {
+        guard !activeDraftStyles.isEmpty else { return [] }
+        let utf16Len = text.utf16.count
+        guard utf16Len > 0 else { return [] }
+        let orderedKinds: [FluxTextEntityKind] = [.bold, .italic, .underline, .strikethrough, .code, .spoiler]
+        return orderedKinds.compactMap { kind in
+            guard activeDraftStyles.contains(kind) else { return nil }
+            return FluxTextEntityItem(offset: 0, length: utf16Len, kind: kind, url: "")
+        }
+    }
+
     private func sendCurrentDraft(silent: Bool = false, scheduledTimeMs: Int64 = 0) {
         let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        let entitiesToSend = buildActiveDraftEntities(for: text)
         let replyId = replyingTo?.id ?? 0
         let editTarget = editingMessage
         draftText = ""
+        activeDraftStyles.removeAll()
         replyingTo = nil
         editingMessage = nil
         draftSaveTask?.cancel()
@@ -1560,27 +1579,62 @@ struct ChatDetailScreen: View {
                 text: text,
                 replyToId: replyId,
                 silent: silent,
-                scheduledTimeMs: scheduledTimeMs
+                scheduledTimeMs: scheduledTimeMs,
+                entities: entitiesToSend
             )
         } else {
             Task {
-                await maxClient.sendText(chatId: chat.id, text: text, replyToId: replyId)
+                await maxClient.sendText(chatId: chat.id, text: text, replyToId: replyId, entities: entitiesToSend)
             }
         }
     }
 
     private var formattingToolbar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                formatChip(label: "B", weight: .bold, marker: "**")
-                formatChip(label: "I", italic: true, marker: "*")
-                formatChip(label: "U", underline: true, marker: "__")
-                formatChip(label: "S", strike: true, marker: "~~")
-                formatChip(label: "</>", mono: true, marker: "`")
-                formatChip(label: "Спойлер", marker: "||")
+        VStack(alignment: .leading, spacing: 4) {
+            if !activeDraftStyles.isEmpty {
+                let previewText = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !previewText.isEmpty {
+                    HStack(spacing: 8) {
+                        Text(
+                            fluxFormatAttributedText(
+                                text: previewText,
+                                entities: buildActiveDraftEntities(for: previewText),
+                                isOutgoing: false,
+                                fontSize: 14,
+                                revealedSpoilers: true
+                            )
+                        )
+                        .lineLimit(2)
+                        .foregroundStyle(.primary)
+                        Spacer(minLength: 4)
+                        Button {
+                            activeDraftStyles.removeAll()
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(palette.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .padding(.horizontal, 12)
+                    .padding(.top, 5)
+                }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 5)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    formatChip(label: "B", weight: .bold, kind: .bold)
+                    formatChip(label: "I", italic: true, kind: .italic)
+                    formatChip(label: "U", underline: true, kind: .underline)
+                    formatChip(label: "S", strike: true, kind: .strikethrough)
+                    formatChip(label: "</>", mono: true, kind: .code)
+                    formatChip(label: "Спойлер", kind: .spoiler)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+            }
         }
         .background(.ultraThinMaterial)
     }
@@ -1592,10 +1646,17 @@ struct ChatDetailScreen: View {
         underline: Bool = false,
         strike: Bool = false,
         mono: Bool = false,
-        marker: String
+        kind: FluxTextEntityKind
     ) -> some View {
-        Button {
-            toggleWrapMarker(marker)
+        let isActive = activeDraftStyles.contains(kind)
+        return Button {
+            if isActive {
+                activeDraftStyles.remove(kind)
+            } else {
+                activeDraftStyles.insert(kind)
+            }
+            let gen = UIImpactFeedbackGenerator(style: .light)
+            gen.impactOccurred()
         } label: {
             Text(label)
                 .font(mono ? .caption.monospaced() : .caption.weight(weight))
@@ -1604,74 +1665,89 @@ struct ChatDetailScreen: View {
                 .strikethrough(strike)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(palette.primary.opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .foregroundStyle(palette.primary)
+                .background(
+                    isActive ? palette.primary : palette.primary.opacity(0.14),
+                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                )
+                .foregroundStyle(isActive ? Color.white : palette.primary)
         }
         .buttonStyle(.plain)
-    }
-
-    private func toggleWrapMarker(_ marker: String) {
-        let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        if trimmed.hasPrefix(marker) && trimmed.hasSuffix(marker) && trimmed.count > marker.count * 2 {
-            draftText = String(trimmed.dropFirst(marker.count).dropLast(marker.count))
-        } else {
-            draftText = "\(marker)\(trimmed)\(marker)"
-        }
     }
 
     private var composerBar: some View {
         let botCmds = maxClient.botCommandsByChat[chat.id] ?? []
         let schedQueue = maxClient.scheduledMessagesByChat[chat.id] ?? []
+        let activeHoldVoice = isHoldingRecord || audioRecorder.isRecording
         return HStack(spacing: 8) {
-            if chat.isBot || !botCmds.isEmpty {
-                Button {
-                    showBotCommandsSheet = true
-                } label: {
-                    Image(systemName: "terminal.fill")
-                        .font(.subheadline.bold())
-                        .foregroundStyle(palette.primary)
-                        .frame(width: 34, height: 34)
-                        .background(palette.primary.opacity(0.12), in: Circle())
+            if activeHoldVoice {
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(Color.red)
+                        .frame(width: 10, height: 10)
+                        .scaleEffect(0.85 + 0.35 * audioRecorder.amplitude)
+                    Text(formatVoiceTimer(audioRecorder.elapsedSec))
+                        .font(.headline)
+                        .monospacedDigit()
+                        .foregroundStyle(.red)
+                    Spacer(minLength: 4)
+                    Text(strings.slideToCancelHint)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .offset(x: min(0, dragOffset.width * 0.4))
                 }
-            }
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, minHeight: 38)
+            } else {
+                if chat.isBot || !botCmds.isEmpty {
+                    Button {
+                        showBotCommandsSheet = true
+                    } label: {
+                        Image(systemName: "terminal.fill")
+                            .font(.subheadline.bold())
+                            .foregroundStyle(palette.primary)
+                            .frame(width: 34, height: 34)
+                            .background(palette.primary.opacity(0.12), in: Circle())
+                    }
+                }
 
-            if !schedQueue.isEmpty {
+                if !schedQueue.isEmpty {
+                    Button {
+                        showScheduledQueue = true
+                    } label: {
+                        Image(systemName: "clock.badge.checkmark")
+                            .font(.subheadline.bold())
+                            .foregroundStyle(palette.primary)
+                            .frame(width: 34, height: 34)
+                    }
+                }
+
                 Button {
-                    showScheduledQueue = true
+                    showAttachSheet = true
                 } label: {
-                    Image(systemName: "clock.badge.checkmark")
-                        .font(.subheadline.bold())
+                    Image(systemName: "paperclip")
+                        .font(.title3)
                         .foregroundStyle(palette.primary)
+                        .frame(width: 36, height: 36)
+                }
+
+                Button {
+                    showEmojiPopover = true
+                } label: {
+                    Image(systemName: "face.smiling")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
                         .frame(width: 34, height: 34)
                 }
+
+                TextField(strings.messagePlaceholder, text: $draftText, axis: .vertical)
+                    .lineLimit(1...5)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 20))
             }
 
-            Button {
-                showAttachSheet = true
-            } label: {
-                Image(systemName: "paperclip")
-                    .font(.title3)
-                    .foregroundStyle(palette.primary)
-                    .frame(width: 36, height: 36)
-            }
-
-            Button {
-                showEmojiPopover = true
-            } label: {
-                Image(systemName: "face.smiling")
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 34, height: 34)
-            }
-
-            TextField(strings.messagePlaceholder, text: $draftText, axis: .vertical)
-                .lineLimit(1...5)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 20))
-
-            if !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if !activeHoldVoice && !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Button {
                     sendCurrentDraft()
                 } label: {
@@ -1809,6 +1885,7 @@ private struct MessageBubble: View {
     var onCancelFailed: (() -> Void)? = nil
 
     @ObservedObject private var downloadManager = FluxMediaDownloadManager.shared
+    @State private var revealedSpoilers = false
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 6) {
@@ -2436,12 +2513,24 @@ private struct MessageBubble: View {
         let scaledSize = max(13, min(24, 16.0 * fontScale))
         if let gifUrl = FluxGifProtocol.shared.extractGifUrl(text: msg.text) {
             FluxGifBubbleView(urlString: gifUrl)
-        } else if !msg.entities.isEmpty {
-            Text(fluxFormatAttributedText(text: msg.text, entities: msg.entities, isOutgoing: msg.isOutgoing))
-                .font(.system(size: scaledSize))
         } else {
-            Text(msg.text)
-                .font(.system(size: scaledSize))
+            let hasSpoiler = msg.entities.contains { $0.kind == .spoiler } || msg.text.contains("||")
+            Text(
+                fluxFormatAttributedText(
+                    text: msg.text,
+                    entities: msg.entities,
+                    isOutgoing: msg.isOutgoing,
+                    fontSize: scaledSize,
+                    revealedSpoilers: revealedSpoilers
+                )
+            )
+            .onTapGesture {
+                if hasSpoiler {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        revealedSpoilers.toggle()
+                    }
+                }
+            }
         }
     }
 
@@ -2573,12 +2662,61 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
         let openedAt = Date()
         var hasLoadedMainPage: Bool = false
         var hasUserInteracted: Bool = false
+        weak var webView: WKWebView?
+        let bridgeConfigDict: [String: Any]
         let onOpenInAppLink: (String) -> Void
         let onClose: () -> Void
 
-        init(onOpenInAppLink: @escaping (String) -> Void, onClose: @escaping () -> Void) {
+        init(bridgeConfigJson: String, onOpenInAppLink: @escaping (String) -> Void, onClose: @escaping () -> Void) {
+            if let data = bridgeConfigJson.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                self.bridgeConfigDict = obj
+            } else {
+                self.bridgeConfigDict = [:]
+            }
             self.onOpenInAppLink = onOpenInAppLink
             self.onClose = onClose
+        }
+
+        private var sessionDeviceId: String {
+            (bridgeConfigDict["device_id"] as? String)
+                ?? (bridgeConfigDict["deviceId"] as? String)
+                ?? ""
+        }
+
+        private var themeParamsDict: [String: Any] {
+            (bridgeConfigDict["themeParams"] as? [String: Any]) ?? [:]
+        }
+
+        private func storageOriginKey() -> String {
+            webView?.url?.host ?? "default"
+        }
+
+        private func dispatchEvent(_ eventName: String, payload: [String: Any]) {
+            guard let wv = webView else { return }
+            let jsonStr: String
+            if let data = try? JSONSerialization.data(withJSONObject: payload),
+               let str = String(data: data, encoding: .utf8) {
+                jsonStr = str
+            } else {
+                jsonStr = "{}"
+            }
+            let escapedEv = eventName.replacingOccurrences(of: "'", with: "\\'")
+            let js = "(function(){try{if(window.WebView&&typeof window.WebView.receiveEvent==='function'){window.WebView.receiveEvent('\(escapedEv)',\(jsonStr));}if(window.__maxEmitEvent){window.__maxEmitEvent('\(escapedEv)',\(jsonStr));}}catch(e){}})();"
+            DispatchQueue.main.async {
+                wv.evaluateJavaScript(js, completionHandler: nil)
+            }
+        }
+
+        private func attachRequestId(from source: [String: Any]?, to target: inout [String: Any]) {
+            let reqId = (source?["req_id"] as? String)
+                ?? (source?["requestId"] as? String)
+                ?? (source?["request_id"] as? String)
+            if let reqId, !reqId.isEmpty {
+                target["req_id"] = reqId
+                target["requestId"] = reqId
+                target["request_id"] = reqId
+            }
         }
 
         @objc func handleWebViewInteraction() {
@@ -2608,7 +2746,11 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
             let isAuthOrMiniAppBootstrap = lower.contains("webappdata=") ||
                 lower.contains("startapp=") ||
                 lower.contains("/auth") ||
-                lower.contains("oauth")
+                lower.contains("oauth") ||
+                lower.contains("esia") ||
+                lower.contains("gosuslugi") ||
+                lower.contains("digital-id") ||
+                lower.contains("digitalid")
             if isUserLinkClick && isIosFluxInAppMaxLink(absStr) && !isAuthOrMiniAppBootstrap {
                 DispatchQueue.main.async {
                     self.onClose()
@@ -2643,32 +2785,158 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard let dict = message.body as? [String: Any],
                   let eventType = dict["type"] as? String else { return }
-            if eventType == "WebAppClose" || eventType == "web_app_close" {
+            let dataStr = (dict["data"] as? String) ?? ""
+            let parsed: [String: Any]? = {
+                guard !dataStr.isEmpty, let d = dataStr.data(using: .utf8) else { return nil }
+                return try? JSONSerialization.jsonObject(with: d) as? [String: Any]
+            }()
+            let defaults = UserDefaults.standard
+
+            switch eventType {
+            case "WebAppReady", "web_app_ready":
+                dispatchEvent("theme_changed", payload: ["theme_params": themeParamsDict])
+                let h = max(320, Int(webView?.bounds.height ?? 680))
+                let w = max(320, Int(webView?.bounds.width ?? 390))
+                dispatchEvent("viewport_changed", payload: [
+                    "height": h,
+                    "width": w,
+                    "is_expanded": true,
+                    "is_state_stable": true
+                ])
+            case "WebAppRequestTheme", "web_app_request_theme":
+                var out: [String: Any] = ["theme_params": themeParamsDict]
+                attachRequestId(from: parsed, to: &out)
+                dispatchEvent("theme_changed", payload: out)
+            case "WebAppRequestViewport", "web_app_request_viewport",
+                 "WebAppExpand", "web_app_expand",
+                 "WebAppGetViewportSize", "web_app_get_viewport_size", "get_viewport_size":
+                let h = max(320, Int(webView?.bounds.height ?? 680))
+                let w = max(320, Int(webView?.bounds.width ?? 390))
+                var out: [String: Any] = [
+                    "height": h,
+                    "width": w,
+                    "is_expanded": true,
+                    "is_state_stable": true
+                ]
+                attachRequestId(from: parsed, to: &out)
+                dispatchEvent("viewport_changed", payload: out)
+            case "WebAppRequestSafeArea", "web_app_request_safe_area":
+                var out: [String: Any] = ["top": 0, "bottom": 0, "left": 0, "right": 0]
+                attachRequestId(from: parsed, to: &out)
+                dispatchEvent("safe_area_changed", payload: out)
+            case "WebAppRequestContentSafeArea", "web_app_request_content_safe_area":
+                var out: [String: Any] = ["top": 0, "bottom": 0, "left": 0, "right": 0]
+                attachRequestId(from: parsed, to: &out)
+                dispatchEvent("content_safe_area_changed", payload: out)
+            case "WebAppSetupClosingBehavior", "web_app_setup_closing_behavior":
+                var out: [String: Any] = ["status": "ok"]
+                attachRequestId(from: parsed, to: &out)
+                dispatchEvent("closing_behavior_changed", payload: out)
+            case "WebAppSetupScreenCaptureBehavior", "web_app_setup_screen_capture_behavior":
+                var out: [String: Any] = ["status": "ok"]
+                attachRequestId(from: parsed, to: &out)
+                dispatchEvent("screen_capture_behavior_changed", payload: out)
+            case "WebAppDeviceStorageSaveKey", "web_app_device_storage_save_key",
+                 "WebAppSecureStorageSaveKey", "web_app_secure_storage_save_key":
+                let key = (parsed?["key"] as? String) ?? ""
+                let isSec = eventType.lowercased().contains("secure")
+                let fullKey = "max_wa_\(isSec ? "sec" : "dev")_\(storageOriginKey())_\(key)"
+                if !key.isEmpty {
+                    if let val = parsed?["value"] as? String {
+                        defaults.set(val, forKey: fullKey)
+                    } else if parsed?["value"] == nil || parsed?["value"] is NSNull {
+                        defaults.removeObject(forKey: fullKey)
+                    } else if let valObj = parsed?["value"] {
+                        defaults.set("\(valObj)", forKey: fullKey)
+                    }
+                }
+                var out: [String: Any] = ["status": "ok", "key": key]
+                attachRequestId(from: parsed, to: &out)
+                dispatchEvent(isSec ? "secure_storage_key_saved" : "device_storage_key_saved", payload: out)
+            case "WebAppDeviceStorageGetKey", "web_app_device_storage_get_key",
+                 "WebAppSecureStorageGetKey", "web_app_secure_storage_get_key":
+                let key = (parsed?["key"] as? String) ?? ""
+                let isSec = eventType.lowercased().contains("secure")
+                let fullKey = "max_wa_\(isSec ? "sec" : "dev")_\(storageOriginKey())_\(key)"
+                let stored: Any = (!key.isEmpty ? defaults.string(forKey: fullKey) : nil) ?? NSNull()
+                var out: [String: Any] = ["key": key, "value": stored]
+                attachRequestId(from: parsed, to: &out)
+                dispatchEvent(isSec ? "secure_storage_key_received" : "device_storage_key_received", payload: out)
+            case "WebAppDeviceStorageClear", "web_app_device_storage_clear",
+                 "WebAppSecureStorageClear", "web_app_secure_storage_clear":
+                let isSec = eventType.lowercased().contains("secure")
+                let prefix = "max_wa_\(isSec ? "sec" : "dev")_\(storageOriginKey())_"
+                for k in defaults.dictionaryRepresentation().keys where k.hasPrefix(prefix) {
+                    defaults.removeObject(forKey: k)
+                }
+                var out: [String: Any] = ["status": "ok"]
+                attachRequestId(from: parsed, to: &out)
+                dispatchEvent(isSec ? "secure_storage_cleared" : "device_storage_cleared", payload: out)
+            case "WebAppBiometryGetInfo", "web_app_biometry_get_info":
+                var out: [String: Any] = [
+                    "available": false,
+                    "biometric_type": "unknown",
+                    "access_requested": false,
+                    "access_granted": false,
+                    "token_saved": false,
+                    "device_id": sessionDeviceId
+                ]
+                attachRequestId(from: parsed, to: &out)
+                dispatchEvent("biometry_info_received", payload: out)
+            case "WebAppVerifyMobileId", "web_app_verify_mobile_id", "verify_mobile_id":
+                var out: [String: Any] = ["status": "ok", "device_id": sessionDeviceId]
+                attachRequestId(from: parsed, to: &out)
+                dispatchEvent("mobile_id_verified", payload: out)
+            case "WebAppRequestPhone", "web_app_request_phone":
+                let userPhone = ((bridgeConfigDict["user"] as? [String: Any])?["phone"] as? String) ?? ""
+                var out: [String: Any] = userPhone.isEmpty
+                    ? ["status": "cancelled"]
+                    : ["status": "sent", "phone": userPhone]
+                attachRequestId(from: parsed, to: &out)
+                dispatchEvent("phone_requested", payload: out)
+            case "WebAppHapticFeedback", "web_app_trigger_haptic_feedback":
+                DispatchQueue.main.async {
+                    let gen = UIImpactFeedbackGenerator(style: .light)
+                    gen.impactOccurred()
+                }
+            case "WebAppCopyText", "web_app_copy_text":
+                if let copyStr = parsed?["text"] as? String, !copyStr.isEmpty {
+                    DispatchQueue.main.async { UIPasteboard.general.string = copyStr }
+                }
+            case "WebAppClose", "web_app_close":
                 let elapsed = Date().timeIntervalSince(openedAt)
                 if hasLoadedMainPage && hasUserInteracted && elapsed > 1.2 {
                     DispatchQueue.main.async { self.onClose() }
                 }
-            } else if eventType == "WebAppOpenLink" || eventType == "web_app_open_link",
-                      let dataStr = dict["data"] as? String,
-                      let data = dataStr.data(using: .utf8),
-                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let linkStr = obj["url"] as? String {
-                if isIosFluxInAppMaxLink(linkStr) {
+            case "WebAppOpenMaxLink", "web_app_open_max_link",
+                 "WebAppOpenLink", "web_app_open_link":
+                let rawUrl = (parsed?["url"] as? String) ?? {
+                    if let p = parsed?["path"] as? String, p.hasPrefix("/") { return "https://max.ru\(p)" }
+                    return ""
+                }()
+                guard !rawUrl.isEmpty else { return }
+                let low = rawUrl.lowercased()
+                let isAuthFlow = low.contains("esia") || low.contains("gosuslugi") || low.contains("digital-id") || low.contains("digitalid") || low.contains("oauth")
+                if isAuthFlow, let safeUrl = sanitizeIosMiniAppUrl(rawUrl) {
+                    DispatchQueue.main.async { self.webView?.load(URLRequest(url: safeUrl)) }
+                } else if isIosFluxInAppMaxLink(rawUrl) {
                     if hasUserInteracted {
                         DispatchQueue.main.async {
                             self.onClose()
-                            self.onOpenInAppLink(linkStr)
+                            self.onOpenInAppLink(rawUrl)
                         }
                     }
-                } else if let safeUrl = sanitizeIosMiniAppUrl(linkStr) {
+                } else if let safeUrl = sanitizeIosMiniAppUrl(rawUrl) {
                     DispatchQueue.main.async { UIApplication.shared.open(safeUrl) }
                 }
+            default:
+                break
             }
         }
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onOpenInAppLink: onOpenInAppLink, onClose: onClose)
+        Coordinator(bridgeConfigJson: bridgeConfigJson, onOpenInAppLink: onOpenInAppLink, onClose: onClose)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -2676,6 +2944,15 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
         config.allowsInlineMediaPlayback = true
         let controller = WKUserContentController()
         controller.add(context.coordinator, name: "WebViewHandler")
+
+        let spoofedVersion: String = {
+            if let data = bridgeConfigJson.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let v = obj["version"] as? String, !v.isEmpty {
+                return v
+            }
+            return "26.37.1"
+        }()
 
         let b64 = Data(bridgeConfigJson.utf8).base64EncodedString()
         let bridgeScript = """
@@ -2690,23 +2967,77 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
                 }
               } catch(e) {}
             };
+            var listeners = {};
+            window.__maxEmitEvent = function(ev, payload) {
+              try {
+                var arr = listeners[ev] || [];
+                for (var i = 0; i < arr.length; i++) { try { arr[i](payload); } catch(e) {} }
+              } catch(e) {}
+              try {
+                window.dispatchEvent(new CustomEvent('max:webapp:' + ev, { detail: payload || {} }));
+              } catch(e) {}
+            };
+            if (!window.WebView) {
+              window.WebView = {
+                _handlers: {},
+                receiveEvent: function(ev, payload) {
+                  var parsed = typeof payload === 'string' ? (function(){try{return JSON.parse(payload);}catch(e){return {};}})() : (payload || {});
+                  var arr = this._handlers[ev] || [];
+                  for (var i = 0; i < arr.length; i++) { try { arr[i](ev, parsed); } catch(e) {} }
+                },
+                onEvent: function(ev, cb) { this._handlers[ev] = this._handlers[ev] || []; this._handlers[ev].push(cb); },
+                offEvent: function(ev, cb) { this._handlers[ev] = (this._handlers[ev] || []).filter(function(f){ return f !== cb; }); },
+                postEvent: function(ev, cb, data) { post(ev, data); if (typeof cb === 'function') cb(); }
+              };
+            }
             window.WebViewHandler = window.WebViewHandler || { postEvent: post };
+            var storage = {
+              setItem: function(k, v, cb) { try { localStorage.setItem('max_wa_' + k, String(v)); if (cb) cb(null, true); } catch(e) { if (cb) cb(e); } },
+              getItem: function(k, cb) { try { var v = localStorage.getItem('max_wa_' + k); if (cb) cb(null, v); return v; } catch(e) { if (cb) cb(e); return null; } },
+              removeItem: function(k, cb) { try { localStorage.removeItem('max_wa_' + k); if (cb) cb(null, true); } catch(e) { if (cb) cb(e); } }
+            };
+            var canonicalInit = cfg.initDataRaw || cfg.initData || '';
+            var devId = cfg.device_id || cfg.deviceId || '';
             var api = {
-              initData: cfg.initData || '',
+              initData: canonicalInit,
+              initDataRaw: canonicalInit,
               initDataUnsafe: { user: cfg.user, chat: cfg.chat, auth_date: cfg.auth_date || Math.floor(Date.now()/1000), start_param: cfg.start_param || '' },
+              deviceId: devId,
               platform: 'ios',
-              version: '7.10',
+              version: cfg.version || '\(spoofedVersion)',
               colorScheme: cfg.colorScheme || 'light',
               themeParams: cfg.themeParams || {},
               isExpanded: true,
+              viewportHeight: window.innerHeight,
+              viewportStableHeight: window.innerHeight,
               ready: function() { post('WebAppReady', {}); },
               expand: function() { post('WebAppExpand', {}); },
               close: function() { post('WebAppClose', {}); },
               openLink: function(u) { post('WebAppOpenLink', { url: String(u || '') }); },
-              openMaxLink: function(u) { post('WebAppOpenLink', { url: String(u || '') }); },
-              BackButton: { isVisible: false, show: function(){}, hide: function(){}, onClick: function(){}, offClick: function(){} },
+              openMaxLink: function(u) { post('WebAppOpenMaxLink', { url: String(u || '') }); },
+              shareContent: function(d) { post('WebAppShare', d || {}); },
+              onEvent: function(ev, cb) { listeners[ev] = listeners[ev] || []; listeners[ev].push(cb); },
+              offEvent: function(ev, cb) { listeners[ev] = (listeners[ev] || []).filter(function(f){ return f !== cb; }); },
+              DeviceStorage: storage,
+              SecureStorage: storage,
+              CloudStorage: storage,
+              BiometricManager: {
+                isInited: true,
+                isBiometricAvailable: false,
+                biometricType: 'unknown',
+                isAccessRequested: false,
+                isAccessGranted: false,
+                isBiometricTokenSaved: false,
+                deviceId: devId,
+                init: function(cb) { post('WebAppBiometryGetInfo', {}); if (cb) cb(); return this; }
+              },
+              BackButton: { isVisible: false, show: function(){ post('WebAppSetupBackButton', { is_visible: true }); }, hide: function(){ post('WebAppSetupBackButton', { is_visible: false }); }, onClick: function(cb){ listeners.backButtonClicked = listeners.backButtonClicked || []; listeners.backButtonClicked.push(cb); }, offClick: function(){} },
               MainButton: { text: '', isVisible: false, show: function(){}, hide: function(){}, setText: function(){}, onClick: function(){}, offClick: function(){} },
-              HapticFeedback: { impactOccurred: function(){}, notificationOccurred: function(){}, selectionChanged: function(){} }
+              HapticFeedback: {
+                impactOccurred: function(s){ post('WebAppHapticFeedback', { type: 'impact', impact_style: s || 'medium' }); },
+                notificationOccurred: function(t){ post('WebAppHapticFeedback', { type: 'notification', notification_type: t || 'success' }); },
+                selectionChanged: function(){ post('WebAppHapticFeedback', { type: 'selection_change' }); }
+              }
             };
             if (!window.WebApp) { window.WebApp = api; }
             if (!window.MaxWebApp) { window.MaxWebApp = window.WebApp; }
@@ -2719,13 +3050,15 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
         config.userContentController = controller
 
         let webView = WKWebView(frame: .zero, configuration: config)
+        context.coordinator.webView = webView
         webView.navigationDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
         let interactionTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleWebViewInteraction))
         interactionTap.cancelsTouchesInView = false
         interactionTap.delegate = context.coordinator
         webView.addGestureRecognizer(interactionTap)
-        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MaxApp/26.37.1 Flux/1.0"
+        // Spoof official iOS MAX WebView User-Agent (no third-party client identifiers)
+        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MaxApp/\(spoofedVersion)"
         if let safeUrl = sanitizeIosMiniAppUrl(urlString) {
             webView.load(URLRequest(url: safeUrl))
         }

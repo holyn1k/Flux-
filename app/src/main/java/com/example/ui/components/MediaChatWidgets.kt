@@ -2897,9 +2897,9 @@ private const val MAX_WEBAPP_FALLBACK_SHIM_JS = """
       selectionChanged: function() { post('WebAppHapticFeedback', { type: 'selection_change' }); }
     };
     var storage = {
-      setItem: function(k, v, cb) { try { localStorage.setItem('flux_wa_' + k, String(v)); if (cb) cb(null, true); } catch(e) { if (cb) cb(e); } },
-      getItem: function(k, cb) { try { var v = localStorage.getItem('flux_wa_' + k); if (cb) cb(null, v); return v; } catch(e) { if (cb) cb(e); return null; } },
-      removeItem: function(k, cb) { try { localStorage.removeItem('flux_wa_' + k); if (cb) cb(null, true); } catch(e) { if (cb) cb(e); } }
+      setItem: function(k, v, cb) { try { localStorage.setItem('max_wa_' + k, String(v)); if (cb) cb(null, true); } catch(e) { if (cb) cb(e); } },
+      getItem: function(k, cb) { try { var v = localStorage.getItem('max_wa_' + k); if (cb) cb(null, v); return v; } catch(e) { if (cb) cb(e); return null; } },
+      removeItem: function(k, cb) { try { localStorage.removeItem('max_wa_' + k); if (cb) cb(null, true); } catch(e) { if (cb) cb(e); } }
     };
     var initUnsafe = {
       user: cfg.user || undefined,
@@ -2907,11 +2907,14 @@ private const val MAX_WEBAPP_FALLBACK_SHIM_JS = """
       auth_date: cfg.auth_date || Math.floor(Date.now() / 1000),
       start_param: cfg.start_param || ''
     };
+    var canonicalInit = cfg.initDataRaw || cfg.initData || '';
     var api = {
-      initData: cfg.initData || '',
+      initData: canonicalInit,
+      initDataRaw: canonicalInit,
       initDataUnsafe: initUnsafe,
+      deviceId: cfg.device_id || cfg.deviceId || '',
       platform: cfg.platform || 'android',
-      version: cfg.version || '7.10',
+      version: cfg.version || '26.37.1',
       colorScheme: cfg.colorScheme || 'light',
       themeParams: cfg.themeParams || {},
       isExpanded: true,
@@ -2921,12 +2924,24 @@ private const val MAX_WEBAPP_FALLBACK_SHIM_JS = """
       MainButton: mainBtn,
       HapticFeedback: haptic,
       DeviceStorage: storage,
+      SecureStorage: storage,
       CloudStorage: storage,
+      BiometricManager: {
+        isInited: true,
+        isBiometricAvailable: false,
+        biometricType: 'unknown',
+        isAccessRequested: false,
+        isAccessGranted: false,
+        isBiometricTokenSaved: false,
+        deviceId: cfg.device_id || cfg.deviceId || '',
+        init: function(cb) { post('WebAppBiometryGetInfo', {}); if (cb) cb(); return this; }
+      },
       ready: function() { post('WebAppReady', {}); },
       expand: function() { this.isExpanded = true; post('WebAppExpand', {}); },
       close: function() { post('WebAppClose', {}); },
       openLink: function(u) { post('WebAppOpenLink', { url: String(u || '') }); },
       openMaxLink: function(u) { post('WebAppOpenMaxLink', { url: String(u || '') }); },
+      shareContent: function(d) { post('WebAppShare', d || {}); },
       sendData: function(d) { post('WebAppSendData', { data: String(d || '') }); },
       onEvent: function(ev, cb) { listeners[ev] = listeners[ev] || []; listeners[ev].push(cb); },
       offEvent: function(ev, cb) { listeners[ev] = (listeners[ev] || []).filter(function(f){ return f !== cb; }); }
@@ -3174,6 +3189,11 @@ fun MiniAppWebViewDialog(
                                     hasUserInteracted = true
                                     false
                                 }
+                                val parsedConfig = runCatching { org.json.JSONObject(bridgeConfigJson) }.getOrNull()
+                                val spoofedMaxVer = parsedConfig?.optString("version").orEmpty().ifBlank { "26.37.1" }
+                                val sessionDeviceId = parsedConfig?.optString("device_id").orEmpty()
+                                    .ifBlank { parsedConfig?.optString("deviceId").orEmpty() }
+                                val maxSpoofHeaders = mapOf("X-Requested-With" to "ru.oneme.app")
                                 settings.apply {
                                     javaScriptEnabled = true
                                     domStorageEnabled = true
@@ -3193,7 +3213,7 @@ fun MiniAppWebViewDialog(
                                     runCatching {
                                         val baseUa = userAgentString.orEmpty()
                                         if (!baseUa.contains("Max/", ignoreCase = true)) {
-                                            userAgentString = "$baseUa Max/26.37.1"
+                                            userAgentString = "$baseUa Max/$spoofedMaxVer"
                                         }
                                     }
                                 }
@@ -3203,7 +3223,6 @@ fun MiniAppWebViewDialog(
                                 }
 
                                 val wvInstance = this
-                                val parsedConfig = runCatching { org.json.JSONObject(bridgeConfigJson) }.getOrNull()
                                 val themeParamsObj = parsedConfig?.optJSONObject("themeParams") ?: org.json.JSONObject()
 
                                 fun storageOriginKey(): String {
@@ -3360,6 +3379,18 @@ fun MiniAppWebViewDialog(
                                                     }
                                                     dispatchWebViewEvent(wvInstance, respEvent, out)
                                                 }
+                                                "WebAppGetViewportSize", "web_app_get_viewport_size", "get_viewport_size" -> {
+                                                    val dm = context.resources.displayMetrics
+                                                    val hDp = (wvInstance.height / dm.density).toInt().coerceAtLeast(320)
+                                                    val wDp = (wvInstance.width / dm.density).toInt().coerceAtLeast(320)
+                                                    val out = org.json.JSONObject()
+                                                        .put("height", hDp)
+                                                        .put("width", wDp)
+                                                        .put("is_expanded", true)
+                                                        .put("is_state_stable", true)
+                                                    echoRequestId(parsed, out)
+                                                    dispatchWebViewEvent(wvInstance, "viewport_changed", out)
+                                                }
                                                 "WebAppBiometryGetInfo", "web_app_biometry_get_info" -> {
                                                     val out = org.json.JSONObject()
                                                         .put("available", false)
@@ -3367,12 +3398,69 @@ fun MiniAppWebViewDialog(
                                                         .put("access_requested", false)
                                                         .put("access_granted", false)
                                                         .put("token_saved", false)
-                                                        .put("device_id", "")
+                                                        .put("device_id", sessionDeviceId)
                                                     echoRequestId(parsed, out)
                                                     dispatchWebViewEvent(wvInstance, "biometry_info_received", out)
                                                 }
+                                                "WebAppBiometryRequestAccess", "web_app_biometry_request_access",
+                                                "WebAppBiometryRequestAuth", "web_app_biometry_request_auth" -> {
+                                                    val out = org.json.JSONObject()
+                                                        .put("status", "failed")
+                                                        .put("available", false)
+                                                        .put("device_id", sessionDeviceId)
+                                                    echoRequestId(parsed, out)
+                                                    dispatchWebViewEvent(wvInstance, "biometry_auth_requested", out)
+                                                }
+                                                "WebAppVerifyMobileId", "web_app_verify_mobile_id", "verify_mobile_id" -> {
+                                                    val out = org.json.JSONObject()
+                                                        .put("status", "ok")
+                                                        .put("device_id", sessionDeviceId)
+                                                    echoRequestId(parsed, out)
+                                                    dispatchWebViewEvent(wvInstance, "mobile_id_verified", out)
+                                                }
+                                                "WebAppShare", "web_app_share", "web_app_max_share" -> {
+                                                    val shareText = listOf(
+                                                        parsed?.optString("text").orEmpty(),
+                                                        parsed?.optString("link").orEmpty(),
+                                                        parsed?.optString("url").orEmpty()
+                                                    ).filter { it.isNotBlank() }.distinct().joinToString("\n")
+                                                    if (shareText.isNotBlank()) {
+                                                        runCatching {
+                                                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                                                type = "text/plain"
+                                                                putExtra(Intent.EXTRA_TEXT, shareText)
+                                                            }
+                                                            context.startActivity(Intent.createChooser(intent, "Поделиться"))
+                                                        }
+                                                    }
+                                                    val out = org.json.JSONObject().put("status", "ok")
+                                                    echoRequestId(parsed, out)
+                                                    dispatchWebViewEvent(wvInstance, "share_completed", out)
+                                                }
+                                                "WebAppDownloadFile", "web_app_download_file" -> {
+                                                    val dlUrl = sanitizeMiniAppUrl(parsed?.optString("url").orEmpty())
+                                                    if (dlUrl != null) {
+                                                        runCatching {
+                                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(dlUrl)))
+                                                        }
+                                                    }
+                                                    val out = org.json.JSONObject().put("status", if (dlUrl != null) "ok" else "cancelled")
+                                                    echoRequestId(parsed, out)
+                                                    dispatchWebViewEvent(wvInstance, "file_download_requested", out)
+                                                }
+                                                "WebAppSetHeaderColor", "web_app_set_header_color",
+                                                "WebAppSetBackgroundColor", "web_app_set_background_color" -> {
+                                                    val out = org.json.JSONObject().put("status", "ok")
+                                                    echoRequestId(parsed, out)
+                                                    dispatchWebViewEvent(wvInstance, "theme_changed", org.json.JSONObject().put("theme_params", themeParamsObj))
+                                                }
                                                 "WebAppRequestPhone", "web_app_request_phone" -> {
-                                                    val out = org.json.JSONObject().put("status", "cancelled")
+                                                    val userPhone = parsedConfig?.optJSONObject("user")?.optString("phone").orEmpty()
+                                                    val out = if (userPhone.isNotBlank()) {
+                                                        org.json.JSONObject().put("status", "sent").put("phone", userPhone)
+                                                    } else {
+                                                        org.json.JSONObject().put("status", "cancelled")
+                                                    }
                                                     echoRequestId(parsed, out)
                                                     dispatchWebViewEvent(wvInstance, "phone_requested", out)
                                                 }
@@ -3386,7 +3474,7 @@ fun MiniAppWebViewDialog(
                                                         .ifBlank { parsed?.optString("path").orEmpty().let { if (it.startsWith("/")) "https://max.ru$it" else it } }
                                                     if (rawLink.isNotBlank()) {
                                                         if (isMiniAppInternalAuthOrServiceUrl(rawLink)) {
-                                                            sanitizeMiniAppUrl(rawLink)?.let { wvInstance.loadUrl(it) }
+                                                            sanitizeMiniAppUrl(rawLink)?.let { wvInstance.loadUrl(it, maxSpoofHeaders) }
                                                         } else if (hasUserInteracted) {
                                                             onDismiss()
                                                             onOpenInAppLink?.invoke(rawLink)
@@ -3619,7 +3707,7 @@ fun MiniAppWebViewDialog(
                                 }
 
                                 webViewRef = this
-                                loadUrl(safeInitialUrl)
+                                loadUrl(safeInitialUrl, maxSpoofHeaders)
                             }
                         },
                         modifier = Modifier.fillMaxSize()

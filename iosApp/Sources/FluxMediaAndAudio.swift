@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import AVFoundation
+import AVFAudio
 import Security
 import FluxShared
 
@@ -1449,52 +1450,108 @@ final class FluxVoiceRecorderController: ObservableObject {
     private var outputUrl: URL? = nil
     private var timer: Timer? = nil
     private var startDate: Date? = nil
+    private var startToken: UUID? = nil
 
-    func startRecording(onPermissionDenied: @escaping () -> Void) {
-        AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
-            Task { @MainActor in
-                guard let self else { return }
-                guard granted else {
-                    onPermissionDenied()
-                    return
+    nonisolated private static func requestRecordPermissionAsync() async -> Bool {
+        if #available(iOS 17.0, *) {
+            return await AVAudioApplication.requestRecordPermission()
+        } else {
+            return await withCheckedContinuation { cont in
+                AVAudioSession.sharedInstance().requestRecordPermission { granted in
+                    cont.resume(returning: granted)
                 }
-                self.beginSessionRecording()
             }
         }
     }
 
-    private func beginSessionRecording() {
+    func startRecording(onPermissionDenied: @escaping () -> Void) {
+        let token = UUID()
+        startToken = token
+        Task { @MainActor [weak self] in
+            let granted = await Self.requestRecordPermissionAsync()
+            guard let self, self.startToken == token else { return }
+            guard granted else {
+                self.startToken = nil
+                onPermissionDenied()
+                return
+            }
+            self.beginSessionRecording(token: token)
+        }
+    }
+
+    private func beginSessionRecording(token: UUID) {
+        guard startToken == token else { return }
+        // Stop any active voice playback before switching audio session category to playAndRecord.
+        FluxVoicePlayerManager.shared.stop()
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
+            do {
+                try session.setCategory(
+                    .playAndRecord,
+                    mode: .default,
+                    options: [.defaultToSpeaker, .allowBluetooth]
+                )
+            } catch {
+                try session.setCategory(
+                    .playAndRecord,
+                    mode: .default,
+                    options: [.defaultToSpeaker]
+                )
+            }
             try session.setActive(true)
 
-            let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
-            let dir = caches.appendingPathComponent("flux_voice_rec", isDirectory: true)
+            let baseDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
+            let dir = baseDir.appendingPathComponent("flux_voice_rec", isDirectory: true)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let url = dir.appendingPathComponent("voice_\(Int(Date().timeIntervalSince1970)).m4a")
+            let url = dir.appendingPathComponent("voice_\(Int(Date().timeIntervalSince1970 * 1000)).m4a")
 
-            let settings: [String: Any] = [
-                AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
-                AVSampleRateKey: 24000,
-                AVNumberOfChannelsKey: 1,
-                AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
-                AVEncoderBitRateKey: 32000
+            let candidateSettings: [[String: Any]] = [
+                [
+                    AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+                    AVSampleRateKey: 44100.0,
+                    AVNumberOfChannelsKey: 1,
+                    AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
+                    AVEncoderBitRateKey: 64000
+                ],
+                [
+                    AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+                    AVSampleRateKey: 16000.0,
+                    AVNumberOfChannelsKey: 1,
+                    AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue,
+                    AVEncoderBitRateKey: 32000
+                ]
             ]
-            let rec = try AVAudioRecorder(url: url, settings: settings)
-            rec.isMeteringEnabled = true
-            rec.prepareToRecord()
-            rec.record()
+
+            var startedRec: AVAudioRecorder? = nil
+            for settings in candidateSettings {
+                if FileManager.default.fileExists(atPath: url.path) {
+                    try? FileManager.default.removeItem(at: url)
+                }
+                if let candidate = try? AVAudioRecorder(url: url, settings: settings) {
+                    candidate.isMeteringEnabled = true
+                    if candidate.prepareToRecord(), candidate.record() {
+                        startedRec = candidate
+                        break
+                    }
+                }
+            }
+
+            guard let rec = startedRec else {
+                cancelRecording()
+                return
+            }
 
             recorder = rec
             outputUrl = url
             startDate = Date()
             elapsedSec = 0
+            amplitude = 0.2
             isRecording = true
 
             timer?.invalidate()
             timer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
-                Task { @MainActor in
+                Task { @MainActor [weak self] in
                     guard let self, let r = self.recorder, r.isRecording else { return }
                     r.updateMeters()
                     let db = r.averagePower(forChannel: 0)
@@ -1511,27 +1568,42 @@ final class FluxVoiceRecorderController: ObservableObject {
     }
 
     func stopAndCollect() -> (data: Data, durationSec: Int, localPath: String)? {
+        startToken = nil
         timer?.invalidate()
         timer = nil
-        let dur = max(1, elapsedSec)
+        let elapsedExact = startDate.map { Date().timeIntervalSince($0) } ?? Double(elapsedSec)
+        let dur = max(1, Int(ceil(elapsedExact)))
+        let wasRecording = recorder != nil && isRecording
         recorder?.stop()
         recorder = nil
+        startDate = nil
         isRecording = false
         elapsedSec = 0
         amplitude = 0.2
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
 
-        guard let url = outputUrl, let data = try? Data(contentsOf: url), !data.isEmpty else {
+        guard wasRecording,
+              elapsedExact >= 0.25,
+              let url = outputUrl,
+              let data = try? Data(contentsOf: url),
+              data.count > 128 else {
+            if let url = outputUrl {
+                try? FileManager.default.removeItem(at: url)
+            }
+            outputUrl = nil
             return nil
         }
+        outputUrl = nil
         return (data, dur, url.path)
     }
 
     func cancelRecording() {
+        startToken = nil
         timer?.invalidate()
         timer = nil
         recorder?.stop()
         recorder = nil
+        startDate = nil
         if let url = outputUrl {
             try? FileManager.default.removeItem(at: url)
         }
@@ -1539,6 +1611,7 @@ final class FluxVoiceRecorderController: ObservableObject {
         isRecording = false
         elapsedSec = 0
         amplitude = 0.2
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 }
 

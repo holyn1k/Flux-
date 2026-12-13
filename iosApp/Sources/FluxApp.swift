@@ -33,7 +33,9 @@ final class FluxIosAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
             options: []
         )
         center.setNotificationCategories([messageCategory])
-        center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        Task {
+            _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+        }
 
         BGTaskScheduler.shared.register(forTaskWithIdentifier: fluxBgRefreshTaskId, using: nil) { [weak self] task in
             guard let refreshTask = task as? BGAppRefreshTask else {
@@ -42,8 +44,20 @@ final class FluxIosAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
             }
             self?.handleAppRefresh(task: refreshTask)
         }
-        Task { @MainActor in
-            FluxIosBackgroundKeepAlive.shared.restoreOnLaunch()
+
+        // Apple requires CoreLocation updates to be re-armed synchronously inside
+        // didFinishLaunchingWithOptions on cold start, crash relaunch, or background .location wakes.
+        let isLocationWake = launchOptions?[.location] != nil
+        MainActor.assumeIsolated {
+            let sharedClient = FluxMaxClient.shared
+            self.maxClient = sharedClient
+            FluxIosBackgroundKeepAlive.shared.restoreOnLaunch(fromLocationWake: isLocationWake)
+            if isLocationWake || FluxIosBackgroundKeepAlive.shared.isEnabled {
+                sharedClient.start()
+                if isLocationWake || application.applicationState == .background {
+                    sharedClient.onAppEnteredBackground()
+                }
+            }
         }
         return true
     }
@@ -57,7 +71,11 @@ final class FluxIosAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
     private func handleAppRefresh(task: BGAppRefreshTask) {
         scheduleBackgroundRefresh()
         let workTask = Task { @MainActor in
-            let ok = await (self.maxClient?.performBackgroundSync() ?? false)
+            let client = self.maxClient ?? FluxMaxClient.shared
+            self.maxClient = client
+            client.start()
+            FluxIosBackgroundKeepAlive.shared.refreshStatus()
+            let ok = await client.performBackgroundSync()
             task.setTaskCompleted(success: ok)
         }
         task.expirationHandler = {
@@ -90,14 +108,18 @@ final class FluxIosAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
             let replyText = textResponse.userText.trimmingCharacters(in: .whitespacesAndNewlines)
             if chatId != 0 && !replyText.isEmpty {
                 Task { @MainActor in
-                    _ = await self.maxClient?.sendQuickReplyFromNotification(chatId: chatId, text: replyText)
+                    let client = self.maxClient ?? FluxMaxClient.shared
+                    client.start()
+                    _ = await client.sendQuickReplyFromNotification(chatId: chatId, text: replyText)
                     completionHandler()
                 }
                 return
             }
         } else if response.actionIdentifier == "FLUX_MARK_READ_ACTION", chatId != 0 {
             Task { @MainActor in
-                self.maxClient?.markChatRead(chatId: chatId)
+                let client = self.maxClient ?? FluxMaxClient.shared
+                client.start()
+                client.markChatRead(chatId: chatId)
                 completionHandler()
             }
             return
@@ -110,7 +132,7 @@ final class FluxIosAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
 struct FluxApp: App {
     @UIApplicationDelegateAdaptor(FluxIosAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
-    @StateObject private var maxClient = FluxMaxClient()
+    @StateObject private var maxClient = FluxMaxClient.shared
 
     var body: some Scene {
         WindowGroup {
@@ -137,12 +159,14 @@ struct FluxApp: App {
                 maxClient.onAppBecameActive()
                 FluxAppLockManager.shared.onAppBecameActive()
                 maxClient.consumePendingSharePasteboardIfAny()
+            case .inactive:
+                FluxIosBackgroundKeepAlive.shared.prepareForBackgroundTransition()
             case .background:
                 FluxIosBackgroundKeepAlive.shared.ensureRunningInBackground()
                 maxClient.onAppEnteredBackground()
                 FluxAppLockManager.shared.onAppEnteredBackground()
                 appDelegate.scheduleBackgroundRefresh()
-            default:
+            @unknown default:
                 break
             }
         }

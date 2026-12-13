@@ -777,47 +777,130 @@ object MaxMappers {
 
     /**
      * Parses common Telegram/MAX inline markdown tokens (**bold**, *italic*, __underline__,
-     * ~~strike~~, `code`, ||spoiler||) into clean display text + MaxTextEntity spans.
+     * ~~strike~~, `code`, ||spoiler||) — including multiline and nested/combined styles
+     * (e.g. ***bold italic***, **__bold underline__**) — into clean display text + MaxTextEntity spans.
      * Skips Flux GIF markers so URLs are never mangled.
      */
     fun parseMarkdownEntities(rawText: String): Pair<String, List<MaxTextEntity>> {
         if (rawText.isEmpty() || FluxGifProtocol.isGifMessage(rawText)) {
             return rawText to emptyList()
         }
-        val tokenRegex = Regex(
-            """(\*\*([^\n*]+?)\*\*|__([^\n_]+?)__|~~([^\n~]+?)~~|\|\|([^\n|]+?)\|\||`([^\n`]+?)`|(?<!\*)\*([^\n*]+?)\*(?!\*))"""
+
+        data class SpanSpec(val marker: String, val kind: MaxTextEntityKind)
+
+        // Order matters: longest/double markers before single markers.
+        val specs = listOf(
+            SpanSpec("**", MaxTextEntityKind.BOLD),
+            SpanSpec("__", MaxTextEntityKind.UNDERLINE),
+            SpanSpec("~~", MaxTextEntityKind.STRIKETHROUGH),
+            SpanSpec("||", MaxTextEntityKind.SPOILER),
+            SpanSpec("`", MaxTextEntityKind.CODE),
+            SpanSpec("*", MaxTextEntityKind.ITALIC)
         )
-        val out = StringBuilder()
+
+        val currentChars = StringBuilder(rawText)
         val entities = mutableListOf<MaxTextEntity>()
-        var cursor = 0
-        for (match in tokenRegex.findAll(rawText)) {
-            val range = match.range
-            if (range.first < cursor) continue
-            if (range.first > cursor) {
-                out.append(rawText.substring(cursor, range.first))
+
+        fun shiftEntitiesAfterRemoval(removalPos: Int, removedLen: Int) {
+            for (i in entities.indices) {
+                val e = entities[i]
+                val eStart = e.offset
+                val eEnd = e.offset + e.length
+                val remEnd = removalPos + removedLen
+                val newStart = when {
+                    eStart >= remEnd -> eStart - removedLen
+                    eStart > removalPos -> removalPos
+                    else -> eStart
+                }
+                val newEnd = when {
+                    eEnd >= remEnd -> eEnd - removedLen
+                    eEnd > removalPos -> removalPos
+                    else -> eEnd
+                }
+                entities[i] = e.copy(offset = newStart, length = (newEnd - newStart).coerceAtLeast(0))
             }
-            val full = match.value
-            val (kind, inner) = when {
-                full.startsWith("**") && full.endsWith("**") -> MaxTextEntityKind.BOLD to full.substring(2, full.length - 2)
-                full.startsWith("__") && full.endsWith("__") -> MaxTextEntityKind.UNDERLINE to full.substring(2, full.length - 2)
-                full.startsWith("~~") && full.endsWith("~~") -> MaxTextEntityKind.STRIKETHROUGH to full.substring(2, full.length - 2)
-                full.startsWith("||") && full.endsWith("||") -> MaxTextEntityKind.SPOILER to full.substring(2, full.length - 2)
-                full.startsWith("`") && full.endsWith("`") -> MaxTextEntityKind.CODE to full.substring(1, full.length - 1)
-                full.startsWith("*") && full.endsWith("*") -> MaxTextEntityKind.ITALIC to full.substring(1, full.length - 1)
-                else -> null to full
-            }
-            val startOffset = out.length
-            out.append(inner)
-            if (kind != null && inner.isNotEmpty()) {
-                entities.add(MaxTextEntity(offset = startOffset, length = inner.length, kind = kind))
-            }
-            cursor = range.last + 1
         }
-        if (entities.isEmpty()) return rawText to emptyList()
-        if (cursor < rawText.length) {
-            out.append(rawText.substring(cursor))
+
+        // Up to 4 passes handle nested combinations like **__~~text~~__** cleanly.
+        for (pass in 0 until 4) {
+            var changed = false
+            for (spec in specs) {
+                val m = spec.marker
+                val mLen = m.length
+                var searchFrom = 0
+                while (searchFrom < currentChars.length) {
+                    val openIdx = currentChars.indexOf(m, searchFrom)
+                    if (openIdx < 0) break
+                    // For single '*', don't match part of '**'
+                    if (m == "*" && (
+                            (openIdx > 0 && currentChars[openIdx - 1] == '*') ||
+                            (openIdx + 1 < currentChars.length && currentChars[openIdx + 1] == '*')
+                        )
+                    ) {
+                        searchFrom = openIdx + 1
+                        continue
+                    }
+                    // For single '`', don't match triple code fence
+                    if (m == "`" && openIdx + 2 < currentChars.length &&
+                        currentChars[openIdx + 1] == '`' && currentChars[openIdx + 2] == '`'
+                    ) {
+                        searchFrom = openIdx + 3
+                        continue
+                    }
+                    var closeSearch = openIdx + mLen
+                    var closeIdx = -1
+                    while (closeSearch < currentChars.length) {
+                        val cand = currentChars.indexOf(m, closeSearch)
+                        if (cand < 0) break
+                        if (m == "*" && (
+                                (cand > 0 && currentChars[cand - 1] == '*') ||
+                                (cand + 1 < currentChars.length && currentChars[cand + 1] == '*')
+                            )
+                        ) {
+                            closeSearch = cand + 1
+                            continue
+                        }
+                        if (cand > openIdx + mLen) {
+                            closeIdx = cand
+                            break
+                        }
+                        closeSearch = cand + 1
+                    }
+                    if (closeIdx < 0) {
+                        searchFrom = openIdx + mLen
+                        continue
+                    }
+                    val innerLen = closeIdx - (openIdx + mLen)
+                    if (innerLen <= 0) {
+                        searchFrom = closeIdx + mLen
+                        continue
+                    }
+                    // Remove closing marker first, then opening marker, keeping offsets exact.
+                    currentChars.deleteRange(closeIdx, closeIdx + mLen)
+                    shiftEntitiesAfterRemoval(closeIdx, mLen)
+                    currentChars.deleteRange(openIdx, openIdx + mLen)
+                    shiftEntitiesAfterRemoval(openIdx, mLen)
+
+                    entities.add(
+                        MaxTextEntity(
+                            offset = openIdx,
+                            length = innerLen,
+                            kind = spec.kind
+                        )
+                    )
+                    changed = true
+                    searchFrom = openIdx + innerLen
+                }
+            }
+            if (!changed) break
         }
-        return out.toString() to entities
+
+        val cleaned = entities.filter { it.length > 0 && it.offset >= 0 && it.offset + it.length <= currentChars.length }
+            .distinctBy { Triple(it.offset, it.length, it.kind) }
+            .sortedWith(compareBy<MaxTextEntity> { it.offset }.thenByDescending { it.length })
+
+        if (cleaned.isEmpty()) return rawText to emptyList()
+        return currentChars.toString() to cleaned
     }
 
     private fun parseAttachmentsAndButtons(

@@ -449,6 +449,8 @@ struct FluxIosSharedPayload: Identifiable {
 
 @MainActor
 final class FluxMaxClient: ObservableObject {
+    static let shared = FluxMaxClient()
+
     private let engine = MaxClientEngine()
     private var watchers: [SharedCancellable] = []
     private var started = false
@@ -542,10 +544,12 @@ final class FluxMaxClient: ObservableObject {
             bgTaskId = .invalid
         }
         bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "FluxKeepAlive") { [weak self] in
-            guard let self else { return }
-            if self.bgTaskId != .invalid {
-                UIApplication.shared.endBackgroundTask(self.bgTaskId)
-                self.bgTaskId = .invalid
+            Task { @MainActor in
+                guard let self else { return }
+                if self.bgTaskId != .invalid {
+                    UIApplication.shared.endBackgroundTask(self.bgTaskId)
+                    self.bgTaskId = .invalid
+                }
             }
         }
     }
@@ -1005,7 +1009,9 @@ final class FluxMaxClient: ObservableObject {
     }
 
     private func requestLocalNotificationPermission() {
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        Task {
+            _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+        }
     }
 
     private func postLocalNotification(msg: MaxMessage) {
@@ -1419,18 +1425,68 @@ final class FluxMaxClient: ObservableObject {
         )
     }
 
-    func sendText(chatId: Int64, text: String, replyToId: Int64 = 0) async {
-        engine.sendTextSimple(chatId: chatId, text: text, replyToMessageId: replyToId, silent: false)
+    private static func toKotlinEntities(_ items: [FluxTextEntityItem]) -> [MaxTextEntity] {
+        items.map { item in
+            let kKind: MaxTextEntityKind
+            switch item.kind {
+            case .bold: kKind = .bold
+            case .italic: kKind = .italic
+            case .underline: kKind = .underline
+            case .strikethrough: kKind = .strikethrough
+            case .code: kKind = .code
+            case .spoiler: kKind = .spoiler
+            case .url: kKind = .url
+            }
+            return MaxTextEntity(
+                offset: Int32(item.offset),
+                length: Int32(item.length),
+                kind: kKind,
+                url: item.url
+            )
+        }
     }
 
-    func sendTextScheduledOrSilent(chatId: Int64, text: String, replyToId: Int64 = 0, silent: Bool = false, scheduledTimeMs: Int64 = 0) {
-        engine.sendTextScheduledOrSilent(
-            chatId: chatId,
-            text: text,
-            replyToMessageId: replyToId,
-            silent: silent,
-            scheduledTimeMs: scheduledTimeMs
-        )
+    func sendText(chatId: Int64, text: String, replyToId: Int64 = 0, entities: [FluxTextEntityItem] = []) async {
+        if entities.isEmpty {
+            engine.sendTextSimple(chatId: chatId, text: text, replyToMessageId: replyToId, silent: false)
+        } else {
+            engine.sendTextWithEntitiesSimple(
+                chatId: chatId,
+                text: text,
+                entities: Self.toKotlinEntities(entities),
+                replyToMessageId: replyToId,
+                silent: false,
+                scheduledTimeMs: 0
+            )
+        }
+    }
+
+    func sendTextScheduledOrSilent(
+        chatId: Int64,
+        text: String,
+        replyToId: Int64 = 0,
+        silent: Bool = false,
+        scheduledTimeMs: Int64 = 0,
+        entities: [FluxTextEntityItem] = []
+    ) {
+        if entities.isEmpty {
+            engine.sendTextScheduledOrSilent(
+                chatId: chatId,
+                text: text,
+                replyToMessageId: replyToId,
+                silent: silent,
+                scheduledTimeMs: scheduledTimeMs
+            )
+        } else {
+            engine.sendTextWithEntitiesSimple(
+                chatId: chatId,
+                text: text,
+                entities: Self.toKotlinEntities(entities),
+                replyToMessageId: replyToId,
+                silent: silent,
+                scheduledTimeMs: scheduledTimeMs
+            )
+        }
     }
 
     func requestVoiceTranscription(chatId: Int64, messageId: Int64, mediaId: Int64) {
@@ -1533,28 +1589,33 @@ final class FluxMaxClient: ObservableObject {
 
     func postPhotoStory(data: Data, caption: String) async -> Bool {
         authError = nil
-        let normalized = Self.normalizeStoryPhotoJpeg(data)
+        engine.keepAliveTick()
+        let prepared = await Task.detached(priority: .userInitiated) {
+            let norm = Self.normalizeStoryPhotoJpeg(data)
+            let kBytes = Self.toKotlinBytes(norm.data)
+            return (norm.data, norm.width, norm.height, kBytes)
+        }.value
+        engine.keepAliveTick()
         let fileName = "story_\(Int(Date().timeIntervalSince1970)).jpg"
-        let localPath = persistStoryFile(data: normalized.data, fileName: fileName)
-        let kBytes = Self.toKotlinBytes(normalized.data)
+        let localPath = persistStoryFile(data: prepared.0, fileName: fileName)
         return await withCheckedContinuation { cont in
             engine.postStoryBytesWithSizeAsync(
                 isVideo: false,
                 fileName: fileName,
                 mimeType: "image/jpeg",
-                bytes: kBytes,
+                bytes: prepared.3,
                 caption: caption,
                 localPath: localPath,
                 durationSec: 0,
-                width: Int32(normalized.width),
-                height: Int32(normalized.height)
+                width: Int32(prepared.1),
+                height: Int32(prepared.2)
             ) { posted in
                 cont.resume(returning: posted != nil)
             }
         }
     }
 
-    private static func normalizeStoryPhotoJpeg(_ rawData: Data) -> (data: Data, width: Int, height: Int) {
+    nonisolated private static func normalizeStoryPhotoJpeg(_ rawData: Data) -> (data: Data, width: Int, height: Int) {
         guard let image = UIImage(data: rawData) else { return (rawData, 1080, 1920) }
         let maxDim: CGFloat = 1920
         let size = image.size
@@ -1584,28 +1645,33 @@ final class FluxMaxClient: ObservableObject {
 
     func postVideoStory(data: Data, caption: String) async -> Bool {
         authError = nil
-        let prepared = await Self.normalizeStoryVideoMp4(data)
+        engine.keepAliveTick()
+        let prepared = await Task.detached(priority: .userInitiated) {
+            let norm = await Self.normalizeStoryVideoMp4(data)
+            let kBytes = Self.toKotlinBytes(norm.data)
+            return (norm.data, norm.width, norm.height, norm.durationSec, kBytes)
+        }.value
+        engine.keepAliveTick()
         let fileName = "story_\(Int(Date().timeIntervalSince1970)).mp4"
-        let localPath = persistStoryFile(data: prepared.data, fileName: fileName)
-        let kBytes = Self.toKotlinBytes(prepared.data)
+        let localPath = persistStoryFile(data: prepared.0, fileName: fileName)
         return await withCheckedContinuation { cont in
             engine.postStoryBytesWithSizeAsync(
                 isVideo: true,
                 fileName: fileName,
                 mimeType: "video/mp4",
-                bytes: kBytes,
+                bytes: prepared.4,
                 caption: caption,
                 localPath: localPath,
-                durationSec: Int32(max(1, prepared.durationSec)),
-                width: Int32(prepared.width),
-                height: Int32(prepared.height)
+                durationSec: Int32(max(1, prepared.3)),
+                width: Int32(prepared.1),
+                height: Int32(prepared.2)
             ) { posted in
                 cont.resume(returning: posted != nil)
             }
         }
     }
 
-    private static func normalizeStoryVideoMp4(_ rawData: Data) async -> (data: Data, width: Int, height: Int, durationSec: Int) {
+    nonisolated private static func normalizeStoryVideoMp4(_ rawData: Data) async -> (data: Data, width: Int, height: Int, durationSec: Int) {
         let tmpDir = FileManager.default.temporaryDirectory
         let token = UUID().uuidString
         // iOS PhotosPicker often hands back QuickTime .mov or HEVC streams; transcode to standard H.264 .mp4 for MAX.
@@ -2898,7 +2964,7 @@ final class FluxMaxClient: ObservableObject {
 
     // MARK: - Mappers
 
-    private static func toKotlinBytes(_ data: Data) -> KotlinByteArray {
+    nonisolated private static func toKotlinBytes(_ data: Data) -> KotlinByteArray {
         let kBytes = KotlinByteArray(size: Int32(data.count))
         data.withUnsafeBytes { rawBuf in
             let ptr = rawBuf.bindMemory(to: Int8.self)

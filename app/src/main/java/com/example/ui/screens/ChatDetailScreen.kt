@@ -13,6 +13,7 @@ import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Build
 import android.webkit.MimeTypeMap
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -647,33 +648,59 @@ fun ChatDetailScreen(
     }
 
     val startVoiceRecording = {
-        try {
-            val outDir = File(context.cacheDir, "flux_voice").apply { mkdirs() }
-            val outFile = File(outDir, "voice_${System.currentTimeMillis()}.m4a")
-            val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                MediaRecorder(context)
-            } else {
-                @Suppress("DEPRECATION")
-                MediaRecorder()
+        runCatching { recorder?.release() }
+        recorder = null
+        val outDir = File(context.cacheDir, "flux_voice").apply { mkdirs() }
+        val outFile = File(outDir, "voice_${System.currentTimeMillis()}.m4a")
+        val profiles = listOf(
+            Triple(MediaRecorder.AudioSource.MIC, 44100, 64000),
+            Triple(MediaRecorder.AudioSource.MIC, 16000, 32000),
+            Triple(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000, 32000)
+        )
+        var startedRecorder: MediaRecorder? = null
+        var lastError: Throwable? = null
+        for ((audioSource, sampleRate, bitRate) in profiles) {
+            var candidate: MediaRecorder? = null
+            try {
+                if (outFile.exists()) runCatching { outFile.delete() }
+                candidate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    MediaRecorder(context)
+                } else {
+                    @Suppress("DEPRECATION")
+                    MediaRecorder()
+                }
+                candidate.apply {
+                    setAudioSource(audioSource)
+                    setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                    setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                    setAudioChannels(1)
+                    setAudioEncodingBitRate(bitRate)
+                    setAudioSamplingRate(sampleRate)
+                    setOutputFile(outFile.absolutePath)
+                    prepare()
+                    start()
+                }
+                startedRecorder = candidate
+                break
+            } catch (t: Throwable) {
+                lastError = t
+                runCatching { candidate?.release() }
             }
-            mr.apply {
-                setAudioSource(MediaRecorder.AudioSource.MIC)
-                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setAudioEncodingBitRate(64000)
-                setAudioSamplingRate(44100)
-                setOutputFile(outFile.absolutePath)
-                prepare()
-                start()
-            }
-            recorder = mr
+        }
+        if (startedRecorder != null) {
+            recorder = startedRecorder
             recordedFilePath = outFile.absolutePath
             recordStartedAtMs = System.currentTimeMillis()
             isRecording = true
-        } catch (_: Exception) {
-            runCatching { recorder?.release() }
+        } else {
             recorder = null
+            recordedFilePath = null
             isRecording = false
+            Toast.makeText(
+                context,
+                "Не удалось начать запись голосового${lastError?.message?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""}",
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
@@ -683,12 +710,12 @@ fun ChatDetailScreen(
         recorder = null
         val path = recordedFilePath
         recordedFilePath = null
-        val dur = maxOf(recordSeconds, (elapsedMs / 1000L).toInt()).coerceAtLeast(1)
+        val dur = maxOf(recordSeconds, ((elapsedMs + 499L) / 1000L).toInt()).coerceAtLeast(1)
         isRecording = false
         var stoppedCleanly = false
         if (currentRecorder != null) {
             try {
-                if (elapsedMs >= 350L) {
+                if (elapsedMs >= 250L) {
                     currentRecorder.stop()
                     stoppedCleanly = true
                 }
@@ -699,10 +726,15 @@ fun ChatDetailScreen(
             }
         }
         val file = path?.let { File(it) }
-        if (send && stoppedCleanly && elapsedMs >= 450L && file != null && file.exists() && file.length() > 256L) {
+        if (send && stoppedCleanly && elapsedMs >= 300L && file != null && file.exists() && file.length() > 128L) {
             onSendVoiceFile(chatId, file.absolutePath, dur)
-        } else if (file != null && file.exists()) {
-            runCatching { file.delete() }
+        } else {
+            if (send && elapsedMs < 300L) {
+                Toast.makeText(context, "Удерживайте кнопку дольше для записи", Toast.LENGTH_SHORT).show()
+            }
+            if (file != null && file.exists()) {
+                runCatching { file.delete() }
+            }
         }
     }
 

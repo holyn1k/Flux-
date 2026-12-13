@@ -5,8 +5,8 @@ import UserNotifications
 
 /// iOS-only background keep-alive manager using CoreLocation (`allowsBackgroundLocationUpdates`,
 /// `pausesLocationUpdatesAutomatically = false`, `kCLDistanceFilterNone`, `CLBackgroundActivitySession` on iOS 17+,
-/// and `startMonitoringSignificantLocationChanges`) so iOS NEVER suspends location access when the app is fully
-/// backgrounded, keeping the MAX WebSocket alive and delivering instant local message notifications.
+/// and `startMonitoringSignificantLocationChanges`) so iOS keeps background execution & local notifications alive 24/7
+/// and automatically re-arms after app crashes or background `.location` relaunches.
 /// Coordinates are NEVER read, logged, stored, or transmitted anywhere.
 @MainActor
 final class FluxIosBackgroundKeepAlive: NSObject, ObservableObject, CLLocationManagerDelegate {
@@ -23,25 +23,87 @@ final class FluxIosBackgroundKeepAlive: NSObject, ObservableObject, CLLocationMa
     private var lastHeartbeatTime: TimeInterval = 0
     private var pendingUpgradeToAlways: Bool = false
     private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
+    private var retryWorkItem: DispatchWorkItem? = nil
+    private var lifecycleObservers: [NSObjectProtocol] = []
 
     var onHeartbeat: (() -> Void)?
 
     override private init() {
-        let savedEnabled = UserDefaults.standard.bool(forKey: Self.enabledKey)
-        self.isEnabled = savedEnabled
-        self.authorizationStatus = locationManager.authorizationStatus
+        let initialStatus = locationManager.authorizationStatus
+        let defaults = UserDefaults.standard
+        let resolvedEnabled: Bool
+        if let stored = defaults.object(forKey: Self.enabledKey) as? Bool {
+            resolvedEnabled = stored
+        } else if initialStatus == .authorizedAlways {
+            // Auto-recover 24/7 keep-alive if the user already granted "Always" permission
+            // (e.g. after a crash before UserDefaults flushed or reinstall with preserved TCC grant).
+            resolvedEnabled = true
+            defaults.set(true, forKey: Self.enabledKey)
+            defaults.synchronize()
+        } else {
+            resolvedEnabled = false
+        }
+
+        self.isEnabled = resolvedEnabled
+        self.authorizationStatus = initialStatus
         super.init()
 
         locationManager.delegate = self
+        configureLocationManager(allowBackground: resolvedEnabled)
+        registerLifecycleObservers()
+
+        if resolvedEnabled {
+            applyTrackingState(forceRestart: true)
+        }
+    }
+
+    private func registerLifecycleObservers() {
+        let nc = NotificationCenter.default
+        let activeObs = nc.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.authorizationStatus = self.locationManager.authorizationStatus
+                if self.isEnabled {
+                    // Refresh foreground CLBackgroundActivitySession and re-arm CoreLocation after every resume/crash recovery.
+                    self.ensureForegroundActivitySession()
+                    self.applyTrackingState(forceRestart: true)
+                }
+            }
+        }
+        let resignObs = nc.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.prepareForBackgroundTransition()
+            }
+        }
+        let bgObs = nc.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.ensureRunningInBackground()
+            }
+        }
+        lifecycleObservers = [activeObs, resignObs, bgObs]
+    }
+
+    private func configureLocationManager(allowBackground: Bool) {
         locationManager.activityType = .other
-        locationManager.desiredAccuracy = kCLLocationAccuracyKilometer
+        // HundredMeters + kCLDistanceFilterNone keeps iOS 17/18 background location sessions reliably active
+        // even when stationary, without pulling high-power GPS lock.
+        locationManager.desiredAccuracy = kCLLocationAccuracyHundredMeters
         locationManager.distanceFilter = kCLDistanceFilterNone
         locationManager.pausesLocationUpdatesAutomatically = false
         locationManager.showsBackgroundLocationIndicator = true
-
-        if savedEnabled {
-            applyTrackingState()
-        }
+        locationManager.allowsBackgroundLocationUpdates = allowBackground
     }
 
     var statusLabelRu: String {
@@ -66,10 +128,36 @@ final class FluxIosBackgroundKeepAlive: NSObject, ObservableObject, CLLocationMa
         authorizationStatus == .authorizedAlways
     }
 
-    func restoreOnLaunch() {
+    /// Must be called synchronously from `application(_:didFinishLaunchingWithOptions:)` so iOS immediately
+    /// latches CoreLocation updates on cold start, crash relaunch, or background `.location` wake.
+    func restoreOnLaunch(fromLocationWake: Bool = false) {
         authorizationStatus = locationManager.authorizationStatus
-        if isEnabled {
-            applyTrackingState()
+        if !isEnabled && (fromLocationWake || (UserDefaults.standard.object(forKey: Self.enabledKey) == nil && authorizationStatus == .authorizedAlways)) {
+            isEnabled = true
+            UserDefaults.standard.set(true, forKey: Self.enabledKey)
+            UserDefaults.standard.synchronize()
+        }
+        guard isEnabled else { return }
+
+        if UIApplication.shared.applicationState != .background {
+            ensureForegroundActivitySession()
+        }
+        applyTrackingState(forceRestart: true)
+
+        if fromLocationWake {
+            lastHeartbeatTime = Date().timeIntervalSince1970
+            onHeartbeat?()
+        }
+    }
+
+    /// Called on `willResignActive` / `.inactive` while still in foreground so `CLBackgroundActivitySession`
+    /// (iOS 17+) is guaranteed to be created before entering background.
+    func prepareForBackgroundTransition() {
+        authorizationStatus = locationManager.authorizationStatus
+        guard isEnabled else { return }
+        if authorizationStatus == .authorizedAlways || authorizationStatus == .authorizedWhenInUse {
+            ensureForegroundActivitySession()
+            startTracking(allowBackground: true, forceRestart: true)
         }
     }
 
@@ -81,20 +169,26 @@ final class FluxIosBackgroundKeepAlive: NSObject, ObservableObject, CLLocationMa
         // Keep process awake briefly while transitioning to background so location session latches cleanly.
         if bgTaskId == .invalid {
             bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "FluxBgLocationLatch") { [weak self] in
-                Task { @MainActor in
+                Task { @MainActor [weak self] in
                     self?.endBgTask()
                 }
             }
         }
 
-        if authorizationStatus == .authorizedAlways {
-            startTracking(allowBackground: true, forceRestart: false)
-        } else if authorizationStatus == .authorizedWhenInUse {
-            startTracking(allowBackground: true, forceRestart: false)
+        if authorizationStatus == .authorizedAlways || authorizationStatus == .authorizedWhenInUse {
+            startTracking(allowBackground: true, forceRestart: true)
         }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) { [weak self] in
             self?.endBgTask()
+        }
+    }
+
+    private func ensureForegroundActivitySession() {
+        if #available(iOS 17.0, *) {
+            if backgroundActivitySessionStorage == nil {
+                backgroundActivitySessionStorage = CLBackgroundActivitySession()
+            }
         }
     }
 
@@ -106,24 +200,32 @@ final class FluxIosBackgroundKeepAlive: NSObject, ObservableObject, CLLocationMa
     }
 
     func requestNotificationsAndAlwaysLocation() {
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        Task {
+            _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+        }
         setEnabled(true)
     }
 
     func setEnabled(_ enabled: Bool) {
         isEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: Self.enabledKey)
+        UserDefaults.standard.synchronize()
         if enabled {
             requestPermissionIfNeededAndStart()
         } else {
             pendingUpgradeToAlways = false
+            retryWorkItem?.cancel()
+            retryWorkItem = nil
             stopTracking()
         }
     }
 
     func refreshStatus() {
         authorizationStatus = locationManager.authorizationStatus
-        applyTrackingState()
+        if isEnabled && UIApplication.shared.applicationState != .background {
+            ensureForegroundActivitySession()
+        }
+        applyTrackingState(forceRestart: !isRunning)
     }
 
     func openSystemAppSettings() {
@@ -140,10 +242,12 @@ final class FluxIosBackgroundKeepAlive: NSObject, ObservableObject, CLLocationMa
         case .authorizedWhenInUse:
             pendingUpgradeToAlways = true
             locationManager.requestAlwaysAuthorization()
-            startTracking(allowBackground: true, forceRestart: false)
+            ensureForegroundActivitySession()
+            startTracking(allowBackground: true, forceRestart: true)
         case .authorizedAlways:
             pendingUpgradeToAlways = false
-            startTracking(allowBackground: true, forceRestart: false)
+            ensureForegroundActivitySession()
+            startTracking(allowBackground: true, forceRestart: true)
         case .denied, .restricted:
             pendingUpgradeToAlways = false
             stopTracking()
@@ -152,32 +256,27 @@ final class FluxIosBackgroundKeepAlive: NSObject, ObservableObject, CLLocationMa
         }
     }
 
-    private func applyTrackingState() {
+    private func applyTrackingState(forceRestart: Bool = false) {
         guard isEnabled else {
             stopTracking()
             return
         }
         switch authorizationStatus {
         case .authorizedAlways:
-            startTracking(allowBackground: true, forceRestart: false)
+            startTracking(allowBackground: true, forceRestart: forceRestart)
         case .authorizedWhenInUse:
             // Even in WhenInUse with showsBackgroundLocationIndicator = true, iOS allows background updates
             // while transitioning and while prompting user to upgrade to Always.
-            startTracking(allowBackground: true, forceRestart: false)
+            startTracking(allowBackground: true, forceRestart: forceRestart)
         default:
             stopTracking()
         }
     }
 
     private func startTracking(allowBackground: Bool, forceRestart: Bool) {
-        locationManager.activityType = .other
-        // Kilometer accuracy + kCLDistanceFilterNone prevents iOS from idling/closing the location session
-        // when the user is stationary after fully minimizing the app, while staying gentle on battery.
-        locationManager.desiredAccuracy = kCLLocationAccuracyKilometer
-        locationManager.distanceFilter = kCLDistanceFilterNone
-        locationManager.pausesLocationUpdatesAutomatically = false
-        locationManager.showsBackgroundLocationIndicator = true
-        locationManager.allowsBackgroundLocationUpdates = allowBackground
+        retryWorkItem?.cancel()
+        retryWorkItem = nil
+        configureLocationManager(allowBackground: allowBackground)
 
         if #available(iOS 17.0, *) {
             if allowBackground && backgroundActivitySessionStorage == nil {
@@ -194,7 +293,23 @@ final class FluxIosBackgroundKeepAlive: NSObject, ObservableObject, CLLocationMa
         }
     }
 
+    private func scheduleRecoveryRestart() {
+        guard isEnabled else { return }
+        retryWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.isEnabled else { return }
+                self.authorizationStatus = self.locationManager.authorizationStatus
+                self.applyTrackingState(forceRestart: true)
+            }
+        }
+        retryWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0, execute: work)
+    }
+
     private func stopTracking() {
+        retryWorkItem?.cancel()
+        retryWorkItem = nil
         locationManager.stopUpdatingLocation()
         if CLLocationManager.significantLocationChangeMonitoringAvailable() {
             locationManager.stopMonitoringSignificantLocationChanges()
@@ -222,7 +337,14 @@ final class FluxIosBackgroundKeepAlive: NSObject, ObservableObject, CLLocationMa
                     self.pendingUpgradeToAlways = false
                     self.locationManager.requestAlwaysAuthorization()
                 }
-                self.applyTrackingState()
+                if status == .authorizedAlways || status == .authorizedWhenInUse {
+                    if UIApplication.shared.applicationState != .background {
+                        self.ensureForegroundActivitySession()
+                    }
+                    self.applyTrackingState(forceRestart: true)
+                } else {
+                    self.stopTracking()
+                }
             } else {
                 self.stopTracking()
             }
@@ -233,6 +355,7 @@ final class FluxIosBackgroundKeepAlive: NSObject, ObservableObject, CLLocationMa
         // Coordinates are intentionally ignored — never stored, logged, or transmitted.
         Task { @MainActor [weak self] in
             guard let self, self.isEnabled else { return }
+            self.isRunning = true
             let now = Date().timeIntervalSince1970
             if now - self.lastHeartbeatTime >= 20.0 {
                 self.lastHeartbeatTime = now
@@ -250,6 +373,16 @@ final class FluxIosBackgroundKeepAlive: NSObject, ObservableObject, CLLocationMa
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        // Ignore transient CoreLocation errors; keep-alive will resume on next cycle.
+        let clErrorCode = (error as? CLError)?.code
+        Task { @MainActor [weak self] in
+            guard let self, self.isEnabled else { return }
+            if clErrorCode == .denied {
+                self.authorizationStatus = self.locationManager.authorizationStatus
+                self.stopTracking()
+                return
+            }
+            // Recover automatically from transient CoreLocation failures (e.g. after crash/background wake).
+            self.scheduleRecoveryRestart()
+        }
     }
 }
