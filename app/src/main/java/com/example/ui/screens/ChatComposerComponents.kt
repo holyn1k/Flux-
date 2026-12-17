@@ -11,6 +11,7 @@ import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.ViewPort
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.ExperimentalPersistentRecording
 import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.Quality
 import androidx.camera.video.QualitySelector
@@ -896,6 +897,7 @@ fun RecordingBottomStrip(
  * Inline circular CameraX Кружок overlay displayed in-place while holding or locking Video-Note mode.
  */
 @SuppressLint("MissingPermission")
+@OptIn(ExperimentalPersistentRecording::class)
 @Composable
 fun InlineVideoNoteRecorderOverlay(
     strings: FluxStrings,
@@ -928,56 +930,76 @@ fun InlineVideoNoteRecorderOverlay(
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_FRONT) }
     var elapsedSec by remember { mutableIntStateOf(0) }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
+    var recordingStarted by remember { mutableStateOf(false) }
     var dropResult by remember { mutableStateOf(false) }
     var pendingEarlyStop by remember { mutableStateOf(false) }
+    var isSwitchingCamera by remember { mutableStateOf(false) }
 
     com.example.ui.components.KeepScreenOnEffect(enabled = true)
 
     val previewView = remember { PreviewView(context) }
+    // Keep a SINGLE Preview + Recorder + VideoCapture across front/back lens flips so
+    // CameraX PersistentRecording seamlessly continues writing into the same .mp4 file.
+    val previewUseCase = remember {
+        Preview.Builder().build().apply {
+            surfaceProvider = previewView.surfaceProvider
+        }
+    }
+    val recorder = remember {
+        Recorder.Builder()
+            .setQualitySelector(QualitySelector.from(Quality.SD))
+            .build()
+    }
+    val videoCaptureUseCase = remember {
+        VideoCapture.Builder(recorder)
+            .setMirrorMode(androidx.camera.core.MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
+            .build()
+    }
 
     LaunchedEffect(hasPermissions, lensFacing) {
         if (!hasPermissions) return@LaunchedEffect
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
-            val provider = future.get()
-            val preview = Preview.Builder().build().apply {
-                surfaceProvider = previewView.surfaceProvider
+            val provider = runCatching { future.get() }.getOrNull() ?: return@addListener
+            val requestedSelector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
+            val selector = if (runCatching { provider.hasCamera(requestedSelector) }.getOrDefault(false)) {
+                requestedSelector
+            } else {
+                CameraSelector.DEFAULT_BACK_CAMERA
             }
-            val recorder = Recorder.Builder()
-                .setQualitySelector(QualitySelector.from(Quality.SD))
-                .build()
-            val vc = VideoCapture.Builder(recorder)
-                .setMirrorMode(androidx.camera.core.MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
-                .build()
-            val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
+            isSwitchingCamera = true
             runCatching {
                 provider.unbindAll()
+                previewUseCase.surfaceProvider = previewView.surfaceProvider
                 val rotation = previewView.display?.rotation ?: android.view.Surface.ROTATION_0
                 val squareBound = runCatching {
                     val viewPort = ViewPort.Builder(Rational(1, 1), rotation)
                         .setScaleType(ViewPort.FILL_CENTER)
                         .build()
                     val useCaseGroup = UseCaseGroup.Builder()
-                        .addUseCase(preview)
-                        .addUseCase(vc)
+                        .addUseCase(previewUseCase)
+                        .addUseCase(videoCaptureUseCase)
                         .setViewPort(viewPort)
                         .build()
                     provider.bindToLifecycle(lifecycleOwner, selector, useCaseGroup)
                 }.isSuccess
                 if (!squareBound) {
-                    provider.bindToLifecycle(lifecycleOwner, selector, preview, vc)
+                    provider.bindToLifecycle(lifecycleOwner, selector, previewUseCase, videoCaptureUseCase)
                 }
-                if (activeRecording == null && !pendingEarlyStop && !dropResult) {
+                if (!recordingStarted && activeRecording == null && !pendingEarlyStop && !dropResult) {
+                    recordingStarted = true
                     val outDir = File(context.cacheDir, "flux_vnotes").apply { mkdirs() }
                     val outFile = File(outDir, "vnote_inline_${System.currentTimeMillis()}.mp4")
                     val outputOptions = FileOutputOptions.Builder(outFile).build()
-                    val rec = vc.output
+                    val rec = videoCaptureUseCase.output
                         .prepareRecording(context, outputOptions)
+                        .asPersistentRecording()
                         .withAudioEnabled()
                         .start(ContextCompat.getMainExecutor(context)) { event ->
                             if (event is VideoRecordEvent.Finalize) {
                                 activeRecording = null
-                                if (!dropResult && !event.hasError() && outFile.exists() && outFile.length() > 1024L) {
+                                val usableFile = outFile.exists() && outFile.length() > 1024L
+                                if (!dropResult && usableFile && (!event.hasError() || event.error == VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED || event.error == VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED)) {
                                     onFinished(outFile.absolutePath, elapsedSec.coerceAtLeast(1))
                                 } else {
                                     runCatching { outFile.delete() }
@@ -990,8 +1012,9 @@ fun InlineVideoNoteRecorderOverlay(
                     onCancel()
                 }
             }.onFailure {
-                onCancel()
+                if (activeRecording == null) onCancel()
             }
+            isSwitchingCamera = false
         }, ContextCompat.getMainExecutor(context))
     }
 
@@ -1121,12 +1144,15 @@ fun InlineVideoNoteRecorderOverlay(
                             )
                             IconButton(
                                 onClick = {
-                                    lensFacing = if (lensFacing == CameraSelector.LENS_FACING_FRONT) {
-                                        CameraSelector.LENS_FACING_BACK
-                                    } else {
-                                        CameraSelector.LENS_FACING_FRONT
+                                    if (!isSwitchingCamera) {
+                                        lensFacing = if (lensFacing == CameraSelector.LENS_FACING_FRONT) {
+                                            CameraSelector.LENS_FACING_BACK
+                                        } else {
+                                            CameraSelector.LENS_FACING_FRONT
+                                        }
                                     }
                                 },
+                                enabled = !isSwitchingCamera,
                                 modifier = Modifier.minimumInteractiveComponentSize()
                             ) {
                                 Icon(Icons.Rounded.Cameraswitch, contentDescription = "Switch camera")

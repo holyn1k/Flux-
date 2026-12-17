@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import UIKit
+import ImageIO
 import AVFoundation
 import UserNotifications
 import FluxShared
@@ -1107,12 +1108,14 @@ final class FluxMaxClient: ObservableObject {
     func setKeepDeletedMessages(_ enabled: Bool) {
         keepDeletedMessages = enabled
         UserDefaults.standard.set(enabled, forKey: "flux_keep_deleted_messages")
+        UserDefaults.standard.synchronize()
         engine.setKeepDeletedMessages(enabled: enabled)
     }
 
     func setKeepEditHistory(_ enabled: Bool) {
         keepEditHistory = enabled
         UserDefaults.standard.set(enabled, forKey: "flux_keep_edit_history")
+        UserDefaults.standard.synchronize()
         engine.setKeepEditHistory(enabled: enabled)
     }
 
@@ -1789,14 +1792,49 @@ final class FluxMaxClient: ObservableObject {
         }
     }
 
+    nonisolated private static func normalizeChatPhotoJpeg(_ rawData: Data, maxPixelSize: Int = 2048) -> Data {
+        guard !rawData.isEmpty else { return rawData }
+        let cfData = rawData as CFData
+        let srcOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        if let src = CGImageSourceCreateWithData(cfData, srcOpts as CFDictionary) {
+            let thumbOpts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+            ]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) {
+                let uiImg = UIImage(cgImage: cg, scale: 1, orientation: .up)
+                if let jpeg = uiImg.jpegData(compressionQuality: 0.85), !jpeg.isEmpty {
+                    return jpeg
+                }
+            }
+        }
+        if let uiImg = UIImage(data: rawData), let jpeg = uiImg.jpegData(compressionQuality: 0.85), !jpeg.isEmpty {
+            return jpeg
+        }
+        return rawData
+    }
+
     func sendAttachment(chatId: Int64, kind: String, fileName: String, mimeType: String, data: Data, caption: String = "", isVideoNote: Bool = false) async {
-        let kBytes = Self.toKotlinBytes(data)
+        guard !data.isEmpty else { return }
+        let upperKind = kind.uppercased()
+        let prepared = await Task.detached(priority: .userInitiated) { () -> (KotlinByteArray, String, String) in
+            if upperKind == "PHOTO" {
+                let normalized = Self.normalizeChatPhotoJpeg(data, maxPixelSize: 2048)
+                let safeName = fileName.lowercased().hasSuffix(".jpg") || fileName.lowercased().hasSuffix(".jpeg")
+                    ? fileName
+                    : "photo_\(Int(Date().timeIntervalSince1970)).jpg"
+                return (Self.toKotlinBytes(normalized), safeName, "image/jpeg")
+            }
+            return (Self.toKotlinBytes(data), fileName, mimeType)
+        }.value
         engine.sendAttachmentBytesExt(
             chatId: chatId,
             kind: kind,
-            fileName: fileName,
-            mimeType: mimeType,
-            bytes: kBytes,
+            fileName: prepared.1,
+            mimeType: prepared.2,
+            bytes: prepared.0,
             caption: caption,
             isVideoNote: isVideoNote,
             replyToMessageId: nil
@@ -1808,17 +1846,22 @@ final class FluxMaxClient: ObservableObject {
         items: [(kind: String, fileName: String, mimeType: String, data: Data)],
         caption: String = ""
     ) async {
-        let uploadItems: [MaxMediaUploadItem] = items.compactMap { item in
-            guard !item.data.isEmpty else { return nil }
-            return MaxMediaUploadItem(
-                kind: item.kind,
-                fileName: item.fileName,
-                mimeType: item.mimeType,
-                bytes: Self.toKotlinBytes(item.data),
-                localPath: nil,
-                durationSec: 0
-            )
-        }
+        let uploadItems: [MaxMediaUploadItem] = await Task.detached(priority: .userInitiated) {
+            items.compactMap { item in
+                guard !item.data.isEmpty else { return nil }
+                let isPhoto = item.kind.uppercased() == "PHOTO"
+                let finalData = isPhoto ? Self.normalizeChatPhotoJpeg(item.data, maxPixelSize: 2048) : item.data
+                let finalMime = isPhoto ? "image/jpeg" : item.mimeType
+                return MaxMediaUploadItem(
+                    kind: item.kind,
+                    fileName: item.fileName,
+                    mimeType: finalMime,
+                    bytes: Self.toKotlinBytes(finalData),
+                    localPath: nil,
+                    durationSec: 0
+                )
+            }
+        }.value
         guard !uploadItems.isEmpty else { return }
         engine.sendMediaAlbumBytes(
             chatId: chatId,

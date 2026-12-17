@@ -250,17 +250,80 @@ actual class PlatformBinarySocket actual constructor() {
     }
 }
 
+@OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
 actual class PlatformStorage actual constructor() {
     private val defaults = NSUserDefaults.standardUserDefaults
+    private val fileManager = NSFileManager.defaultManager
 
-    actual fun getString(key: String): String? = defaults.stringForKey("flux_max_$key")
+    private fun kvDirPath(): String? {
+        val urls = fileManager.URLsForDirectory(
+            NSApplicationSupportDirectory,
+            inDomains = NSUserDomainMask
+        )
+        val baseUrl = urls.firstOrNull() as? NSURL ?: return null
+        val dirUrl = baseUrl.URLByAppendingPathComponent("flux_kv", isDirectory = true) ?: return null
+        val dirPath = dirUrl.path ?: return null
+        if (!fileManager.fileExistsAtPath(dirPath)) {
+            fileManager.createDirectoryAtPath(
+                dirPath,
+                withIntermediateDirectories = true,
+                attributes = null,
+                error = null
+            )
+        }
+        return dirPath
+    }
+
+    private fun safeFileName(key: String): String {
+        val sb = StringBuilder(key.length + 12)
+        for (ch in key) {
+            if (ch.isLetterOrDigit() || ch == '_' || ch == '-' || ch == '.') {
+                sb.append(ch)
+            } else {
+                sb.append('_')
+            }
+        }
+        return "flux_max_${sb}.txt"
+    }
+
+    private fun filePathFor(key: String): String? {
+        val dir = kvDirPath() ?: return null
+        return "$dir/${safeFileName(key)}"
+    }
+
+    actual fun getString(key: String): String? {
+        val path = filePathFor(key)
+        if (path != null && fileManager.fileExistsAtPath(path)) {
+            val data = NSData.dataWithContentsOfFile(path)
+            if (data != null) {
+                return data.toByteArray().decodeToString()
+            }
+        }
+        return defaults.stringForKey("flux_max_$key")
+    }
 
     actual fun putString(key: String, value: String) {
-        defaults.setObject(value, forKey = "flux_max_$key")
+        val path = filePathFor(key)
+        if (path != null) {
+            value.encodeToByteArray().toNSData().writeToFile(path, atomically = true)
+        }
+        if (value.length <= 8192) {
+            defaults.setObject(value, forKey = "flux_max_$key")
+            defaults.synchronize()
+        } else {
+            // Avoid bloating NSUserDefaults with multi-KB message/history JSON blobs;
+            // file-backed atomic storage above is authoritative and survives swipe-to-kill.
+            defaults.removeObjectForKey("flux_max_$key")
+        }
     }
 
     actual fun remove(key: String) {
+        val path = filePathFor(key)
+        if (path != null && fileManager.fileExistsAtPath(path)) {
+            fileManager.removeItemAtPath(path, error = null)
+        }
         defaults.removeObjectForKey("flux_max_$key")
+        defaults.synchronize()
     }
 }
 

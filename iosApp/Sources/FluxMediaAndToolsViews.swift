@@ -1153,6 +1153,9 @@ struct FluxIosPhotoEditorView: View {
     @State private var tempTextInput = ""
     @State private var caption = ""
     @State private var canvasSize: CGSize = CGSize(width: 300, height: 300)
+    @State private var cachedBaseImage: UIImage? = nil
+    @State private var cachedPreviewImage: UIImage? = nil
+    @State private var isExporting = false
 
     private let paletteColors: [(Color, UIColor)] = [
         (.red, .systemRed),
@@ -1163,80 +1166,80 @@ struct FluxIosPhotoEditorView: View {
         (.black, .black)
     ]
 
-    private var baseImage: UIImage {
-        UIImage(data: originalData) ?? UIImage()
-    }
-
-    private var previewImage: UIImage {
-        let cropToApply: CGRect? = isCropMode ? nil : (fluxIsFullCropRect(appliedCropRect) ? nil : appliedCropRect)
-        return renderRotatedAndCropped(image: baseImage, quarterTurns: rotationQuarterTurns, normalizedCrop: cropToApply)
+    private var previewRenderKey: String {
+        let r = appliedCropRect
+        return "\(rotationQuarterTurns)_\(isCropMode)_\(Int(r.minX * 1000))_\(Int(r.minY * 1000))_\(Int(r.width * 1000))_\(Int(r.height * 1000))"
     }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 GeometryReader { geo in
-                    let previewImg = previewImage
-                    let fitted = fittedImageSize(imageSize: previewImg.size, container: geo.size)
                     ZStack {
                         Color.black.ignoresSafeArea()
 
-                        ZStack {
-                            Image(uiImage: previewImg)
-                                .resizable()
-                                .aspectRatio(contentMode: .fit)
-                                .frame(width: fitted.width, height: fitted.height)
+                        if let previewImg = cachedPreviewImage ?? cachedBaseImage {
+                            let fitted = fittedImageSize(imageSize: previewImg.size, container: geo.size)
+                            ZStack {
+                                Image(uiImage: previewImg)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fit)
+                                    .frame(width: fitted.width, height: fitted.height)
 
-                            if isCropMode {
-                                FluxFreeformCropOverlay(cropRect: $draftCropRect, frameSize: fitted)
-                            } else {
-                                Canvas { ctx, _ in
-                                    for stroke in strokes {
-                                        drawStroke(stroke.points, color: stroke.color, width: stroke.width, in: &ctx)
-                                    }
-                                    if !currentPoints.isEmpty {
-                                        drawStroke(currentPoints, color: paletteColors[brushColorIndex].0, width: brushWidth, in: &ctx)
-                                    }
-                                }
-                                .frame(width: fitted.width, height: fitted.height)
-                                .gesture(
-                                    DragGesture(minimumDistance: 0)
-                                        .onChanged { val in
-                                            guard isDrawingMode else { return }
-                                            currentPoints.append(val.location)
+                                if isCropMode {
+                                    FluxFreeformCropOverlay(cropRect: $draftCropRect, frameSize: fitted)
+                                } else {
+                                    Canvas { ctx, _ in
+                                        for stroke in strokes {
+                                            drawStroke(stroke.points, color: stroke.color, width: stroke.width, in: &ctx)
                                         }
-                                        .onEnded { _ in
-                                            guard isDrawingMode, !currentPoints.isEmpty else { return }
-                                            let c = paletteColors[brushColorIndex]
-                                            strokes.append(FluxDrawStroke(points: currentPoints, color: c.0, uiColor: c.1, width: brushWidth))
-                                            currentPoints = []
+                                        if !currentPoints.isEmpty {
+                                            drawStroke(currentPoints, color: paletteColors[brushColorIndex].0, width: brushWidth, in: &ctx)
                                         }
-                                )
+                                    }
+                                    .frame(width: fitted.width, height: fitted.height)
+                                    .gesture(
+                                        DragGesture(minimumDistance: 0)
+                                            .onChanged { val in
+                                                guard isDrawingMode else { return }
+                                                currentPoints.append(val.location)
+                                            }
+                                            .onEnded { _ in
+                                                guard isDrawingMode, !currentPoints.isEmpty else { return }
+                                                let c = paletteColors[brushColorIndex]
+                                                strokes.append(FluxDrawStroke(points: currentPoints, color: c.0, uiColor: c.1, width: brushWidth))
+                                                currentPoints = []
+                                            }
+                                    )
 
-                                if !overlayText.isEmpty {
-                                    Text(overlayText)
-                                        .font(.title2.bold())
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 6)
-                                        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                        .position(x: overlayTextPos.x * fitted.width, y: overlayTextPos.y * fitted.height)
-                                        .gesture(
-                                            DragGesture()
-                                                .onChanged { val in
-                                                    overlayTextPos = CGPoint(
-                                                        x: max(0.08, min(0.92, val.location.x / max(1, fitted.width))),
-                                                        y: max(0.08, min(0.92, val.location.y / max(1, fitted.height)))
-                                                    )
-                                                }
-                                        )
+                                    if !overlayText.isEmpty {
+                                        Text(overlayText)
+                                            .font(.title2.bold())
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                            .position(x: overlayTextPos.x * fitted.width, y: overlayTextPos.y * fitted.height)
+                                            .gesture(
+                                                DragGesture()
+                                                    .onChanged { val in
+                                                        overlayTextPos = CGPoint(
+                                                            x: max(0.08, min(0.92, val.location.x / max(1, fitted.width))),
+                                                            y: max(0.08, min(0.92, val.location.y / max(1, fitted.height)))
+                                                        )
+                                                    }
+                                            )
+                                    }
                                 }
                             }
+                            .frame(width: fitted.width, height: fitted.height)
+                            .clipped()
+                            .onAppear { canvasSize = fitted }
+                            .onChange(of: fitted) { canvasSize = $0 }
+                        } else {
+                            ProgressView()
+                                .tint(.white)
                         }
-                        .frame(width: fitted.width, height: fitted.height)
-                        .clipped()
-                        .onAppear { canvasSize = fitted }
-                        .onChange(of: fitted) { canvasSize = $0 }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -1390,16 +1393,48 @@ struct FluxIosPhotoEditorView: View {
                             .foregroundStyle(.white)
 
                         Button {
-                            let finalData = flattenEditedImage()
-                            onSend(finalData, caption.trimmingCharacters(in: .whitespacesAndNewlines))
-                            dismiss()
+                            guard !isExporting else { return }
+                            isExporting = true
+                            let rawData = originalData
+                            let baseImg = cachedBaseImage
+                            let turns = rotationQuarterTurns
+                            let finalCrop = isCropMode ? draftCropRect : appliedCropRect
+                            let snapshotStrokes = strokes
+                            let snapshotText = overlayText
+                            let snapshotTextPos = overlayTextPos
+                            let snapshotCanvas = canvasSize
+                            let trimmedCaption = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+                            Task.detached(priority: .userInitiated) {
+                                let finalData = Self.exportEditedImageData(
+                                    originalData: rawData,
+                                    cachedBase: baseImg,
+                                    quarterTurns: turns,
+                                    cropRect: finalCrop,
+                                    strokes: snapshotStrokes,
+                                    overlayText: snapshotText,
+                                    overlayTextPos: snapshotTextPos,
+                                    canvasSize: snapshotCanvas
+                                )
+                                await MainActor.run {
+                                    isExporting = false
+                                    onSend(finalData, trimmedCaption)
+                                    dismiss()
+                                }
+                            }
                         } label: {
-                            Image(systemName: "paperplane.fill")
-                                .font(.headline)
-                                .foregroundStyle(.white)
-                                .frame(width: 44, height: 44)
-                                .background(palette.primary, in: Circle())
+                            Group {
+                                if isExporting {
+                                    ProgressView().tint(.white)
+                                } else {
+                                    Image(systemName: "paperplane.fill")
+                                        .font(.headline)
+                                        .foregroundStyle(.white)
+                                }
+                            }
+                            .frame(width: 44, height: 44)
+                            .background(palette.primary, in: Circle())
                         }
+                        .disabled(isExporting)
                     }
                     .padding(.horizontal, 12)
                     .padding(.bottom, 10)
@@ -1423,6 +1458,35 @@ struct FluxIosPhotoEditorView: View {
                 Button("Убрать", role: .destructive) { overlayText = "" }
                 Button("Отмена", role: .cancel) {}
             }
+            .task {
+                if cachedBaseImage == nil {
+                    let raw = originalData
+                    let decoded = await Task.detached(priority: .userInitiated) {
+                        Self.downsampleImageData(raw, maxPixelSize: 1600)
+                    }.value
+                    cachedBaseImage = decoded
+                    cachedPreviewImage = decoded
+                }
+            }
+            .onChange(of: previewRenderKey) { _ in
+                rebuildPreview()
+            }
+        }
+    }
+
+    private func rebuildPreview() {
+        guard let base = cachedBaseImage else { return }
+        let cropToApply: CGRect? = isCropMode ? nil : (fluxIsFullCropRect(appliedCropRect) ? nil : appliedCropRect)
+        if rotationQuarterTurns % 4 == 0 && cropToApply == nil {
+            cachedPreviewImage = base
+            return
+        }
+        let turns = rotationQuarterTurns
+        Task.detached(priority: .userInitiated) {
+            let rendered = Self.renderRotatedAndCropped(image: base, quarterTurns: turns, normalizedCrop: cropToApply)
+            await MainActor.run {
+                cachedPreviewImage = rendered
+            }
         }
     }
 
@@ -1442,14 +1506,33 @@ struct FluxIosPhotoEditorView: View {
         return CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
     }
 
-    private func renderRotatedAndCropped(image: UIImage, quarterTurns: Int, normalizedCrop: CGRect?) -> UIImage {
-        // Normalize orientation upright first so CGImage cropping matches visual coordinates 1:1
+    nonisolated private static func downsampleImageData(_ data: Data, maxPixelSize: Int) -> UIImage? {
+        let cfData = data as CFData
+        let sourceOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        if let src = CGImageSourceCreateWithData(cfData, sourceOpts as CFDictionary) {
+            let thumbOpts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+            ]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) {
+                return UIImage(cgImage: cg, scale: 1, orientation: .up)
+            }
+        }
+        return UIImage(data: data)
+    }
+
+    nonisolated private static func renderRotatedAndCropped(image: UIImage, quarterTurns: Int, normalizedCrop: CGRect?) -> UIImage {
         let baseSize = CGSize(width: max(2, image.size.width), height: max(2, image.size.height))
         let rotSize = (quarterTurns % 2 == 1) ? CGSize(width: baseSize.height, height: baseSize.width) : baseSize
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 1
+        fmt.opaque = true
         let renderer = UIGraphicsImageRenderer(size: rotSize, format: fmt)
         var img = renderer.image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: rotSize))
             let radians = CGFloat(quarterTurns % 4) * .pi / 2
             ctx.cgContext.translateBy(x: rotSize.width / 2, y: rotSize.height / 2)
             ctx.cgContext.rotate(by: radians)
@@ -1471,22 +1554,42 @@ struct FluxIosPhotoEditorView: View {
         return img
     }
 
-    private func flattenEditedImage() -> Data {
-        let finalCrop = isCropMode ? draftCropRect : appliedCropRect
+    nonisolated private static func exportEditedImageData(
+        originalData: Data,
+        cachedBase: UIImage?,
+        quarterTurns: Int,
+        cropRect: CGRect,
+        strokes: [FluxDrawStroke],
+        overlayText: String,
+        overlayTextPos: CGPoint,
+        canvasSize: CGSize
+    ) -> Data {
+        let hasEdits = (quarterTurns % 4 != 0) || !fluxIsFullCropRect(cropRect) || !strokes.isEmpty || !overlayText.isEmpty
+        guard let sourceImg = downsampleImageData(originalData, maxPixelSize: 1920) ?? cachedBase else {
+            return originalData
+        }
+        if !hasEdits {
+            return sourceImg.jpegData(compressionQuality: 0.86) ?? originalData
+        }
         let base = renderRotatedAndCropped(
-            image: baseImage,
-            quarterTurns: rotationQuarterTurns,
-            normalizedCrop: fluxIsFullCropRect(finalCrop) ? nil : finalCrop
+            image: sourceImg,
+            quarterTurns: quarterTurns,
+            normalizedCrop: fluxIsFullCropRect(cropRect) ? nil : cropRect
         )
         let outSize = base.size
-        guard outSize.width > 0 && outSize.height > 0 else { return originalData }
+        guard outSize.width > 0 && outSize.height > 0 else {
+            return sourceImg.jpegData(compressionQuality: 0.86) ?? originalData
+        }
         let scaleX = outSize.width / max(1, canvasSize.width)
         let scaleY = outSize.height / max(1, canvasSize.height)
 
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 1
+        fmt.opaque = true
         let renderer = UIGraphicsImageRenderer(size: outSize, format: fmt)
         let composed = renderer.image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: outSize))
             base.draw(in: CGRect(origin: .zero, size: outSize))
             let cg = ctx.cgContext
             cg.setLineCap(.round)
@@ -1516,7 +1619,7 @@ struct FluxIosPhotoEditorView: View {
                 ns.draw(at: CGPoint(x: center.x - sz.width / 2, y: center.y - sz.height / 2), withAttributes: attrs)
             }
         }
-        return composed.jpegData(compressionQuality: 0.88) ?? originalData
+        return composed.jpegData(compressionQuality: 0.86) ?? originalData
     }
 }
 

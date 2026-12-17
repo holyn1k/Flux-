@@ -12,6 +12,7 @@ import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.ViewPort
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.ExperimentalPersistentRecording
 import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.Quality
 import androidx.camera.video.QualitySelector
@@ -27,11 +28,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cameraswitch
@@ -72,6 +76,7 @@ import kotlinx.coroutines.delay
 import java.io.File
 
 @SuppressLint("MissingPermission")
+@OptIn(ExperimentalPersistentRecording::class)
 @Composable
 fun VideoNoteRecorderDialog(
     strings: FluxStrings,
@@ -103,49 +108,62 @@ fun VideoNoteRecorderDialog(
 
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_FRONT) }
     var isRecording by remember { mutableStateOf(false) }
+    var isSwitchingCamera by remember { mutableStateOf(false) }
     var elapsedSec by remember { mutableIntStateOf(0) }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
-    var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
     var pendingOutPath by remember { mutableStateOf<String?>(null) }
 
     com.example.ui.components.KeepScreenOnEffect(enabled = true)
 
     val previewView = remember { PreviewView(context) }
+    val previewUseCase = remember {
+        Preview.Builder().build().apply {
+            surfaceProvider = previewView.surfaceProvider
+        }
+    }
+    val recorder = remember {
+        Recorder.Builder()
+            .setQualitySelector(QualitySelector.from(Quality.SD))
+            .build()
+    }
+    val videoCapture = remember {
+        VideoCapture.Builder(recorder)
+            .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
+            .build()
+    }
 
     LaunchedEffect(hasPermissions, lensFacing) {
         if (!hasPermissions) return@LaunchedEffect
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
-            val provider = future.get()
-            val preview = Preview.Builder().build().apply {
-                surfaceProvider = previewView.surfaceProvider
+            val provider = runCatching { future.get() }.getOrNull() ?: return@addListener
+            val requestedSelector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
+            val selector = if (runCatching { provider.hasCamera(requestedSelector) }.getOrDefault(false)) {
+                requestedSelector
+            } else {
+                CameraSelector.DEFAULT_BACK_CAMERA
             }
-            val recorder = Recorder.Builder()
-                .setQualitySelector(QualitySelector.from(Quality.SD))
-                .build()
-            val vc = VideoCapture.Builder(recorder)
-                .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
-                .build()
-            videoCapture = vc
-            val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
+            isSwitchingCamera = true
             runCatching {
                 provider.unbindAll()
+                previewUseCase.surfaceProvider = previewView.surfaceProvider
                 val rotation = previewView.display?.rotation ?: android.view.Surface.ROTATION_0
                 val squareBound = runCatching {
                     val viewPort = ViewPort.Builder(Rational(1, 1), rotation)
                         .setScaleType(ViewPort.FILL_CENTER)
                         .build()
                     val useCaseGroup = UseCaseGroup.Builder()
-                        .addUseCase(preview)
-                        .addUseCase(vc)
+                        .addUseCase(previewUseCase)
+                        .addUseCase(videoCapture)
                         .setViewPort(viewPort)
                         .build()
                     provider.bindToLifecycle(lifecycleOwner, selector, useCaseGroup)
                 }.isSuccess
                 if (!squareBound) {
-                    provider.bindToLifecycle(lifecycleOwner, selector, preview, vc)
+                    provider.bindToLifecycle(lifecycleOwner, selector, previewUseCase, videoCapture)
                 }
             }
+            isSwitchingCamera = false
         }, ContextCompat.getMainExecutor(context))
     }
 
@@ -173,14 +191,21 @@ fun VideoNoteRecorderDialog(
             runCatching { activeRecording?.stop() }
             onDismiss()
         },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = Color(0xFF0E1014),
             contentColor = Color.White
         ) {
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+            ) {
                 IconButton(
                     onClick = {
                         runCatching { activeRecording?.stop() }
@@ -188,7 +213,7 @@ fun VideoNoteRecorderDialog(
                     },
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(top = 42.dp, start = 14.dp)
+                        .padding(top = 8.dp, start = 10.dp)
                 ) {
                     Icon(Icons.Rounded.Close, contentDescription = strings.close, tint = Color.White)
                 }
@@ -264,7 +289,7 @@ fun VideoNoteRecorderDialog(
                         ) {
                             IconButton(
                                 onClick = {
-                                    if (!isRecording) {
+                                    if (!isSwitchingCamera) {
                                         lensFacing = if (lensFacing == CameraSelector.LENS_FACING_FRONT) {
                                             CameraSelector.LENS_FACING_BACK
                                         } else {
@@ -272,7 +297,7 @@ fun VideoNoteRecorderDialog(
                                         }
                                     }
                                 },
-                                enabled = !isRecording,
+                                enabled = !isSwitchingCamera,
                                 modifier = Modifier
                                     .size(54.dp)
                                     .clip(CircleShape)
@@ -283,13 +308,13 @@ fun VideoNoteRecorderDialog(
 
                             IconButton(
                                 onClick = {
-                                    val vc = videoCapture ?: return@IconButton
                                     if (!isRecording) {
                                         val outFile = File(context.cacheDir, "vnote_${System.currentTimeMillis()}.mp4")
                                         pendingOutPath = outFile.absolutePath
                                         val outputOptions = FileOutputOptions.Builder(outFile).build()
-                                        val rec = vc.output
+                                        val rec = videoCapture.output
                                             .prepareRecording(context, outputOptions)
+                                            .asPersistentRecording()
                                             .withAudioEnabled()
                                             .start(ContextCompat.getMainExecutor(context)) { event ->
                                                 when (event) {
@@ -298,7 +323,7 @@ fun VideoNoteRecorderDialog(
                                                         val sec = elapsedSec.coerceAtLeast(1)
                                                         isRecording = false
                                                         activeRecording = null
-                                                        if (!event.hasError() && outFile.exists() && outFile.length() > 0L) {
+                                                        if (outFile.exists() && outFile.length() > 1024L && (!event.hasError() || event.error == VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED)) {
                                                             onRecorded(outFile.absolutePath, sec)
                                                         }
                                                     }

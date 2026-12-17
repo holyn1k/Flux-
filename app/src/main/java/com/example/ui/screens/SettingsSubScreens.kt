@@ -1392,7 +1392,7 @@ fun AppearanceSettingsScreen(
                 }
             }
 
-            // v1.3 Chat Design Style (Обычный / Стеклянный) + Glass + Navigation Bar
+            // Single unified Glass Interface switch + live preview + Navigation Bar
             FluxFlowEntrance(delayMs = 10, offsetYDp = 16f) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
@@ -1400,34 +1400,10 @@ fun AppearanceSettingsScreen(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
-                    DesignMiniPreviewCard(design = prefs.chatDesignStyle)
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        listOf(
-                            com.example.ui.theme.ChatDesignStyle.MODERN to "Обычный",
-                            com.example.ui.theme.ChatDesignStyle.GLASS to "Стеклянный"
-                        ).forEach { (style, label) ->
-                            val selected = prefs.chatDesignStyle == style
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clickable { onChatDesignChange(style) }
-                                    .testTag("appearance_design_${style.id}")
-                            ) {
-                                Box(modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp), contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    val isGlassOn = prefs.glassInterfaceEnabled || prefs.chatDesignStyle == com.example.ui.theme.ChatDesignStyle.GLASS
+                    DesignMiniPreviewCard(
+                        design = if (isGlassOn) com.example.ui.theme.ChatDesignStyle.GLASS else com.example.ui.theme.ChatDesignStyle.MODERN
+                    )
 
                     Surface(
                         shape = RoundedCornerShape(18.dp),
@@ -1454,8 +1430,14 @@ fun AppearanceSettingsScreen(
                                 )
                             }
                             Switch(
-                                checked = prefs.glassInterfaceEnabled || prefs.chatDesignStyle == com.example.ui.theme.ChatDesignStyle.GLASS,
-                                onCheckedChange = onGlassInterfaceChange,
+                                checked = isGlassOn,
+                                onCheckedChange = { enabled ->
+                                    onGlassInterfaceChange(enabled)
+                                    onChatDesignChange(
+                                        if (enabled) com.example.ui.theme.ChatDesignStyle.GLASS
+                                        else com.example.ui.theme.ChatDesignStyle.MODERN
+                                    )
+                                },
                                 modifier = Modifier.testTag("appearance_glass_toggle")
                             )
                         }

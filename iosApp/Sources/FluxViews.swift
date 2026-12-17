@@ -917,34 +917,44 @@ private struct FluxEdgeRailView: View {
     var body: some View {
         let dark = (themeMode == "dark") || (themeMode != "light" && colorScheme == .dark)
         let railBase = dark
-            ? Color(red: 0x21 / 255.0, green: 0x1C / 255.0, blue: 0x38 / 255.0)
+            ? Color(red: 0x1E / 255.0, green: 0x19 / 255.0, blue: 0x35 / 255.0)
             : Color(red: 0xE9 / 255.0, green: 0xE2 / 255.0, blue: 0xFF / 255.0)
         let stripePrimary = dark
-            ? Color(red: 0x9F / 255.0, green: 0x84 / 255.0, blue: 0xFF / 255.0).opacity(0.34)
+            ? Color(red: 0x8F / 255.0, green: 0x74 / 255.0, blue: 0xF5 / 255.0).opacity(0.36)
             : Color(red: 0x7B / 255.0, green: 0x5C / 255.0, blue: 0xE6 / 255.0).opacity(0.36)
         let stripeSecondary = dark
-            ? Color(red: 0x6B / 255.0, green: 0x53 / 255.0, blue: 0xCC / 255.0).opacity(0.22)
+            ? Color(red: 0x5E / 255.0, green: 0x48 / 255.0, blue: 0xB8 / 255.0).opacity(0.24)
             : Color(red: 0xAB / 255.0, green: 0x92 / 255.0, blue: 0xFF / 255.0).opacity(0.26)
         let accentBorder = dark
-            ? Color(red: 0x9F / 255.0, green: 0x84 / 255.0, blue: 0xFF / 255.0).opacity(0.55)
+            ? Color(red: 0x9F / 255.0, green: 0x84 / 255.0, blue: 0xFF / 255.0).opacity(0.62)
             : Color(red: 0x7B / 255.0, green: 0x5C / 255.0, blue: 0xE6 / 255.0).opacity(0.65)
         let labelColor = dark
-            ? Color(red: 0xE6 / 255.0, green: 0xDC / 255.0, blue: 0xFF / 255.0)
+            ? Color(red: 0xEA / 255.0, green: 0xE2 / 255.0, blue: 0xFF / 255.0)
             : Color(red: 0x3E / 255.0, green: 0x22 / 255.0, blue: 0x8F / 255.0)
 
         Button(action: onTap) {
             ZStack {
+                Text(label)
+                    .font(.system(size: 14, weight: .bold))
+                    .tracking(0.5)
+                    .foregroundStyle(labelColor)
+                    .fixedSize()
+                    .rotationEffect(.degrees(isLeftEdge ? -90 : 90))
+            }
+            .frame(width: 44)
+            .frame(maxHeight: .infinity)
+            .background(
                 Canvas { context, size in
                     context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(railBase))
-                    let step: CGFloat = 26
-                    let strokeW: CGFloat = step * 0.42
+                    let step: CGFloat = 24
+                    let strokeW: CGFloat = step * 0.44
                     let slope: CGFloat = size.width * 0.85
-                    var y: CGFloat = -size.width
+                    var y: CGFloat = -size.width * 2
                     var idx = 0
-                    while y < size.height + size.width {
+                    while y < size.height + size.width * 2 {
                         var path = Path()
-                        path.move(to: CGPoint(x: 0, y: y))
-                        path.addLine(to: CGPoint(x: size.width, y: y + slope))
+                        path.move(to: CGPoint(x: -4, y: y))
+                        path.addLine(to: CGPoint(x: size.width + 4, y: y + slope))
                         context.stroke(
                             path,
                             with: .color(idx % 2 == 0 ? stripePrimary : stripeSecondary),
@@ -959,21 +969,150 @@ private struct FluxEdgeRailView: View {
                     borderPath.addLine(to: CGPoint(x: borderX, y: size.height))
                     context.stroke(borderPath, with: .color(accentBorder), lineWidth: 1.6)
                 }
-                .ignoresSafeArea(edges: [.top, .bottom])
-
-                Text(label)
-                    .font(.system(size: 14, weight: .bold))
-                    .tracking(0.6)
-                    .foregroundStyle(labelColor)
-                    .fixedSize()
-                    .rotationEffect(.degrees(isLeftEdge ? -90 : 90))
-            }
-            .frame(width: 48)
-            .frame(maxHeight: .infinity)
+                .ignoresSafeArea()
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+    }
+}
+
+// MARK: - Android-Exact Floating Capsule Pill Bottom Bar ("Капсула")
+
+private struct FluxFloatingPillTabBar: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage("flux_theme_mode") private var themeMode: String = "system"
+    @Namespace private var pillNamespace
+
+    @Binding var selectedTab: Int
+    let totalUnread: Int
+    let palette: FluxPalette
+    let strings: FluxStrings
+
+    var body: some View {
+        let dark = (themeMode == "dark") || (themeMode != "light" && colorScheme == .dark)
+        let activeColor = dark
+            ? Color(red: 0.54, green: 0.78, blue: 0.94)
+            : palette.primary
+        let inactiveColor = dark
+            ? Color(red: 0.56, green: 0.62, blue: 0.72)
+            : Color.secondary
+        let outerFill = dark
+            ? Color(red: 0.085, green: 0.115, blue: 0.165).opacity(0.92)
+            : Color(.systemBackground).opacity(0.88)
+        let outerStroke = dark
+            ? Color.white.opacity(0.20)
+            : Color.black.opacity(0.10)
+        let activePillFill = dark
+            ? Color(red: 0.25, green: 0.39, blue: 0.49).opacity(0.62)
+            : palette.primary.opacity(0.16)
+        let activePillStroke = dark
+            ? Color.white.opacity(0.32)
+            : palette.primary.opacity(0.40)
+
+        HStack(spacing: 4) {
+            pillTabItem(
+                index: 0,
+                title: "Чаты",
+                icon: "text.bubble.fill",
+                badge: totalUnread,
+                activeColor: activeColor,
+                inactiveColor: inactiveColor,
+                activePillFill: activePillFill,
+                activePillStroke: activePillStroke,
+                isDark: dark
+            )
+            pillTabItem(
+                index: 1,
+                title: "Контакты",
+                icon: "person.2.fill",
+                badge: 0,
+                activeColor: activeColor,
+                inactiveColor: inactiveColor,
+                activePillFill: activePillFill,
+                activePillStroke: activePillStroke,
+                isDark: dark
+            )
+            pillTabItem(
+                index: 2,
+                title: strings.settings,
+                icon: "gearshape.fill",
+                badge: 0,
+                activeColor: activeColor,
+                inactiveColor: inactiveColor,
+                activePillFill: activePillFill,
+                activePillStroke: activePillStroke,
+                isDark: dark
+            )
+        }
+        .padding(5)
+        .background {
+            Capsule(style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(Capsule(style: .continuous).fill(outerFill))
+                .overlay(Capsule(style: .continuous).strokeBorder(outerStroke, lineWidth: 1))
+        }
+        .shadow(color: Color.black.opacity(dark ? 0.38 : 0.14), radius: 16, x: 0, y: 6)
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 6)
+    }
+
+    @ViewBuilder
+    private func pillTabItem(
+        index: Int,
+        title: String,
+        icon: String,
+        badge: Int,
+        activeColor: Color,
+        inactiveColor: Color,
+        activePillFill: Color,
+        activePillStroke: Color,
+        isDark: Bool
+    ) -> some View {
+        let isSelected = selectedTab == index
+        Button {
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                selectedTab = index
+            }
+        } label: {
+            VStack(spacing: 3) {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: icon)
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(isSelected ? activeColor : inactiveColor)
+                        .frame(width: 28, height: 22)
+
+                    if badge > 0 {
+                        Text(badge > 99 ? "99" : "\(badge)")
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .foregroundStyle(isDark ? Color(red: 0.08, green: 0.12, blue: 0.18) : .white)
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1.5)
+                            .background(activeColor, in: Capsule())
+                            .offset(x: 9, y: -5)
+                    }
+                }
+                Text(title)
+                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? activeColor : inactiveColor)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background {
+                if isSelected {
+                    Capsule(style: .continuous)
+                        .fill(activePillFill)
+                        .overlay(Capsule(style: .continuous).strokeBorder(activePillStroke, lineWidth: 1))
+                        .matchedGeometryEffect(id: "flux_active_pill", in: pillNamespace)
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -982,11 +1121,13 @@ private struct FluxEdgeRailView: View {
 private struct MainShellScreen: View {
     @EnvironmentObject private var maxClient: FluxMaxClient
     @AppStorage("flux_nav_bar_style") private var navBarStyle: String = "bottom_bar"
+    @AppStorage("flux_bottom_bar_variant") private var bottomBarVariant: String = "pill"
     let strings: FluxStrings
     let palette: FluxPalette
     let animSpeed: String
 
     @State private var currentTab = 0
+    @State private var pillTab = 0
     @State private var railPage = 0
     @State private var showRailContactsSheet = false
     @State private var showRailCallsSheet = false
@@ -1017,7 +1158,7 @@ private struct MainShellScreen: View {
                                 label: strings.settings,
                                 isLeftEdge: false
                             ) {
-                                withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                                     railPage = 1
                                 }
                             }
@@ -1029,13 +1170,13 @@ private struct MainShellScreen: View {
                                 label: strings.chatsAndCommunities,
                                 isLeftEdge: true
                             ) {
-                                withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                                     railPage = 0
                                 }
                             }
 
-                            SettingsScreen(strings: strings, palette: palette) { chat in
-                                withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                            SettingsScreen(strings: strings, palette: palette, isCompactRail: true) { chat in
+                                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                                     railPage = 0
                                 }
                                 navPath.append(chat)
@@ -1045,8 +1186,44 @@ private struct MainShellScreen: View {
                         .tag(1)
                     }
                     .tabViewStyle(.page(indexDisplayMode: .never))
-                    .ignoresSafeArea(edges: .bottom)
+                } else if bottomBarVariant == "pill" {
+                    // Android-style floating glass capsule pill bottom bar (3 tabs: Чаты, Контакты, Настройки)
+                    Group {
+                        switch pillTab {
+                        case 1:
+                            ContactsTabView(strings: strings, palette: palette) { chat in
+                                pillTab = 0
+                                navPath.append(chat)
+                            }
+                        case 2:
+                            SettingsScreen(strings: strings, palette: palette) { chat in
+                                pillTab = 0
+                                navPath.append(chat)
+                            }
+                        default:
+                            ChatsTabView(
+                                strings: strings,
+                                palette: palette,
+                                animSpeed: animSpeed,
+                                showCallsAction: true,
+                                onOpenCalls: { showRailCallsSheet = true }
+                            ) { chat, msgId in
+                                maxClient.pendingJumpMessageId = msgId
+                                navPath.append(chat)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        FluxFloatingPillTabBar(
+                            selectedTab: $pillTab,
+                            totalUnread: totalUnread,
+                            palette: palette,
+                            strings: strings
+                        )
+                    }
                 } else {
+                    // Classic native iOS TabView bottom bar
                     TabView(selection: $currentTab) {
                         ChatsTabView(strings: strings, palette: palette, animSpeed: animSpeed) { chat, msgId in
                             maxClient.pendingJumpMessageId = msgId
@@ -1143,6 +1320,7 @@ private struct MainShellScreen: View {
             .onChange(of: maxClient.pendingDeepLinkChat) { target in
                 guard let target else { return }
                 currentTab = 0
+                pillTab = 0
                 railPage = 0
                 if navPath.last?.id != target.id {
                     navPath.append(target)
@@ -1164,6 +1342,7 @@ private struct ChatsTabView: View {
     let palette: FluxPalette
     let animSpeed: String
     var showRailQuickActions: Bool = false
+    var showCallsAction: Bool = false
     var onOpenContacts: (() -> Void)? = nil
     var onOpenCalls: (() -> Void)? = nil
     var onOpenChatAtMessage: ((FluxChatItem, Int64) -> Void)? = nil
@@ -1213,23 +1392,26 @@ private struct ChatsTabView: View {
 
             VStack(spacing: 0) {
                 FluxTranslucentHeader(palette: palette, useGlass: glassHeader) {
-                    HStack(spacing: 12) {
+                    let btnSize: CGFloat = showRailQuickActions ? 30 : 34
+                    HStack(spacing: showRailQuickActions ? 6 : 8) {
                         Button {
                             showAccountsSheet = true
                         } label: {
-                            HStack(spacing: 9) {
+                            HStack(spacing: 8) {
                                 FluxAvatarView(
                                     urlString: maxClient.me.avatarUrl,
                                     initials: String(maxClient.me.firstName.prefix(1)).ifEmpty("F"),
-                                    size: 34,
+                                    size: showRailQuickActions ? 32 : 34,
                                     palette: palette,
                                     isOnline: maxClient.connectionStatus == .ready
                                 )
                                 VStack(alignment: .leading, spacing: 1) {
                                     HStack(spacing: 4) {
-                                        Text(strings.chatsAndCommunities)
-                                            .font(.headline.bold())
+                                        Text(showRailQuickActions ? "Чаты" : strings.chatsAndCommunities)
+                                            .font(showRailQuickActions ? .subheadline.bold() : .headline.bold())
                                             .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.78)
                                         if maxClient.accountSlots.count > 1 {
                                             Image(systemName: "chevron.down.circle.fill")
                                                 .font(.caption)
@@ -1239,49 +1421,56 @@ private struct ChatsTabView: View {
                                     Text(connectionText)
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
+                                        .lineLimit(1)
                                 }
+                                .layoutPriority(1)
                             }
                         }
                         .buttonStyle(.plain)
-                        Spacer()
-                        if showRailQuickActions {
-                            if let onOpenCalls {
+                        Spacer(minLength: 4)
+                        HStack(spacing: showRailQuickActions ? 5 : 7) {
+                            if (showRailQuickActions || showCallsAction), let onOpenCalls {
                                 Button(action: onOpenCalls) {
                                     Image(systemName: "phone.fill")
-                                        .font(.system(size: 15, weight: .semibold))
+                                        .font(.system(size: showRailQuickActions ? 13 : 15, weight: .semibold))
                                         .foregroundStyle(.primary)
-                                        .frame(width: 34, height: 34)
+                                        .frame(width: btnSize, height: btnSize)
                                         .background(Color.primary.opacity(0.06), in: Circle())
                                 }
                                 .buttonStyle(.plain)
                             }
-                            if let onOpenContacts {
+                            if showRailQuickActions, let onOpenContacts {
                                 Button(action: onOpenContacts) {
                                     Image(systemName: "person.2.fill")
-                                        .font(.system(size: 15, weight: .semibold))
+                                        .font(.system(size: 13, weight: .semibold))
                                         .foregroundStyle(.primary)
-                                        .frame(width: 34, height: 34)
+                                        .frame(width: btnSize, height: btnSize)
                                         .background(Color.primary.opacity(0.06), in: Circle())
                                 }
                                 .buttonStyle(.plain)
                             }
+                            Button {
+                                withAnimation(FluxMotion.spring(speed: animSpeed)) { isSearching.toggle() }
+                                if !isSearching { searchQuery = "" }
+                            } label: {
+                                Image(systemName: isSearching ? "xmark" : "magnifyingglass")
+                                    .font(.system(size: showRailQuickActions ? 13 : 15, weight: .semibold))
+                                    .frame(width: btnSize, height: btnSize)
+                                    .background(Color.primary.opacity(0.06), in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            Button {
+                                showNewChatAlert = true
+                            } label: {
+                                Image(systemName: "square.and.pencil")
+                                    .font(.system(size: showRailQuickActions ? 13 : 15, weight: .semibold))
+                                    .foregroundStyle(palette.primary)
+                                    .frame(width: btnSize, height: btnSize)
+                                    .background(Color.primary.opacity(0.06), in: Circle())
+                            }
+                            .buttonStyle(.plain)
                         }
-                        Button {
-                            withAnimation(FluxMotion.spring(speed: animSpeed)) { isSearching.toggle() }
-                            if !isSearching { searchQuery = "" }
-                        } label: {
-                            Image(systemName: isSearching ? "xmark" : "magnifyingglass")
-                                .frame(width: 34, height: 34)
-                                .background(Color.primary.opacity(0.06), in: Circle())
-                        }
-                        Button {
-                            showNewChatAlert = true
-                        } label: {
-                            Image(systemName: "square.and.pencil")
-                                .foregroundStyle(palette.primary)
-                                .frame(width: 34, height: 34)
-                                .background(Color.primary.opacity(0.06), in: Circle())
-                        }
+                        .fixedSize()
                     }
 
                     if isSearching {
@@ -1513,7 +1702,7 @@ private struct ChatsTabView: View {
                                 }
                             }
                         }
-                        .padding(.horizontal, 14)
+                        .padding(.horizontal, showRailQuickActions ? 10 : 14)
                         .padding(.vertical, 12)
                         .animation(FluxMotion.flow(speed: animSpeed), value: visibleChats.count)
                     }
@@ -2253,6 +2442,7 @@ private struct SettingsScreen: View {
 
     let strings: FluxStrings
     let palette: FluxPalette
+    var isCompactRail: Bool = false
     var onOpenChat: (FluxChatItem) -> Void = { _ in }
 
     @State private var showProfileEdit = false
@@ -2271,37 +2461,8 @@ private struct SettingsScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 18) {
+            VStack(spacing: 16) {
                 profileHeroCard
-
-                // Prominent Digital ID Card right below Profile
-                NavigationLink {
-                    FluxDigitalIdView(palette: palette, onOpenChat: onOpenChat)
-                } label: {
-                    HStack(spacing: 12) {
-                        FluxSettingsIconBadge(
-                            icon: "qrcode",
-                            colors: [palette.primary, palette.secondary]
-                        )
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Цифровой ID")
-                                .font(.subheadline.weight(.bold))
-                                .foregroundStyle(.primary)
-                            Text(maxClient.me.id > 0 ? "ID: \(maxClient.me.id) • QR-визитка и поиск по ID" : "QR-визитка и поиск по цифровому ID")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .fluxCard(cornerRadius: 18)
-                }
-                .buttonStyle(.plain)
 
                 // Group 1: Accounts, Customization & Organization
                 settingsGroup {
@@ -2535,7 +2696,7 @@ private struct SettingsScreen: View {
                     .foregroundStyle(.secondary)
                     .padding(.top, 2)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, isCompactRail ? 10 : 16)
             .padding(.top, 12)
             .padding(.bottom, 30)
         }
@@ -2695,7 +2856,7 @@ private struct SettingsScreen: View {
             }
 
             // Quick Actions Row
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Button {
                     firstName = maxClient.me.firstName
                     lastName = maxClient.me.lastName
@@ -2704,8 +2865,11 @@ private struct SettingsScreen: View {
                     profileSaveError = nil
                     showProfileEdit = true
                 } label: {
-                    Label(strings.edit, systemImage: "pencil")
+                    Label(isCompactRail ? "Профиль" : strings.edit, systemImage: "pencil")
                         .font(.caption.bold())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.72)
+                        .padding(.horizontal, 6)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
                         .background(palette.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
@@ -2718,6 +2882,9 @@ private struct SettingsScreen: View {
                 } label: {
                     Label("Фото", systemImage: "photo.on.rectangle.angled")
                         .font(.caption.bold())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.72)
+                        .padding(.horizontal, 6)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
                         .background(palette.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
@@ -2731,6 +2898,9 @@ private struct SettingsScreen: View {
                 } label: {
                     Label("Избранное", systemImage: "bookmark.fill")
                         .font(.caption.bold())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.72)
+                        .padding(.horizontal, 6)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
                         .background(palette.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
@@ -2741,8 +2911,8 @@ private struct SettingsScreen: View {
             .padding(.top, 4)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 18)
-        .padding(.horizontal, 16)
+        .padding(.vertical, 16)
+        .padding(.horizontal, isCompactRail ? 12 : 16)
         .fluxCard(cornerRadius: 24)
     }
 
@@ -2890,6 +3060,7 @@ private struct FluxAppearanceSettingsView: View {
     @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "modern"
     @AppStorage("flux_glass_interface") private var glassInterfaceEnabled: Bool = false
     @AppStorage("flux_nav_bar_style") private var navBarStyle: String = "bottom_bar"
+    @AppStorage("flux_bottom_bar_variant") private var bottomBarVariant: String = "pill"
     @AppStorage("flux_custom_colors_enabled") private var customColorsEnabled: Bool = false
     @AppStorage("flux_custom_primary_hex") private var customPrimaryHex: String = "#3B82F6"
     @AppStorage("flux_custom_outgoing_hex") private var customOutgoingHex: String = "#2563EB"
@@ -3030,26 +3201,40 @@ private struct FluxAppearanceSettingsView: View {
                 }
             }
 
-            Section("Дизайн чата и навигация (v1.3)") {
-                Picker("Дизайн чатов", selection: $chatDesignStyle) {
-                    Text("Обычный").tag("modern")
-                    Text("Стеклянный").tag("glass")
-                }
-                .pickerStyle(.segmented)
+            Section("Дизайн и навигация") {
+                Toggle(
+                    "Стеклянный интерфейс",
+                    isOn: Binding(
+                        get: { glassInterfaceEnabled || chatDesignStyle == "glass" },
+                        set: { enabled in
+                            glassInterfaceEnabled = enabled
+                            chatDesignStyle = enabled ? "glass" : "modern"
+                        }
+                    )
+                )
+                .tint(palette.primary)
                 .onAppear {
                     if chatDesignStyle == "classic" {
                         chatDesignStyle = "modern"
                     }
+                    let synced = glassInterfaceEnabled || chatDesignStyle == "glass"
+                    glassInterfaceEnabled = synced
+                    chatDesignStyle = synced ? "glass" : "modern"
                 }
-
-                Toggle("Стеклянный интерфейс", isOn: $glassInterfaceEnabled)
-                    .tint(palette.primary)
 
                 Picker("Панель навигации", selection: $navBarStyle) {
                     Text("С полоской").tag("rail")
-                    Text("Без полоски (снизу)").tag("bottom_bar")
+                    Text("Без полоски").tag("bottom_bar")
                 }
                 .pickerStyle(.segmented)
+
+                if navBarStyle != "rail" {
+                    Picker("Стиль нижней панели", selection: $bottomBarVariant) {
+                        Text("Капсула (Android)").tag("pill")
+                        Text("Обычная (iOS)").tag("classic")
+                    }
+                    .pickerStyle(.segmented)
+                }
             }
 
             Section("Стиль и анимации") {
@@ -3860,13 +4045,13 @@ private struct FluxIosAboutChangelogView: View {
                 }
                 .padding(.vertical, 4)
             }
-            Section("v1.3 — Цифровой ID, оптимизация и исправления") {
-                Label("Цифровой ID под профилем в Настройках с QR-визиткой и копированием", systemImage: "qrcode")
-                Label("Поиск аккаунтов по цифровому ID (в поиске, контактах и QR)", systemImage: "person.text.rectangle")
+            Section("v1.3 — Оптимизация и исправления") {
+                Label("Режим с полоской 1-в-1 как на Android и 2 варианта нижней панели", systemImage: "rectangle.split.2x1")
+                Label("Поиск аккаунтов по ID (в поиске и контактах)", systemImage: "person.text.rectangle")
                 Label("Центр «Разрешения» для быстрого запроса камеры, микрофона и др.", systemImage: "checkmark.shield")
                 Label("Убрана зеркальность фронтальной камеры в кружках и видеозвонках", systemImage: "video")
-                Label("Исправлено повторное воспроизведение анимированных стикеров и публикация историй", systemImage: "sparkles")
-                Label("Оставлены 2 стиля: Обычный и Стеклянный + глубокая оптимизация интерфейса", systemImage: "paintbrush")
+                Label("Исправлена отправка фото, сохранение удалённых сообщений и форматирование текста", systemImage: "sparkles")
+                Label("Единый переключатель стеклянного интерфейса + глубокая оптимизация", systemImage: "paintbrush")
             }
             Section("v1.2 — Большое обновление") {
                 Label("Переход в профиль автора из заголовка пересланного сообщения", systemImage: "person.crop.circle")

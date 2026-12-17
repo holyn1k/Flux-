@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,9 +40,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
@@ -214,7 +217,11 @@ fun InAppMediaViewerAndEditor(
 ) {
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = true)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = true
+        )
     ) {
         Surface(
             modifier = Modifier.fillMaxSize(),
@@ -319,8 +326,7 @@ private fun InAppPhotoViewerEditor(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
         // Top Bar: Mode Switcher (View <-> Edit) + Counter + Close
         Row(
@@ -444,13 +450,25 @@ private fun InAppPhotoViewerEditor(
 
                     BoxWithConstraints(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp)
-                            .aspectRatio(displayAspect, matchHeightConstraintsFirst = true)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.Black),
+                            .fillMaxSize()
+                            .padding(12.dp),
                         contentAlignment = Alignment.Center
                     ) {
+                        val availW = maxWidth
+                        val availH = maxHeight
+                        val availAspect = if (availH.value > 0f) availW.value / availH.value else 1f
+                        val (fitW, fitH) = if (displayAspect > availAspect) {
+                            availW to (availW / displayAspect)
+                        } else {
+                            (availH * displayAspect) to availH
+                        }
+                        BoxWithConstraints(
+                            modifier = Modifier
+                                .size(width = fitW, height = fitH)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.Black),
+                            contentAlignment = Alignment.Center
+                        ) {
                         val boxW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
                         val boxH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
 
@@ -557,6 +575,7 @@ private fun InAppPhotoViewerEditor(
                                         }
                                     }
                             )
+                        }
                         }
                     }
                 }
@@ -1001,8 +1020,7 @@ private fun InAppVideoPlayerEditor(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF0B0D11))
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
         // Minimal, clean top bar (Close, Mute, Edit Tools toggle, Spoiler)
         Row(
