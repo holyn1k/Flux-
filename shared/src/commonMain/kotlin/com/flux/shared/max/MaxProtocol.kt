@@ -533,9 +533,10 @@ object MaxCmd {
 class MaxProtocolException(
     val errorCode: String,
     val localizedText: String,
-    val opcode: Int
+    val opcode: Int,
+    val serverMessage: String = ""
 ) : IllegalStateException(
-    localizedText.ifBlank { errorCode.ifBlank { "Ошибка MAX ($opcode)" } }
+    localizedText.ifBlank { serverMessage.ifBlank { errorCode.ifBlank { "Ошибка MAX ($opcode)" } } }
 )
 
 data class MaxBinaryHeader(

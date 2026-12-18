@@ -955,7 +955,7 @@ fun VideoNoteBubble(
                 }
                 ExoPlayer.Builder(context).build().apply {
                     setMediaItem(MediaItem.fromUri(uri))
-                    repeatMode = Player.REPEAT_MODE_ONE
+                    repeatMode = Player.REPEAT_MODE_OFF
                     prepare()
                     playWhenReady = true
                 }
@@ -964,11 +964,39 @@ fun VideoNoteBubble(
     }
 
     DisposableEffect(activePlayer) {
-        onDispose { activePlayer?.release() }
+        val player = activePlayer
+        val listener = if (player != null) {
+            object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_ENDED) {
+                        player.playWhenReady = false
+                        player.seekTo(0L)
+                        currentPosMs = 0L
+                        isSpeed2x = false
+                        playing = false
+                        activated = false
+                    }
+                }
+            }
+        } else null
+        if (player != null && listener != null) {
+            player.addListener(listener)
+        }
+        onDispose {
+            if (player != null && listener != null) {
+                player.removeListener(listener)
+            }
+            player?.release()
+        }
     }
 
     LaunchedEffect(activePlayer, playing) {
-        activePlayer?.playWhenReady = playing
+        val player = activePlayer ?: return@LaunchedEffect
+        if (playing && player.playbackState == Player.STATE_ENDED) {
+            player.seekTo(0L)
+            currentPosMs = 0L
+        }
+        player.playWhenReady = playing
     }
 
     LaunchedEffect(activePlayer, isSpeed2x) {
@@ -1008,22 +1036,33 @@ fun VideoNoteBubble(
             onCancelDownload?.invoke()
         } else if (latestPlayableLocal != null) {
             if (!latestActivated) {
+                currentPosMs = 0L
                 activated = true
                 playing = true
             } else {
+                if (!latestPlaying && latestPlayer?.playbackState == Player.STATE_ENDED) {
+                    latestPlayer?.seekTo(0L)
+                    currentPosMs = 0L
+                }
                 playing = !latestPlaying
             }
         } else if (onStartDownload != null) {
             onStartDownload { localFile ->
                 resolvedUrl = localFile
+                currentPosMs = 0L
                 activated = true
                 playing = true
             }
         } else if (latestPlayableSource != null) {
             if (!latestActivated) {
+                currentPosMs = 0L
                 activated = true
                 playing = true
             } else {
+                if (!latestPlaying && latestPlayer?.playbackState == Player.STATE_ENDED) {
+                    latestPlayer?.seekTo(0L)
+                    currentPosMs = 0L
+                }
                 playing = !latestPlaying
             }
         } else if (onResolveUrl != null && !resolving) {

@@ -19,9 +19,20 @@ permissions:
 jobs:
   build-ipa:
     name: Build flux iOS IPA
-    runs-on: macos-15
+    runs-on: macos-14
 
     steps:
+      - name: Select Xcode 16 (if installed)
+        run: |
+          if [ -d "/Applications/Xcode_16.2.app" ]; then
+            sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer
+          elif [ -d "/Applications/Xcode_16.1.app" ]; then
+            sudo xcode-select -s /Applications/Xcode_16.1.app/Contents/Developer
+          elif [ -d "/Applications/Xcode_16.0.app" ]; then
+            sudo xcode-select -s /Applications/Xcode_16.0.app/Contents/Developer
+          fi
+          xcodebuild -version
+
       - name: Checkout repository
         uses: actions/checkout@v4
 

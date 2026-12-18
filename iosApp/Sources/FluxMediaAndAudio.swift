@@ -1192,6 +1192,7 @@ struct FluxVideoNoteBubble: View {
     @State private var isMuted: Bool = false
     @State private var errorHint: String? = nil
     @State private var transcriptExpanded: Bool = true
+    @State private var endObserver: NSObjectProtocol? = nil
 
     var body: some View {
         let transcript = maxClient.voiceTranscriptions[msg.id]
@@ -1346,6 +1347,10 @@ struct FluxVideoNoteBubble: View {
         .onDisappear {
             avPlayer?.pause()
             isPlaying = false
+            if let obs = endObserver {
+                NotificationCenter.default.removeObserver(obs)
+                endObserver = nil
+            }
         }
     }
 
@@ -1359,7 +1364,10 @@ struct FluxVideoNoteBubble: View {
                 try? AVAudioSession.sharedInstance().setActive(true)
                 player.isMuted = false
                 isMuted = false
-                if let item = player.currentItem, item.currentTime() >= item.duration {
+                if let item = player.currentItem,
+                   item.duration.isNumeric,
+                   item.duration.seconds > 0,
+                   item.currentTime().seconds >= max(0, item.duration.seconds - 0.15) {
                     player.seek(to: .zero)
                 }
                 player.play()
@@ -1386,14 +1394,17 @@ struct FluxVideoNoteBubble: View {
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
             try? AVAudioSession.sharedInstance().setActive(true)
             let p = AVPlayer(url: localUrl)
-            p.actionAtItemEnd = .none
-            NotificationCenter.default.addObserver(
+            p.actionAtItemEnd = .pause
+            if let old = endObserver {
+                NotificationCenter.default.removeObserver(old)
+            }
+            endObserver = NotificationCenter.default.addObserver(
                 forName: .AVPlayerItemDidPlayToEndTime,
                 object: p.currentItem,
                 queue: .main
             ) { _ in
-                p.seek(to: .zero)
                 p.pause()
+                p.seek(to: .zero)
                 self.isPlaying = false
             }
             avPlayer = p

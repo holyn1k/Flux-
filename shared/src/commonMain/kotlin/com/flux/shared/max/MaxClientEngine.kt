@@ -2720,14 +2720,16 @@ class MaxClientEngine {
             if (waiter != null) {
                 if (frame.cmd == MaxCmd.ERROR) {
                     val errCode = frame.payload.str("error").orEmpty()
+                    val serverMsg = frame.payload.str("message").orEmpty()
                     val localized = frame.payload.str("localizedMessage")
-                        ?: frame.payload.str("message")
+                        ?: serverMsg.takeIf { it.isNotBlank() }
                         ?: errCode
                         ?: "Ошибка MAX (${frame.opcode})"
                     val ex = MaxProtocolException(
                         errorCode = errCode,
                         localizedText = localized,
-                        opcode = frame.opcode
+                        opcode = frame.opcode,
+                        serverMessage = serverMsg
                     )
                     if (_authStage.value == MaxAuthStage.Ready &&
                         frame.opcode != MaxOpcode.AUTH_REQUEST &&
@@ -9513,6 +9515,14 @@ class MaxClientEngine {
         val uploadPlans = if (isVideo) {
             listOf(
                 StoryUploadPlan(
+                    "video_type3",
+                    MaxOpcode.VIDEO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
+                        put("type", JsonPrimitive(3))
+                    }
+                ),
+                StoryUploadPlan(
                     "video_komet",
                     MaxOpcode.VIDEO_UPLOAD,
                     buildJsonObject {
@@ -9535,31 +9545,23 @@ class MaxClientEngine {
                     buildJsonObject {
                         put("count", JsonPrimitive(1))
                     }
-                ),
-                StoryUploadPlan(
-                    "video_type3",
-                    MaxOpcode.VIDEO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("type", JsonPrimitive(3))
-                    }
                 )
             )
         } else {
             listOf(
-                StoryUploadPlan(
-                    "photo_plain",
-                    MaxOpcode.PHOTO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                    }
-                ),
                 StoryUploadPlan(
                     "photo_story",
                     MaxOpcode.PHOTO_UPLOAD,
                     buildJsonObject {
                         put("count", JsonPrimitive(1))
                         put("story", JsonPrimitive(true))
+                    }
+                ),
+                StoryUploadPlan(
+                    "photo_plain",
+                    MaxOpcode.PHOTO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
                     }
                 ),
                 StoryUploadPlan(
@@ -9674,6 +9676,7 @@ class MaxClientEngine {
             numericType: Int? = null,
             useGenericTokenKey: Boolean = false,
             includePhotoId: Boolean = false,
+            includeVideoTokenKey: Boolean = false,
             includeDims: Boolean = false
         ): JsonObject = if (isVideo) {
             buildJsonObject {
@@ -9681,7 +9684,10 @@ class MaxClientEngine {
                 if (useTypeKey) put("type", JsonPrimitive("VIDEO"))
                 if (numericType != null) put("type", JsonPrimitive(numericType))
                 if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
-                if (videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
+                if (videoToken.isNotBlank()) {
+                    put("token", JsonPrimitive(videoToken))
+                    if (includeVideoTokenKey) put("videoToken", JsonPrimitive(videoToken))
+                }
                 if (durationSec > 0) put("duration", JsonPrimitive(durationSec * 1000L))
                 if (includeDims) {
                     put("width", JsonPrimitive(resolvedW))
@@ -9731,193 +9737,283 @@ class MaxClientEngine {
             if (stringType) put("type", JsonPrimitive("USER")) else put("type", JsonPrimitive(0))
         }
 
+        val storyTtlSec = _pmsConfig.value.getLong(MaxPmsKeys.STORIES_TTL_SEC, 86_400L).takeIf { it > 0L } ?: 86_400L
+        val privacyIntObj = buildJsonObject { put("type", JsonPrimitive(0)) }
+        val privacyStrObj = buildJsonObject { put("type", JsonPrimitive("ALL")) }
+
         val cid = platformEpochMillis()
         val negCid = -Random.nextLong(100_000L, 9_999_999_999L)
         fun buildStoryPayloads(planOffset: Long): List<JsonObject> {
             val baseCid = cid + planOffset * 100L
             val attachUnderscore = buildAttachObj(useUnderscoreType = true)
+            val attachUnderscoreFull = buildAttachObj(useUnderscoreType = true, includePhotoId = true, includeVideoTokenKey = true)
             val attachUnderscoreDims = buildAttachObj(useUnderscoreType = true, includeDims = true)
             val attachPlainType = buildAttachObj(useUnderscoreType = false, useTypeKey = true)
-            val attachPlainTypeDims = buildAttachObj(useUnderscoreType = false, useTypeKey = true, includeDims = true)
             val attachPlainTypeGeneric = buildAttachObj(useUnderscoreType = false, useTypeKey = true, useGenericTokenKey = true)
             val attachNumericZero = buildAttachObj(useUnderscoreType = false, numericType = if (isVideo) 1 else 0)
             val attachNumericOne = buildAttachObj(useUnderscoreType = false, numericType = if (isVideo) 2 else 1)
-            val attachUnderscoreGeneric = buildAttachObj(useUnderscoreType = true, useGenericTokenKey = true)
             val oneofMedia = buildNestedOneofMedia(useGenericToken = false)
-            val oneofMediaGeneric = buildNestedOneofMedia(useGenericToken = true)
             val trimmedCaption = caption.trim()
             return buildList {
-                // 1. Minimal strict OneMe StoriesSend: owner(int) + cid + media(_type, photoToken)
+                // 1. No-cid minimal owner(int) + media(_type)
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("media", attachUnderscore)
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                })
+                // 2. owner(int) + media(_type) + integer-enum privacy { type: 0 } + ttl
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("media", attachUnderscore)
+                    put("privacy", privacyIntObj)
+                    put("ttl", JsonPrimitive(storyTtlSec))
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                })
+                // 3. owner(int) + cid + media(_type) + integer-enum privacy { type: 0 } + text + elements
                 add(buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
                     put("cid", JsonPrimitive(baseCid))
                     put("media", attachUnderscore)
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                })
-                // 2. OneMe StoriesSend with string owner type ("USER") + cid + media(_type)
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = true))
-                    put("cid", JsonPrimitive(baseCid + 1L))
-                    put("media", attachUnderscore)
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                })
-                // 3. Session-inferred owner: cid + media(_type) only
-                add(buildJsonObject {
-                    put("cid", JsonPrimitive(baseCid + 2L))
-                    put("media", attachUnderscore)
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                })
-                // 4. Canonical StoriesSend: owner + cid + media(_type) + text + elements + privacy
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("cid", JsonPrimitive(baseCid + 3L))
-                    put("media", attachUnderscore)
+                    put("privacy", privacyIntObj)
                     put("text", JsonPrimitive(trimmedCaption))
                     put("elements", JsonArray(emptyList()))
-                    put("privacy", buildJsonObject { put("type", JsonPrimitive("ALL")) })
                 })
-                // 5. OneMe StoriesSend with owner + attach(_type, photoToken) + cid
+                // 4. owner(int) + media(_type) + privacy: 0 + ttl
                 add(buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("cid", JsonPrimitive(baseCid + 4L))
-                    put("attach", attachUnderscore)
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                })
-                // 6. OneMe StoriesSend with owner + content(_type, photoToken) + cid
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("cid", JsonPrimitive(baseCid + 5L))
-                    put("content", attachUnderscore)
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                })
-                // 7. Flat ownerId + cid + media(_type)
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("ownerId", JsonPrimitive(myOwnerId))
-                    put("cid", JsonPrimitive(baseCid + 6L))
                     put("media", attachUnderscore)
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                })
-                // 8. Exact MSG_SEND attach shape with owner + attaches[] + cid
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("cid", JsonPrimitive(negCid - planOffset))
-                    put("text", JsonPrimitive(trimmedCaption))
-                    put("elements", JsonArray(emptyList()))
-                    put("attaches", buildJsonArray { add(attachUnderscore) })
-                })
-                // 9. Session-inferred MSG_SEND attach shape without owner
-                add(buildJsonObject {
-                    put("cid", JsonPrimitive(negCid - 1L - planOffset))
-                    put("attaches", buildJsonArray { add(attachUnderscore) })
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                })
-                // 10. Clean "type" inside media + owner(int) + cid
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("cid", JsonPrimitive(baseCid + 7L))
-                    put("media", attachPlainType)
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                })
-                // 11. Clean "type" inside media + owner("USER") + privacy("ALL")
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = true))
-                    put("media", attachPlainType)
-                    put("privacy", JsonPrimitive("ALL"))
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                })
-                // 12. Clean "type" + dims + cid + privacy(0)
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("cid", JsonPrimitive(baseCid + 8L))
-                    put("media", attachPlainTypeDims)
                     put("privacy", JsonPrimitive(0))
+                    put("ttl", JsonPrimitive(storyTtlSec))
                     put("text", JsonPrimitive(trimmedCaption))
                     put("elements", JsonArray(emptyList()))
                 })
-                // 13. Numeric media type (0=PHOTO/1=VIDEO) + owner
+                // 5. owner(int) + media(_type) + privacy: "ALL" + ttl
                 add(buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", attachNumericZero)
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
+                    put("media", attachUnderscore)
+                    put("privacy", JsonPrimitive("ALL"))
+                    put("ttl", JsonPrimitive(storyTtlSec))
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
                 })
-                // 14. 1-based numeric media type (1=PHOTO/2=VIDEO) + owner
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", attachNumericOne)
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                })
-                // 15. Clean "type" + generic "token" inside media + owner
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", attachPlainTypeGeneric)
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                })
-                // 16. Protobuf/MsgPack oneof media wrapper: { owner, media: { photo: { photoToken } } }
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", oneofMedia)
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                })
-                // 17. Protobuf/MsgPack oneof media wrapper with generic token (no owner)
-                add(buildJsonObject {
-                    put("media", oneofMediaGeneric)
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                })
-                // 18. owner + media(_type, dims) + visibility object
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", attachUnderscoreDims)
-                    put("visibility", buildJsonObject { put("type", JsonPrimitive("ALL")) })
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                })
-                // 19. Flat top-level token fields WITH owner
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    if (isVideo) {
-                        if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
-                        if (videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
-                    } else {
-                        if (photoToken.isNotBlank()) put("photoToken", JsonPrimitive(photoToken))
-                        else if (photoId > 0L) put("photoId", JsonPrimitive(photoId))
-                    }
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                })
-                // 20. Flat top-level token fields WITHOUT owner
-                add(buildJsonObject {
-                    if (isVideo) {
-                        if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
-                        if (videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
-                    } else {
-                        if (photoToken.isNotBlank()) put("photoToken", JsonPrimitive(photoToken))
-                        else if (photoId > 0L) put("photoId", JsonPrimitive(photoId))
-                    }
-                    if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
-                })
-                // 21. Nested story object with media(_type) + cid
+                // 6. owner(int) + story wrapper with media + privacy { type: 0 } + ttl
                 add(buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
                     put("story", buildJsonObject {
-                        put("cid", JsonPrimitive(baseCid + 9L))
+                        put("cid", JsonPrimitive(baseCid + 1L))
                         put("media", attachUnderscore)
+                        put("privacy", privacyIntObj)
+                        put("ttl", JsonPrimitive(storyTtlSec))
                         put("text", JsonPrimitive(trimmedCaption))
                         put("elements", JsonArray(emptyList()))
                     })
                 })
-                // 22. owner + attach (generic token)
+                // 7. story wrapper containing owner + media + privacy { type: 0 }
+                add(buildJsonObject {
+                    put("story", buildJsonObject {
+                        if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                        put("cid", JsonPrimitive(baseCid + 2L))
+                        put("media", attachUnderscore)
+                        put("privacy", privacyIntObj)
+                        put("text", JsonPrimitive(trimmedCaption))
+                        put("elements", JsonArray(emptyList()))
+                    })
+                })
+                // 8. Batched stories array with outer owner (mirrors STORIES_GET_BY_OWNER / STORIES_DELETE)
                 add(buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("attach", attachUnderscoreGeneric)
+                    put("stories", buildJsonArray {
+                        add(buildJsonObject {
+                            put("cid", JsonPrimitive(baseCid + 3L))
+                            put("media", attachUnderscore)
+                            put("text", JsonPrimitive(trimmedCaption))
+                            put("elements", JsonArray(emptyList()))
+                        })
+                    })
+                })
+                // 9. Batched stories array with owner inside item
+                add(buildJsonObject {
+                    put("stories", buildJsonArray {
+                        add(buildJsonObject {
+                            if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                            put("cid", JsonPrimitive(baseCid + 4L))
+                            put("media", attachUnderscore)
+                            put("privacy", privacyIntObj)
+                            put("text", JsonPrimitive(trimmedCaption))
+                            put("elements", JsonArray(emptyList()))
+                        })
+                    })
+                })
+                // 10. owner(int) + attach(_type) + privacy { type: 0 } (no cid)
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("attach", attachUnderscore)
+                    put("privacy", privacyIntObj)
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                })
+                // 11. owner(int) + attaches[] + privacy { type: 0 } (no cid)
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("attaches", buildJsonArray { add(attachUnderscore) })
+                    put("privacy", privacyIntObj)
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                })
+                // 12. Flat ownerId + ownerType: 0 + media(_type) + privacy { type: 0 }
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) {
+                        put("ownerId", JsonPrimitive(myOwnerId))
+                        put("ownerType", JsonPrimitive(0))
+                    }
+                    put("cid", JsonPrimitive(baseCid + 5L))
+                    put("media", attachUnderscore)
+                    put("privacy", privacyIntObj)
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                })
+                // 13. owner { id, type: 0 } + media(_type) + cid
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "id"))
+                    put("cid", JsonPrimitive(baseCid + 6L))
+                    put("media", attachUnderscore)
+                    put("text", JsonPrimitive(trimmedCaption))
+                })
+                // 14. owner(int) + full attach (photoId + photoToken / videoId + videoToken + token)
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("cid", JsonPrimitive(baseCid + 7L))
+                    put("media", attachUnderscoreFull)
+                    put("privacy", privacyIntObj)
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                })
+                // 15. owner(int) + media(_type, dims) + privacy { type: 0 }
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("media", attachUnderscoreDims)
+                    put("privacy", privacyIntObj)
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                })
+                // 16. Session-inferred minimal media(_type) without owner or cid
+                add(buildJsonObject {
+                    put("media", attachUnderscore)
                     if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
                 })
-                // 23. MSG_SEND-like message wrapper
+                // 17. Session-inferred media(_type) + privacy { type: 0 } + ttl
+                add(buildJsonObject {
+                    put("media", attachUnderscore)
+                    put("privacy", privacyIntObj)
+                    put("ttl", JsonPrimitive(storyTtlSec))
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                })
+                // 18. owner(int) + cid + media(_type) + privacy { type: "ALL" } + ttl
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("cid", JsonPrimitive(baseCid + 8L))
+                    put("media", attachUnderscore)
+                    put("privacy", privacyStrObj)
+                    put("ttl", JsonPrimitive(storyTtlSec))
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                })
+                // 19. owner("USER") + media(_type) + privacy { type: "ALL" }
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = true))
+                    put("media", attachUnderscore)
+                    put("privacy", privacyStrObj)
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                })
+                // 20. owner(int) + story { cid, attaches[], text, elements }
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("story", buildJsonObject {
+                        put("cid", JsonPrimitive(negCid - planOffset))
+                        put("attaches", buildJsonArray { add(attachUnderscore) })
+                        put("text", JsonPrimitive(trimmedCaption))
+                        put("elements", JsonArray(emptyList()))
+                    })
+                })
+                // 21. owner(int) + message { cid, text, elements, attaches[] }
                 add(buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
                     put("message", buildJsonObject {
-                        put("cid", JsonPrimitive(negCid - 10L - planOffset))
+                        put("cid", JsonPrimitive(negCid - 1L - planOffset))
                         put("text", JsonPrimitive(trimmedCaption))
                         put("elements", JsonArray(emptyList()))
                         put("attaches", buildJsonArray { add(attachUnderscore) })
                     })
+                })
+                // 22. Flat top-level token fields with owner + privacy { type: 0 }
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    if (isVideo) {
+                        if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
+                        if (videoToken.isNotBlank()) {
+                            put("token", JsonPrimitive(videoToken))
+                            put("videoToken", JsonPrimitive(videoToken))
+                        }
+                    } else {
+                        if (photoToken.isNotBlank()) put("photoToken", JsonPrimitive(photoToken))
+                        if (photoId > 0L) put("photoId", JsonPrimitive(photoId))
+                    }
+                    put("privacy", privacyIntObj)
+                    put("text", JsonPrimitive(trimmedCaption))
+                })
+                // 23. Flat ownerId + ownerType + top-level token fields
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) {
+                        put("ownerId", JsonPrimitive(myOwnerId))
+                        put("ownerType", JsonPrimitive(0))
+                    }
+                    if (isVideo) {
+                        if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
+                        if (videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
+                    } else {
+                        if (photoToken.isNotBlank()) put("photoToken", JsonPrimitive(photoToken))
+                        else if (photoId > 0L) put("photoId", JsonPrimitive(photoId))
+                    }
+                    put("text", JsonPrimitive(trimmedCaption))
+                })
+                // 24. Oneof media wrapper + owner + privacy { type: 0 }
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("media", oneofMedia)
+                    put("privacy", privacyIntObj)
+                    put("text", JsonPrimitive(trimmedCaption))
+                })
+                // 25. Clean "type" inside media + owner + privacy { type: 0 }
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("media", attachPlainType)
+                    put("privacy", privacyIntObj)
+                    put("text", JsonPrimitive(trimmedCaption))
+                })
+                // 26. Clean "type" + generic "token" + owner + privacy { type: 0 }
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("media", attachPlainTypeGeneric)
+                    put("privacy", privacyIntObj)
+                    put("text", JsonPrimitive(trimmedCaption))
+                })
+                // 27. Numeric media type (0=PHOTO/1=VIDEO) + owner + privacy { type: 0 }
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("media", attachNumericZero)
+                    put("privacy", privacyIntObj)
+                    put("text", JsonPrimitive(trimmedCaption))
+                })
+                // 28. 1-based numeric media type (1=PHOTO/2=VIDEO) + owner + privacy { type: 0 }
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("media", attachNumericOne)
+                    put("privacy", privacyIntObj)
+                    put("text", JsonPrimitive(trimmedCaption))
                 })
             }
         }
@@ -10007,8 +10103,14 @@ class MaxClientEngine {
         val responsePayload = postRes.getOrElse { err ->
             val effectiveErr = firstNonProtoPayloadError
                 ?: (if (err !is MaxProtocolException && lastRealProtocolError != null) lastRealProtocolError else err)
-            val code = (effectiveErr as? MaxProtocolException)?.errorCode.orEmpty()
-            val detail = listOf(code, effectiveErr.message.orEmpty()).filter { it.isNotBlank() }.distinct().joinToString(": ")
+            val protoErr = effectiveErr as? MaxProtocolException
+            val code = protoErr?.errorCode.orEmpty()
+            val techMsg = protoErr?.serverMessage.orEmpty()
+            val detail = listOf(code, techMsg, effectiveErr.message.orEmpty())
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .joinToString(": ")
             val friendly = when {
                 detail.contains("feature.disabled", ignoreCase = true) ||
                     detail.contains("forbidden", ignoreCase = true) ||
