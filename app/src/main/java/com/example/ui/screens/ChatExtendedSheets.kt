@@ -25,7 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import android.content.Intent
-import android.widget.Toast
+import com.example.ui.components.LocalFluxInAppNotifier
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -643,6 +643,7 @@ fun GroupCallBottomSheet(
     onEndCall: () -> Unit
 ) {
     val context = LocalContext.current
+    val inAppNotifier = LocalFluxInAppNotifier.current
     val clipboard = LocalClipboardManager.current
 
     ModalBottomSheet(onDismissRequest = onDismiss, contentWindowInsets = { WindowInsets(0) }) {
@@ -723,7 +724,7 @@ fun GroupCallBottomSheet(
                         IconButton(
                             onClick = {
                                 clipboard.setText(AnnotatedString(groupCall.joinLink))
-                                Toast.makeText(context, "Ссылка скопирована", Toast.LENGTH_SHORT).show()
+                                inAppNotifier.show("Ссылка скопирована")
                             }
                         ) {
                             Icon(

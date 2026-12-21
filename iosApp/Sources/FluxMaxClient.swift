@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import SwiftUI
 import UIKit
 import ImageIO
 import AVFoundation
@@ -498,6 +499,8 @@ final class FluxMaxClient: ObservableObject {
     @Published var ghostRead: Bool = false
     @Published var pendingDeepLinkChat: FluxChatItem? = nil
     @Published var pendingDeepLinkBanner: String? = nil
+    @Published var inAppBanner: FluxInAppBannerItem? = nil
+    private var inAppBannerDismissTask: Task<Void, Never>? = nil
     @Published var voiceTranscriptions: [Int64: String] = [:]
     @Published var transcribingMessageIds: Set<Int64> = []
     @Published var draftsByChat: [Int64: String] = [:]
@@ -509,6 +512,42 @@ final class FluxMaxClient: ObservableObject {
     @Published var activeLiveLocations: [FluxLiveLocationSessionItem] = []
     @Published var botCommandsByChat: [Int64: [FluxBotCommandItem]] = [:]
     @Published var pendingSharedPayload: FluxIosSharedPayload? = nil
+
+    func showInAppBanner(_ message: String, tone: FluxInAppBannerTone? = nil, title: String? = nil) {
+        let cleaned = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        let resolvedTone = tone ?? FluxInAppBannerTone.infer(from: cleaned)
+        let resolvedTitle = title ?? resolvedTone.defaultTitle
+        let item = FluxInAppBannerItem(title: resolvedTitle, message: cleaned, tone: resolvedTone)
+        inAppBannerDismissTask?.cancel()
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
+            inAppBanner = item
+        }
+        let feedback = UINotificationFeedbackGenerator()
+        switch resolvedTone {
+        case .success: feedback.notificationOccurred(.success)
+        case .error: feedback.notificationOccurred(.error)
+        case .warning: feedback.notificationOccurred(.warning)
+        case .info: break
+        }
+        let targetId = item.id
+        let waitNanos = UInt64(resolvedTone.durationSec * 1_000_000_000)
+        inAppBannerDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: waitNanos)
+            guard !Task.isCancelled, let self, self.inAppBanner?.id == targetId else { return }
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                self.inAppBanner = nil
+            }
+        }
+    }
+
+    func dismissInAppBanner() {
+        inAppBannerDismissTask?.cancel()
+        inAppBannerDismissTask = nil
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+            inAppBanner = nil
+        }
+    }
 
     let callSignalSubject = PassthroughSubject<MaxCallSignal, Never>()
 
@@ -849,8 +888,12 @@ final class FluxMaxClient: ObservableObject {
 
         watchers.append(engine.watchErrors { [weak self] msg in
             DispatchQueue.main.async {
-                self?.isAuthBusy = false
-                self?.authError = msg
+                guard let self else { return }
+                self.isAuthBusy = false
+                self.authError = msg
+                if self.authStage == .ready {
+                    self.showInAppBanner(msg, tone: .error)
+                }
             }
         })
 
@@ -1247,13 +1290,16 @@ final class FluxMaxClient: ObservableObject {
         guard let resolved else { return }
         if resolved.kind == "QR" {
             let err = await approveQrLogin(resolved.url.isEmpty ? trimmed : resolved.url)
-            pendingDeepLinkBanner = err ?? "Вход по QR-коду MAX подтверждён"
+            let msg = err ?? "Вход по QR-коду MAX подтверждён"
+            pendingDeepLinkBanner = nil
+            showInAppBanner(msg, tone: err == nil ? .success : .error)
             return
         }
         if resolved.kind == "CALL_LINK" {
             let err = await joinVideoCallByLink(joinLink: resolved.url.isEmpty ? trimmed : resolved.url, isVideo: true)
             if let err, !err.isEmpty {
-                pendingDeepLinkBanner = err
+                pendingDeepLinkBanner = nil
+                showInAppBanner(err, tone: .error)
             }
             return
         }
@@ -1592,6 +1638,7 @@ final class FluxMaxClient: ObservableObject {
 
     func postPhotoStory(data: Data, caption: String) async -> Bool {
         authError = nil
+        showInAppBanner("Публикация истории…", tone: .info)
         engine.keepAliveTick()
         let prepared = await Task.detached(priority: .userInitiated) {
             let norm = Self.normalizeStoryPhotoJpeg(data)
@@ -1601,7 +1648,7 @@ final class FluxMaxClient: ObservableObject {
         engine.keepAliveTick()
         let fileName = "story_\(Int(Date().timeIntervalSince1970)).jpg"
         let localPath = persistStoryFile(data: prepared.0, fileName: fileName)
-        return await withCheckedContinuation { cont in
+        let ok: Bool = await withCheckedContinuation { cont in
             engine.postStoryBytesWithSizeAsync(
                 isVideo: false,
                 fileName: fileName,
@@ -1616,6 +1663,10 @@ final class FluxMaxClient: ObservableObject {
                 cont.resume(returning: posted != nil)
             }
         }
+        if ok {
+            showInAppBanner("История опубликована в MAX", tone: .success)
+        }
+        return ok
     }
 
     nonisolated private static func normalizeStoryPhotoJpeg(_ rawData: Data) -> (data: Data, width: Int, height: Int) {
@@ -1648,6 +1699,7 @@ final class FluxMaxClient: ObservableObject {
 
     func postVideoStory(data: Data, caption: String) async -> Bool {
         authError = nil
+        showInAppBanner("Публикация видеоистории…", tone: .info)
         engine.keepAliveTick()
         let prepared = await Task.detached(priority: .userInitiated) {
             let norm = await Self.normalizeStoryVideoMp4(data)
@@ -1657,7 +1709,7 @@ final class FluxMaxClient: ObservableObject {
         engine.keepAliveTick()
         let fileName = "story_\(Int(Date().timeIntervalSince1970)).mp4"
         let localPath = persistStoryFile(data: prepared.0, fileName: fileName)
-        return await withCheckedContinuation { cont in
+        let ok: Bool = await withCheckedContinuation { cont in
             engine.postStoryBytesWithSizeAsync(
                 isVideo: true,
                 fileName: fileName,
@@ -1672,6 +1724,10 @@ final class FluxMaxClient: ObservableObject {
                 cont.resume(returning: posted != nil)
             }
         }
+        if ok {
+            showInAppBanner("Видеоистория опубликована в MAX", tone: .success)
+        }
+        return ok
     }
 
     nonisolated private static func normalizeStoryVideoMp4(_ rawData: Data) async -> (data: Data, width: Int, height: Int, durationSec: Int) {
@@ -3237,7 +3293,9 @@ final class FluxMaxClient: ObservableObject {
                 audioLocalPath = aud.localPath
                 audioToken = aud.token
                 audioDurationSec = Int(aud.durationSec)
-                mediaLabel = "🎤 Голосовое сообщение"
+                mediaLabel = aud.isVoice
+                    ? "🎤 Голосовое сообщение"
+                    : (aud.title.isEmpty ? "🎵 Аудиосообщение" : "🎵 \(aud.title)")
             } else if let file = first as? MaxAttachmentFile {
                 isDocument = true
                 fileId = file.fileId

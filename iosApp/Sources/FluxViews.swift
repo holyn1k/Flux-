@@ -148,6 +148,13 @@ struct FluxRootView: View {
                     .transition(.opacity)
                     .zIndex(999)
             }
+
+            FluxInAppBannerOverlay(
+                banner: maxClient.inAppBanner,
+                palette: palette,
+                onDismiss: { maxClient.dismissInAppBanner() }
+            )
+            .zIndex(1000)
         }
         .fullScreenCover(isPresented: Binding(
             get: { maxClient.activeCall != nil && !isCallMinimized },
@@ -1263,31 +1270,14 @@ private struct MainShellScreen: View {
                 }
 
                 if let banner = maxClient.pendingDeepLinkBanner {
-                    HStack(spacing: 10) {
-                        Image(systemName: "link.circle.fill")
-                            .foregroundStyle(palette.primary)
-                        Text(banner)
-                            .font(.caption.bold())
-                            .lineLimit(2)
-                        Spacer()
-                        Button {
-                            withAnimation(FluxMotion.flow(speed: animSpeed)) {
-                                maxClient.pendingDeepLinkBanner = nil
-                            }
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.caption.bold())
+                    Color.clear
+                        .frame(width: 0, height: 0)
+                        .onAppear {
+                            maxClient.pendingDeepLinkBanner = nil
+                            maxClient.showInAppBanner(banner)
                         }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .fluxCard(cornerRadius: 16)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
-            .animation(FluxMotion.flow(speed: animSpeed), value: maxClient.pendingDeepLinkBanner)
             .navigationDestination(for: FluxChatItem.self) { chat in
                 ChatDetailScreen(chat: chat, strings: strings, palette: palette)
             }
@@ -2458,6 +2448,7 @@ private struct SettingsScreen: View {
     @State private var copiedLinkNotice = false
     @State private var avatarPickerItem: PhotosPickerItem? = nil
     @State private var isUploadingAvatar = false
+    @State private var showProfileQrAlert = false
 
     var body: some View {
         ScrollView {
@@ -2656,12 +2647,12 @@ private struct SettingsScreen: View {
                                 Text("Flux для iOS")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.primary)
-                                Text("История версий v1.0 → v1.3 • Kotlin Multiplatform")
+                                Text("История версий v1.0 → v1.4 • Kotlin Multiplatform")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Text("v1.3")
+                            Text("v1.4")
                                 .font(.caption.bold())
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
@@ -2691,7 +2682,7 @@ private struct SettingsScreen: View {
                 }
                 .buttonStyle(.plain)
 
-                Text("flux • Версия 1.3")
+                Text("flux • Версия 1.4")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.top, 2)
@@ -2737,34 +2728,112 @@ private struct SettingsScreen: View {
             FluxProfilePhotosSheet(palette: palette)
                 .environmentObject(maxClient)
         }
+        .alert("Ссылка на профиль", isPresented: $showProfileQrAlert) {
+            Button("Скопировать ссылку") {
+                let uname = maxClient.me.username.trimmingCharacters(in: .whitespacesAndNewlines)
+                let link = uname.isEmpty ? maxClient.me.phone : "https://max.ru/\(uname)"
+                UIPasteboard.general.string = link
+                copiedLinkNotice = true
+            }
+            Button("Закрыть", role: .cancel) {}
+        } message: {
+            let uname = maxClient.me.username.trimmingCharacters(in: .whitespacesAndNewlines)
+            Text(uname.isEmpty ? maxClient.me.phone : "https://max.ru/\(uname)")
+        }
     }
 
     @ViewBuilder
     private var profileHeroCard: some View {
         VStack(spacing: 12) {
+            // Floating Liquid-Glass Top Bar (Screenshot 1: left QR circle, right Edit/More pill)
+            HStack {
+                Button {
+                    showProfileQrAlert = true
+                } label: {
+                    Image(systemName: "qrcode")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .frame(width: 44, height: 44)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .overlay(Circle().stroke(Color.primary.opacity(0.12), lineWidth: 0.8))
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                HStack(spacing: 2) {
+                    Button {
+                        firstName = maxClient.me.firstName
+                        lastName = maxClient.me.lastName
+                        username = maxClient.me.username
+                        bio = maxClient.me.bio
+                        profileSaveError = nil
+                        showProfileEdit = true
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .frame(width: 40, height: 44)
+                    }
+                    .buttonStyle(.plain)
+
+                    Menu {
+                        Button {
+                            firstName = maxClient.me.firstName
+                            lastName = maxClient.me.lastName
+                            username = maxClient.me.username
+                            bio = maxClient.me.bio
+                            profileSaveError = nil
+                            showProfileEdit = true
+                        } label: {
+                            Label("Редактировать профиль", systemImage: "pencil")
+                        }
+                        Button {
+                            showProfilePhotos = true
+                        } label: {
+                            Label("Фотографии профиля", systemImage: "photo.on.rectangle")
+                        }
+                        Button {
+                            showProfileQrAlert = true
+                        } label: {
+                            Label("QR и ссылка профиля", systemImage: "qrcode")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 17, weight: .semibold))
+                            .rotationEffect(.degrees(90))
+                            .foregroundStyle(.primary)
+                            .frame(width: 38, height: 44)
+                    }
+                }
+                .padding(.horizontal, 4)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().stroke(Color.primary.opacity(0.12), lineWidth: 0.8))
+            }
+
             ZStack(alignment: .bottomTrailing) {
                 FluxAvatarView(
                     urlString: maxClient.me.avatarUrl,
                     initials: String(maxClient.me.firstName.prefix(1)).ifEmpty("F"),
-                    size: 92,
+                    size: 96,
                     palette: palette,
-                    isOnline: true
+                    isOnline: false
                 )
-                .shadow(color: palette.primary.opacity(0.28), radius: 14, x: 0, y: 6)
+                .shadow(color: palette.primary.opacity(0.24), radius: 14, x: 0, y: 6)
 
                 PhotosPicker(selection: $avatarPickerItem, matching: .images) {
                     ZStack {
                         Circle()
                             .fill(palette.primary)
-                            .frame(width: 30, height: 30)
-                            .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 2.5))
+                            .frame(width: 32, height: 32)
+                            .overlay(Circle().stroke(Color(.systemGroupedBackground), lineWidth: 3))
                         if isUploadingAvatar {
                             ProgressView()
                                 .tint(.white)
                                 .scaleEffect(0.65)
                         } else {
                             Image(systemName: "camera.fill")
-                                .font(.system(size: 12, weight: .bold))
+                                .font(.system(size: 13, weight: .bold))
                                 .foregroundStyle(.white)
                         }
                     }
@@ -4036,14 +4105,19 @@ private struct FluxIosAboutChangelogView: View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("flux v1.3")
+                    Text("flux v1.4")
                         .font(.title2.bold())
                         .foregroundStyle(palette.primary)
-                    Text("История обновлений клиента MAX (v1.0 → v1.3)")
+                    Text("История обновлений клиента MAX (v1.0 → v1.4)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 4)
+            }
+            Section("v1.4 — Форматирование, медиа и MAX PMS 610") {
+                Label("Исправлено отображение форматирования текста (жирный, курсив, подчёркнутый, зачёркнутый, спойлер)", systemImage: "textformat")
+                Label("Корректные подписи голосовых и аудиосообщений при ответе и закреплении", systemImage: "waveform")
+                Label("Обновлён реестр MAX PMS до схемы из 610 ключей (автоповтор загрузки, лимиты поиска, TTL историй, звонки)", systemImage: "slider.horizontal.3")
             }
             Section("v1.3 — Оптимизация и исправления") {
                 Label("Режим с полоской 1-в-1 как на Android и 2 варианта нижней панели", systemImage: "rectangle.split.2x1")

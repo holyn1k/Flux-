@@ -116,6 +116,7 @@ import com.example.data.UserProfileUi
 import com.example.data.UserStatusUi
 import com.example.ui.components.FluxAvatar
 import com.example.ui.components.FluxBadge
+import com.example.ui.components.FluxIcons
 import com.example.ui.components.FluxLogo
 import com.example.ui.components.FluxPastelBanner
 import com.example.ui.components.FluxSearchBar
@@ -1125,9 +1126,9 @@ fun FluxBottomNavigationPill(
 
     val items = remember {
         listOf(
-            Triple(0, "Чаты", Icons.AutoMirrored.Rounded.Chat),
-            Triple(1, "Контакты", Icons.Rounded.People),
-            Triple(2, "Настройки", Icons.Rounded.Settings)
+            Triple(0, "Чаты", FluxIcons.ChatBubble),
+            Triple(1, "Контакты", FluxIcons.ContactsGroup),
+            Triple(2, "Настройки", FluxIcons.Settings)
         )
     }
 

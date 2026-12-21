@@ -36,6 +36,7 @@ import android.webkit.WebViewClient
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -249,6 +250,160 @@ private fun isFluxInAppMaxLink(url: String): Boolean {
         lower == "http://max.ru"
 }
 
+fun buildFormattedMessageAnnotatedString(
+    rawText: String,
+    rawEntities: List<TextEntityUi>,
+    baseColor: Color,
+    linkColor: Color,
+    codeBgColor: Color,
+    spoilerBgColor: Color,
+    spoilerRevealed: Boolean,
+    hideSpoilerText: Boolean = true,
+    includeAutoLinks: Boolean = true,
+    allowMarkdownFallback: Boolean = true
+): AnnotatedString {
+    val (text, entities) = if (
+        allowMarkdownFallback &&
+        rawEntities.isEmpty() &&
+        rawText.isNotEmpty() &&
+        !com.flux.shared.gif.FluxGifProtocol.isGifMessage(rawText)
+    ) {
+        val (parsedText, parsedMax) = com.flux.shared.max.MaxMappers.parseMarkdownEntities(rawText)
+        if (parsedMax.isNotEmpty()) {
+            parsedText to parsedMax.map { e ->
+                TextEntityUi(
+                    offset = e.offset,
+                    length = e.length,
+                    kind = when (e.kind) {
+                        com.flux.shared.max.MaxTextEntityKind.BOLD -> TextEntityKind.BOLD
+                        com.flux.shared.max.MaxTextEntityKind.ITALIC -> TextEntityKind.ITALIC
+                        com.flux.shared.max.MaxTextEntityKind.STRIKETHROUGH -> TextEntityKind.STRIKETHROUGH
+                        com.flux.shared.max.MaxTextEntityKind.UNDERLINE -> TextEntityKind.UNDERLINE
+                        com.flux.shared.max.MaxTextEntityKind.CODE -> TextEntityKind.CODE
+                        com.flux.shared.max.MaxTextEntityKind.SPOILER -> TextEntityKind.SPOILER
+                        com.flux.shared.max.MaxTextEntityKind.URL -> TextEntityKind.URL
+                    },
+                    url = e.url
+                )
+            }
+        } else {
+            rawText to rawEntities
+        }
+    } else {
+        rawText to rawEntities
+    }
+
+    return buildAnnotatedString {
+        append(text)
+        if (baseColor != Color.Unspecified && text.isNotEmpty()) {
+            addStyle(SpanStyle(color = baseColor), 0, text.length)
+        }
+        val len = text.length
+        if (len > 0 && entities.isNotEmpty()) {
+            val boundaries = sortedSetOf(0, len)
+            entities.forEach { e ->
+                val s = e.offset.coerceIn(0, len)
+                val end = (e.offset + e.length).coerceIn(s, len)
+                if (end > s) {
+                    boundaries.add(s)
+                    boundaries.add(end)
+                }
+            }
+            val bounds = boundaries.toList()
+            for (i in 0 until bounds.size - 1) {
+                val segStart = bounds[i]
+                val segEnd = bounds[i + 1]
+                if (segEnd <= segStart) continue
+                val active = entities.filter { e ->
+                    val s = e.offset.coerceIn(0, len)
+                    val end = (e.offset + e.length).coerceIn(s, len)
+                    s <= segStart && end >= segEnd
+                }
+                if (active.isEmpty()) continue
+                val isBold = active.any { it.kind == TextEntityKind.BOLD }
+                val isItalic = active.any { it.kind == TextEntityKind.ITALIC }
+                val isUnderline = active.any { it.kind == TextEntityKind.UNDERLINE }
+                val isStrike = active.any { it.kind == TextEntityKind.STRIKETHROUGH }
+                val isCode = active.any { it.kind == TextEntityKind.CODE }
+                val isSpoiler = active.any { it.kind == TextEntityKind.SPOILER }
+                val urlEntity = active.firstOrNull { it.kind == TextEntityKind.URL }
+
+                val decorations = mutableListOf<TextDecoration>()
+                if (isUnderline || urlEntity != null) decorations.add(TextDecoration.Underline)
+                if (isStrike) decorations.add(TextDecoration.LineThrough)
+                val combinedDecoration = when {
+                    decorations.isEmpty() -> null
+                    decorations.size == 1 -> decorations[0]
+                    else -> TextDecoration.combine(decorations)
+                }
+
+                val segColor = when {
+                    isSpoiler && !spoilerRevealed && hideSpoilerText -> Color.Transparent
+                    urlEntity != null -> linkColor
+                    else -> Color.Unspecified
+                }
+                val segBg = when {
+                    isSpoiler && !spoilerRevealed -> spoilerBgColor
+                    isSpoiler && spoilerRevealed -> spoilerBgColor.copy(alpha = (spoilerBgColor.alpha * 0.35f).coerceIn(0.08f, 0.25f))
+                    isCode -> codeBgColor
+                    else -> Color.Unspecified
+                }
+
+                addStyle(
+                    SpanStyle(
+                        color = segColor,
+                        fontWeight = if (isBold) FontWeight.Bold else null,
+                        fontStyle = if (isItalic) FontStyle.Italic else null,
+                        textDecoration = combinedDecoration,
+                        fontFamily = if (isCode) FontFamily.Monospace else null,
+                        background = segBg
+                    ),
+                    segStart,
+                    segEnd
+                )
+
+                if (isSpoiler && !spoilerRevealed && hideSpoilerText) {
+                    addStringAnnotation("SPOILER", "1", segStart, segEnd)
+                }
+                if (urlEntity != null) {
+                    val targetUrl = urlEntity.url.ifBlank { text.substring(segStart, segEnd) }
+                    val finalUrl = if (targetUrl.startsWith("http") || targetUrl.startsWith("max://") || targetUrl.startsWith("flux://")) {
+                        targetUrl
+                    } else {
+                        "https://$targetUrl"
+                    }
+                    addStringAnnotation("URL", finalUrl, segStart, segEnd)
+                }
+            }
+        }
+        // Auto-link raw https://max.ru/... / max://... links even if server sent no URL entities
+        if (includeAutoLinks && len > 0) {
+            FLUX_URL_REGEX.findAll(text).forEach { match ->
+                val start = match.range.first
+                val end = match.range.last + 1
+                val url = match.value.trimEnd('.', ',', ')', ']', ';')
+                val clippedEnd = (start + url.length).coerceAtMost(end)
+                if (clippedEnd > start) {
+                    val alreadyHasStrike = entities.any { e ->
+                        e.kind == TextEntityKind.STRIKETHROUGH &&
+                            e.offset <= start && (e.offset + e.length) >= clippedEnd
+                    }
+                    val linkDec = if (alreadyHasStrike) {
+                        TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
+                    } else {
+                        TextDecoration.Underline
+                    }
+                    addStyle(
+                        SpanStyle(color = linkColor, textDecoration = linkDec),
+                        start, clippedEnd
+                    )
+                    addStringAnnotation("URL", url, start, clippedEnd)
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun RichFormattedMessageText(
     text: String,
@@ -267,61 +422,18 @@ fun RichFormattedMessageText(
     var spoilerRevealed by remember(text) { mutableStateOf(false) }
 
     val annotated = remember(text, entities, spoilerRevealed, color, linkColor) {
-        buildAnnotatedString {
-            append(text)
-            addStyle(SpanStyle(color = color), 0, text.length)
-            entities.forEach { e ->
-                val start = e.offset.coerceIn(0, text.length)
-                val end = (e.offset + e.length).coerceIn(start, text.length)
-                if (end <= start) return@forEach
-                when (e.kind) {
-                    TextEntityKind.BOLD -> addStyle(SpanStyle(fontWeight = FontWeight.Bold), start, end)
-                    TextEntityKind.ITALIC -> addStyle(SpanStyle(fontStyle = FontStyle.Italic), start, end)
-                    TextEntityKind.STRIKETHROUGH -> addStyle(SpanStyle(textDecoration = TextDecoration.LineThrough), start, end)
-                    TextEntityKind.UNDERLINE -> addStyle(SpanStyle(textDecoration = TextDecoration.Underline), start, end)
-                    TextEntityKind.CODE -> addStyle(
-                        SpanStyle(fontFamily = FontFamily.Monospace, background = color.copy(alpha = 0.12f)),
-                        start, end,
-                    )
-                    TextEntityKind.SPOILER -> if (!spoilerRevealed) {
-                        addStyle(
-                            SpanStyle(color = Color.Transparent, background = color.copy(alpha = 0.35f)),
-                            start, end,
-                        )
-                        addStringAnnotation("SPOILER", "1", start, end)
-                    } else {
-                        addStyle(SpanStyle(background = color.copy(alpha = 0.10f)), start, end)
-                    }
-                    TextEntityKind.URL -> {
-                        val targetUrl = e.url.ifBlank { text.substring(start, end) }
-                        val finalUrl = if (targetUrl.startsWith("http") || targetUrl.startsWith("max://") || targetUrl.startsWith("flux://")) {
-                            targetUrl
-                        } else {
-                            "https://$targetUrl"
-                        }
-                        addStyle(
-                            SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
-                            start, end,
-                        )
-                        addStringAnnotation("URL", finalUrl, start, end)
-                    }
-                }
-            }
-            // Auto-link raw https://max.ru/... / max://... links even if server sent no URL entities
-            FLUX_URL_REGEX.findAll(text).forEach { match ->
-                val start = match.range.first
-                val end = match.range.last + 1
-                val url = match.value.trimEnd('.', ',', ')', ']', ';')
-                val clippedEnd = (start + url.length).coerceAtMost(end)
-                if (clippedEnd > start) {
-                    addStyle(
-                        SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
-                        start, clippedEnd
-                    )
-                    addStringAnnotation("URL", url, start, clippedEnd)
-                }
-            }
-        }
+        buildFormattedMessageAnnotatedString(
+            rawText = text,
+            rawEntities = entities,
+            baseColor = color,
+            linkColor = linkColor,
+            codeBgColor = color.copy(alpha = 0.12f),
+            spoilerBgColor = color.copy(alpha = 0.35f),
+            spoilerRevealed = spoilerRevealed,
+            hideSpoilerText = true,
+            includeAutoLinks = true,
+            allowMarkdownFallback = true
+        )
     }
 
     var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
@@ -2704,26 +2816,87 @@ fun ContactBubble(
     onOpenUserChat: (Long) -> Unit
 ) {
     val fullName = listOf(contact.firstName, contact.lastName).filter { it.isNotBlank() }.joinToString(" ")
+    val canOpen = contact.userId > 0L
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.24f),
+        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = contact.userId > 0L) { onOpenUserChat(contact.userId) }
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(enabled = canOpen) { onOpenUserChat(contact.userId) }
     ) {
         Row(
-            modifier = Modifier.padding(10.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            FluxAvatar(title = fullName.ifBlank { strings.contactLabel }, localPath = null, size = 38.dp)
+            FluxAvatar(
+                title = fullName.ifBlank { strings.contactLabel },
+                localPath = null,
+                size = 44.dp
+            )
             Column(modifier = Modifier.weight(1f)) {
-                Text(fullName.ifBlank { strings.contactLabel }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                if (contact.phoneNumber.isNotBlank()) {
-                    Text(contact.phoneNumber, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = fullName.ifBlank { strings.contactLabel },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = contact.phoneNumber.ifBlank { "Новый контакт…" },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (canOpen) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = { onOpenUserChat(contact.userId) },
+                        modifier = Modifier.testTag("contact_bubble_add_${contact.userId}")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+                        ) {
+                            Icon(
+                                imageVector = FluxIcons.PersonAdd,
+                                contentDescription = "Добавить контакт",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { onOpenUserChat(contact.userId) },
+                        modifier = Modifier.testTag("contact_bubble_chat_${contact.userId}")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+                        ) {
+                            Icon(
+                                imageVector = FluxIcons.ChatBubbleFilled,
+                                contentDescription = "Написать",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
             }
-            Icon(Icons.Rounded.Person, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
         }
     }
 }

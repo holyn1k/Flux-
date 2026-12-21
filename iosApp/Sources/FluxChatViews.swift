@@ -67,7 +67,6 @@ struct ChatDetailScreen: View {
     @State private var mediaMode: FluxComposerMediaMode = .voice
     @State private var activeBotMiniApp: FluxBotMiniAppLaunch? = nil
     @State private var showProfileDetail = false
-    @State private var micPermissionAlert = false
     @State private var groupMembers: [FluxChatMemberItem] = []
     @State private var draftSaveTask: Task<Void, Never>? = nil
     @State private var pollVotersTitle: String? = nil
@@ -202,7 +201,16 @@ struct ChatDetailScreen: View {
                             Image(systemName: "pin.fill")
                                 .font(.caption)
                                 .foregroundStyle(palette.primary)
-                            Text(pinned.text.isEmpty ? (pinned.mediaLabel ?? strings.photoLabel) : pinned.text)
+                            Text(
+                                pinned.text.isEmpty
+                                    ? (pinned.mediaLabel
+                                        ?? (pinned.isAudio ? "🎤 Голосовое сообщение"
+                                            : pinned.isVideoNote ? "⭕ Видеосообщение"
+                                            : pinned.isVideo ? "🎬 Видео"
+                                            : pinned.isDocument ? "📎 \(pinned.fileName.isEmpty ? "Файл" : pinned.fileName)"
+                                            : strings.photoLabel))
+                                    : pinned.text
+                            )
                                 .font(.caption)
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
@@ -716,11 +724,6 @@ struct ChatDetailScreen: View {
             }
             Button(strings.cancel, role: .cancel) {}
         }
-        .alert("Доступ к микрофону", isPresented: $micPermissionAlert) {
-            Button("ОК", role: .cancel) {}
-        } message: {
-            Text("Разрешите доступ к микрофону в Настройках iPhone, чтобы записывать голосовые сообщения.")
-        }
         .sheet(isPresented: Binding(
             get: { pollVotersTitle != nil },
             set: { if !$0 { pollVotersTitle = nil; pollVotersList = [] } }
@@ -799,58 +802,61 @@ struct ChatDetailScreen: View {
     }
 
     private var chatHeader: some View {
-        FluxTranslucentHeader(palette: palette, useGlass: glassHeader || glassInterfaceEnabled || chatDesignStyle == "glass") {
+        Group {
             if !selectedMessageIds.isEmpty {
-                HStack(spacing: 12) {
-                    Button {
-                        selectedMessageIds = []
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.headline)
-                            .frame(width: 34, height: 34)
-                    }
-                    Text("Выбрано: \(selectedMessageIds.count)")
-                        .font(.headline)
-                    Spacer()
-                    Button {
-                        let chosen = allMessages.filter { selectedMessageIds.contains($0.id) }
-                        if !chosen.isEmpty {
-                            forwardingMessages = chosen
+                FluxTranslucentHeader(palette: palette, useGlass: true) {
+                    HStack(spacing: 12) {
+                        Button {
+                            selectedMessageIds = []
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 16, weight: .medium))
+                                .frame(width: 36, height: 36)
                         }
-                    } label: {
-                        Image(systemName: "arrowshape.turn.up.right.fill")
+                        Text("Выбрано: \(selectedMessageIds.count)")
                             .font(.headline)
-                            .foregroundStyle(palette.primary)
-                    }
-                    Button {
-                        let joined = allMessages
-                            .filter { selectedMessageIds.contains($0.id) && !$0.text.isEmpty }
-                            .map(\.text)
-                            .joined(separator: "\n")
-                        if !joined.isEmpty {
-                            UIPasteboard.general.string = joined
-                        }
-                        selectedMessageIds = []
-                    } label: {
-                        Image(systemName: "doc.on.doc")
-                            .font(.headline)
-                    }
-                    Button(role: .destructive) {
-                        let ids = Array(selectedMessageIds)
-                        selectedMessageIds = []
-                        Task {
-                            for mid in ids {
-                                await maxClient.deleteMessage(chatId: chat.id, messageId: mid, revoke: false)
+                        Spacer()
+                        Button {
+                            let chosen = allMessages.filter { selectedMessageIds.contains($0.id) }
+                            if !chosen.isEmpty {
+                                forwardingMessages = chosen
                             }
+                        } label: {
+                            Image(systemName: "arrowshape.turn.up.right")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundStyle(palette.primary)
                         }
-                    } label: {
-                        Image(systemName: "trash")
-                            .font(.headline)
-                            .foregroundStyle(.red)
+                        Button {
+                            let joined = allMessages
+                                .filter { selectedMessageIds.contains($0.id) && !$0.text.isEmpty }
+                                .map(\.text)
+                                .joined(separator: "\n")
+                            if !joined.isEmpty {
+                                UIPasteboard.general.string = joined
+                            }
+                            selectedMessageIds = []
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                                .font(.system(size: 17, weight: .medium))
+                        }
+                        Button(role: .destructive) {
+                            let ids = Array(selectedMessageIds)
+                            selectedMessageIds = []
+                            Task {
+                                for mid in ids {
+                                    await maxClient.deleteMessage(chatId: chat.id, messageId: mid, revoke: false)
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundStyle(.red)
+                        }
                     }
                 }
             } else {
-                HStack(spacing: 10) {
+                // Floating Liquid-Glass Chat Top Bar (Back circle + Profile pill + Actions pill)
+                HStack(spacing: 8) {
                     Button {
                         if isSupportOnlyBannedMode {
                             onSupportBack?()
@@ -859,10 +865,17 @@ struct ChatDetailScreen: View {
                         }
                     } label: {
                         Image(systemName: "chevron.left")
-                            .font(.headline)
-                            .frame(width: 36, height: 36)
-                            .background(Color.primary.opacity(0.06), in: Circle())
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 44, height: 44)
+                            .background(.ultraThinMaterial, in: Circle())
+                            .overlay(
+                                Circle().stroke(Color.primary.opacity(0.12), lineWidth: 0.8)
+                            )
+                            .shadow(color: Color.black.opacity(0.08), radius: 6, x: 0, y: 2)
                     }
+                    .buttonStyle(.plain)
+
                     Button {
                         if !isSupportOnlyBannedMode {
                             showProfileDetail = true
@@ -872,14 +885,14 @@ struct ChatDetailScreen: View {
                             FluxAvatarView(
                                 urlString: chat.avatarUrl,
                                 initials: chat.initials,
-                                size: 38,
+                                size: 36,
                                 palette: palette,
                                 isOnline: chat.isBot ? false : chat.isOnline
                             )
                             VStack(alignment: .leading, spacing: 1) {
                                 HStack(spacing: 4) {
                                     Text(isSupportOnlyBannedMode ? "Администратор Flux" : chat.title)
-                                        .font(.headline)
+                                        .font(.subheadline.weight(.bold))
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
                                     if chat.isVerified {
@@ -888,7 +901,7 @@ struct ChatDetailScreen: View {
                                     FluxBadgeView(
                                         userId: chat.peerUserId,
                                         displayName: chat.title,
-                                        size: 17,
+                                        size: 16,
                                         palette: palette
                                     )
                                     if chat.isBot {
@@ -904,132 +917,168 @@ struct ChatDetailScreen: View {
                                     Text(isSupportOnlyBannedMode ? "Поддержка разблокировки" : chatHeaderSubtitle)
                                         .font(.caption2)
                                         .foregroundStyle(chat.typingText != nil || (!chat.isBot && chat.isOnline) ? palette.primary : .secondary)
+                                        .lineLimit(1)
                                     if !isSupportOnlyBannedMode && badgeStore.isUserBanned(chat.peerUserId) {
-                                        Text("Заблокирован в Flux")
+                                        Text("Заблокирован")
                                             .font(.system(size: 9, weight: .bold))
                                             .foregroundStyle(.red)
-                                            .padding(.horizontal, 6)
+                                            .padding(.horizontal, 5)
                                             .padding(.vertical, 1)
                                             .background(Color.red.opacity(0.14), in: Capsule())
                                     }
                                 }
                             }
+                            Spacer(minLength: 0)
                         }
+                        .padding(.leading, 6)
+                        .padding(.trailing, 12)
+                        .frame(height: 44)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(
+                            Capsule().stroke(Color.primary.opacity(0.12), lineWidth: 0.8)
+                        )
+                        .shadow(color: Color.black.opacity(0.08), radius: 6, x: 0, y: 2)
                     }
                     .buttonStyle(.plain)
-                    Spacer()
+
                     if !isSupportOnlyBannedMode {
-                        if !(chat.webAppUrl ?? "").isEmpty {
-                            Button {
-                                let botUid = chat.peerUserId ?? chat.id
-                                let raw = chat.webAppUrl ?? ""
-                                Task {
-                                    var targetUrl = await maxClient.requestBotMiniAppUrl(
-                                        botUserId: botUid,
-                                        chatId: chat.id,
-                                        rawUrl: raw
-                                    )
-                                    if targetUrl.isEmpty {
-                                        targetUrl = maxClient.buildBotMiniAppUrl(
+                        HStack(spacing: 2) {
+                            if !(chat.webAppUrl ?? "").isEmpty {
+                                Button {
+                                    let botUid = chat.peerUserId ?? chat.id
+                                    let raw = chat.webAppUrl ?? ""
+                                    Task {
+                                        var targetUrl = await maxClient.requestBotMiniAppUrl(
                                             botUserId: botUid,
                                             chatId: chat.id,
                                             rawUrl: raw
                                         )
+                                        if targetUrl.isEmpty {
+                                            targetUrl = maxClient.buildBotMiniAppUrl(
+                                                botUserId: botUid,
+                                                chatId: chat.id,
+                                                rawUrl: raw
+                                            )
+                                        }
+                                        if !targetUrl.isEmpty {
+                                            activeBotMiniApp = FluxBotMiniAppLaunch(title: chat.title, urlString: targetUrl)
+                                        }
                                     }
-                                    if !targetUrl.isEmpty {
-                                        activeBotMiniApp = FluxBotMiniAppLaunch(title: chat.title, urlString: targetUrl)
+                                } label: {
+                                    Image(systemName: "square.grid.2x2")
+                                        .font(.system(size: 16, weight: .medium))
+                                        .foregroundStyle(palette.primary)
+                                        .frame(width: 38, height: 42)
+                                }
+                                .buttonStyle(.plain)
+                            } else if let uid = chat.peerUserId {
+                                Button {
+                                    Task { await maxClient.startCall(userId: uid, peerName: chat.title, isVideo: false) }
+                                } label: {
+                                    Image(systemName: "phone")
+                                        .font(.system(size: 16, weight: .medium))
+                                        .foregroundStyle(.primary)
+                                        .frame(width: 36, height: 42)
+                                }
+                                .buttonStyle(.plain)
+                                Button {
+                                    Task { await maxClient.startCall(userId: uid, peerName: chat.title, isVideo: true) }
+                                } label: {
+                                    Image(systemName: "video")
+                                        .font(.system(size: 16, weight: .medium))
+                                        .foregroundStyle(.primary)
+                                        .frame(width: 36, height: 42)
+                                }
+                                .buttonStyle(.plain)
+                            } else if chat.isGroup && !chat.isChannel {
+                                Button {
+                                    Task {
+                                        if let err = await maxClient.startGroupVideoCall(chatId: chat.id, title: chat.title, isVideo: true),
+                                           !err.isEmpty {
+                                            maxClient.pendingDeepLinkBanner = err
+                                        }
+                                    }
+                                } label: {
+                                    Image(systemName: "video.badge.plus")
+                                        .font(.system(size: 16, weight: .medium))
+                                        .foregroundStyle(.primary)
+                                        .frame(width: 38, height: 42)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            Menu {
+                                Button {
+                                    showProfileDetail = true
+                                } label: {
+                                    Label("Профиль и медиа", systemImage: "person.crop.circle")
+                                }
+                                Button {
+                                    withAnimation { isSearchingMessages.toggle() }
+                                } label: {
+                                    Label("Поиск по чату", systemImage: "magnifyingglass")
+                                }
+                                Button {
+                                    showScheduledQueue = true
+                                } label: {
+                                    let schedCount = (maxClient.scheduledMessagesByChat[chat.id] ?? []).count
+                                    Label(
+                                        schedCount > 0 ? "Отложенные (\(schedCount))" : "Отложенные сообщения",
+                                        systemImage: "clock"
+                                    )
+                                }
+                                Button {
+                                    maxClient.toggleMute(chatId: liveChat.id, muted: !liveChat.isMuted)
+                                } label: {
+                                    Label(
+                                        liveChat.isMuted ? strings.unmute : strings.mute,
+                                        systemImage: liveChat.isMuted ? "bell" : "bell.slash"
+                                    )
+                                }
+                                if liveChat.isChannel {
+                                    if liveChat.isSubscribed {
+                                        Button(role: .destructive) {
+                                            Task { _ = await maxClient.unsubscribeFromChannel(chatId: liveChat.id) }
+                                        } label: {
+                                            Label("Отписаться от канала", systemImage: "xmark.circle")
+                                        }
+                                    } else {
+                                        Button {
+                                            Task { _ = await maxClient.subscribeToChannel(chatId: liveChat.id, inviteLink: liveChat.inviteLink) }
+                                        } label: {
+                                            Label("Подписаться на канал", systemImage: "plus.circle")
+                                        }
                                     }
                                 }
-                            } label: {
-                                Image(systemName: "square.grid.2x2.fill")
-                                    .font(.subheadline)
-                                    .foregroundStyle(palette.primary)
-                                    .frame(width: 36, height: 36)
-                                    .background(palette.primary.opacity(0.14), in: Circle())
-                            }
-                        } else if let uid = chat.peerUserId {
-                            Button {
-                                Task { await maxClient.startCall(userId: uid, peerName: chat.title, isVideo: false) }
-                            } label: {
-                                Image(systemName: "phone.fill")
-                                    .font(.subheadline)
-                                    .foregroundStyle(palette.primary)
-                                    .frame(width: 36, height: 36)
-                                    .background(Color.primary.opacity(0.06), in: Circle())
-                            }
-                            Button {
-                                Task { await maxClient.startCall(userId: uid, peerName: chat.title, isVideo: true) }
-                            } label: {
-                                Image(systemName: "video.fill")
-                                    .font(.subheadline)
-                                    .foregroundStyle(palette.primary)
-                                    .frame(width: 36, height: 36)
-                                    .background(Color.primary.opacity(0.06), in: Circle())
-                            }
-                        } else if chat.isGroup && !chat.isChannel {
-                            Button {
-                                Task {
-                                    if let err = await maxClient.startGroupVideoCall(chatId: chat.id, title: chat.title, isVideo: true),
-                                       !err.isEmpty {
-                                        maxClient.pendingDeepLinkBanner = err
-                                    }
+                                Button {
+                                    maxClient.setChatAutoDelete(chatId: chat.id, ttlSeconds: 86_400)
+                                } label: {
+                                    Label("\(strings.autoDeleteTimer): 24h", systemImage: "timer")
+                                }
+                                Divider()
+                                Button(role: .destructive) {
+                                    showClearAlert = true
+                                } label: {
+                                    Label(strings.clearHistory, systemImage: "trash")
                                 }
                             } label: {
-                                Image(systemName: "video.fill.badge.plus")
-                                    .font(.subheadline)
-                                    .foregroundStyle(palette.primary)
-                                    .frame(width: 36, height: 36)
-                                    .background(palette.primary.opacity(0.14), in: Circle())
+                                Image(systemName: "ellipsis")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .rotationEffect(.degrees(90))
+                                    .foregroundStyle(.primary)
+                                    .frame(width: 34, height: 42)
                             }
                         }
-                        Menu {
-                            Button {
-                                showProfileDetail = true
-                            } label: {
-                                Label("Профиль и медиа", systemImage: "person.crop.circle")
-                            }
-                            Button {
-                                withAnimation { isSearchingMessages.toggle() }
-                            } label: {
-                                Label("Поиск по чату", systemImage: "magnifyingglass")
-                            }
-                            Button {
-                                showScheduledQueue = true
-                            } label: {
-                                let schedCount = (maxClient.scheduledMessagesByChat[chat.id] ?? []).count
-                                Label(
-                                    schedCount > 0 ? "Отложенные (\(schedCount))" : "Отложенные сообщения",
-                                    systemImage: "clock"
-                                )
-                            }
-                            Button(liveChat.isMuted ? strings.unmute : strings.mute) {
-                                maxClient.toggleMute(chatId: liveChat.id, muted: !liveChat.isMuted)
-                            }
-                            if liveChat.isChannel {
-                                if liveChat.isSubscribed {
-                                    Button("Отписаться от канала", role: .destructive) {
-                                        Task { _ = await maxClient.unsubscribeFromChannel(chatId: liveChat.id) }
-                                    }
-                                } else {
-                                    Button("Подписаться на канал") {
-                                        Task { _ = await maxClient.subscribeToChannel(chatId: liveChat.id, inviteLink: liveChat.inviteLink) }
-                                    }
-                                }
-                            }
-                            Button("\(strings.autoDeleteTimer): 24h") {
-                                maxClient.setChatAutoDelete(chatId: chat.id, ttlSeconds: 86_400)
-                            }
-                            Button(strings.clearHistory, role: .destructive) {
-                                showClearAlert = true
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
-                                .font(.title3)
-                                .foregroundStyle(palette.primary)
-                                .frame(width: 34, height: 34)
-                        }
+                        .padding(.horizontal, 4)
+                        .frame(height: 44)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(
+                            Capsule().stroke(Color.primary.opacity(0.12), lineWidth: 0.8)
+                        )
+                        .shadow(color: Color.black.opacity(0.08), radius: 6, x: 0, y: 2)
                     }
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
             }
         }
     }
@@ -1436,8 +1485,16 @@ struct ChatDetailScreen: View {
     @ViewBuilder
     private var replyEditBanner: some View {
         if let rep = replyingTo {
+            let repSnippet = rep.text.isEmpty
+                ? (rep.mediaLabel
+                    ?? (rep.isAudio ? "🎤 Голосовое сообщение"
+                        : rep.isVideoNote ? "⭕ Видеосообщение"
+                        : rep.isVideo ? "🎬 Видео"
+                        : rep.isDocument ? "📎 \(rep.fileName.isEmpty ? "Файл" : rep.fileName)"
+                        : "Вложение"))
+                : String(rep.text.prefix(40))
             HStack {
-                Label("\(strings.reply): \(rep.text.prefix(40))", systemImage: "arrowshape.turn.up.left")
+                Label("\(strings.reply): \(repSnippet)", systemImage: "arrowshape.turn.up.left")
                     .font(.caption)
                     .lineLimit(1)
                 Spacer()
@@ -1448,8 +1505,9 @@ struct ChatDetailScreen: View {
             .background(.ultraThinMaterial)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         } else if let edit = editingMessage {
+            let editSnippet = edit.text.isEmpty ? (edit.mediaLabel ?? "Вложение") : String(edit.text.prefix(40))
             HStack {
-                Label("\(strings.edit): \(edit.text.prefix(40))", systemImage: "pencil")
+                Label("\(strings.edit): \(editSnippet)", systemImage: "pencil")
                     .font(.caption)
                     .lineLimit(1)
                 Spacer()
@@ -1696,55 +1754,80 @@ struct ChatDetailScreen: View {
                         .lineLimit(1)
                         .offset(x: min(0, dragOffset.width * 0.4))
                 }
-                .padding(.horizontal, 8)
-                .frame(maxWidth: .infinity, minHeight: 38)
+                .padding(.horizontal, 14)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().stroke(Color.primary.opacity(0.10), lineWidth: 0.8))
             } else {
-                if chat.isBot || !botCmds.isEmpty {
+                // Sleek floating frosted composer capsule (Screenshot 7)
+                HStack(spacing: 4) {
                     Button {
-                        showBotCommandsSheet = true
+                        showAttachSheet = true
                     } label: {
-                        Image(systemName: "terminal.fill")
-                            .font(.subheadline.bold())
-                            .foregroundStyle(palette.primary)
+                        Image(systemName: "paperclip")
+                            .font(.system(size: 19, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 36, height: 36)
+                    }
+                    .buttonStyle(.plain)
+
+                    if chat.isBot || !botCmds.isEmpty {
+                        Button {
+                            showBotCommandsSheet = true
+                        } label: {
+                            Image(systemName: "terminal")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(palette.primary)
+                                .frame(width: 30, height: 30)
+                                .background(palette.primary.opacity(0.12), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if !schedQueue.isEmpty {
+                        Button {
+                            showScheduledQueue = true
+                        } label: {
+                            Image(systemName: "clock.badge.checkmark")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(palette.primary)
+                                .frame(width: 30, height: 30)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    TextField(strings.messagePlaceholder, text: $draftText, axis: .vertical)
+                        .lineLimit(1...5)
+                        .padding(.vertical, 9)
+
+                    Button {
+                        showEmojiPopover = true
+                    } label: {
+                        Image(systemName: "face.smiling")
+                            .font(.system(size: 19, weight: .medium))
+                            .foregroundStyle(.secondary)
                             .frame(width: 34, height: 34)
-                            .background(palette.primary.opacity(0.12), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Button {
+                            showVideoNoteSheet = true
+                        } label: {
+                            Image(systemName: "camera")
+                                .font(.system(size: 18, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 34, height: 34)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-
-                if !schedQueue.isEmpty {
-                    Button {
-                        showScheduledQueue = true
-                    } label: {
-                        Image(systemName: "clock.badge.checkmark")
-                            .font(.subheadline.bold())
-                            .foregroundStyle(palette.primary)
-                            .frame(width: 34, height: 34)
-                    }
-                }
-
-                Button {
-                    showAttachSheet = true
-                } label: {
-                    Image(systemName: "paperclip")
-                        .font(.title3)
-                        .foregroundStyle(palette.primary)
-                        .frame(width: 36, height: 36)
-                }
-
-                Button {
-                    showEmojiPopover = true
-                } label: {
-                    Image(systemName: "face.smiling")
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 34, height: 34)
-                }
-
-                TextField(strings.messagePlaceholder, text: $draftText, axis: .vertical)
-                    .lineLimit(1...5)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 20))
+                .padding(.horizontal, 8)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .stroke(Color.primary.opacity(0.12), lineWidth: 0.8)
+                )
             }
 
             if !activeHoldVoice && !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1752,7 +1835,7 @@ struct ChatDetailScreen: View {
                     sendCurrentDraft()
                 } label: {
                     Image(systemName: editingMessage != nil ? "checkmark.circle.fill" : "arrow.up.circle.fill")
-                        .font(.system(size: 34))
+                        .font(.system(size: 36))
                         .foregroundStyle(palette.primary)
                 }
                 .contextMenu {
@@ -1795,21 +1878,21 @@ struct ChatDetailScreen: View {
                     .transition(.scale.combined(with: .opacity))
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(.ultraThinMaterial)
         .animation(FluxMotion.spring(speed: animSpeed), value: draftText.isEmpty)
     }
 
     private var morphingMicVideoButton: some View {
-        let iconName = (mediaMode == .voice) ? "mic.fill" : "record.circle"
+        let iconName = (mediaMode == .voice) ? "mic" : "record.circle"
         return ZStack {
             Circle()
-                .fill(palette.primary.opacity(0.14))
-                .frame(width: 42, height: 42)
+                .fill(.ultraThinMaterial)
+                .frame(width: 44, height: 44)
+                .overlay(Circle().stroke(Color.primary.opacity(0.12), lineWidth: 0.8))
             Image(systemName: iconName)
-                .font(.system(size: 19, weight: .semibold))
-                .foregroundStyle(palette.primary)
+                .font(.system(size: 19, weight: .medium))
+                .foregroundStyle(isHoldingRecord ? palette.primary : .primary)
                 .scaleEffect(isHoldingRecord ? 1.24 : 1.0)
                 .animation(FluxMotion.spring(speed: animSpeed), value: mediaMode)
                 .animation(FluxMotion.spring(speed: animSpeed), value: isHoldingRecord)
@@ -1829,7 +1912,11 @@ struct ChatDetailScreen: View {
                     isHoldingRecord = true
                     audioRecorder.startRecording {
                         isHoldingRecord = false
-                        micPermissionAlert = true
+                        maxClient.showInAppBanner(
+                            "Разрешите доступ к микрофону в Настройках iPhone, чтобы записывать голосовые сообщения.",
+                            tone: .warning,
+                            title: "Доступ к микрофону"
+                        )
                     }
                 }
             } else if !pressing && isHoldingRecord && !isLockedRecording {
@@ -4023,15 +4110,19 @@ struct FluxProfileDetailSheet: View {
         Button(action: action) {
             VStack(spacing: 6) {
                 Image(systemName: icon)
-                    .font(.headline)
+                    .font(.system(size: 19, weight: .medium))
                 Text(title)
-                    .font(.caption2.bold())
+                    .font(.caption2.weight(.semibold))
                     .lineLimit(1)
             }
             .foregroundStyle(destructive ? Color.red : palette.primary)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
-            .fluxCard(cornerRadius: 16)
+            .padding(.vertical, 13)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(Color.primary.opacity(0.10), lineWidth: 0.8)
+            )
         }
         .buttonStyle(.plain)
     }

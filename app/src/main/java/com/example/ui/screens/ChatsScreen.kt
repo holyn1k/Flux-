@@ -150,6 +150,7 @@ import com.example.ui.components.FluxAvatar
 import com.example.ui.components.FluxBadge
 import com.example.ui.components.FluxEdgeRail
 import com.example.ui.components.FluxFlowEntrance
+import com.example.ui.components.FluxIcons
 import com.example.ui.components.FluxPastelBanner
 import com.example.ui.components.FluxSearchBar
 import com.example.ui.components.FluxVerifiedBadge
@@ -309,10 +310,15 @@ fun ChatsScreen(
         val base = if (searchQuery.isNotBlank()) {
             val q = searchQuery.trim()
             val cleanQ = q.removePrefix("@").trim()
+            val qDigits = com.flux.shared.max.MaxMappers.normalizePhoneDigits(q)
             subscribedOrActiveChats.filter { c ->
                 c.title.contains(q, ignoreCase = true) ||
                     (cleanQ.isNotBlank() && c.title.contains(cleanQ, ignoreCase = true)) ||
-                    c.lastMessagePreview.contains(q, ignoreCase = true)
+                    c.lastMessagePreview.contains(q, ignoreCase = true) ||
+                    (qDigits.length >= 6 && (
+                        com.flux.shared.max.MaxMappers.phoneMatchesQuery(c.title, q) ||
+                        com.flux.shared.max.MaxMappers.phoneMatchesQuery(c.lastMessagePreview, q)
+                    ))
             }
         } else {
             subscribedOrActiveChats.filter { !it.isArchived }
@@ -941,7 +947,7 @@ fun ChatsScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Public,
+                                        imageVector = FluxIcons.Globe,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(18.dp)
@@ -1227,7 +1233,9 @@ fun ChatsScreen(
 
                         Surface(
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
+                            shadowElevation = 3.dp,
                             modifier = Modifier.size(48.dp)
                         ) {
                             IconButton(
@@ -1237,9 +1245,10 @@ fun ChatsScreen(
                                     .testTag("open_contacts_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.People,
+                                    imageVector = FluxIcons.ContactsGroup,
                                     contentDescription = "Контакты",
-                                    tint = MaterialTheme.colorScheme.onSurface
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(21.dp)
                                 )
                             }
                         }

@@ -875,14 +875,18 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteMessageForFlux(chatId: Long, message: MessageItemUi) {
         val myId = max.currentUser.value?.id ?: return
         val preview = message.text.ifBlank {
-            when (message.media) {
+            when (val m = message.media) {
                 is MessageMediaUi.Photo -> "Фото"
                 is MessageMediaUi.Video -> "Видео"
                 is MessageMediaUi.VideoNote -> "Кружок"
-                is MessageMediaUi.VoiceNote -> "Голосовое"
-                is MessageMediaUi.Document -> "Файл"
+                is MessageMediaUi.VoiceNote -> "Голосовое сообщение"
+                is MessageMediaUi.Audio -> m.title.ifBlank { "Аудиосообщение" }
+                is MessageMediaUi.Document -> m.fileName.ifBlank { "Файл" }
                 is MessageMediaUi.Sticker -> "Стикер"
-                is MessageMediaUi.Poll -> "Опрос"
+                is MessageMediaUi.Poll -> m.question.ifBlank { "Опрос" }
+                is MessageMediaUi.Location -> if (m.isLive) "Живая геопозиция" else "Геолокация"
+                is MessageMediaUi.Contact -> m.firstName.ifBlank { "Контакт" }
+                is MessageMediaUi.Call -> if (m.isVideo) "Видеозвонок" else "Звонок"
                 else -> "Сообщение"
             }
         }

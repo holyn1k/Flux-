@@ -1,8 +1,14 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,39 +20,52 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Brush
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.SupervisorAccount
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AccountSlotUi
@@ -55,13 +74,10 @@ import com.example.localization.FluxStrings
 import com.example.ui.components.FluxAvatar
 import com.example.ui.components.FluxBadge
 import com.example.ui.components.FluxEdgeRail
-import com.example.ui.components.FluxFlowEntrance
+import com.example.ui.components.FluxIcons
 import com.example.ui.components.FluxVerifiedBadge
 import com.example.ui.theme.LocalFluxColors
 import com.example.ui.theme.RubikFontFamily
-
-import androidx.compose.material.icons.rounded.Badge
-import androidx.compose.material.icons.rounded.VerifiedUser
 
 enum class SettingsSection {
     PROFILE,
@@ -92,7 +108,45 @@ fun SettingsScreen(
     showEdgeRail: Boolean = true
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val fluxColors = LocalFluxColors.current
+
+    var isSearchActive by remember { mutableStateOf(false) }
+    var filterQuery by remember { mutableStateOf("") }
+    var showMoreMenu by remember { mutableStateOf(false) }
+    var showProfileQrDialog by remember { mutableStateOf(false) }
+
+    val glassSurface = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.80f)
+    val glassCard = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+    val glassBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+
+    val displayName = listOfNotNull(
+        currentUser?.firstName?.takeIf { it.isNotBlank() },
+        currentUser?.lastName?.takeIf { it.isNotBlank() }
+    ).joinToString(" ").ifBlank { strings.profile }
+
+    val profileSubtitle = buildString {
+        currentUser?.phoneNumber?.takeIf { it.isNotBlank() }?.let { append(it) }
+        currentUser?.username?.takeIf { it.isNotBlank() }?.let {
+            if (isNotEmpty()) append(" • ")
+            append("@$it")
+        }
+    }
+
+    val profileLink = remember(currentUser) {
+        val uname = currentUser?.username?.trim()?.removePrefix("@").orEmpty()
+        when {
+            uname.isNotBlank() -> "https://max.ru/$uname"
+            !currentUser?.phoneNumber.isNullOrBlank() -> currentUser!!.phoneNumber
+            else -> "https://max.ru"
+        }
+    }
+
+    val q = filterQuery.trim().lowercase()
+    fun matchesFilter(vararg keywords: String): Boolean {
+        if (q.isEmpty()) return true
+        return keywords.any { it.lowercase().contains(q) }
+    }
 
     Row(
         modifier = Modifier
@@ -115,98 +169,246 @@ fun SettingsScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(
-                text = strings.settings,
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.padding(horizontal = 4.dp)
-            )
-
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpenSection(SettingsSection.PROFILE) }
-                    .testTag("settings_profile_row")
+            // Floating Liquid-Glass Top Bar (Screenshot 1: left QR circle, right Search + More pill)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    shape = CircleShape,
+                    color = glassSurface,
+                    border = BorderStroke(1.dp, glassBorder),
+                    shadowElevation = 3.dp
                 ) {
-                    val displayName = listOfNotNull(
-                        currentUser?.firstName?.takeIf { it.isNotBlank() },
-                        currentUser?.lastName?.takeIf { it.isNotBlank() }
-                    ).joinToString(" ").ifBlank { strings.profile }
+                    IconButton(
+                        onClick = { showProfileQrDialog = true },
+                        modifier = Modifier.testTag("settings_qr_button")
+                    ) {
+                        Icon(
+                            imageVector = FluxIcons.QrCode,
+                            contentDescription = "QR-код профиля",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
 
-                    FluxAvatar(
-                        title = displayName,
-                        localPath = currentUser?.avatarLocalPath,
-                        size = 54.dp
-                    )
-
-                    Spacer(modifier = Modifier.width(12.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
+                Box {
+                    Surface(
+                        shape = CircleShape,
+                        color = glassSurface,
+                        border = BorderStroke(1.dp, glassBorder),
+                        shadowElevation = 3.dp
+                    ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            modifier = Modifier.padding(horizontal = 2.dp)
                         ) {
-                            Text(
-                                text = displayName,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (currentUser?.isVerified == true) {
-                                FluxVerifiedBadge(
-                                    size = 16.dp,
-                                    contentDescription = strings.verifiedBadgeLabel
+                            IconButton(
+                                onClick = {
+                                    isSearchActive = !isSearchActive
+                                    if (!isSearchActive) filterQuery = ""
+                                },
+                                modifier = Modifier.testTag("settings_search_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isSearchActive) FluxIcons.Close else FluxIcons.Search,
+                                    contentDescription = "Поиск",
+                                    tint = if (isSearchActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(21.dp)
                                 )
                             }
-                            FluxBadge(
-                                userId = currentUser?.id,
-                                displayName = displayName,
-                                size = 17.dp
-                            )
-                        }
-                        val subtitle = buildString {
-                            currentUser?.phoneNumber?.takeIf { it.isNotBlank() }?.let { append(it) }
-                            currentUser?.username?.takeIf { it.isNotBlank() }?.let {
-                                if (isNotEmpty()) append(" • ")
-                                append("@$it")
+                            IconButton(
+                                onClick = { showMoreMenu = true },
+                                modifier = Modifier.testTag("settings_more_button")
+                            ) {
+                                Icon(
+                                    imageVector = FluxIcons.MoreVert,
+                                    contentDescription = strings.moreLabel,
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(21.dp)
+                                )
                             }
                         }
-                        if (subtitle.isNotEmpty()) {
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                    }
+
+                    DropdownMenu(
+                        expanded = showMoreMenu,
+                        onDismissRequest = { showMoreMenu = false },
+                        shape = RoundedCornerShape(22.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Редактировать профиль", fontWeight = FontWeight.Medium) },
+                            leadingIcon = {
+                                Icon(FluxIcons.Edit, contentDescription = null, modifier = Modifier.size(20.dp))
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                onOpenSection(SettingsSection.PROFILE)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(strings.accountsLabel, fontWeight = FontWeight.Medium) },
+                            leadingIcon = {
+                                Icon(FluxIcons.ContactsGroup, contentDescription = null, modifier = Modifier.size(20.dp))
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                onOpenSection(SettingsSection.ACCOUNTS)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(strings.inviteFriend, fontWeight = FontWeight.Medium) },
+                            leadingIcon = {
+                                Icon(FluxIcons.Share, contentDescription = null, modifier = Modifier.size(20.dp))
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, strings.shareInviteText)
+                                }
+                                context.startActivity(Intent.createChooser(shareIntent, strings.inviteFriend))
+                            }
+                        )
+                    }
+                }
+            }
+
+            // Expandable inline Settings Search Pill
+            AnimatedVisibility(
+                visible = isSearchActive,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                OutlinedTextField(
+                    value = filterQuery,
+                    onValueChange = { filterQuery = it },
+                    singleLine = true,
+                    placeholder = {
+                        Text(
+                            "Поиск по настройкам",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = FluxIcons.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    },
+                    trailingIcon = {
+                        if (filterQuery.isNotEmpty()) {
+                            IconButton(onClick = { filterQuery = "" }) {
+                                Icon(
+                                    imageVector = FluxIcons.Close,
+                                    contentDescription = "Очистить",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(26.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = glassSurface,
+                        unfocusedContainerColor = glassCard,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                        unfocusedBorderColor = glassBorder
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_search_input")
+                )
+            }
+
+            // Centered Profile Hero (Screenshot 1: large avatar + blue camera badge + centered name & phone/username)
+            if (q.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenSection(SettingsSection.PROFILE) }
+                        .padding(top = 2.dp, bottom = 6.dp)
+                        .testTag("settings_profile_row"),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        FluxAvatar(
+                            title = displayName,
+                            localPath = currentUser?.avatarLocalPath,
+                            size = 96.dp
+                        )
+                        // Vibrant floating camera badge on bottom-right of avatar
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .offset(x = 2.dp, y = 2.dp)
+                                .size(34.dp)
+                                .background(MaterialTheme.colorScheme.primary, CircleShape)
+                                .border(3.dp, MaterialTheme.colorScheme.background, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = FluxIcons.CameraFilled,
+                                contentDescription = "Изменить фото профиля",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(17.dp)
                             )
                         }
                     }
 
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = strings.profile,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = displayName,
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                        if (currentUser?.isVerified == true) {
+                            FluxVerifiedBadge(
+                                size = 18.dp,
+                                contentDescription = strings.verifiedBadgeLabel
+                            )
+                        }
+                        FluxBadge(
+                            userId = currentUser?.id,
+                            displayName = displayName,
+                            size = 18.dp
+                        )
+                    }
+
+                    if (profileSubtitle.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = profileSubtitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
             }
 
-            if (accounts.size > 1) {
+            if (accounts.size > 1 && q.isEmpty()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
                 ) {
                     accounts.take(3).forEach { acc ->
                         FilterChip(
@@ -224,171 +426,232 @@ fun SettingsScreen(
                 }
             }
 
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.32f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                    SettingsMenuRow(
-                        icon = Icons.Rounded.SupervisorAccount,
-                        iconBg = Color(0xFF4C8BF5),
-                        title = strings.accountsLabel,
-                        moreLabel = "${accounts.size.coerceAtLeast(1)}",
-                        onClick = { onOpenSection(SettingsSection.ACCOUNTS) },
-                        testTag = "settings_accounts"
-                    )
-                    SettingsGroupDivider()
-                    SettingsMenuRow(
-                        icon = Icons.Rounded.Lock,
-                        iconBg = Color(0xFF43A047),
-                        title = strings.security,
-                        moreLabel = strings.moreLabel,
-                        onClick = { onOpenSection(SettingsSection.SECURITY) },
-                        testTag = "settings_security"
-                    )
-                    SettingsGroupDivider()
-                    SettingsMenuRow(
-                        icon = Icons.Rounded.Brush,
-                        iconBg = Color(0xFF8E5AE0),
-                        title = strings.appearance,
-                        moreLabel = strings.moreLabel,
-                        onClick = { onOpenSection(SettingsSection.APPEARANCE) },
-                        testTag = "settings_appearance",
-                        extraSubtitleContent = {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.padding(top = 4.dp)
-                            ) {
-                                SwatchSquare(fluxColors.stripeMint)
-                                SwatchSquare(fluxColors.stripeLavender)
-                                SwatchSquare(MaterialTheme.colorScheme.primary)
-                            }
+            // Primary settings group
+            val showAccounts = matchesFilter(strings.accountsLabel, "аккаунты", "accounts", "профиль")
+            val showSecurity = matchesFilter(strings.security, "безопасность", "пароль", "сессии", "2fa")
+            val showAppearance = matchesFilter(strings.appearance, "оформление", "тема", "обои", "стекло", "шрифт")
+            val showNotifications = matchesFilter(strings.notifications, "уведомления", "звук", "звонки")
+            val showPrivacy = matchesFilter(strings.privacy, "приватность", "конфиденциальность", "блокировка")
+            val showPermissions = matchesFilter("разрешения", "камера", "микрофон", "геолокация")
+            val showStorage = matchesFilter("память и кеш", "хранилище", "кэш", "очистка")
+            val showLanguage = matchesFilter(strings.appLanguageLabel, "язык", "language")
+
+            val anyPrimaryVisible = showAccounts || showSecurity || showAppearance ||
+                showNotifications || showPrivacy || showPermissions || showStorage || showLanguage
+
+            if (anyPrimaryVisible) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = glassCard,
+                    border = BorderStroke(0.9.dp, glassBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                        var renderedAny = false
+                        @Composable
+                        fun maybeDivider() {
+                            if (renderedAny) SettingsGroupDivider()
+                            renderedAny = true
                         }
-                    )
-                    SettingsGroupDivider()
-                    SettingsMenuRow(
-                        icon = Icons.Rounded.Notifications,
-                        iconBg = Color(0xFFEF5350),
-                        title = strings.notifications,
-                        moreLabel = strings.moreLabel,
-                        onClick = { onOpenSection(SettingsSection.NOTIFICATIONS) },
-                        testTag = "settings_notifications"
-                    )
-                    SettingsGroupDivider()
-                    SettingsMenuRow(
-                        icon = Icons.Rounded.Shield,
-                        iconBg = Color(0xFF546E7A),
-                        title = strings.privacy,
-                        moreLabel = strings.moreLabel,
-                        onClick = { onOpenSection(SettingsSection.PRIVACY) },
-                        testTag = "settings_privacy"
-                    )
-                    SettingsGroupDivider()
-                    SettingsMenuRow(
-                        icon = Icons.Rounded.VerifiedUser,
-                        iconBg = Color(0xFF2E7D32),
-                        title = "Разрешения",
-                        moreLabel = "Камера, микр., гео",
-                        onClick = { onOpenSection(SettingsSection.PERMISSIONS) },
-                        testTag = "settings_permissions"
-                    )
-                    SettingsGroupDivider()
-                    SettingsMenuRow(
-                        icon = Icons.Rounded.Storage,
-                        iconBg = Color(0xFF26A69A),
-                        title = "Память и кеш",
-                        moreLabel = strings.moreLabel,
-                        onClick = { onOpenSection(SettingsSection.STORAGE) },
-                        testTag = "settings_storage"
-                    )
-                    SettingsGroupDivider()
-                    SettingsMenuRow(
-                        icon = Icons.Rounded.Language,
-                        iconBg = Color(0xFF00ACC1),
-                        title = strings.appLanguageLabel,
-                        moreLabel = strings.moreLabel,
-                        onClick = { onOpenSection(SettingsSection.LANGUAGE) },
-                        testTag = "settings_language"
-                    )
+                        if (showAccounts) {
+                            maybeDivider()
+                            SettingsMenuRow(
+                                icon = FluxIcons.ContactsGroup,
+                                iconBg = Color(0xFF3B82F6),
+                                title = strings.accountsLabel,
+                                moreLabel = "${accounts.size.coerceAtLeast(1)}",
+                                onClick = { onOpenSection(SettingsSection.ACCOUNTS) },
+                                testTag = "settings_accounts"
+                            )
+                        }
+                        if (showSecurity) {
+                            maybeDivider()
+                            SettingsMenuRow(
+                                icon = FluxIcons.Lock,
+                                iconBg = Color(0xFF22C55E),
+                                title = strings.security,
+                                moreLabel = strings.moreLabel,
+                                onClick = { onOpenSection(SettingsSection.SECURITY) },
+                                testTag = "settings_security"
+                            )
+                        }
+                        if (showAppearance) {
+                            maybeDivider()
+                            SettingsMenuRow(
+                                icon = Icons.Rounded.Brush,
+                                iconBg = Color(0xFF8B5CF6),
+                                title = strings.appearance,
+                                moreLabel = strings.moreLabel,
+                                onClick = { onOpenSection(SettingsSection.APPEARANCE) },
+                                testTag = "settings_appearance",
+                                extraSubtitleContent = {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.padding(top = 4.dp)
+                                    ) {
+                                        SwatchSquare(fluxColors.stripeMint)
+                                        SwatchSquare(fluxColors.stripeLavender)
+                                        SwatchSquare(MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                            )
+                        }
+                        if (showNotifications) {
+                            maybeDivider()
+                            SettingsMenuRow(
+                                icon = FluxIcons.Bell,
+                                iconBg = Color(0xFFEF4444),
+                                title = strings.notifications,
+                                moreLabel = strings.moreLabel,
+                                onClick = { onOpenSection(SettingsSection.NOTIFICATIONS) },
+                                testTag = "settings_notifications"
+                            )
+                        }
+                        if (showPrivacy) {
+                            maybeDivider()
+                            SettingsMenuRow(
+                                icon = Icons.Rounded.Shield,
+                                iconBg = Color(0xFF64748B),
+                                title = strings.privacy,
+                                moreLabel = strings.moreLabel,
+                                onClick = { onOpenSection(SettingsSection.PRIVACY) },
+                                testTag = "settings_privacy"
+                            )
+                        }
+                        if (showPermissions) {
+                            maybeDivider()
+                            SettingsMenuRow(
+                                icon = Icons.Rounded.VerifiedUser,
+                                iconBg = Color(0xFF16A34A),
+                                title = "Разрешения",
+                                moreLabel = "Камера, микр., гео",
+                                onClick = { onOpenSection(SettingsSection.PERMISSIONS) },
+                                testTag = "settings_permissions"
+                            )
+                        }
+                        if (showStorage) {
+                            maybeDivider()
+                            SettingsMenuRow(
+                                icon = Icons.Rounded.Storage,
+                                iconBg = Color(0xFF14B8A6),
+                                title = "Память и кеш",
+                                moreLabel = strings.moreLabel,
+                                onClick = { onOpenSection(SettingsSection.STORAGE) },
+                                testTag = "settings_storage"
+                            )
+                        }
+                        if (showLanguage) {
+                            maybeDivider()
+                            SettingsMenuRow(
+                                icon = FluxIcons.Globe,
+                                iconBg = Color(0xFF06B6D4),
+                                title = strings.appLanguageLabel,
+                                moreLabel = strings.moreLabel,
+                                onClick = { onOpenSection(SettingsSection.LANGUAGE) },
+                                testTag = "settings_language"
+                            )
+                        }
+                    }
                 }
             }
 
             // "flux: Папки и ответы" Highlight Card
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpenSection(SettingsSection.BUSINESS) }
-                    .testTag("settings_business")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+            if (matchesFilter(strings.fluxForBusiness, "папки", "ответы", "бизнес")) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenSection(SettingsSection.BUSINESS) }
+                        .testTag("settings_business")
                 ) {
-                    Text(
-                        text = strings.fluxForBusiness,
-                        fontFamily = RubikFontFamily,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = strings.fluxForBusiness,
+                            fontFamily = RubikFontFamily,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Icon(
+                            imageVector = FluxIcons.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
 
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.32f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                    SettingsMenuRow(
-                        icon = Icons.AutoMirrored.Rounded.HelpOutline,
-                        iconBg = Color(0xFFFF9800),
-                        title = strings.help,
-                        moreLabel = strings.moreLabel,
-                        onClick = { onOpenSection(SettingsSection.HELP) },
-                        testTag = "settings_help"
-                    )
-                    SettingsGroupDivider()
-                    SettingsMenuRow(
-                        icon = Icons.Rounded.Info,
-                        iconBg = Color(0xFF5C6BC0),
-                        title = strings.aboutApp,
-                        moreLabel = "v1.3",
-                        onClick = { onOpenSection(SettingsSection.ABOUT) },
-                        testTag = "settings_about"
-                    )
-                    SettingsGroupDivider()
-                    SettingsMenuRow(
-                        icon = Icons.Rounded.PersonAdd,
-                        iconBg = Color(0xFF66BB6A),
-                        title = strings.inviteFriend,
-                        moreLabel = strings.moreLabel,
-                        onClick = {
-                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, strings.shareInviteText)
-                            }
-                            context.startActivity(Intent.createChooser(shareIntent, strings.inviteFriend))
-                        },
-                        testTag = "settings_invite"
-                    )
+            // Secondary group
+            val showHelp = matchesFilter(strings.help, "помощь", "поддержка")
+            val showAbout = matchesFilter(strings.aboutApp, "о приложении", "версия", "flux")
+            val showInvite = matchesFilter(strings.inviteFriend, "пригласить", "поделиться")
+
+            if (showHelp || showAbout || showInvite) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = glassCard,
+                    border = BorderStroke(0.9.dp, glassBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                        var renderedAny = false
+                        @Composable
+                        fun maybeDivider() {
+                            if (renderedAny) SettingsGroupDivider()
+                            renderedAny = true
+                        }
+                        if (showHelp) {
+                            maybeDivider()
+                            SettingsMenuRow(
+                                icon = Icons.AutoMirrored.Rounded.HelpOutline,
+                                iconBg = Color(0xFFF59E0B),
+                                title = strings.help,
+                                moreLabel = strings.moreLabel,
+                                onClick = { onOpenSection(SettingsSection.HELP) },
+                                testTag = "settings_help"
+                            )
+                        }
+                        if (showAbout) {
+                            maybeDivider()
+                            SettingsMenuRow(
+                                icon = Icons.Rounded.Info,
+                                iconBg = Color(0xFF6366F1),
+                                title = strings.aboutApp,
+                                moreLabel = "v1.4",
+                                onClick = { onOpenSection(SettingsSection.ABOUT) },
+                                testTag = "settings_about"
+                            )
+                        }
+                        if (showInvite) {
+                            maybeDivider()
+                            SettingsMenuRow(
+                                icon = FluxIcons.PersonAdd,
+                                iconBg = Color(0xFF22C55E),
+                                title = strings.inviteFriend,
+                                moreLabel = strings.moreLabel,
+                                onClick = {
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, strings.shareInviteText)
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, strings.inviteFriend))
+                                },
+                                testTag = "settings_invite"
+                            )
+                        }
+                    }
                 }
             }
 
             Text(
-                text = "flux • Версия 1.3",
+                text = "flux • Версия 1.4",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
@@ -399,14 +662,99 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(if (showEdgeRail) 16.dp else 92.dp))
         }
     }
+
+    if (showProfileQrDialog) {
+        AlertDialog(
+            onDismissRequest = { showProfileQrDialog = false },
+            shape = RoundedCornerShape(26.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            icon = {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                    modifier = Modifier.size(56.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = FluxIcons.QrCode,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                }
+            },
+            title = {
+                Text(
+                    text = displayName,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+            },
+            text = {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = profileLink,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = "Поделитесь ссылкой или скопируйте её, чтобы вас могли быстро найти в MAX.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showProfileQrDialog = false
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, profileLink)
+                        }
+                        context.startActivity(Intent.createChooser(sendIntent, "Поделиться профилем"))
+                    }
+                ) {
+                    Icon(FluxIcons.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Поделиться")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(profileLink))
+                            showProfileQrDialog = false
+                        }
+                    ) {
+                        Icon(FluxIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Копировать")
+                    }
+                    TextButton(onClick = { showProfileQrDialog = false }) {
+                        Text(strings.close)
+                    }
+                }
+            }
+        )
+    }
 }
 
 @Composable
 private fun SettingsGroupDivider() {
     HorizontalDivider(
         thickness = 0.75.dp,
-        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f),
-        modifier = Modifier.padding(start = 56.dp, end = 14.dp)
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f),
+        modifier = Modifier.padding(start = 58.dp, end = 16.dp)
     )
 }
 
@@ -434,14 +782,14 @@ private fun SettingsMenuRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 11.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Surface(
-            shape = RoundedCornerShape(9.dp),
+            shape = RoundedCornerShape(10.dp),
             color = iconBg,
-            modifier = Modifier.size(30.dp)
+            modifier = Modifier.size(32.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
@@ -474,10 +822,10 @@ private fun SettingsMenuRow(
                 )
             }
             Icon(
-                imageVector = Icons.Rounded.ChevronRight,
+                imageVector = FluxIcons.ChevronRight,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                modifier = Modifier.size(18.dp)
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                modifier = Modifier.size(16.dp)
             )
         }
     }

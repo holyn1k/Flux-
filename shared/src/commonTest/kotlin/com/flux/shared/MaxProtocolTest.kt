@@ -586,5 +586,116 @@ class MaxProtocolTest {
         assertEquals("comments_menu", btn.payload)
         assertEquals("POSITIVE", btn.intent)
     }
+
+    @Test
+    fun flux14FormattingAudioLabelsAndPms610Work() {
+        // 1. MAX omits "from" when offset == 0; overlapping styles (bold+italic+underline+strikethrough) must all parse.
+        val formattedJson = buildJsonObject {
+            put("id", JsonPrimitive(70001L))
+            put("sender", JsonPrimitive(10L))
+            put("time", JsonPrimitive(1_730_000_200_000L))
+            put("text", JsonPrimitive("Попозже"))
+            put("elements", buildJsonArray {
+                add(buildJsonObject {
+                    put("type", JsonPrimitive("STRONG"))
+                    put("length", JsonPrimitive(7))
+                })
+                add(buildJsonObject {
+                    put("type", JsonPrimitive("EMPHASIZED"))
+                    put("length", JsonPrimitive(7))
+                })
+                add(buildJsonObject {
+                    put("type", JsonPrimitive("STRIKETHROUGH"))
+                    put("from", JsonPrimitive(0))
+                    put("length", JsonPrimitive(7))
+                })
+                add(buildJsonObject {
+                    put("type", JsonPrimitive("UNDERLINE"))
+                    put("length", JsonPrimitive(7))
+                })
+            })
+            put("link", buildJsonObject {
+                put("type", JsonPrimitive("REPLY"))
+                put("message", buildJsonObject {
+                    put("id", JsonPrimitive(70000L))
+                    put("sender", JsonPrimitive(101L))
+                    put("text", JsonPrimitive(""))
+                    put("attaches", buildJsonArray {
+                        add(buildJsonObject {
+                            put("_type", JsonPrimitive("AUDIO"))
+                            put("duration", JsonPrimitive(5000))
+                        })
+                    })
+                })
+            })
+        }
+        val parsed = MaxMappers.parseMessage(formattedJson, fallbackChatId = 5001L, myUserId = 10L, usersById = emptyMap())
+        assertNotNull(parsed)
+        assertEquals(4, parsed.entities.size)
+        assertTrue(parsed.entities.all { it.offset == 0 && it.length == 7 })
+        assertTrue(parsed.entities.any { it.kind == com.flux.shared.max.MaxTextEntityKind.BOLD })
+        assertTrue(parsed.entities.any { it.kind == com.flux.shared.max.MaxTextEntityKind.ITALIC })
+        assertTrue(parsed.entities.any { it.kind == com.flux.shared.max.MaxTextEntityKind.STRIKETHROUGH })
+        assertTrue(parsed.entities.any { it.kind == com.flux.shared.max.MaxTextEntityKind.UNDERLINE })
+        assertEquals("Голосовое сообщение", parsed.replyTo?.snippet)
+
+        // 2. MAX 1.4 PMS registry (610-key schema)
+        assertEquals(610, com.flux.shared.max.MaxPmsKeys.PMS_SCHEMA_TOTAL_KEYS)
+        assertTrue(com.flux.shared.max.MaxPmsKeys.UPLOAD_RETRY_WITH_NEW_URL in com.flux.shared.max.MaxPmsKeys.ALL_KEYS)
+        assertTrue(com.flux.shared.max.MaxPmsKeys.STORIES_DEFAULT_TTL_OPTIONS in com.flux.shared.max.MaxPmsKeys.ALL_KEYS)
+        assertTrue(com.flux.shared.max.MaxPmsKeys.SHOW_VOLUME_SLIDER in com.flux.shared.max.MaxPmsKeys.ALL_KEYS)
+        assertTrue(com.flux.shared.max.MaxPmsKeys.CALLS_CONNECTION_TEXT in com.flux.shared.max.MaxPmsKeys.ALL_KEYS)
+        assertTrue(com.flux.shared.max.MaxPmsKeys.P2P_BUSINESS_STATUS_BANNER in com.flux.shared.max.MaxPmsKeys.ALL_KEYS)
+        assertTrue(com.flux.shared.max.MaxPmsKeys.SEARCH_LIMITS_RESULTS in com.flux.shared.max.MaxPmsKeys.ALL_KEYS)
+        val snap = com.flux.shared.max.MaxPmsConfigSnapshot()
+        assertTrue(snap.uploadRetryWithNewUrl)
+        assertEquals(listOf(6, 12, 24, 48), snap.storiesDefaultTtlOptionsHours)
+        assertEquals(40, snap.globalExpandedLimit)
+    }
+
+    @Test
+    fun searchAndDeepLinkHelpersPreventFalseChannelRedirects() {
+        // 1. Phone normalization & formatted matching
+        assertEquals(
+            listOf("+79656058563", "79656058563", "89656058563"),
+            MaxMappers.normalizePhoneLookupCandidates("8 (965) 605-85-63")
+        )
+        assertEquals(
+            listOf("+79950079441", "79950079441", "89950079441"),
+            MaxMappers.normalizePhoneLookupCandidates("+7 (995) 007-94-41")
+        )
+        assertTrue(MaxMappers.phoneMatchesQuery("+79950079441", "8 (995) 007-94-41"))
+        assertTrue(MaxMappers.phoneMatchesQuery("79656058563", "+7 965 605-85-63"))
+        assertTrue(MaxMappers.phoneMatchesQuery("+79656058563", "9656058563"))
+
+        // 2. Invite links MUST NEVER collapse to slug "join" (which previously matched random subscribed channels!)
+        assertEquals("AbCd1234", MaxMappers.extractExactJoinHash("https://max.ru/join/AbCd1234?ref=1"))
+        assertEquals("XyZ987", MaxMappers.extractExactJoinHash("https://max.ru/+XyZ987"))
+        assertEquals("", MaxMappers.extractExactLinkSlug("https://max.ru/join/AbCd1234"))
+        assertEquals("", MaxMappers.extractExactLinkSlug("https://max.ru/+XyZ987"))
+
+        // 3. Public channel / bot / app / username links extract exact target slug
+        assertEquals("news_channel", MaxMappers.extractExactLinkSlug("https://max.ru/c/news_channel"))
+        assertEquals("news_channel", MaxMappers.extractExactLinkSlug("https://max.ru/channel/news_channel?utm=1"))
+        assertEquals("my_cool_bot", MaxMappers.extractExactLinkSlug("https://max.ru/bot/my_cool_bot"))
+        assertEquals("Mishogin", MaxMappers.extractExactLinkSlug("https://max.ru/@Mishogin"))
+        assertEquals("Cheliks2280", MaxMappers.extractExactLinkSlug("max.ru/Cheliks2280"))
+
+        // 4. Flat BOT / CONTACT search results classify as user/bot rather than chat
+        val flatBot = buildJsonObject {
+            put("id", JsonPrimitive(999L))
+            put("type", JsonPrimitive("BOT"))
+            put("firstName", JsonPrimitive("HelperBot"))
+        }
+        val flatChannel = buildJsonObject {
+            put("id", JsonPrimitive(-555L))
+            put("type", JsonPrimitive("CHANNEL"))
+            put("title", JsonPrimitive("Flux News"))
+        }
+        assertTrue(MaxMappers.isSearchItemUserOrBot(flatBot))
+        assertEquals(false, MaxMappers.isSearchItemUserOrBot(flatChannel))
+    }
 }
+
+
 

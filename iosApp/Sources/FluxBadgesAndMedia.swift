@@ -1378,3 +1378,199 @@ func fluxFormatAttributedText(
     }
     return attr
 }
+
+// MARK: - Built-In In-App Notification Banner (Replaces Raw System Alerts/Toasts)
+
+enum FluxInAppBannerTone: Equatable {
+    case success
+    case error
+    case warning
+    case info
+
+    static func infer(from text: String) -> FluxInAppBannerTone {
+        let low = text.lowercased()
+        if low.contains("ошибк") ||
+            low.contains("отклонил") ||
+            low.contains("не удалось") ||
+            low.contains("не найден") ||
+            low.contains("нет подключения") ||
+            low.contains("прервано") ||
+            low.contains("ограничил") ||
+            low.contains("сбой") ||
+            low.contains("неверн") ||
+            low.contains("failed") ||
+            low.contains("error") ||
+            low.contains("denied") ||
+            low.contains("forbidden") {
+            return .error
+        }
+        if low.contains("удерживайте") ||
+            low.contains("слишком") ||
+            low.contains("разрешите") ||
+            low.contains("доступ") ||
+            low.contains("отмен") ||
+            low.contains("лимит") ||
+            low.contains("подождите") {
+            return .warning
+        }
+        if low.contains("опубликована") ||
+            low.contains("сохранен") ||
+            low.contains("скопирован") ||
+            low.contains("подтвержд") ||
+            low.contains("успешн") ||
+            low.contains("подписались") ||
+            low.contains("отправлен") ||
+            low.contains("обновлен") ||
+            low.contains("удален") ||
+            low.contains("создан") ||
+            low.contains("готово") ||
+            low.contains("saved") ||
+            low.contains("copied") {
+            return .success
+        }
+        return .info
+    }
+
+    var defaultTitle: String {
+        switch self {
+        case .success: return "Готово"
+        case .error: return "Ошибка"
+        case .warning: return "Внимание"
+        case .info: return "Flux"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .success: return "checkmark.circle.fill"
+        case .error: return "xmark.octagon.fill"
+        case .warning: return "exclamationmark.triangle.fill"
+        case .info: return "bell.badge.fill"
+        }
+    }
+
+    var durationSec: Double {
+        switch self {
+        case .error: return 4.6
+        case .warning: return 3.6
+        case .success: return 2.9
+        case .info: return 2.8
+        }
+    }
+}
+
+struct FluxInAppBannerItem: Identifiable, Equatable {
+    let id = UUID()
+    let title: String
+    let message: String
+    let tone: FluxInAppBannerTone
+}
+
+struct FluxInAppBannerOverlay: View {
+    let banner: FluxInAppBannerItem?
+    let palette: FluxPalette
+    let onDismiss: () -> Void
+
+    @State private var dragOffsetY: CGFloat = 0
+
+    private func accentColor(for tone: FluxInAppBannerTone) -> Color {
+        switch tone {
+        case .success: return Color(red: 0.16, green: 0.72, blue: 0.44)
+        case .error: return Color(red: 0.90, green: 0.28, blue: 0.30)
+        case .warning: return Color(red: 0.93, green: 0.62, blue: 0.14)
+        case .info: return palette.primary
+        }
+    }
+
+    var body: some View {
+        VStack {
+            if let item = banner {
+                let accent = accentColor(for: item.tone)
+                HStack(spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(accent.opacity(0.18))
+                            .frame(width: 36, height: 36)
+                        Image(systemName: item.tone.symbolName)
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(accent)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.title)
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(accent)
+                            .lineLimit(1)
+                        Text(item.message)
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                            .lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Button {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+                            onDismiss()
+                        }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Закрыть уведомление")
+                }
+                .padding(.leading, 14)
+                .padding(.trailing, 8)
+                .padding(.vertical, 11)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [accent.opacity(0.55), Color.white.opacity(0.22)],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            ),
+                            lineWidth: 1
+                        )
+                )
+                .shadow(color: Color.black.opacity(0.18), radius: 14, x: 0, y: 8)
+                .frame(maxWidth: 500)
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+                .offset(y: dragOffsetY)
+                .gesture(
+                    DragGesture(minimumDistance: 8)
+                        .onChanged { value in
+                            dragOffsetY = min(14, value.translation.height)
+                        }
+                        .onEnded { value in
+                            if value.translation.height < -28 {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                    onDismiss()
+                                }
+                            }
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                                dragOffsetY = 0
+                            }
+                        }
+                )
+                .onTapGesture {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                        onDismiss()
+                    }
+                }
+                .transition(.move(edge: .top).combined(with: .opacity).combined(with: .scale(scale: 0.94)))
+                .id(item.id)
+            }
+            Spacer(minLength: 0)
+        }
+        .animation(.spring(response: 0.38, dampingFraction: 0.78), value: banner)
+    }
+}
+

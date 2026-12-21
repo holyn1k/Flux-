@@ -607,12 +607,23 @@ object MaxMappers {
             } else if (linkType == "REPLY") {
                 val linkedId = linkedMsg?.longOrNull("id") ?: linkObj.longOrNull("messageId") ?: 0L
                 val linkedAttaches = linkedMsg?.arr("attaches")
-                val fallbackMediaLabel = when (linkedAttaches?.firstOrNull()?.asObjOrNull()?.let { it.str("_type") ?: it.str("type") }?.uppercase()) {
+                val firstAttachObj = linkedAttaches?.firstOrNull()?.asObjOrNull()
+                val firstAttachType = firstAttachObj?.let { it.str("_type") ?: it.str("type") }?.uppercase()
+                val fallbackMediaLabel = when (firstAttachType) {
                     "PHOTO" -> "Фото"
-                    "VIDEO" -> "Видео"
-                    "AUDIO" -> "Голосовое сообщение"
-                    "FILE" -> "Файл"
+                    "VIDEO" -> if (firstAttachObj.intOrNull("videoType") == 1 || firstAttachObj.boolOrNull("isVideoMessage") == true) "Кружок" else "Видео"
+                    "VIDEO_MSG" -> "Кружок"
+                    "AUDIO", "VOICE", "AUDIO_MSG" -> {
+                        val isVoiceAttach = firstAttachType != "AUDIO" ||
+                            firstAttachObj.boolOrNull("isVoice") != false && firstAttachObj.str("title").isNullOrBlank()
+                        if (isVoiceAttach) "Голосовое сообщение" else (firstAttachObj.str("title").orEmpty().ifBlank { "Аудиосообщение" })
+                    }
+                    "FILE" -> firstAttachObj.str("name").orEmpty().ifBlank { "Файл" }
                     "STICKER" -> "Стикер"
+                    "POLL" -> firstAttachObj.str("question").orEmpty().ifBlank { "Опрос" }
+                    "LOCATION" -> "Геолокация"
+                    "CONTACT" -> "Контакт"
+                    "CALL" -> "Звонок"
                     else -> "Медиа"
                 }
                 val snippet = linkedMsg?.str("text")?.ifBlank { fallbackMediaLabel } ?: "Сообщение"
@@ -725,18 +736,33 @@ object MaxMappers {
         if (arr == null) return emptyList()
         return arr.mapNotNull { el ->
             val obj = el.asObjOrNull() ?: return@mapNotNull null
-            val offset = obj.intOrNull("from") ?: obj.intOrNull("offset") ?: return@mapNotNull null
-            val length = obj.intOrNull("length") ?: return@mapNotNull null
-            val typeStr = obj.str("type")?.uppercase().orEmpty()
+            // MAX protocol omits default zero values in MsgPack/JSON, so missing "from" means offset 0.
+            val offset = (obj.intOrNull("from") ?: obj.intOrNull("offset") ?: 0).coerceAtLeast(0)
+            val length = obj.intOrNull("length")
+                ?: obj.intOrNull("len")
+                ?: obj.intOrNull("to")?.let { it - offset }
+                ?: return@mapNotNull null
+            if (length <= 0) return@mapNotNull null
+            val typeStr = (obj.str("type") ?: obj.str("_type"))?.trim()?.uppercase().orEmpty()
+            val intType = obj.intOrNull("type")
             val kind = when (typeStr) {
-                "STRONG", "BOLD" -> MaxTextEntityKind.BOLD
-                "EMPHASIS", "EMPHASIZED", "ITALIC" -> MaxTextEntityKind.ITALIC
+                "STRONG", "BOLD", "HEADING" -> MaxTextEntityKind.BOLD
+                "EMPHASIS", "EMPHASIZED", "ITALIC", "QUOTE", "BLOCKQUOTE" -> MaxTextEntityKind.ITALIC
                 "UNDERLINE", "UNDERLINED" -> MaxTextEntityKind.UNDERLINE
-                "STRIKETHROUGH", "STRIKE" -> MaxTextEntityKind.STRIKETHROUGH
-                "CODE", "MONOSPACE", "MONOSPACED" -> MaxTextEntityKind.CODE
+                "STRIKETHROUGH", "STRIKE", "STRIKEOUT", "DEL", "CROSSED" -> MaxTextEntityKind.STRIKETHROUGH
+                "CODE", "MONOSPACE", "MONOSPACED", "PRE" -> MaxTextEntityKind.CODE
                 "SPOILER" -> MaxTextEntityKind.SPOILER
-                "LINK", "URL" -> MaxTextEntityKind.URL
-                else -> return@mapNotNull null
+                "LINK", "URL", "TEXT_LINK" -> MaxTextEntityKind.URL
+                else -> when (intType) {
+                    2, 9 -> MaxTextEntityKind.CODE
+                    3, 8 -> MaxTextEntityKind.BOLD
+                    4, 12 -> MaxTextEntityKind.ITALIC
+                    5 -> MaxTextEntityKind.URL
+                    6 -> MaxTextEntityKind.STRIKETHROUGH
+                    7 -> MaxTextEntityKind.UNDERLINE
+                    11 -> MaxTextEntityKind.SPOILER
+                    else -> return@mapNotNull null
+                }
             }
             val url = obj.obj("attributes")?.str("url") ?: obj.str("url").orEmpty()
             MaxTextEntity(offset = offset, length = length, kind = kind, url = url)
@@ -1719,4 +1745,144 @@ object MaxMappers {
             isCurrent = isCurrent
         )
     }
+
+    fun normalizePhoneDigits(raw: String): String {
+        val digits = raw.filter { it.isDigit() }
+        return when {
+            digits.length == 11 && digits.startsWith("8") -> "7" + digits.drop(1)
+            digits.length == 10 && digits.startsWith("9") -> "7$digits"
+            else -> digits
+        }
+    }
+
+    fun normalizePhoneLookupCandidates(rawPhone: String): List<String> {
+        val digits = rawPhone.filter { it.isDigit() }
+        if (digits.length < 7) return emptyList()
+        return buildList {
+            when {
+                digits.length == 11 && (digits.startsWith("8") || digits.startsWith("7")) -> {
+                    val ru7 = "7" + digits.drop(1)
+                    add("+$ru7")
+                    add(ru7)
+                    add("8" + ru7.drop(1))
+                }
+                digits.length == 10 && digits.startsWith("9") -> {
+                    val ru7 = "7$digits"
+                    add("+$ru7")
+                    add(ru7)
+                    add("8$digits")
+                }
+                else -> {
+                    add("+$digits")
+                    add(digits)
+                }
+            }
+        }.distinct()
+    }
+
+    fun phoneMatchesQuery(userPhone: String, rawQuery: String): Boolean {
+        if (userPhone.isBlank()) return false
+        val qTrim = rawQuery.trim()
+        if (qTrim.isEmpty()) return false
+        if (userPhone.contains(qTrim, ignoreCase = true)) return true
+        val qDigits = qTrim.filter { it.isDigit() }
+        if (qDigits.length < 4) return false
+        val uDigits = userPhone.filter { it.isDigit() }
+        if (uDigits.isEmpty()) return false
+        val qNorm = normalizePhoneDigits(qTrim)
+        val uNorm = normalizePhoneDigits(userPhone)
+        if (qNorm.length >= 10 && uNorm.length >= 10) {
+            if (uNorm == qNorm || uNorm.takeLast(10) == qNorm.takeLast(10)) return true
+        }
+        return uNorm.contains(qDigits) || uDigits.contains(qDigits)
+    }
+
+    fun extractExactJoinHash(rawUrl: String): String? {
+        val cleaned = stripMaxDomainAndQuery(rawUrl)
+        if (cleaned.isEmpty()) return null
+        return when {
+            cleaned.startsWith("join/", ignoreCase = true) -> {
+                cleaned.substringAfter("join/", "").substringBefore("/").trim().takeIf { it.isNotEmpty() }
+            }
+            cleaned.startsWith("+") -> {
+                cleaned.drop(1).substringBefore("/").trim().takeIf { it.isNotEmpty() }
+            }
+            else -> null
+        }
+    }
+
+    private fun stripMaxDomainAndQuery(rawUrl: String): String {
+        val t = rawUrl.trim()
+        if (t.isEmpty()) return ""
+        val lower = t.lowercase()
+        val afterHost = when {
+            lower.startsWith("https://max.ru/") -> t.substringAfter("max.ru/")
+            lower.startsWith("http://max.ru/") -> t.substringAfter("max.ru/")
+            lower.startsWith("https://www.max.ru/") -> t.substringAfter("www.max.ru/")
+            lower.startsWith("http://www.max.ru/") -> t.substringAfter("www.max.ru/")
+            lower.startsWith("https://web.max.ru/") -> t.substringAfter("web.max.ru/")
+            lower.startsWith("http://web.max.ru/") -> t.substringAfter("web.max.ru/")
+            lower.startsWith("https://m.max.ru/") -> t.substringAfter("m.max.ru/")
+            lower.startsWith("http://m.max.ru/") -> t.substringAfter("m.max.ru/")
+            lower.startsWith("https://app.max.ru/") -> t.substringAfter("app.max.ru/")
+            lower.startsWith("http://app.max.ru/") -> t.substringAfter("app.max.ru/")
+            lower.startsWith("https://oneme.ru/") -> t.substringAfter("oneme.ru/")
+            lower.startsWith("http://oneme.ru/") -> t.substringAfter("oneme.ru/")
+            lower.startsWith("https://www.oneme.ru/") -> t.substringAfter("www.oneme.ru/")
+            lower.startsWith("http://www.oneme.ru/") -> t.substringAfter("www.oneme.ru/")
+            lower.startsWith("max.ru/") -> t.substringAfter("max.ru/")
+            lower.startsWith("www.max.ru/") -> t.substringAfter("www.max.ru/")
+            lower.startsWith("oneme.ru/") -> t.substringAfter("oneme.ru/")
+            lower.startsWith("max://") -> t.substringAfter("max://")
+            lower.startsWith("oneme://") -> t.substringAfter("oneme://")
+            lower.startsWith("flux://") -> t.substringAfter("flux://")
+            else -> t
+        }
+        return afterHost.trimStart('/').substringBefore("?").substringBefore("#").trimEnd('/').trim()
+    }
+
+    /**
+     * Extracts the exact public username/channel/bot slug from a MAX URL or handle.
+     * Never returns bare routing prefixes like "join", "c", "channel", "bot", "app", or "s".
+     * For invite links (max.ru/join/<hash> or max.ru/+<hash>), returns empty string so they are
+     * matched exclusively via [extractExactJoinHash] and never collide with unrelated chats.
+     */
+    fun extractExactLinkSlug(rawUrl: String): String {
+        val cleaned = stripMaxDomainAndQuery(rawUrl)
+        if (cleaned.isEmpty()) return ""
+        if (cleaned.startsWith("join/", ignoreCase = true) ||
+            cleaned.equals("join", ignoreCase = true) ||
+            cleaned.startsWith("+")
+        ) {
+            return ""
+        }
+        val segments = cleaned.split("/").filter { it.isNotBlank() }
+        if (segments.isEmpty()) return ""
+        val first = segments[0].removePrefix("@")
+        val routingPrefixes = setOf("c", "channel", "bot", "app", "s", "chat", "u", "user", "id")
+        return if (first.lowercase() in routingPrefixes) {
+            segments.getOrNull(1)?.removePrefix("@").orEmpty().trim()
+        } else {
+            first.trim()
+        }
+    }
+
+    /**
+     * Returns true when a PUBLIC_SEARCH / LINK_INFO item represents a flat User/Contact/Bot object
+     * rather than a Chat/Channel/Group container.
+     */
+    fun isSearchItemUserOrBot(obj: JsonObject): Boolean {
+        val typeUpper = obj.str("type")?.uppercase().orEmpty()
+        if (typeUpper in setOf("CONTACT", "USER", "BOT")) return true
+        if (typeUpper in setOf("CHANNEL", "CHAT", "GROUP", "DIALOG", "SAVED")) return false
+        val options = obj.arr("options")?.mapNotNull {
+            runCatching { it.jsonPrimitive.contentOrNull }.getOrNull()?.uppercase()
+        }?.toSet().orEmpty()
+        if ("BOT" in options || "CONTACT" in options) return true
+        return obj.str("firstName") != null ||
+            obj.arr("names") != null ||
+            obj.str("phone") != null ||
+            obj.obj("botInfo") != null
+    }
 }
+

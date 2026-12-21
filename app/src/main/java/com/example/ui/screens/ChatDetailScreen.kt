@@ -13,7 +13,7 @@ import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Build
 import android.webkit.MimeTypeMap
-import android.widget.Toast
+import com.example.ui.components.LocalFluxInAppNotifier
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -241,6 +241,7 @@ import com.example.ui.components.DocumentMessageBubble
 import com.example.ui.components.FluxAvatar
 import com.example.ui.components.FluxBadge
 import com.example.ui.components.FluxGifBubble
+import com.example.ui.components.FluxIcons
 import com.example.ui.components.FluxPastelBanner
 import com.example.ui.components.FluxVerifiedBadge
 import com.example.ui.components.FluxWallpaperBackground
@@ -252,6 +253,7 @@ import com.example.ui.components.InlineLoopingVideoBox
 import com.example.ui.components.LocationBubble
 import com.example.ui.components.MiniAppWebViewDialog
 import com.example.ui.components.RichFormattedMessageText
+import com.example.ui.components.buildFormattedMessageAnnotatedString
 import com.example.ui.components.StickerBubbleView
 import com.example.ui.components.FluxTelegramDownloadBadge
 import com.example.ui.components.TypingDotsIndicator
@@ -425,6 +427,7 @@ fun ChatDetailScreen(
     onCancelFailedMessage: (Long, Long) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
+    val inAppNotifier = LocalFluxInAppNotifier.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val fluxColors = LocalFluxColors.current
@@ -696,11 +699,9 @@ fun ChatDetailScreen(
             recorder = null
             recordedFilePath = null
             isRecording = false
-            Toast.makeText(
-                context,
-                "Не удалось начать запись голосового${lastError?.message?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""}",
-                Toast.LENGTH_SHORT
-            ).show()
+            inAppNotifier.show(
+                "Не удалось начать запись голосового${lastError?.message?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""}"
+            )
         }
     }
 
@@ -730,7 +731,7 @@ fun ChatDetailScreen(
             onSendVoiceFile(chatId, file.absolutePath, dur)
         } else {
             if (send && elapsedMs < 300L) {
-                Toast.makeText(context, "Удерживайте кнопку дольше для записи", Toast.LENGTH_SHORT).show()
+                inAppNotifier.show("Удерживайте кнопку дольше для записи")
             }
             if (file != null && file.exists()) {
                 runCatching { file.delete() }
@@ -1125,7 +1126,7 @@ fun ChatDetailScreen(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = activeBanner.text.ifBlank { strings.photoLabel },
+                                text = activeBanner.text.ifBlank { messageMediaPreviewLabel(activeBanner, strings) },
                                 style = MaterialTheme.typography.bodySmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -1311,13 +1312,14 @@ fun ChatDetailScreen(
                         IconButton(
                             onClick = { showAttachMenu = true },
                             modifier = Modifier
-                                .size(44.dp)
+                                .minimumInteractiveComponentSize()
                                 .testTag("attach_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.AttachFile,
+                                imageVector = FluxIcons.Paperclip,
                                 contentDescription = strings.sendFile,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp)
                             )
                         }
 
@@ -1390,31 +1392,18 @@ fun ChatDetailScreen(
                                 if (composerEntitiesSnapshot.isEmpty()) {
                                     TransformedText(raw, OffsetMapping.Identity)
                                 } else {
-                                    val styled = buildAnnotatedString {
-                                        append(raw.text)
-                                        composerEntitiesSnapshot.forEach { entity ->
-                                            val start = entity.offset.coerceIn(0, raw.text.length)
-                                            val end = (entity.offset + entity.length).coerceIn(start, raw.text.length)
-                                            if (end > start) {
-                                                val style = when (entity.kind) {
-                                                    TextEntityKind.BOLD -> SpanStyle(fontWeight = FontWeight.Bold)
-                                                    TextEntityKind.ITALIC -> SpanStyle(fontStyle = FontStyle.Italic)
-                                                    TextEntityKind.UNDERLINE -> SpanStyle(textDecoration = TextDecoration.Underline)
-                                                    TextEntityKind.STRIKETHROUGH -> SpanStyle(textDecoration = TextDecoration.LineThrough)
-                                                    TextEntityKind.CODE -> SpanStyle(
-                                                        fontFamily = FontFamily.Monospace,
-                                                        background = composerCodeBg
-                                                    )
-                                                    TextEntityKind.SPOILER -> SpanStyle(background = composerSpoilerBg)
-                                                    TextEntityKind.URL -> SpanStyle(
-                                                        color = composerLinkColor,
-                                                        textDecoration = TextDecoration.Underline
-                                                    )
-                                                }
-                                                addStyle(style, start, end)
-                                            }
-                                        }
-                                    }
+                                    val styled = buildFormattedMessageAnnotatedString(
+                                        rawText = raw.text,
+                                        rawEntities = composerEntitiesSnapshot,
+                                        baseColor = Color.Unspecified,
+                                        linkColor = composerLinkColor,
+                                        codeBgColor = composerCodeBg,
+                                        spoilerBgColor = composerSpoilerBg,
+                                        spoilerRevealed = false,
+                                        hideSpoilerText = false,
+                                        includeAutoLinks = false,
+                                        allowMarkdownFallback = false
+                                    )
                                     TransformedText(styled, OffsetMapping.Identity)
                                 }
                             }
@@ -1548,50 +1537,81 @@ fun ChatDetailScreen(
                             placeholder = {
                                 Text(
                                     text = strings.messagePlaceholder,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             },
-                            leadingIcon = {
-                                IconButton(
-                                    onClick = { showEmojiSheet = true },
-                                    modifier = Modifier.testTag("emoji_stickers_button")
+                            leadingIcon = null,
+                            trailingIcon = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(0.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.EmojiEmotions,
-                                        contentDescription = strings.emojiTab,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            },
-                            trailingIcon = if (botCommands.isNotEmpty() || chat?.isBot == true) {
-                                {
-                                    IconButton(
-                                        onClick = { showBotCommandsSheet = true },
-                                        modifier = Modifier.testTag("bot_commands_menu_button")
-                                    ) {
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                    if (botCommands.isNotEmpty() || chat?.isBot == true) {
+                                        IconButton(
+                                            onClick = { showBotCommandsSheet = true },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("bot_commands_menu_button")
                                         ) {
-                                            Text(
-                                                text = "/",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                            ) {
+                                                Text(
+                                                    text = "/",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { showEmojiSheet = true },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("emoji_stickers_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = FluxIcons.StickerFace,
+                                            contentDescription = strings.emojiTab,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                    if (inputField.text.isBlank()) {
+                                        IconButton(
+                                            onClick = { showVideoNoteRecorder = true },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("composer_camera_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = FluxIcons.Camera,
+                                                contentDescription = strings.sendVideoNote,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(21.dp)
                                             )
                                         }
                                     }
                                 }
-                            } else null,
+                            },
+                            colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f),
+                                focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+                            ),
                             keyboardOptions = KeyboardOptions(
                                 capitalization = KeyboardCapitalization.Sentences,
                                 autoCorrectEnabled = true,
                                 keyboardType = KeyboardType.Text
                             ),
                             maxLines = 5,
-                            shape = RoundedCornerShape(24.dp),
+                            shape = RoundedCornerShape(28.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .focusRequester(composerFocusRequester)
@@ -1656,9 +1676,10 @@ fun ChatDetailScreen(
                                 .testTag("send_message_button")
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
+                                imageVector = FluxIcons.Send,
                                 contentDescription = "Send",
-                                tint = MaterialTheme.colorScheme.onPrimary
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     } else if (!isRecordingLocked) {
@@ -2417,347 +2438,373 @@ fun ChatDetailScreen(
                     }
                 }
             } else {
-                val headerContent: @Composable () -> Unit = {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(
-                                horizontal = if (visual.chatDesignStyle == ChatDesignStyle.MODERN) 4.dp else 6.dp,
-                                vertical = if (visual.chatDesignStyle == ChatDesignStyle.MODERN) 6.dp else 8.dp
-                            ),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = onBack,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("chat_back_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Back",
-                                tint = MaterialTheme.colorScheme.onSurface
+                val pillSurfaceColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.84f)
+                val pillBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    MaterialTheme.colorScheme.background.copy(alpha = 0.72f),
+                                    MaterialTheme.colorScheme.background.copy(alpha = 0.28f),
+                                    Color.Transparent
+                                )
                             )
+                        )
+                        .statusBarsPadding()
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        // Standalone floating glass Back circle
+                        Surface(
+                            shape = CircleShape,
+                            color = pillSurfaceColor,
+                            border = BorderStroke(0.75.dp, pillBorderColor),
+                            shadowElevation = 4.dp
+                        ) {
+                            IconButton(
+                                onClick = onBack,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("chat_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = FluxIcons.Back,
+                                    contentDescription = "Back",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
                         }
 
-                        Row(
+                        // Floating liquid-glass Avatar + Name + Status capsule
+                        Surface(
+                            shape = RoundedCornerShape(28.dp),
+                            color = pillSurfaceColor,
+                            border = BorderStroke(0.75.dp, pillBorderColor),
+                            shadowElevation = 4.dp,
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(28.dp))
                                 .clickable(enabled = !isSupportOnlyBannedMode) { onOpenProfile(chatId) }
-                                .padding(vertical = 3.dp, horizontal = 4.dp)
-                                .testTag("chat_header_profile_button"),
-                            verticalAlignment = Alignment.CenterVertically
+                                .testTag("chat_header_profile_button")
                         ) {
-                            FluxAvatar(
-                                title = chat?.title.orEmpty(),
-                                localPath = chat?.avatarLocalPath,
-                                size = if (visual.chatDesignStyle == ChatDesignStyle.MODERN) 40.dp else 42.dp,
-                                isOnline = chat?.isOnline == true && chat.isBot != true,
-                                isSavedMessages = chat?.kind == ChatKind.SAVED_MESSAGES
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FluxAvatar(
+                                    title = chat?.title.orEmpty(),
+                                    localPath = chat?.avatarLocalPath,
+                                    size = 38.dp,
+                                    isOnline = chat?.isOnline == true && chat.isBot != true,
+                                    isSavedMessages = chat?.kind == ChatKind.SAVED_MESSAGES
+                                )
 
-                            Spacer(modifier = Modifier.width(10.dp))
+                                Spacer(modifier = Modifier.width(10.dp))
 
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Text(
-                                        text = if (isSupportOnlyBannedMode) "Администратор Flux"
-                                        else if (chat?.kind == ChatKind.SAVED_MESSAGES) strings.savedMessages
-                                        else chat?.title?.takeIf { it.isNotBlank() } ?: "Загрузка…",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    if (chat?.isBot == true) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.SmartToy,
-                                            contentDescription = "Бот",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(16.dp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Text(
+                                            text = if (isSupportOnlyBannedMode) "Администратор Flux"
+                                            else if (chat?.kind == ChatKind.SAVED_MESSAGES) strings.savedMessages
+                                            else chat?.title?.takeIf { it.isNotBlank() } ?: "Загрузка…",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
                                         )
-                                    }
-                                    if (chat?.isVerified == true) {
-                                        FluxVerifiedBadge(
-                                            size = 16.dp,
-                                            contentDescription = strings.verifiedBadgeLabel
-                                        )
-                                    }
-                                    if (isCopyProtected) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Lock,
-                                            contentDescription = "Запрещено копирование",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-                                    FluxBadge(
-                                        userId = chat?.peerUserId,
-                                        fallbackId = chat?.id ?: chatId,
-                                        displayName = chat?.title.orEmpty(),
-                                        size = 17.dp
-                                    )
-                                }
-                                val typingTxt = chat?.typingIndicatorText
-                                val lastSeenSec = chat?.lastSeenSeconds ?: 0
-                                val subtitle = when {
-                                    isSupportOnlyBannedMode -> "Поддержка разблокировки"
-                                    typingTxt != null -> typingTxt
-                                    chat?.isBot == true -> "Бот"
-                                    chat?.kind == ChatKind.CHANNEL -> buildString {
-                                        append("${chat.memberCount} ${strings.subscribers}")
-                                        if (chat.isSubscribed) append(" • Вы подписаны")
-                                    }
-                                    chat?.kind == ChatKind.GROUP || chat?.kind == ChatKind.SUPERGROUP -> "${chat.memberCount} ${strings.members}"
-                                    chat?.isOnline == true -> strings.online
-                                    lastSeenSec > 0 -> MaxUiHelpers.formatLastSeen(
-                                        lastSeenSeconds = lastSeenSec,
-                                        status = com.example.data.UserStatusUi.OFFLINE,
-                                        strings = strings
-                                    )
-                                    else -> strings.recently
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    if (typingTxt != null) {
-                                        TypingDotsIndicator(color = MaterialTheme.colorScheme.primary)
-                                    }
-                                    Text(
-                                        text = subtitle,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (typingTxt != null || (chat?.isOnline == true && chat.isBot != true))
-                                            MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
-                                    )
-                                    if (isPeerBannedInFlux && !isSupportOnlyBannedMode) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = Color(0xFFE53935).copy(alpha = 0.14f),
-                                            border = BorderStroke(0.8.dp, Color(0xFFE53935).copy(alpha = 0.45f))
-                                        ) {
-                                            Text(
-                                                text = "Заблокирован в Flux",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = Color(0xFFE53935),
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                        if (chat?.isBot == true) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.SmartToy,
+                                                contentDescription = "Бот",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(15.dp)
                                             )
+                                        }
+                                        if (chat?.isVerified == true) {
+                                            FluxVerifiedBadge(
+                                                size = 15.dp,
+                                                contentDescription = strings.verifiedBadgeLabel
+                                            )
+                                        }
+                                        if (isCopyProtected) {
+                                            Icon(
+                                                imageVector = FluxIcons.Lock,
+                                                contentDescription = "Запрещено копирование",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
+                                        FluxBadge(
+                                            userId = chat?.peerUserId,
+                                            fallbackId = chat?.id ?: chatId,
+                                            displayName = chat?.title.orEmpty(),
+                                            size = 16.dp
+                                        )
+                                    }
+                                    val typingTxt = chat?.typingIndicatorText
+                                    val lastSeenSec = chat?.lastSeenSeconds ?: 0
+                                    val subtitle = when {
+                                        isSupportOnlyBannedMode -> "Поддержка разблокировки"
+                                        typingTxt != null -> typingTxt
+                                        chat?.isBot == true -> "Бот"
+                                        chat?.kind == ChatKind.CHANNEL -> buildString {
+                                            append("${chat.memberCount} ${strings.subscribers}")
+                                            if (chat.isSubscribed) append(" • Подписаны")
+                                        }
+                                        chat?.kind == ChatKind.GROUP || chat?.kind == ChatKind.SUPERGROUP -> "${chat.memberCount} ${strings.members}"
+                                        chat?.isOnline == true -> strings.online
+                                        lastSeenSec > 0 -> MaxUiHelpers.formatLastSeen(
+                                            lastSeenSeconds = lastSeenSec,
+                                            status = com.example.data.UserStatusUi.OFFLINE,
+                                            strings = strings
+                                        )
+                                        else -> strings.recently
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        if (typingTxt != null) {
+                                            TypingDotsIndicator(color = MaterialTheme.colorScheme.primary)
+                                        }
+                                        Text(
+                                            text = subtitle,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            color = if (typingTxt != null || (chat?.isOnline == true && chat.isBot != true))
+                                                MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (isPeerBannedInFlux && !isSupportOnlyBannedMode) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                                                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f))
+                                            ) {
+                                                Text(
+                                                    text = "Бан",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
 
+                        // Right floating glass Actions capsule (Call / MiniApp / VoiceChat + MoreVert)
                         if (!isSupportOnlyBannedMode) {
-                            if (!chat?.webAppUrl.isNullOrBlank()) {
-                                IconButton(
-                                    onClick = {
-                                        scope.launch {
-                                            val resolvedUrl = onOpenMiniApp(
-                                                chatId,
-                                                chat?.peerUserId ?: 0L,
-                                                chat?.webAppUrl.orEmpty()
+                            Surface(
+                                shape = RoundedCornerShape(28.dp),
+                                color = pillSurfaceColor,
+                                border = BorderStroke(0.75.dp, pillBorderColor),
+                                shadowElevation = 4.dp
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (!chat?.webAppUrl.isNullOrBlank()) {
+                                        IconButton(
+                                            onClick = {
+                                                scope.launch {
+                                                    val resolvedUrl = onOpenMiniApp(
+                                                        chatId,
+                                                        chat?.peerUserId ?: 0L,
+                                                        chat?.webAppUrl.orEmpty()
+                                                    )
+                                                    if (!resolvedUrl.isNullOrBlank()) {
+                                                        miniAppState = (chat?.title ?: strings.openMiniApp) to resolvedUrl
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("chat_miniapp_header_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Widgets,
+                                                contentDescription = strings.openMiniApp,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(20.dp)
                                             )
-                                            if (!resolvedUrl.isNullOrBlank()) {
-                                                miniAppState = (chat?.title ?: strings.openMiniApp) to resolvedUrl
-                                            }
                                         }
-                                    },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("chat_miniapp_header_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Widgets,
-                                        contentDescription = strings.openMiniApp,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            } else if (chat?.kind == ChatKind.PRIVATE && chat.peerUserId != null) {
-                                IconButton(
-                                    onClick = { startCallWithMicCheck(chat.peerUserId, false) },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("chat_call_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Call,
-                                        contentDescription = strings.callAction,
-                                        tint = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { startCallWithMicCheck(chat.peerUserId, true) },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("chat_video_call_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Videocam,
-                                        contentDescription = strings.videoCallAction,
-                                        tint = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            } else if (chat?.kind == ChatKind.GROUP || chat?.kind == ChatKind.SUPERGROUP || chat?.kind == ChatKind.CHANNEL) {
-                                IconButton(
-                                    onClick = { onStartOrJoinVoiceChat(chatId, chat.title) },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("chat_voice_chat_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.GraphicEq,
-                                        contentDescription = strings.voiceChatLabel,
-                                        tint = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
-
-                            Box {
-                                IconButton(onClick = { showTopMenu = true }) {
-                                    Icon(Icons.Rounded.MoreVert, contentDescription = "Menu")
-                                }
-                                DropdownMenu(expanded = showTopMenu, onDismissRequest = { showTopMenu = false }) {
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                                        text = { Text(strings.searchInChat) },
-                                        onClick = {
-                                            showTopMenu = false
-                                            showInChatSearch = !showInChatSearch
+                                    } else if (chat?.kind == ChatKind.PRIVATE && chat.peerUserId != null) {
+                                        IconButton(
+                                            onClick = { startCallWithMicCheck(chat.peerUserId, false) },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("chat_call_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = FluxIcons.Phone,
+                                                contentDescription = strings.callAction,
+                                                tint = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.size(20.dp)
+                                            )
                                         }
-                                    )
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Rounded.PhotoLibrary, contentDescription = null) },
-                                        text = { Text(strings.sharedMediaTitle) },
-                                        onClick = {
-                                            showTopMenu = false
-                                            onOpenSharedMedia(chatId)
+                                    } else if (chat?.kind == ChatKind.GROUP || chat?.kind == ChatKind.SUPERGROUP || chat?.kind == ChatKind.CHANNEL) {
+                                        IconButton(
+                                            onClick = { onStartOrJoinVoiceChat(chatId, chat.title) },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("chat_voice_chat_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.GraphicEq,
+                                                contentDescription = strings.voiceChatLabel,
+                                                tint = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.size(20.dp)
+                                            )
                                         }
-                                    )
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Rounded.Timer, contentDescription = null) },
-                                        text = { Text(strings.autoDeleteTimer) },
-                                        onClick = {
-                                            showTopMenu = false
-                                            showAutoDeleteDialog = true
-                                        }
-                                    )
-                                    if (chat?.kind == ChatKind.PRIVATE && chat.peerUserId != null) {
-                                        DropdownMenuItem(
-                                            leadingIcon = { Icon(Icons.Rounded.Videocam, contentDescription = null) },
-                                            text = { Text(strings.videoCallAction) },
-                                            onClick = {
-                                                showTopMenu = false
-                                                startCallWithMicCheck(chat.peerUserId, true)
-                                            }
-                                        )
                                     }
-                                    if (chat != null) {
-                                        DropdownMenuItem(
-                                            text = { Text(if (chat.isMuted) strings.unmute else strings.mute) },
-                                            onClick = {
-                                                showTopMenu = false
-                                                onToggleMute(chatId, !chat.isMuted)
-                                            }
-                                        )
-                                        if (chat.kind == ChatKind.CHANNEL) {
-                                            if (chat.isSubscribed && onUnsubscribeChannel != null) {
+
+                                    Box {
+                                        IconButton(
+                                            onClick = { showTopMenu = true },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("chat_more_menu_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = FluxIcons.MoreVert,
+                                                contentDescription = "Menu",
+                                                tint = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = showTopMenu,
+                                            onDismissRequest = { showTopMenu = false },
+                                            shape = RoundedCornerShape(20.dp),
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
+                                        ) {
+                                            DropdownMenuItem(
+                                                leadingIcon = { Icon(FluxIcons.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                                                text = { Text(strings.searchInChat) },
+                                                onClick = {
+                                                    showTopMenu = false
+                                                    showInChatSearch = !showInChatSearch
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                leadingIcon = { Icon(FluxIcons.Gallery, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                                                text = { Text(strings.sharedMediaTitle) },
+                                                onClick = {
+                                                    showTopMenu = false
+                                                    onOpenSharedMedia(chatId)
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                leadingIcon = { Icon(FluxIcons.AutoDelete, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                                                text = { Text(strings.autoDeleteTimer) },
+                                                onClick = {
+                                                    showTopMenu = false
+                                                    showAutoDeleteDialog = true
+                                                }
+                                            )
+                                            if (chat?.kind == ChatKind.PRIVATE && chat.peerUserId != null) {
                                                 DropdownMenuItem(
-                                                    text = {
-                                                        Text(
-                                                            "Отписаться от канала",
-                                                            color = MaterialTheme.colorScheme.error
-                                                        )
-                                                    },
+                                                    leadingIcon = { Icon(FluxIcons.VideoCall, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                                                    text = { Text(strings.videoCallAction) },
                                                     onClick = {
                                                         showTopMenu = false
-                                                        onUnsubscribeChannel(chatId)
-                                                    }
-                                                )
-                                            } else if (!chat.isSubscribed && onSubscribeChannel != null) {
-                                                DropdownMenuItem(
-                                                    text = {
-                                                        Text(
-                                                            "Подписаться на канал",
-                                                            color = MaterialTheme.colorScheme.primary
-                                                        )
-                                                    },
-                                                    onClick = {
-                                                        showTopMenu = false
-                                                        onSubscribeChannel(chatId)
+                                                        startCallWithMicCheck(chat.peerUserId, true)
                                                     }
                                                 )
                                             }
+                                            if (chat != null) {
+                                                DropdownMenuItem(
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = if (chat.isMuted) FluxIcons.Bell else FluxIcons.BellOff,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(20.dp)
+                                                        )
+                                                    },
+                                                    text = { Text(if (chat.isMuted) strings.unmute else strings.mute) },
+                                                    onClick = {
+                                                        showTopMenu = false
+                                                        onToggleMute(chatId, !chat.isMuted)
+                                                    }
+                                                )
+                                                if (chat.kind == ChatKind.CHANNEL) {
+                                                    if (chat.isSubscribed && onUnsubscribeChannel != null) {
+                                                        DropdownMenuItem(
+                                                            leadingIcon = { Icon(FluxIcons.Channel, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
+                                                            text = { Text("Отписаться от канала", color = MaterialTheme.colorScheme.error) },
+                                                            onClick = {
+                                                                showTopMenu = false
+                                                                onUnsubscribeChannel(chatId)
+                                                            }
+                                                        )
+                                                    } else if (!chat.isSubscribed && onSubscribeChannel != null) {
+                                                        DropdownMenuItem(
+                                                            leadingIcon = { Icon(FluxIcons.Channel, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp)) },
+                                                            text = { Text("Подписаться на канал", color = MaterialTheme.colorScheme.primary) },
+                                                            onClick = {
+                                                                showTopMenu = false
+                                                                onSubscribeChannel(chatId)
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            DropdownMenuItem(
+                                                leadingIcon = { Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                                                text = {
+                                                    val label = if (scheduledMessages.isNotEmpty()) {
+                                                        "Отложенные (${scheduledMessages.size})"
+                                                    } else {
+                                                        "Отложенные сообщения"
+                                                    }
+                                                    Text(label)
+                                                },
+                                                onClick = {
+                                                    showTopMenu = false
+                                                    showScheduledQueueSheet = true
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                leadingIcon = { Icon(FluxIcons.StickerFace, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                                                text = { Text("Каталог стикеров") },
+                                                onClick = {
+                                                    showTopMenu = false
+                                                    showStickerCatalogSheet = true
+                                                }
+                                            )
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(vertical = 4.dp),
+                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                                            )
+                                            DropdownMenuItem(
+                                                leadingIcon = { Icon(FluxIcons.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
+                                                text = { Text(strings.clearHistory, color = MaterialTheme.colorScheme.error) },
+                                                onClick = {
+                                                    showTopMenu = false
+                                                    showClearHistoryDialog = true
+                                                }
+                                            )
                                         }
                                     }
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Rounded.Schedule, contentDescription = null) },
-                                        text = {
-                                            val label = if (scheduledMessages.isNotEmpty()) {
-                                                "Отложенные (${scheduledMessages.size})"
-                                            } else {
-                                                "Отложенные сообщения"
-                                            }
-                                            Text(label)
-                                        },
-                                        onClick = {
-                                            showTopMenu = false
-                                            showScheduledQueueSheet = true
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
-                                        text = { Text("Каталог стикеров") },
-                                        onClick = {
-                                            showTopMenu = false
-                                            showStickerCatalogSheet = true
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Rounded.DeleteSweep, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                                        text = { Text(strings.clearHistory, color = MaterialTheme.colorScheme.error) },
-                                        onClick = {
-                                            showTopMenu = false
-                                            showClearHistoryDialog = true
-                                        }
-                                    )
                                 }
                             }
-                        }
-                    }
-                }
-
-                when {
-                    visual.isGlassActive -> {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.24f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            headerContent()
-                        }
-                    }
-                    visual.chatDesignStyle == ChatDesignStyle.MODERN -> {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            headerContent()
-                            HorizontalDivider(
-                                thickness = 0.6.dp,
-                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
-                            )
-                        }
-                    }
-                    else -> {
-                        FluxPastelBanner(alphaScale = 0.42f) {
-                            headerContent()
                         }
                     }
                 }
@@ -2880,7 +2927,7 @@ fun ChatDetailScreen(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = pinnedMessage.text.ifBlank { strings.photoLabel },
+                            text = pinnedMessage.text.ifBlank { messageMediaPreviewLabel(pinnedMessage, strings) },
                             style = MaterialTheme.typography.bodySmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -5445,13 +5492,13 @@ private fun MessageBubbleRow(
                                     imageVector = when {
                                         message.sendingStateFailed -> Icons.Rounded.ErrorOutline
                                         message.isSending -> Icons.Rounded.Schedule
-                                        message.isRead -> Icons.Rounded.DoneAll
-                                        else -> Icons.Rounded.Done
+                                        message.isRead -> FluxIcons.DoubleCheck
+                                        else -> FluxIcons.SingleCheck
                                     },
                                     contentDescription = null,
                                     tint = if (message.sendingStateFailed) MaterialTheme.colorScheme.error
                                     else MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
                             }
                         }
@@ -5470,86 +5517,106 @@ private fun MessageBubbleRow(
 
             DropdownMenu(
                 expanded = showMenu,
-                onDismissRequest = { showMenu = false }
+                onDismissRequest = { showMenu = false },
+                shape = RoundedCornerShape(22.dp),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // Floating frosted reaction pill row inside menu
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
+                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f)),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
-                    listOf("👍", "❤️", "🔥", "😂", "😮", "😢").forEach { emoji ->
-                        val chosen = message.reactions.any { it.emoji == emoji && it.isChosen }
-                        Text(
-                            text = emoji,
-                            fontSize = 20.sp,
-                            modifier = Modifier
-                                .clickable {
-                                    showMenu = false
-                                    onToggleReaction(emoji, chosen)
-                                }
-                                .padding(4.dp)
-                        )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf("👍", "❤️", "🔥", "😂", "😮", "😢").forEach { emoji ->
+                            val chosen = message.reactions.any { it.emoji == emoji && it.isChosen }
+                            Surface(
+                                shape = CircleShape,
+                                color = if (chosen) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else Color.Transparent,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        showMenu = false
+                                        onToggleReaction(emoji, chosen)
+                                    }
+                            ) {
+                                Text(
+                                    text = emoji,
+                                    fontSize = 20.sp,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
                     }
                 }
-                HorizontalDivider()
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 4.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f)
+                )
                 if (message.isOutgoing && message.sendingStateFailed) {
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                        leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp)) },
                         text = { Text("Повторить отправку") },
                         onClick = { showMenu = false; onRetryFailed() }
                     )
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.Close, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                        leadingIcon = { Icon(FluxIcons.Close, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
                         text = { Text("Отменить отправку", color = MaterialTheme.colorScheme.error) },
                         onClick = { showMenu = false; onCancelFailed() }
                     )
-                    HorizontalDivider()
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f))
                 }
                 DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = null) },
+                    leadingIcon = { Icon(FluxIcons.Reply, contentDescription = null, modifier = Modifier.size(20.dp)) },
                     text = { Text(strings.reply) },
                     onClick = { showMenu = false; onReply() }
                 )
                 DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Rounded.CheckCircleOutline, contentDescription = null) },
+                    leadingIcon = { Icon(Icons.Rounded.CheckCircleOutline, contentDescription = null, modifier = Modifier.size(20.dp)) },
                     text = { Text("Выделить") },
                     onClick = { showMenu = false; onStartSelection() }
                 )
                 if (message.media is MessageMediaUi.Poll && message.media.options.any { it.isChosen }) {
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.Undo, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Rounded.Undo, contentDescription = null, modifier = Modifier.size(20.dp)) },
                         text = { Text("Отменить голос") },
                         onClick = { showMenu = false; onCancelPollVote() }
                     )
                 }
                 DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Rounded.Visibility, contentDescription = null) },
+                    leadingIcon = { Icon(Icons.Rounded.Visibility, contentDescription = null, modifier = Modifier.size(20.dp)) },
                     text = { Text("Кто прочитал") },
                     onClick = { showMenu = false; onShowReadStatus() }
                 )
                 if (message.isEdited || message.editHistory.isNotEmpty()) {
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.History, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(20.dp)) },
                         text = { Text("История изменений") },
                         onClick = { showMenu = false; onShowEditHistory() }
                     )
                 }
                 if (message.text.isNotBlank() && !isCopyProtected) {
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                        leadingIcon = { Icon(FluxIcons.Copy, contentDescription = null, modifier = Modifier.size(20.dp)) },
                         text = { Text(strings.copy) },
                         onClick = { showMenu = false; onCopy() }
                     )
                 }
                 if (message.isOutgoing && message.text.isNotBlank()) {
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                        leadingIcon = { Icon(FluxIcons.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
                         text = { Text(strings.edit) },
                         onClick = { showMenu = false; onEdit() }
                     )
                 }
                 if (onSaveToDownloads != null && !isCopyProtected) {
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
+                        leadingIcon = { Icon(FluxIcons.SaveGallery, contentDescription = null, modifier = Modifier.size(20.dp)) },
                         text = {
                             Text(
                                 when (message.media) {
@@ -5565,37 +5632,44 @@ private fun MessageBubbleRow(
                 }
                 if (onSaveFileAs != null && !isCopyProtected) {
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.FolderOpen, contentDescription = null) },
+                        leadingIcon = { Icon(FluxIcons.FileDoc, contentDescription = null, modifier = Modifier.size(20.dp)) },
                         text = { Text("Сохранить как…") },
                         onClick = { showMenu = false; onSaveFileAs() }
                     )
                 }
                 if (!isCopyProtected) {
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Forward, contentDescription = null) },
+                        leadingIcon = { Icon(FluxIcons.Forward, contentDescription = null, modifier = Modifier.size(20.dp)) },
                         text = { Text(strings.forward) },
                         onClick = { showMenu = false; onForward() }
                     )
                 } else {
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
+                        leadingIcon = { Icon(FluxIcons.Lock, contentDescription = null, modifier = Modifier.size(20.dp)) },
                         text = { Text("Копирование запрещено", color = MaterialTheme.colorScheme.onSurfaceVariant) },
                         enabled = false,
                         onClick = {}
                     )
                 }
                 DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
+                    leadingIcon = { Icon(FluxIcons.Pin, contentDescription = null, modifier = Modifier.size(20.dp)) },
                     text = { Text(strings.pin) },
                     onClick = { showMenu = false; onPin() }
                 )
+                if (message.isOutgoing || isCurrentUserOwner) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f)
+                    )
+                }
                 if (message.isOutgoing) {
                     DropdownMenuItem(
                         leadingIcon = {
                             Icon(
-                                Icons.Rounded.DeleteOutline,
+                                FluxIcons.Delete,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
                             )
                         },
                         text = { Text(strings.deleteForAll, color = MaterialTheme.colorScheme.error) },
@@ -5606,9 +5680,10 @@ private fun MessageBubbleRow(
                     DropdownMenuItem(
                         leadingIcon = {
                             Icon(
-                                Icons.Rounded.DeleteForever,
+                                FluxIcons.Delete,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
                             )
                         },
                         text = {
@@ -5624,6 +5699,25 @@ private fun MessageBubbleRow(
             }
         }
         }
+    }
+}
+
+private fun messageMediaPreviewLabel(message: MessageItemUi, strings: FluxStrings): String {
+    return when (val m = message.media) {
+        is MessageMediaUi.Photo -> strings.photoLabel
+        is MessageMediaUi.Video -> strings.videoLabel
+        is MessageMediaUi.VideoNote -> "Кружок"
+        is MessageMediaUi.VoiceNote -> strings.voiceLabel
+        is MessageMediaUi.Audio -> m.title.ifBlank { "Аудиосообщение" }
+        is MessageMediaUi.Document -> m.fileName.ifBlank { "Файл" }
+        is MessageMediaUi.Sticker -> if (m.emoji.isNotBlank()) "${m.emoji} Стикер" else "Стикер"
+        is MessageMediaUi.Animation -> "GIF"
+        is MessageMediaUi.Location -> if (m.isLive) "Живая геопозиция" else "Геолокация"
+        is MessageMediaUi.Contact -> m.firstName.ifBlank { "Контакт" }
+        is MessageMediaUi.Call -> if (m.isVideo) "Видеозвонок" else "Звонок"
+        is MessageMediaUi.Poll -> m.question.ifBlank { "Опрос" }
+        is MessageMediaUi.Unsupported -> "Медиа"
+        MessageMediaUi.None -> "Сообщение"
     }
 }
 

@@ -5,7 +5,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -40,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -89,7 +89,10 @@ import com.example.ui.screens.FluxPasscodeLockScreen
 import com.example.ui.screens.PermissionsSettingsScreen
 import com.example.ui.screens.PostLoginSetupWizardScreen
 import com.example.ui.screens.TwoFactorSettingsScreen
+import com.example.ui.components.FluxInAppNotificationBanner
+import com.example.ui.components.FluxInAppNotifier
 import com.example.ui.components.LocalFluxBadgesSnapshot
+import com.example.ui.components.LocalFluxInAppNotifier
 import com.example.ui.components.MiniAppWebViewDialog
 import com.example.ui.theme.FluxTheme
 import com.example.ui.theme.FluxVisualConfig
@@ -283,9 +286,11 @@ fun FluxRootApp(
         ActivityResultContracts.RequestPermission()
     ) { _ -> }
 
+    val inAppNotifier = remember { FluxInAppNotifier() }
+
     LaunchedEffect(Unit) {
         viewModel.toastMessage.collect { msg ->
-            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            inAppNotifier.show(msg)
         }
     }
 
@@ -397,11 +402,7 @@ fun FluxRootApp(
                     }
                     resolved?.kind == "QR" -> {
                         val err = viewModel.approveQrLogin(resolved.url.ifBlank { trimmedUrl })
-                        Toast.makeText(
-                            context,
-                            err ?: strings.qrApprovedSuccess,
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        inAppNotifier.show(err ?: strings.qrApprovedSuccess)
                     }
                     resolved?.kind == "CALL_LINK" -> {
                         val callUrl = resolved.url.ifBlank { trimmedUrl }
@@ -462,7 +463,7 @@ fun FluxRootApp(
                                 navController.navigate("user_profile/$uid") { launchSingleTop = true }
                             }
                             else -> {
-                                Toast.makeText(context, "Чат, канал или бот в MAX не найден", Toast.LENGTH_SHORT).show()
+                                inAppNotifier.show("Чат, канал или бот в MAX не найден")
                             }
                         }
                     }
@@ -548,7 +549,10 @@ fun FluxRootApp(
     }
     val navExitMs = if (visualConfig.isUltraLite) 0 else (navAnimMs * 0.85f).toInt()
 
-    CompositionLocalProvider(LocalFluxBadgesSnapshot provides badgesSnapshot) {
+    CompositionLocalProvider(
+        LocalFluxBadgesSnapshot provides badgesSnapshot,
+        LocalFluxInAppNotifier provides inAppNotifier
+    ) {
     FluxTheme(
         themeMode = prefs.themeMode,
         accentPreset = prefs.accentPreset,
@@ -1251,7 +1255,7 @@ fun FluxRootApp(
                         onRevokeInviteLink = { cid -> viewModel.revokeChatInviteLink(cid) },
                         onSetChatNoForwards = { cid, enabled -> viewModel.setChatNoForwards(cid, enabled) },
                         onSavePhoto = { url -> viewModel.saveUrlToGalleryOrDownloads(url, isVideo = false) },
-                        onShowToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
+                        onShowToast = { msg -> inAppNotifier.show(msg) },
                         onSubscribeChannel = { cid, link -> viewModel.subscribeToChannel(cid, link) },
                         onUnsubscribeChannel = { cid -> viewModel.unsubscribeFromChannel(cid) }
                     )
@@ -1310,7 +1314,7 @@ fun FluxRootApp(
                         onRevokeInviteLink = { cid -> viewModel.revokeChatInviteLink(cid) },
                         onSetChatNoForwards = { cid, enabled -> viewModel.setChatNoForwards(cid, enabled) },
                         onSavePhoto = { url -> viewModel.saveUrlToGalleryOrDownloads(url, isVideo = false) },
-                        onShowToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
+                        onShowToast = { msg -> inAppNotifier.show(msg) },
                         onSubscribeChannel = { cid, link -> viewModel.subscribeToChannel(cid, link) },
                         onUnsubscribeChannel = { cid -> viewModel.unsubscribeFromChannel(cid) }
                     )
@@ -1767,7 +1771,7 @@ fun FluxRootApp(
                                 FluxBadgesService.snapshot.value.users[currentUserIdStr]?.banned == true
                         },
                         onShowToast = { msg ->
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            inAppNotifier.show(msg)
                         }
                     )
                 }
@@ -1820,6 +1824,13 @@ fun FluxRootApp(
                     onBiometricSuccess = { viewModel.unlockWithBiometrics() }
                 )
             }
+
+            FluxInAppNotificationBanner(
+                notifier = inAppNotifier,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .zIndex(200f)
+            )
         }
     }
     }

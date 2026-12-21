@@ -18,6 +18,9 @@ import kotlinx.serialization.json.longOrNull
  * LOGIN (19), LOGIN2 (8), SYNC (21), CONFIG (22), and NOTIF_CONFIG (134) payloads.
  */
 object MaxPmsKeys {
+    /** Latest MAX PmsKeys server schema total key count (v1.4 sync). */
+    const val PMS_SCHEMA_TOTAL_KEYS = 610
+
     // --- Real-Time Sync, Protocol, Network & Endpoints ---
     const val HASH = "hash"
     const val APP_UPDATE_TYPE = "app-update-type"
@@ -65,6 +68,25 @@ object MaxPmsKeys {
     const val STAT_ENABLED = "stat-enabled"
     const val METRICS_ENABLED = "metrics-enabled"
     const val CRASH_REPORTING_ENABLED = "crash-reporting-enabled"
+    const val INCREMENTAL_UPDATE_RETRY_CONFIG = "incremental-update-retry-config"
+    const val FIX_MEDIA_SERVICE_CRASH = "fix-media-service-crash"
+    const val MSG_GET_REACTIONS_VISIBLE_ONLY = "msg-get-reactions-visible-only"
+    const val ONE_VIDEO_DECODER_RETRY = "one-video-decoder-retry"
+    const val ONE_VIDEO_UPLOADER_WORKAROUND = "one-video-uploader-workaround"
+    const val UPLOAD_RETRY_WITH_NEW_URL = "upload-retry-with-new-url"
+    const val UPLOAD_FILE_STATUS_WITH_VALIDATION = "upload-file-status-with-validation"
+    const val PERF_SDK_MSL = "perf-sdk-msl"
+    const val SU_NEGDUR_FIX = "su-negdur-fix"
+    const val PUSH_EXP_WAKELOCK = "push-exp-wakelock"
+    const val PUSH_FCM_COLD_START = "push-fcm-cold-start"
+    const val NET_SESSION_SEND_WND_CONFIG = "net-session-send-wnd-config"
+    const val FIX_FIND_CAMERA_WITH_FLASH = "fix-find-camera-with-flash"
+    const val WEBVIEW_SSL_RECHECK = "webview-ssl-recheck"
+    const val LOADER_JUMP_AROUND = "loader-jump-around"
+    const val CHANGE_HANDLERS_CLEANUP = "change-handlers-cleanup"
+    const val TRUSTED_DEVICE_CONFIG = "trusted-device-config"
+    const val FIX_DEAD_ACTIVITY = "fix-dead-activity"
+    const val NEW_RANKING_STRATEGY = "new-ranking-strategy"
 
     // --- Calls, VoIP & WebRTC ---
     const val CALLS_ENDPOINT = "calls-endpoint"
@@ -121,6 +143,28 @@ object MaxPmsKeys {
     const val CALLS_PIP_ENABLED = "calls-pip-enabled"
     const val CALLS_AUDIO_FOCUS_FIX = "calls-audio-focus-fix"
     const val CALLS_PROXIMITY_LOCK_ENABLED = "calls-proximity-lock-enabled"
+    const val CALL_RECORD_SELF_SOUND = "call-record-self-sound"
+    const val CALLS_KCOSU = "calls-kcosu"
+    const val CALLS_USER_NAME = "calls-user-name"
+    const val CALLS_INDICATOR_WAVE_SHADER = "calls-indicator-wave-shader"
+    const val CALLS_H265_DISABLED = "calls-h265-disabled"
+    const val CALLS_WT_DISABLED = "calls-wt-disabled"
+    const val CALLS_WTHS_TMT = "calls-wths-tmt"
+    const val CALLS_MAB = "calls-mab"
+    const val CALLS_UNSTABLE_TEXT = "calls-unstable-text"
+    const val CALLS_NETWORK_WAIT_INDICATOR = "calls-network-wait-indicator"
+    const val CALLS_FIRST_FRAME_LISTEN = "calls-first-frame-listen"
+    const val CALLS_PIP_HOLD = "calls-pip-hold"
+    const val CALLS_STAT_TRIGGER = "calls-stat-trigger"
+    const val CALLS_NOLACE_OFF = "calls-nolace-off"
+    const val CALLS_STAT_EXT_ID = "calls-stat-ext-id"
+    const val CALLS_REWORK_FREEZE_STATS = "calls-rework-freeze-stats"
+    const val CALLS_CONNECTION_TEXT = "calls-connection-text"
+    const val CORE_TELECOM = "core-telecom"
+    const val CORE_TELECOM_CONFIG = "core-telecom-config"
+    const val CALLS_INCOMING_REPLACE = "calls-incoming-replace"
+    const val FILTER_STALE_CALL_PUSH = "filter-stale-call-push"
+    const val SHOW_VOLUME_SLIDER = "show-volume-slider"
 
     // --- Media, Audio, Video Notes, Transcription & Viewer ---
     const val AUDIO_PREFETCH = "audio-prefetch"
@@ -215,6 +259,15 @@ object MaxPmsKeys {
     const val CHAT_TOPICS_ENABLED = "chat-topics-enabled"
     const val CHAT_SLOW_MODE_ENABLED = "chat-slow-mode-enabled"
     const val CHAT_JOIN_REQUESTS_ENABLED = "chat-join-requests-enabled"
+    const val P2P_BUSINESS_STATUS_BANNER = "p2p-business-status-banner"
+    const val CHANNEL_RECOM_ALL_SUBSCRIPTIONS = "channel-recom-all-subscriptions"
+    const val CHANNEL_RECOM_REFETCH = "channel-recom-refetch"
+    const val CHANNEL_RECOM_WITHOUT_SUB = "channel-recom-without-sub"
+    const val CHANNEL_RECOM_WITHOUT_SUB_LIMIT = "channel-recom-without-sub-limit"
+    const val CHANNEL_RECOM_WITHOUT_SUB_AGE = "channel-recom-without-sub-age"
+    const val CHANNEL_RECOM_WITHOUT_SUB_HIDE = "channel-recom-without-sub-hide"
+    const val PMB_INLINE = "pmb-inline"
+    const val CHAT_PIN_SHORTCUT = "chat-pin-shortcut"
 
     // --- Stories / Moments ---
     const val STORIES_ENDPOINT = "stories-endpoint"
@@ -234,6 +287,9 @@ object MaxPmsKeys {
     const val STORIES_VIDEO_ENABLED = "stories-video-enabled"
     const val STORIES_PHOTO_ENABLED = "stories-photo-enabled"
     const val STORIES_ARCHIVE_ENABLED = "stories-archive-enabled"
+    const val STORIES_STICKERPOST_LAYER = "stories-stickerpost-layer"
+    const val STORIES_CHANNEL_ENTRY_POINT = "stories-channel-entry-point"
+    const val STORIES_DEFAULT_TTL_OPTIONS = "stories-default-ttl-options"
 
     // --- Folders, Search & Contacts ---
     const val FOLDERS_ENABLED = "folders-enabled"
@@ -245,6 +301,11 @@ object MaxPmsKeys {
     const val SEARCH_SHORTNAMES = "search-shortnames"
     const val SEARCH_BOT_SHORTNAMES = "search-bot-shortnames"
     const val SEARCH_ZERO_STATE = "search-zero-state"
+    const val SEARCH_ZERO_STATE_CONFIG = "search-zero-state-config"
+    const val SEARCH_LIMITS_RESULTS = "search-limits-results"
+    const val LOCAL_COLLAPSED_LIMIT = "local-collapsed-limit"
+    const val GLOBAL_COLLAPSED_LIMIT = "global-collapsed-limit"
+    const val GLOBAL_EXPANDED_LIMIT = "global-expanded-limit"
     const val GLOBAL_SEARCH_NEW_UI = "global-search-new-ui"
     const val CONTACT_SHARING = "contact-sharing"
     const val CONTACTS_SYNC_PERIOD_SEC = "contacts-sync-period-sec"
@@ -253,6 +314,7 @@ object MaxPmsKeys {
     // --- Bots, Mini Apps, Maps, Payments & Integrations ---
     const val WEBAPP_PHONE_HASH = "webapp-phone-hash"
     const val WEBAPP_ENABLED = "webapp-enabled"
+    const val WEBAPP_PR_V2 = "webapp-pr-v2"
     const val WEBAPP_BIOMETRY_ENABLED = "webapp-biometry-enabled"
     const val WEBAPP_FULLSCREEN_ENABLED = "webapp-fullscreen-enabled"
     const val BOT_COMMANDS_ENABLED = "bot-commands-enabled"
@@ -335,6 +397,25 @@ object MaxPmsKeys {
         STAT_ENABLED,
         METRICS_ENABLED,
         CRASH_REPORTING_ENABLED,
+        INCREMENTAL_UPDATE_RETRY_CONFIG,
+        FIX_MEDIA_SERVICE_CRASH,
+        MSG_GET_REACTIONS_VISIBLE_ONLY,
+        ONE_VIDEO_DECODER_RETRY,
+        ONE_VIDEO_UPLOADER_WORKAROUND,
+        UPLOAD_RETRY_WITH_NEW_URL,
+        UPLOAD_FILE_STATUS_WITH_VALIDATION,
+        PERF_SDK_MSL,
+        SU_NEGDUR_FIX,
+        PUSH_EXP_WAKELOCK,
+        PUSH_FCM_COLD_START,
+        NET_SESSION_SEND_WND_CONFIG,
+        FIX_FIND_CAMERA_WITH_FLASH,
+        WEBVIEW_SSL_RECHECK,
+        LOADER_JUMP_AROUND,
+        CHANGE_HANDLERS_CLEANUP,
+        TRUSTED_DEVICE_CONFIG,
+        FIX_DEAD_ACTIVITY,
+        NEW_RANKING_STRATEGY,
 
         // Calls, VoIP & WebRTC
         CALLS_ENDPOINT,
@@ -391,6 +472,28 @@ object MaxPmsKeys {
         CALLS_PIP_ENABLED,
         CALLS_AUDIO_FOCUS_FIX,
         CALLS_PROXIMITY_LOCK_ENABLED,
+        CALL_RECORD_SELF_SOUND,
+        CALLS_KCOSU,
+        CALLS_USER_NAME,
+        CALLS_INDICATOR_WAVE_SHADER,
+        CALLS_H265_DISABLED,
+        CALLS_WT_DISABLED,
+        CALLS_WTHS_TMT,
+        CALLS_MAB,
+        CALLS_UNSTABLE_TEXT,
+        CALLS_NETWORK_WAIT_INDICATOR,
+        CALLS_FIRST_FRAME_LISTEN,
+        CALLS_PIP_HOLD,
+        CALLS_STAT_TRIGGER,
+        CALLS_NOLACE_OFF,
+        CALLS_STAT_EXT_ID,
+        CALLS_REWORK_FREEZE_STATS,
+        CALLS_CONNECTION_TEXT,
+        CORE_TELECOM,
+        CORE_TELECOM_CONFIG,
+        CALLS_INCOMING_REPLACE,
+        FILTER_STALE_CALL_PUSH,
+        SHOW_VOLUME_SLIDER,
 
         // Media, Audio, Video Notes, Transcription & Viewer
         AUDIO_PREFETCH,
@@ -485,6 +588,15 @@ object MaxPmsKeys {
         CHAT_TOPICS_ENABLED,
         CHAT_SLOW_MODE_ENABLED,
         CHAT_JOIN_REQUESTS_ENABLED,
+        P2P_BUSINESS_STATUS_BANNER,
+        CHANNEL_RECOM_ALL_SUBSCRIPTIONS,
+        CHANNEL_RECOM_REFETCH,
+        CHANNEL_RECOM_WITHOUT_SUB,
+        CHANNEL_RECOM_WITHOUT_SUB_LIMIT,
+        CHANNEL_RECOM_WITHOUT_SUB_AGE,
+        CHANNEL_RECOM_WITHOUT_SUB_HIDE,
+        PMB_INLINE,
+        CHAT_PIN_SHORTCUT,
 
         // Stories / Moments
         STORIES_ENDPOINT,
@@ -504,6 +616,9 @@ object MaxPmsKeys {
         STORIES_VIDEO_ENABLED,
         STORIES_PHOTO_ENABLED,
         STORIES_ARCHIVE_ENABLED,
+        STORIES_STICKERPOST_LAYER,
+        STORIES_CHANNEL_ENTRY_POINT,
+        STORIES_DEFAULT_TTL_OPTIONS,
 
         // Folders, Search & Contacts
         FOLDERS_ENABLED,
@@ -515,6 +630,11 @@ object MaxPmsKeys {
         SEARCH_SHORTNAMES,
         SEARCH_BOT_SHORTNAMES,
         SEARCH_ZERO_STATE,
+        SEARCH_ZERO_STATE_CONFIG,
+        SEARCH_LIMITS_RESULTS,
+        LOCAL_COLLAPSED_LIMIT,
+        GLOBAL_COLLAPSED_LIMIT,
+        GLOBAL_EXPANDED_LIMIT,
         GLOBAL_SEARCH_NEW_UI,
         CONTACT_SHARING,
         CONTACTS_SYNC_PERIOD_SEC,
@@ -523,6 +643,7 @@ object MaxPmsKeys {
         // Bots, Mini Apps, Maps, Payments & Integrations
         WEBAPP_PHONE_HASH,
         WEBAPP_ENABLED,
+        WEBAPP_PR_V2,
         WEBAPP_BIOMETRY_ENABLED,
         WEBAPP_FULLSCREEN_ENABLED,
         BOT_COMMANDS_ENABLED,
@@ -679,7 +800,42 @@ object MaxPmsKeys {
         TWOFA_ENABLED to JsonPrimitive(true),
         SESSIONS_MANAGEMENT_ENABLED to JsonPrimitive(true),
         PRIVACY_SETTINGS_V2 to JsonPrimitive(true),
-        LIVE_LOCATION_ENABLED to JsonPrimitive(true)
+        LIVE_LOCATION_ENABLED to JsonPrimitive(true),
+
+        // MAX 1.4 PMS Defaults (610-key schema)
+        UPLOAD_RETRY_WITH_NEW_URL to JsonPrimitive(true),
+        UPLOAD_FILE_STATUS_WITH_VALIDATION to JsonPrimitive(true),
+        OPCODE_BACKOFF to JsonPrimitive(true),
+        FIX_MEDIA_SERVICE_CRASH to JsonPrimitive(true),
+        ONE_VIDEO_DECODER_RETRY to JsonPrimitive(true),
+        ONE_VIDEO_UPLOADER_WORKAROUND to JsonPrimitive(true),
+        MSG_GET_REACTIONS_VISIBLE_ONLY to JsonPrimitive(true),
+        WEBVIEW_SSL_RECHECK to JsonPrimitive(true),
+        FIX_FIND_CAMERA_WITH_FLASH to JsonPrimitive(true),
+        CHANGE_HANDLERS_CLEANUP to JsonPrimitive(true),
+        FIX_DEAD_ACTIVITY to JsonPrimitive(true),
+        SU_NEGDUR_FIX to JsonPrimitive(true),
+        CALL_RECORD_SELF_SOUND to JsonPrimitive(true),
+        CALLS_USER_NAME to JsonPrimitive(true),
+        CALLS_UNSTABLE_TEXT to JsonPrimitive(true),
+        CALLS_NETWORK_WAIT_INDICATOR to JsonPrimitive(true),
+        CALLS_CONNECTION_TEXT to JsonPrimitive(true),
+        CALLS_PIP_HOLD to JsonPrimitive(true),
+        FILTER_STALE_CALL_PUSH to JsonPrimitive(true),
+        SHOW_VOLUME_SLIDER to JsonPrimitive(true),
+        P2P_BUSINESS_STATUS_BANNER to JsonPrimitive(true),
+        WEBAPP_PR_V2 to JsonPrimitive(true),
+        STORIES_STICKERPOST_LAYER to JsonPrimitive(true),
+        STORIES_CHANNEL_ENTRY_POINT to JsonPrimitive(true),
+        STORIES_DEFAULT_TTL_OPTIONS to JsonPrimitive("6,12,24,48"),
+        CHANNEL_RECOM_ALL_SUBSCRIPTIONS to JsonPrimitive(true),
+        CHANNEL_RECOM_REFETCH to JsonPrimitive(true),
+        PMB_INLINE to JsonPrimitive(true),
+        CHAT_PIN_SHORTCUT to JsonPrimitive(true),
+        SEARCH_LIMITS_RESULTS to JsonPrimitive(true),
+        LOCAL_COLLAPSED_LIMIT to JsonPrimitive(5),
+        GLOBAL_COLLAPSED_LIMIT to JsonPrimitive(10),
+        GLOBAL_EXPANDED_LIMIT to JsonPrimitive(40)
     )
 }
 
@@ -827,6 +983,39 @@ data class MaxPmsConfigSnapshot(
     val showVpnSnackbar: Boolean get() = getBoolean(MaxPmsKeys.SHOW_VPN_SNACKBAR, false)
     val apiEndpointsRotationEnabled: Boolean get() = getBoolean(MaxPmsKeys.API_ENDPOINTS_ROTATION, true)
     val failoverHosts: List<String> get() = getStringList(MaxPmsKeys.FAILOVER_HOSTS)
+
+    // --- MAX 1.4 Typed PMS Accessors (610-key schema) ---
+    val uploadRetryWithNewUrl: Boolean get() = getBoolean(MaxPmsKeys.UPLOAD_RETRY_WITH_NEW_URL, true)
+    val uploadFileStatusWithValidation: Boolean get() = getBoolean(MaxPmsKeys.UPLOAD_FILE_STATUS_WITH_VALIDATION, true)
+    val opcodeBackoffEnabled: Boolean get() = getBoolean(MaxPmsKeys.OPCODE_BACKOFF, true)
+    val msgGetReactionsVisibleOnly: Boolean get() = getBoolean(MaxPmsKeys.MSG_GET_REACTIONS_VISIBLE_ONLY, true)
+    val oneVideoDecoderRetry: Boolean get() = getBoolean(MaxPmsKeys.ONE_VIDEO_DECODER_RETRY, true)
+    val webviewSslRecheckEnabled: Boolean get() = getBoolean(MaxPmsKeys.WEBVIEW_SSL_RECHECK, true)
+    val webappPrV2Enabled: Boolean get() = getBoolean(MaxPmsKeys.WEBAPP_PR_V2, true)
+    val p2pBusinessStatusBannerEnabled: Boolean get() = getBoolean(MaxPmsKeys.P2P_BUSINESS_STATUS_BANNER, true)
+    val pmbInlineEnabled: Boolean get() = getBoolean(MaxPmsKeys.PMB_INLINE, true)
+    val chatPinShortcutEnabled: Boolean get() = getBoolean(MaxPmsKeys.CHAT_PIN_SHORTCUT, true)
+    val showVolumeSliderEnabled: Boolean get() = getBoolean(MaxPmsKeys.SHOW_VOLUME_SLIDER, true)
+    val callRecordSelfSoundEnabled: Boolean get() = getBoolean(MaxPmsKeys.CALL_RECORD_SELF_SOUND, true)
+    val callsUserNameEnabled: Boolean get() = getBoolean(MaxPmsKeys.CALLS_USER_NAME, true)
+    val callsConnectionTextEnabled: Boolean get() = getBoolean(MaxPmsKeys.CALLS_CONNECTION_TEXT, true)
+    val callsUnstableTextEnabled: Boolean get() = getBoolean(MaxPmsKeys.CALLS_UNSTABLE_TEXT, true)
+    val callsNetworkWaitIndicatorEnabled: Boolean get() = getBoolean(MaxPmsKeys.CALLS_NETWORK_WAIT_INDICATOR, true)
+    val callsPipHoldEnabled: Boolean get() = getBoolean(MaxPmsKeys.CALLS_PIP_HOLD, true)
+    val filterStaleCallPushEnabled: Boolean get() = getBoolean(MaxPmsKeys.FILTER_STALE_CALL_PUSH, true)
+    val storiesStickerpostLayerEnabled: Boolean get() = getBoolean(MaxPmsKeys.STORIES_STICKERPOST_LAYER, true)
+    val storiesChannelEntryPointEnabled: Boolean get() = getBoolean(MaxPmsKeys.STORIES_CHANNEL_ENTRY_POINT, true)
+    val storiesDefaultTtlOptionsHours: List<Int>
+        get() = getStringList(MaxPmsKeys.STORIES_DEFAULT_TTL_OPTIONS)
+            .mapNotNull { it.toIntOrNull()?.takeIf { h -> h in 1..168 } }
+            .ifEmpty { listOf(6, 12, 24, 48) }
+    val searchLimitsResultsEnabled: Boolean get() = getBoolean(MaxPmsKeys.SEARCH_LIMITS_RESULTS, true)
+    val localCollapsedLimit: Int get() = getInt(MaxPmsKeys.LOCAL_COLLAPSED_LIMIT, 5).coerceIn(3, 50)
+    val globalCollapsedLimit: Int get() = getInt(MaxPmsKeys.GLOBAL_COLLAPSED_LIMIT, 10).coerceIn(5, 50)
+    val globalExpandedLimit: Int get() = getInt(MaxPmsKeys.GLOBAL_EXPANDED_LIMIT, 40).coerceIn(10, 100)
+    val channelRecomAllSubscriptionsEnabled: Boolean get() = getBoolean(MaxPmsKeys.CHANNEL_RECOM_ALL_SUBSCRIPTIONS, true)
+    val channelRecomRefetchEnabled: Boolean get() = getBoolean(MaxPmsKeys.CHANNEL_RECOM_REFETCH, true)
+    val channelRecomWithoutSubEnabled: Boolean get() = getBoolean(MaxPmsKeys.CHANNEL_RECOM_WITHOUT_SUB, false)
 
     fun toDisplayMap(): Map<String, String> {
         val merged = LinkedHashMap<String, String>(totalEffectiveKeys)

@@ -134,6 +134,7 @@ import com.example.data.MaxUiHelpers
 import com.example.data.StickerItemUi
 import com.example.data.StickerSetUi
 import com.example.localization.FluxStrings
+import com.example.ui.components.FluxIcons
 import com.example.ui.theme.LocalFluxVisualConfig
 import com.flux.shared.gif.FluxGifService
 import kotlinx.coroutines.delay
@@ -165,58 +166,74 @@ fun ChatAttachmentModalSheet(
     onCreatePoll: () -> Unit
 ) {
     val tiles = listOf(
-        AttachTile("photo", strings.sendPhoto, Icons.Rounded.Image, MaterialTheme.colorScheme.primary, onPickMedia),
-        AttachTile("videonote", strings.sendVideoNote, Icons.Rounded.RadioButtonChecked, MaterialTheme.colorScheme.tertiary, onRecordVideoNote),
-        AttachTile("file", strings.sendFile, Icons.Rounded.Description, MaterialTheme.colorScheme.secondary, onPickDocument),
+        AttachTile("photo", strings.sendPhoto, FluxIcons.Gallery, MaterialTheme.colorScheme.primary, onPickMedia),
+        AttachTile("videonote", strings.sendVideoNote, FluxIcons.Camera, MaterialTheme.colorScheme.tertiary, onRecordVideoNote),
+        AttachTile("file", strings.sendFile, FluxIcons.FileDoc, MaterialTheme.colorScheme.secondary, onPickDocument),
         AttachTile("audio", strings.sendAudio, Icons.Rounded.MusicNote, MaterialTheme.colorScheme.primary, onPickAudio),
-        AttachTile("location", strings.sendLocation, Icons.Rounded.LocationOn, MaterialTheme.colorScheme.secondary, onPickLocation),
-        AttachTile("contact", strings.sendContact, Icons.Rounded.Contacts, MaterialTheme.colorScheme.tertiary, onPickContact),
-        AttachTile("poll", strings.createPoll, Icons.Rounded.Poll, MaterialTheme.colorScheme.primary, onCreatePoll)
+        AttachTile("location", strings.sendLocation, FluxIcons.Location, MaterialTheme.colorScheme.secondary, onPickLocation),
+        AttachTile("contact", strings.sendContact, FluxIcons.Contact, MaterialTheme.colorScheme.tertiary, onPickContact),
+        AttachTile("poll", strings.createPoll, FluxIcons.Poll, MaterialTheme.colorScheme.primary, onCreatePoll)
     )
+    var highlightedId by remember { mutableStateOf("photo") }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
         contentWindowInsets = { WindowInsets(0) }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.heightIn(max = 320.dp)
+                modifier = Modifier.heightIn(max = 310.dp)
             ) {
                 items(tiles, key = { it.id }) { tile ->
                     Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = tile.tint.copy(alpha = 0.11f),
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.62f),
+                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.24f)),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
                             .clickable {
+                                highlightedId = tile.id
                                 onDismiss()
                                 tile.onClick()
                             }
                             .testTag("attach_tile_${tile.id}")
                     ) {
                         Column(
-                            modifier = Modifier.padding(vertical = 14.dp, horizontal = 6.dp),
+                            modifier = Modifier.padding(vertical = 14.dp, horizontal = 8.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = tile.icon,
-                                contentDescription = tile.label,
-                                tint = tile.tint,
-                                modifier = Modifier.size(28.dp)
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(tile.tint.copy(alpha = 0.14f))
+                            ) {
+                                Icon(
+                                    imageVector = tile.icon,
+                                    contentDescription = tile.label,
+                                    tint = tile.tint,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
                             Text(
                                 text = tile.label,
                                 style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 textAlign = TextAlign.Center,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -225,7 +242,69 @@ fun ChatAttachmentModalSheet(
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(6.dp))
+
+            // Floating glass quick-category capsule bar (Screenshot 4 aesthetic)
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
+                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
+                shadowElevation = 4.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val quickBar = listOf(
+                        Triple("photo", "Галерея", FluxIcons.Gallery to onPickMedia),
+                        Triple("file", "Файл", FluxIcons.FileDoc to onPickDocument),
+                        Triple("location", "Место", FluxIcons.Location to onPickLocation),
+                        Triple("poll", "Опрос", FluxIcons.Poll to onCreatePoll),
+                        Triple("contact", "Контакт", FluxIcons.Contact to onPickContact)
+                    )
+                    quickBar.forEach { (id, label, iconAction) ->
+                        val active = highlightedId == id
+                        Surface(
+                            shape = RoundedCornerShape(22.dp),
+                            color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(22.dp))
+                                .clickable {
+                                    highlightedId = id
+                                    onDismiss()
+                                    iconAction.second()
+                                }
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 2.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = iconAction.first,
+                                    contentDescription = label,
+                                    tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 10.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
         }
     }
 }
@@ -791,10 +870,10 @@ fun MorphingRecordActionButton(
             label = "morph_voice_videonote"
         ) { videoMode ->
             Icon(
-                imageVector = if (videoMode) Icons.Rounded.RadioButtonChecked else Icons.Rounded.Mic,
+                imageVector = if (videoMode) FluxIcons.Camera else FluxIcons.Mic,
                 contentDescription = if (videoMode) videoNoteContentDescription else voiceContentDescription,
-                tint = if (isRecording) Color.White else MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.size(24.dp)
+                tint = if (isRecording) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.size(22.dp)
             )
         }
     }
