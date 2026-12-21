@@ -138,6 +138,7 @@ internal fun SettingsSubScaffold(
 ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
         topBar = {
             FluxPastelBanner {
                 Row(
@@ -163,6 +164,8 @@ internal fun SettingsSubScaffold(
                         text = title,
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                     actions()
@@ -2022,10 +2025,18 @@ fun NotificationsSettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                                 Row(
+                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text(strings.backgroundSyncLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        text = strings.backgroundSyncLabel,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
                                     Surface(
                                         shape = RoundedCornerShape(8.dp),
                                         color = if (isBackgroundServiceRunning) {
@@ -2038,6 +2049,8 @@ fun NotificationsSettingsScreen(
                                             text = if (isBackgroundServiceRunning) "Активна" else "Остановлена",
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false,
                                             color = if (isBackgroundServiceRunning) {
                                                 Color(0xFF15803D)
                                             } else {
@@ -2355,7 +2368,14 @@ private fun NotificationScopeCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
                 Switch(
                     checked = !state.muted,
                     onCheckedChange = { enabled -> onChange(!enabled, state.showPreview) }
@@ -2814,89 +2834,143 @@ fun StorageCacheSettingsScreen(
         selectedCategories.sumOf { stats.bytesFor(it) }
     }
 
-    SettingsSubScaffold(title = "Память и кеш", onBack = onBack) {
+    SettingsSubScaffold(title = "Данные и кеш", onBack = onBack) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            // Telegram-style circular Donut Chart hero card
             Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)),
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f),
+                border = BorderStroke(0.9.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    val emptyRingColor = MaterialTheme.colorScheme.surfaceVariant
+                    Box(
+                        modifier = Modifier.size(168.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Storage,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Column {
-                            Text(
-                                text = "Всего занято кешем",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                        androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                            val strokeW = 16.dp.toPx()
+                            val inset = strokeW / 2f + 2.dp.toPx()
+                            val arcSize = androidx.compose.ui.geometry.Size(
+                                size.width - inset * 2f,
+                                size.height - inset * 2f
                             )
+                            val topLeft = androidx.compose.ui.geometry.Offset(inset, inset)
+                            drawArc(
+                                color = emptyRingColor,
+                                startAngle = 0f,
+                                sweepAngle = 360f,
+                                useCenter = false,
+                                topLeft = topLeft,
+                                size = arcSize,
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                    width = strokeW,
+                                    cap = androidx.compose.ui.graphics.StrokeCap.Round
+                                )
+                            )
+                            val activeBytes = stats.totalBytes.coerceAtLeast(0L)
+                            if (activeBytes > 0L) {
+                                var startAngle = -90f
+                                val activeEntries = FluxCacheCategory.entries.filter { stats.bytesFor(it) > 0L }
+                                val gapDeg = if (activeEntries.size > 1) 5f else 0f
+                                val usableSweep = (360f - gapDeg * activeEntries.size).coerceAtLeast(180f)
+                                activeEntries.forEach { cat ->
+                                    val bytes = stats.bytesFor(cat)
+                                    val sweep = ((bytes.toFloat() / activeBytes.toFloat()) * usableSweep)
+                                        .coerceAtLeast(6f)
+                                    val isSelected = cat in selectedCategories
+                                    val segColor = (categoryColors[cat] ?: Color(0xFF3B82F6))
+                                        .copy(alpha = if (isSelected) 1f else 0.28f)
+                                    drawArc(
+                                        color = segColor,
+                                        startAngle = startAngle,
+                                        sweepAngle = sweep,
+                                        useCenter = false,
+                                        topLeft = topLeft,
+                                        size = arcSize,
+                                        style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                            width = strokeW,
+                                            cap = androidx.compose.ui.graphics.StrokeCap.Round
+                                        )
+                                    )
+                                    startAngle += sweep + gapDeg
+                                }
+                            }
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
                                 text = MaxUiHelpers.formatFileSize(stats.totalBytes),
                                 style = MaterialTheme.typography.headlineSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Память flux",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
 
-                    // 5-segment breakdown bar
-                    val totalForBar = stats.totalBytes.coerceAtLeast(1L).toFloat()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(10.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant),
-                        horizontalArrangement = Arrangement.spacedBy(1.dp)
-                    ) {
-                        FluxCacheCategory.entries.forEach { cat ->
-                            val bytes = stats.bytesFor(cat)
-                            if (bytes > 0L) {
-                                val frac = (bytes / totalForBar).coerceAtLeast(0.03f)
-                                Box(
-                                    modifier = Modifier
-                                        .weight(frac)
-                                        .fillMaxSize()
-                                        .background(categoryColors[cat] ?: MaterialTheme.colorScheme.primary)
-                                )
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-
                     Text(
-                        text = "Выберите категории для очистки",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = if (stats.totalBytes > 0L) {
+                            "Медиафайлы и кеш хранятся локально для мгновенного открытия и не занимают облако MAX."
+                        } else {
+                            "Кеш полностью очищен — приложение занимает минимум места на устройстве."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
+                }
+            }
 
-                    FluxCacheCategory.entries.forEach { cat ->
+            // Category list card (Telegram style)
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                border = BorderStroke(0.9.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "Использование по категориям",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
+                    FluxCacheCategory.entries.forEachIndexed { idx, cat ->
                         val checked = cat in selectedCategories
                         val catBytes = stats.bytesFor(cat)
                         val catCount = stats.countFor(cat)
                         val dotColor = categoryColors[cat] ?: MaterialTheme.colorScheme.primary
+                        if (idx > 0) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f),
+                                modifier = Modifier.padding(start = 48.dp)
+                            )
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(14.dp))
                                 .clickable {
                                     selectedCategories = if (checked) {
                                         selectedCategories - cat
@@ -2904,7 +2978,7 @@ fun StorageCacheSettingsScreen(
                                         selectedCategories + cat
                                     }
                                 }
-                                .padding(vertical = 4.dp)
+                                .padding(vertical = 6.dp, horizontal = 2.dp)
                                 .testTag("cache_category_${cat.name.lowercase()}"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -2920,30 +2994,28 @@ fun StorageCacheSettingsScreen(
                             )
                             Box(
                                 modifier = Modifier
-                                    .size(10.dp)
+                                    .size(12.dp)
                                     .clip(CircleShape)
                                     .background(dotColor)
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = cat.label,
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    style = MaterialTheme.typography.bodyLarge,
                                     fontWeight = FontWeight.Medium
                                 )
-                                if (catCount > 0) {
-                                    Text(
-                                        text = "$catCount файл(ов)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                                Text(
+                                    text = if (catCount > 0) "$catCount файл(ов)" else "Пусто",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                             Text(
                                 text = MaxUiHelpers.formatFileSize(catBytes),
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = if (catBytes > 0L) dotColor else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }

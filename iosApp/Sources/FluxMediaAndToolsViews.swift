@@ -2204,49 +2204,55 @@ struct FluxCacheManagerView: View {
     var body: some View {
         List {
             Section {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Занято кэшем Flux")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Text(isScanning ? "Подсчёт…" : formatBytes(totalBytes))
-                                .font(.title2.bold())
-                        }
-                        Spacer()
-                        Image(systemName: "internaldrive.fill")
-                            .font(.title2)
-                            .foregroundStyle(palette.primary)
-                    }
+                VStack(spacing: 14) {
+                    ZStack {
+                        Circle()
+                            .stroke(Color.secondary.opacity(0.16), lineWidth: 18)
+                            .frame(width: 156, height: 156)
 
-                    // Segmented storage breakdown bar
-                    GeometryReader { geo in
-                        HStack(spacing: 2) {
-                            if totalBytes <= 0 {
-                                Capsule().fill(Color.secondary.opacity(0.2))
-                            } else {
-                                ForEach(FluxIosCacheCategory.allCases) { cat in
+                        if totalBytes > 0 {
+                            let slices: [(cat: FluxIosCacheCategory, start: Double, end: Double)] = {
+                                var running = 0.0
+                                let total = Double(max(1, totalBytes))
+                                return FluxIosCacheCategory.allCases.compactMap { cat in
                                     let b = bytesByCat[cat] ?? 0
-                                    if b > 0 {
-                                        let frac = CGFloat(b) / CGFloat(max(1, totalBytes))
-                                        Rectangle()
-                                            .fill(cat.color)
-                                            .frame(width: max(4, geo.size.width * frac))
-                                    }
+                                    guard b > 0 else { return nil }
+                                    let frac = Double(b) / total
+                                    let start = running
+                                    running = min(1.0, running + frac)
+                                    return (cat, start, running)
                                 }
+                            }()
+                            ForEach(Array(slices.enumerated()), id: \.offset) { _, slice in
+                                Circle()
+                                    .trim(from: slice.start, to: max(slice.start + 0.004, slice.end - 0.008))
+                                    .stroke(
+                                        slice.cat.color,
+                                        style: StrokeStyle(lineWidth: 18, lineCap: .round)
+                                    )
+                                    .rotationEffect(.degrees(-90))
+                                    .frame(width: 156, height: 156)
                             }
                         }
-                        .clipShape(Capsule())
+
+                        VStack(spacing: 2) {
+                            Text(isScanning ? "…" : formatBytes(totalBytes))
+                                .font(.title3.bold().monospacedDigit())
+                            Text("Занято Flux")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                    .frame(height: 12)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 6)
 
                     if let msg = statusMessage {
                         Text(msg)
-                            .font(.caption)
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(.green)
                     }
                 }
-                .padding(.vertical, 6)
+                .padding(.vertical, 8)
             }
 
             Section("Категории файлов") {
@@ -2313,7 +2319,7 @@ struct FluxCacheManagerView: View {
                 .disabled(isClearing)
             }
         }
-        .navigationTitle("Память и кэш")
+        .navigationTitle("Данные и кеш")
         .navigationBarTitleDisplayMode(.inline)
         .task { await scanCache() }
     }

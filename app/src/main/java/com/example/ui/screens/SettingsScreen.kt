@@ -75,6 +75,7 @@ import com.example.ui.components.FluxAvatar
 import com.example.ui.components.FluxBadge
 import com.example.ui.components.FluxEdgeRail
 import com.example.ui.components.FluxIcons
+import com.example.ui.components.FluxQrCodeView
 import com.example.ui.components.FluxVerifiedBadge
 import com.example.ui.theme.LocalFluxColors
 import com.example.ui.theme.RubikFontFamily
@@ -105,6 +106,7 @@ fun SettingsScreen(
     onSwitchAccount: (String) -> Unit = {},
     onBackToChats: () -> Unit,
     onOpenSection: (SettingsSection) -> Unit,
+    onOpenDigitalId: () -> Unit = {},
     showEdgeRail: Boolean = true
 ) {
     val context = LocalContext.current
@@ -529,12 +531,23 @@ fun SettingsScreen(
                                 testTag = "settings_permissions"
                             )
                         }
+                        if (matchesFilter("Цифровой ID", "цифровой", "id", "госуслуги", "документ")) {
+                            maybeDivider()
+                            SettingsMenuRow(
+                                icon = Icons.Rounded.VerifiedUser,
+                                iconBg = Color(0xFF2563EB),
+                                title = "Цифровой ID",
+                                moreLabel = "Документы и подтверждение",
+                                onClick = onOpenDigitalId,
+                                testTag = "settings_digital_id"
+                            )
+                        }
                         if (showStorage) {
                             maybeDivider()
                             SettingsMenuRow(
                                 icon = Icons.Rounded.Storage,
                                 iconBg = Color(0xFF14B8A6),
-                                title = "Память и кеш",
+                                title = "Данные и кеш",
                                 moreLabel = strings.moreLabel,
                                 onClick = { onOpenSection(SettingsSection.STORAGE) },
                                 testTag = "settings_storage"
@@ -666,37 +679,36 @@ fun SettingsScreen(
     if (showProfileQrDialog) {
         AlertDialog(
             onDismissRequest = { showProfileQrDialog = false },
-            shape = RoundedCornerShape(26.dp),
+            shape = RoundedCornerShape(28.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            icon = {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                    modifier = Modifier.size(56.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = FluxIcons.QrCode,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
-                }
-            },
             title = {
                 Text(
                     text = displayName,
                     fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
                 )
             },
             text = {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = Color.White,
+                        shadowElevation = 4.dp
+                    ) {
+                        FluxQrCodeView(
+                            content = profileLink,
+                            modifier = Modifier
+                                .size(220.dp)
+                                .padding(14.dp),
+                            foregroundColor = Color(0xFF101828),
+                            backgroundColor = Color.White
+                        )
+                    }
                     Text(
                         text = profileLink,
                         style = MaterialTheme.typography.bodyMedium,
@@ -705,7 +717,7 @@ fun SettingsScreen(
                         textAlign = TextAlign.Center
                     )
                     Text(
-                        text = "Поделитесь ссылкой или скопируйте её, чтобы вас могли быстро найти в MAX.",
+                        text = "Отсканируйте QR-код или поделитесь ссылкой, чтобы вас могли быстро найти в MAX.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center

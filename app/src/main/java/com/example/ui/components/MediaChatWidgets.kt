@@ -108,6 +108,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -3253,103 +3254,148 @@ fun MiniAppWebViewDialog(
     ) {
         BackHandler(onBack = handleBackNavigation)
 
-        Surface(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.52f))
                 .statusBarsPadding()
-                .navigationBarsPadding(),
-            color = MaterialTheme.colorScheme.background
+                .padding(top = 12.dp)
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                // Native Mini App Header
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface)
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        onClick = handleBackNavigation,
-                        modifier = Modifier.testTag("miniapp_back_button")
-                    ) {
-                        Icon(
-                            imageVector = if (canGoBack || jsBackButtonVisible) Icons.AutoMirrored.Rounded.ArrowBack else Icons.Rounded.Close,
-                            contentDescription = if (canGoBack || jsBackButtonVisible) "Назад" else strings.close
-                        )
-                    }
+            Surface(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .navigationBarsPadding(),
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                color = MaterialTheme.colorScheme.background,
+                tonalElevation = 2.dp
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Telegram-style compact grabber + translucent Mini App header
                     Column(
                         modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 4.dp)
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.96f))
                     ) {
-                        Text(
-                            text = pageTitle.ifBlank { strings.openMiniApp },
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val hostLabel = remember(currentUrl) {
-                            runCatching { Uri.parse(currentUrl).host.orEmpty() }.getOrDefault("")
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp, bottom = 2.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(38.dp)
+                                    .height(4.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.34f))
+                            )
                         }
-                        if (hostLabel.isNotBlank()) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = handleBackNavigation,
+                                modifier = Modifier.testTag("miniapp_back_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Lock,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(11.dp)
+                                    imageVector = if (canGoBack || jsBackButtonVisible) FluxIcons.Back else FluxIcons.Close,
+                                    contentDescription = if (canGoBack || jsBackButtonVisible) "Назад" else strings.close,
+                                    modifier = Modifier.size(21.dp)
                                 )
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 6.dp)
+                            ) {
                                 Text(
-                                    text = hostLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = pageTitle.ifBlank { strings.openMiniApp },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                val hostLabel = remember(currentUrl) {
+                                    runCatching { Uri.parse(currentUrl).host.orEmpty() }.getOrDefault("")
+                                }
+                                if (hostLabel.isNotBlank()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Lock,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                        Text(
+                                            text = hostLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    mainFrameError = null
+                                    webViewRef?.reload()
+                                },
+                                modifier = Modifier.testTag("miniapp_reload_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "Обновить",
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            val browserUrl = sanitizeMiniAppUrl(currentUrl) ?: safeInitialUrl
+                            if (browserUrl != null) {
+                                IconButton(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(browserUrl)))
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("miniapp_open_browser_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.OpenInBrowser,
+                                        contentDescription = "Открыть в браузере",
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = onDismiss,
+                                modifier = Modifier.testTag("miniapp_close_button")
+                            ) {
+                                Icon(
+                                    imageVector = FluxIcons.Close,
+                                    contentDescription = strings.close,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f)
+                        )
                     }
-                    IconButton(
-                        onClick = {
-                            mainFrameError = null
-                            webViewRef?.reload()
-                        },
-                        modifier = Modifier.testTag("miniapp_reload_button")
-                    ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Обновить")
-                    }
-                    val browserUrl = sanitizeMiniAppUrl(currentUrl) ?: safeInitialUrl
-                    if (browserUrl != null) {
-                        IconButton(
-                            onClick = {
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(browserUrl)))
-                                }
-                            },
-                            modifier = Modifier.testTag("miniapp_open_browser_button")
-                        ) {
-                            Icon(Icons.Rounded.OpenInBrowser, contentDescription = "Открыть в браузере")
-                        }
-                    }
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.testTag("miniapp_close_button")
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = strings.close)
-                    }
-                }
 
-                if (loadProgress in 1..99) {
-                    LinearProgressIndicator(
-                        progress = { loadProgress / 100f },
-                        modifier = Modifier.fillMaxWidth().height(2.5.dp)
-                    )
-                }
+                    if (loadProgress in 1..99) {
+                        LinearProgressIndicator(
+                            progress = { loadProgress / 100f },
+                            modifier = Modifier.fillMaxWidth().height(2.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = Color.Transparent
+                        )
+                    }
 
                 if (safeInitialUrl == null) {
                     Box(
@@ -4007,6 +4053,7 @@ fun MiniAppWebViewDialog(
                     }
                 }
             }
+        }
         }
     }
 

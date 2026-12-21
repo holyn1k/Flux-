@@ -124,7 +124,8 @@ data class MaxChat(
     val canWrite: Boolean = true,
     val lastSeenSeconds: Long = 0L,
     val noForwards: Boolean = false,
-    val isSubscribed: Boolean = true
+    val isSubscribed: Boolean = true,
+    val lastMessageThumbUrl: String? = null
 ) {
     val chatDescriptionText: String get() = description
 }
@@ -349,7 +350,8 @@ data class MaxMessage(
     val isScheduled: Boolean = false,
     val scheduledAtSec: Long = 0L,
     val timestampMs: Long = timestampSec * 1000L,
-    val editHistory: List<MaxMessageEditVersion> = emptyList()
+    val editHistory: List<MaxMessageEditVersion> = emptyList(),
+    val isSystem: Boolean = false
 )
 
 @Serializable
@@ -647,6 +649,16 @@ data class MaxJoinRequest(
     val user: MaxUser,
     val requestedAtSec: Long = 0L,
     val note: String = ""
+)
+
+@Serializable
+data class MaxTwoFactorEmailStepResult(
+    val ok: Boolean = false,
+    val requiresEmailCode: Boolean = false,
+    val trackId: String = "",
+    val email: String = "",
+    val codeLength: Int = 6,
+    val errorMessage: String? = null
 )
 
 

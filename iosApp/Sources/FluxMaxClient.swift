@@ -76,6 +76,7 @@ struct FluxChatItem: Identifiable, Hashable {
     var commentsEnabled: Bool = false
     var linkedChatId: Int64? = nil
     var isSubscribed: Bool = true
+    var lastMessageThumbUrl: String? = nil
 
     var initials: String {
         let parts = title.split(separator: " ").prefix(2)
@@ -257,6 +258,8 @@ struct FluxMessageItem: Identifiable {
     var fileName: String = ""
     var fileSizeBytes: Int64 = 0
     var fileToken: String = ""
+    var views: Int = 0
+    var isSystem: Bool = false
 }
 
 struct FluxStoryItem: Identifiable {
@@ -413,6 +416,15 @@ struct FluxTwoFactorStatusItem: Equatable {
     var email: String = ""
     var minPasswordLength: Int = 6
     var isLoaded: Bool = false
+}
+
+struct FluxTwoFactorEmailStepResultItem: Equatable {
+    var ok: Bool = false
+    var requiresEmailCode: Bool = false
+    var trackId: String = ""
+    var email: String = ""
+    var codeLength: Int = 6
+    var errorMessage: String? = nil
 }
 
 struct FluxProfilePhotoItem: Identifiable, Hashable {
@@ -572,6 +584,9 @@ final class FluxMaxClient: ObservableObject {
         FluxIosBackgroundKeepAlive.shared.refreshStatus()
         engine.setAppInForeground(inForeground: true)
         FluxBadgesService.shared.setAppForeground(active: true)
+        if case .ready = authStage {
+            refreshStories()
+        }
     }
 
     func onAppEnteredBackground() {
@@ -1405,7 +1420,40 @@ final class FluxMaxClient: ObservableObject {
                 cont.resume(returning: list.map(Self.mapMessage))
             }
         }
-        searchResults = await chatsTask
+        var results = await chatsTask
+        let lower = trimmed.lowercased()
+        let savedAliases = ["избранное", "избран", "saved", "saved messages", "заметки", "мои заметки"]
+        if savedAliases.contains(where: { $0.contains(lower) || lower.contains($0) }) {
+            if !results.contains(where: { $0.isSaved }) {
+                if let existingSaved = chats.first(where: { $0.isSaved }) {
+                    results.insert(existingSaved, at: 0)
+                } else {
+                    let fallbackSaved = FluxChatItem(
+                        id: 0,
+                        title: "Избранное",
+                        lastMessage: "Личные заметки и сохранённые сообщения",
+                        lastTimestamp: Int64(Date().timeIntervalSince1970),
+                        unreadCount: 0,
+                        isPinned: true,
+                        isMuted: false,
+                        isGroup: false,
+                        isChannel: false,
+                        isBot: false,
+                        isSaved: true,
+                        isLastOutgoing: false,
+                        isLastRead: true,
+                        typingText: nil,
+                        avatarUrl: nil,
+                        peerUserId: me.id > 0 ? me.id : nil,
+                        isOnline: false,
+                        isVerified: false,
+                        memberCount: 1
+                    )
+                    results.insert(fallbackSaved, at: 0)
+                }
+            }
+        }
+        searchResults = results
         messageSearchResults = await msgsTask
     }
 
@@ -2152,6 +2200,41 @@ final class FluxMaxClient: ObservableObject {
     func setTwoFactorPassword(password: String, hint: String, email: String) async -> String? {
         await withCheckedContinuation { cont in
             engine.setTwoFactorPasswordAsync(password: password, hint: hint, email: email) { err in
+                cont.resume(returning: err)
+            }
+        }
+    }
+
+    func startTwoFactorSetup(password: String, hint: String, email: String) async -> FluxTwoFactorEmailStepResultItem {
+        await withCheckedContinuation { cont in
+            engine.startTwoFactorSetupAsync(password: password, hint: hint, email: email) { res in
+                cont.resume(returning: FluxTwoFactorEmailStepResultItem(
+                    ok: res.ok,
+                    requiresEmailCode: res.requiresEmailCode,
+                    trackId: res.trackId,
+                    email: res.email,
+                    codeLength: Int(res.codeLength),
+                    errorMessage: res.errorMessage
+                ))
+            }
+        }
+    }
+
+    func verifyTwoFactorEmailCode(
+        trackId: String,
+        code: String,
+        password: String,
+        hint: String,
+        email: String
+    ) async -> String? {
+        await withCheckedContinuation { cont in
+            engine.verifyTwoFactorEmailCodeAsync(
+                trackId: trackId,
+                code: code,
+                password: password,
+                hint: hint,
+                email: email
+            ) { err in
                 cont.resume(returning: err)
             }
         }
@@ -3155,7 +3238,8 @@ final class FluxMaxClient: ObservableObject {
             canWrite: c.canWrite,
             commentsEnabled: c.commentsEnabled,
             linkedChatId: c.linkedChatId?.int64Value,
-            isSubscribed: c.isSubscribed
+            isSubscribed: c.isSubscribed,
+            lastMessageThumbUrl: c.lastMessageThumbUrl
         )
     }
 
@@ -3449,7 +3533,9 @@ final class FluxMaxClient: ObservableObject {
             fileLocalPath: fileLocalPath,
             fileName: fileName,
             fileSizeBytes: fileSizeBytes,
-            fileToken: fileToken
+            fileToken: fileToken,
+            views: Int(m.views),
+            isSystem: m.isSystem
         )
     }
 }

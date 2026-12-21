@@ -141,16 +141,18 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
-private data class AttachTile(
-    val id: String,
-    val label: String,
-    val icon: ImageVector,
-    val tint: Color,
-    val onClick: () -> Unit
-)
+private enum class AttachSheetTab(val id: String, val label: String) {
+    GALLERY("gallery", "Галерея"),
+    FILE("file", "Файл"),
+    LOCATION("location", "Место"),
+    POLL("poll", "Опрос"),
+    CONTACT("contact", "Контакт")
+}
 
 /**
- * Clean categorized attachment sheet (unbundled from Stickers/Emoji/GIFs/QuickReplies).
+ * Unified Telegram-style single-window Attachment Sheet ("скрепочка"):
+ * tapping any bottom floating glass tab switches the active workspace right inside this sheet
+ * without spawning separate disconnected popup dialogs.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -163,90 +165,696 @@ fun ChatAttachmentModalSheet(
     onPickAudio: () -> Unit,
     onPickLocation: () -> Unit,
     onPickContact: () -> Unit,
-    onCreatePoll: () -> Unit
+    onCreatePoll: () -> Unit,
+    onSendLocalFiles: ((List<File>, String) -> Unit)? = null,
+    onCreatePollDirect: ((question: String, options: List<String>, isAnonymous: Boolean, allowMultiple: Boolean) -> Unit)? = null,
+    onFetchContactsDirect: (suspend () -> List<com.example.data.UserProfileUi>)? = null,
+    onSelectContactDirect: ((com.example.data.UserProfileUi) -> Unit)? = null
 ) {
-    val tiles = listOf(
-        AttachTile("photo", strings.sendPhoto, FluxIcons.Gallery, MaterialTheme.colorScheme.primary, onPickMedia),
-        AttachTile("videonote", strings.sendVideoNote, FluxIcons.Camera, MaterialTheme.colorScheme.tertiary, onRecordVideoNote),
-        AttachTile("file", strings.sendFile, FluxIcons.FileDoc, MaterialTheme.colorScheme.secondary, onPickDocument),
-        AttachTile("audio", strings.sendAudio, Icons.Rounded.MusicNote, MaterialTheme.colorScheme.primary, onPickAudio),
-        AttachTile("location", strings.sendLocation, FluxIcons.Location, MaterialTheme.colorScheme.secondary, onPickLocation),
-        AttachTile("contact", strings.sendContact, FluxIcons.Contact, MaterialTheme.colorScheme.tertiary, onPickContact),
-        AttachTile("poll", strings.createPoll, FluxIcons.Poll, MaterialTheme.colorScheme.primary, onCreatePoll)
-    )
-    var highlightedId by remember { mutableStateOf("photo") }
+    val context = LocalContext.current
+    var activeTab by remember { mutableStateOf(AttachSheetTab.GALLERY) }
+    var selectedPhotos by remember { mutableStateOf<List<File>>(emptyList()) }
+    var photoCaption by remember { mutableStateOf("") }
+
+    // Recent local photos already stored in app cache/files (zero broad storage permissions!)
+    val recentMediaFiles = remember(context) {
+        val dirs = listOfNotNull(
+            context.cacheDir,
+            File(context.cacheDir, "media"),
+            File(context.filesDir, "media"),
+            File(context.filesDir, "flux_media"),
+            context.filesDir
+        ).distinctBy { it.absolutePath }
+        val imgExts = setOf("jpg", "jpeg", "png", "webp")
+        dirs.flatMap { d ->
+            runCatching {
+                d.listFiles()
+                    ?.filter { f ->
+                        f.isFile &&
+                            f.length() > 4_096L &&
+                            f.extension.lowercase() in imgExts &&
+                            !f.name.startsWith("avatar_")
+                    }
+                    .orEmpty()
+            }.getOrDefault(emptyList())
+        }
+            .distinctBy { it.absolutePath }
+            .sortedByDescending { it.lastModified() }
+            .take(36)
+    }
+
+    val recentDocFiles = remember(context) {
+        val dirs = listOfNotNull(
+            File(context.cacheDir, "files"),
+            File(context.filesDir, "files"),
+            File(context.filesDir, "downloads")
+        ).distinctBy { it.absolutePath }
+        dirs.flatMap { d ->
+            runCatching { d.listFiles()?.filter { it.isFile && it.length() > 0L }.orEmpty() }.getOrDefault(emptyList())
+        }.distinctBy { it.absolutePath }.sortedByDescending { it.lastModified() }.take(12)
+    }
+
+    // Inline Poll state
+    var pollQuestion by remember { mutableStateOf("") }
+    var pollOptions by remember { mutableStateOf(listOf("", "")) }
+    var pollAnonymous by remember { mutableStateOf(true) }
+    var pollMultiple by remember { mutableStateOf(false) }
+
+    // Inline Contacts state
+    var contactsList by remember { mutableStateOf<List<com.example.data.UserProfileUi>>(emptyList()) }
+    var contactsLoaded by remember { mutableStateOf(false) }
+    var contactsLoading by remember { mutableStateOf(false) }
+    var contactSearch by remember { mutableStateOf("") }
+
+    LaunchedEffect(activeTab) {
+        if (activeTab == AttachSheetTab.CONTACT && !contactsLoaded && onFetchContactsDirect != null) {
+            contactsLoading = true
+            contactsList = runCatching { onFetchContactsDirect() }.getOrDefault(emptyList())
+            contactsLoaded = true
+            contactsLoading = false
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f),
         contentWindowInsets = { WindowInsets(0) }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(horizontal = 14.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.heightIn(max = 310.dp)
+            // Top contextual header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                items(tiles, key = { it.id }) { tile ->
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.62f),
-                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.24f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(20.dp))
-                            .clickable {
-                                highlightedId = tile.id
-                                onDismiss()
-                                tile.onClick()
-                            }
-                            .testTag("attach_tile_${tile.id}")
+                Text(
+                    text = activeTab.label,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (activeTab == AttachSheetTab.GALLERY) {
+                    TextButton(
+                        onClick = {
+                            onDismiss()
+                            onPickMedia()
+                        },
+                        modifier = Modifier.testTag("attach_open_system_gallery")
                     ) {
+                        Text("Все фото", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            // In-sheet active workspace
+            AnimatedContent(
+                targetState = activeTab,
+                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+                label = "attach_sheet_tab_content",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 270.dp, max = 380.dp)
+            ) { tab ->
+                when (tab) {
+                    AttachSheetTab.GALLERY -> {
                         Column(
-                            modifier = Modifier.padding(vertical = 14.dp, horizontal = 8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(3),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .background(tile.tint.copy(alpha = 0.14f))
+                                    .fillMaxWidth()
+                                    .heightIn(min = 210.dp, max = 300.dp)
                             ) {
-                                Icon(
-                                    imageVector = tile.icon,
-                                    contentDescription = tile.label,
-                                    tint = tile.tint,
-                                    modifier = Modifier.size(22.dp)
+                                // Tile 1: Camera / Video circle
+                                item(key = "tile_camera") {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(106.dp)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .clickable {
+                                                onDismiss()
+                                                onRecordVideoNote()
+                                            }
+                                            .testTag("attach_tile_videonote")
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.fillMaxSize().padding(8.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = FluxIcons.Camera,
+                                                contentDescription = "Камера",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(28.dp)
+                                            )
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Text(
+                                                text = "Кружок",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Tile 2: Open system Android Photo Picker (zero storage permission)
+                                item(key = "tile_picker") {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.68f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(106.dp)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .clickable {
+                                                onDismiss()
+                                                onPickMedia()
+                                            }
+                                            .testTag("attach_tile_photo")
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.fillMaxSize().padding(8.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = FluxIcons.Gallery,
+                                                contentDescription = strings.sendPhoto,
+                                                tint = MaterialTheme.colorScheme.secondary,
+                                                modifier = Modifier.size(28.dp)
+                                            )
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Text(
+                                                text = "Галерея",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Recent local media thumbnails with circular checkboxes
+                                items(recentMediaFiles, key = { it.absolutePath }) { file ->
+                                    val selIndex = selectedPhotos.indexOfFirst { it.absolutePath == file.absolutePath }
+                                    val isSelected = selIndex >= 0
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(106.dp)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                                            .clickable {
+                                                if (onSendLocalFiles != null) {
+                                                    selectedPhotos = if (isSelected) {
+                                                        selectedPhotos.filterNot { it.absolutePath == file.absolutePath }
+                                                    } else {
+                                                        selectedPhotos + file
+                                                    }
+                                                } else {
+                                                    onDismiss()
+                                                    onPickMedia()
+                                                }
+                                            }
+                                    ) {
+                                        AsyncImage(
+                                            model = file,
+                                            contentDescription = "Недавнее фото",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .scale(if (isSelected) 0.92f else 1f)
+                                        )
+                                        // Circular Telegram-style selection check
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(6.dp)
+                                                .size(24.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (isSelected) MaterialTheme.colorScheme.primary
+                                                    else Color.Black.copy(alpha = 0.35f)
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (isSelected) {
+                                                Text(
+                                                    text = "${selIndex + 1}",
+                                                    color = MaterialTheme.colorScheme.onPrimary,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            } else {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = Color.Transparent,
+                                                    border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.85f)),
+                                                    modifier = Modifier.size(20.dp)
+                                                ) {}
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (selectedPhotos.isNotEmpty() && onSendLocalFiles != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = photoCaption,
+                                        onValueChange = { photoCaption = it },
+                                        placeholder = { Text("Добавить подпись...") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(22.dp),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(
+                                        onClick = {
+                                            val chosen = selectedPhotos
+                                            val cap = photoCaption.trim()
+                                            onDismiss()
+                                            onSendLocalFiles(chosen, cap)
+                                        },
+                                        shape = CircleShape,
+                                        modifier = Modifier.testTag("attach_send_selected_photos")
+                                    ) {
+                                        Text("Отправить (${selectedPhotos.size})")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    AttachSheetTab.FILE -> {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .clickable {
+                                            onDismiss()
+                                            onPickDocument()
+                                        }
+                                        .testTag("attach_tile_file")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = FluxIcons.FileDoc,
+                                            contentDescription = strings.sendFile,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                        Text(
+                                            text = "Выбрать документ",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "PDF, архивы, APK и др.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .clickable {
+                                            onDismiss()
+                                            onPickAudio()
+                                        }
+                                        .testTag("attach_tile_audio")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MusicNote,
+                                            contentDescription = strings.sendAudio,
+                                            tint = MaterialTheme.colorScheme.secondary,
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                        Text(
+                                            text = "Выбрать аудио",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "Музыка и записи",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                            if (recentDocFiles.isNotEmpty()) {
+                                Text(
+                                    text = "Недавние файлы",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
                                 )
+                                LazyColumn(
+                                    modifier = Modifier.heightIn(max = 150.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    items(recentDocFiles, key = { it.absolutePath }) { f ->
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .clickable {
+                                                    onDismiss()
+                                                    onPickDocument()
+                                                }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Icon(FluxIcons.FileDoc, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(f.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                                                    Text(MaxUiHelpers.formatFileSize(f.length()), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    AttachSheetTab.LOCATION -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                modifier = Modifier.size(68.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = FluxIcons.Location,
+                                        contentDescription = strings.sendLocation,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                }
                             }
                             Text(
-                                text = tile.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = "Поделиться геопозицией",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
                             )
+                            Text(
+                                text = "Отправьте текущее местоположение или выберите любую точку на интерактивной карте.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp)
+                            )
+                            Button(
+                                onClick = {
+                                    onDismiss()
+                                    onPickLocation()
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("attach_tile_location")
+                            ) {
+                                Icon(FluxIcons.Location, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Выбрать точку на карте", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+
+                    AttachSheetTab.POLL -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            item(key = "poll_question") {
+                                OutlinedTextField(
+                                    value = pollQuestion,
+                                    onValueChange = { pollQuestion = it },
+                                    label = { Text("Вопрос опроса") },
+                                    singleLine = false,
+                                    maxLines = 2,
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("attach_poll_question_input")
+                                )
+                            }
+                            items(pollOptions.indices.toList(), key = { "opt_$it" }) { idx ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = pollOptions[idx],
+                                        onValueChange = { next ->
+                                            pollOptions = pollOptions.toMutableList().also { it[idx] = next }
+                                        },
+                                        label = { Text("Вариант ${idx + 1}") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (pollOptions.size > 2) {
+                                        IconButton(
+                                            onClick = {
+                                                pollOptions = pollOptions.toMutableList().also { it.removeAt(idx) }
+                                            }
+                                        ) {
+                                            Icon(FluxIcons.Close, contentDescription = "Удалить вариант", modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+                            item(key = "poll_controls") {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (pollOptions.size < 8) {
+                                        TextButton(
+                                            onClick = { pollOptions = pollOptions + "" },
+                                            modifier = Modifier.testTag("attach_poll_add_option")
+                                        ) {
+                                            Text("+ Добавить вариант")
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("Анонимное голосование", style = MaterialTheme.typography.bodyMedium)
+                                        androidx.compose.material3.Switch(
+                                            checked = pollAnonymous,
+                                            onCheckedChange = { pollAnonymous = it }
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("Несколько ответов", style = MaterialTheme.typography.bodyMedium)
+                                        androidx.compose.material3.Switch(
+                                            checked = pollMultiple,
+                                            onCheckedChange = { pollMultiple = it }
+                                        )
+                                    }
+                                    val validOpts = pollOptions.map { it.trim() }.filter { it.isNotEmpty() }
+                                    val canSubmit = pollQuestion.trim().isNotEmpty() && validOpts.size >= 2
+                                    Button(
+                                        onClick = {
+                                            if (onCreatePollDirect != null && canSubmit) {
+                                                onDismiss()
+                                                onCreatePollDirect(pollQuestion.trim(), validOpts, pollAnonymous, pollMultiple)
+                                            } else {
+                                                onDismiss()
+                                                onCreatePoll()
+                                            }
+                                        },
+                                        enabled = canSubmit || onCreatePollDirect == null,
+                                        shape = CircleShape,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("attach_tile_poll")
+                                    ) {
+                                        Text("Создать опрос", fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    AttachSheetTab.CONTACT -> {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = contactSearch,
+                                onValueChange = { contactSearch = it },
+                                placeholder = { Text("Поиск контакта...") },
+                                leadingIcon = {
+                                    Icon(FluxIcons.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(22.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (contactsLoading) {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().height(160.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(26.dp))
+                                }
+                            } else {
+                                val filtered = remember(contactsList, contactSearch) {
+                                    val q = contactSearch.trim()
+                                    if (q.isEmpty()) contactsList
+                                    else contactsList.filter {
+                                        it.fullName.contains(q, ignoreCase = true) ||
+                                            it.phoneNumber.contains(q, ignoreCase = true) ||
+                                            it.username.contains(q, ignoreCase = true)
+                                    }
+                                }
+                                if (filtered.isEmpty()) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = "Контакты не найдены",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        TextButton(
+                                            onClick = {
+                                                onDismiss()
+                                                onPickContact()
+                                            }
+                                        ) {
+                                            Text("Открыть полный список")
+                                        }
+                                    }
+                                } else {
+                                    LazyColumn(
+                                        modifier = Modifier.heightIn(max = 260.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        items(filtered, key = { it.id }) { contact ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .clickable {
+                                                        onDismiss()
+                                                        if (onSelectContactDirect != null) {
+                                                            onSelectContactDirect(contact)
+                                                        } else {
+                                                            onPickContact()
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                com.example.ui.components.FluxAvatar(
+                                                    title = contact.fullName,
+                                                    localPath = contact.avatarLocalPath,
+                                                    size = 40.dp
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = contact.fullName,
+                                                        style = MaterialTheme.typography.bodyLarge,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    val sub = contact.phoneNumber.ifBlank { contact.username.takeIf { it.isNotBlank() }?.let { "@$it" }.orEmpty() }
+                                                    if (sub.isNotBlank()) {
+                                                        Text(
+                                                            text = sub,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            // Floating glass quick-category capsule bar (Screenshot 4 aesthetic)
+            // Bottom floating liquid-glass pill tab bar (switches in-place inside this sheet!)
             Surface(
                 shape = RoundedCornerShape(28.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
+                color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f),
                 border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
                 shadowElevation = 4.dp,
                 modifier = Modifier.fillMaxWidth()
@@ -254,30 +862,27 @@ fun ChatAttachmentModalSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 5.dp),
+                        .padding(horizontal = 5.dp, vertical = 5.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val quickBar = listOf(
-                        Triple("photo", "Галерея", FluxIcons.Gallery to onPickMedia),
-                        Triple("file", "Файл", FluxIcons.FileDoc to onPickDocument),
-                        Triple("location", "Место", FluxIcons.Location to onPickLocation),
-                        Triple("poll", "Опрос", FluxIcons.Poll to onCreatePoll),
-                        Triple("contact", "Контакт", FluxIcons.Contact to onPickContact)
+                    val tabs = listOf(
+                        AttachSheetTab.GALLERY to FluxIcons.Gallery,
+                        AttachSheetTab.FILE to FluxIcons.FileDoc,
+                        AttachSheetTab.LOCATION to FluxIcons.Location,
+                        AttachSheetTab.POLL to FluxIcons.Poll,
+                        AttachSheetTab.CONTACT to FluxIcons.Contact
                     )
-                    quickBar.forEach { (id, label, iconAction) ->
-                        val active = highlightedId == id
+                    tabs.forEach { (tab, icon) ->
+                        val active = activeTab == tab
                         Surface(
                             shape = RoundedCornerShape(22.dp),
                             color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent,
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(22.dp))
-                                .clickable {
-                                    highlightedId = id
-                                    onDismiss()
-                                    iconAction.second()
-                                }
+                                .clickable { activeTab = tab }
+                                .testTag("attach_tab_${tab.id}")
                         ) {
                             Column(
                                 modifier = Modifier.padding(vertical = 8.dp, horizontal = 2.dp),
@@ -285,13 +890,13 @@ fun ChatAttachmentModalSheet(
                                 verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Icon(
-                                    imageVector = iconAction.first,
-                                    contentDescription = label,
+                                    imageVector = icon,
+                                    contentDescription = tab.label,
                                     tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(19.dp)
                                 )
                                 Text(
-                                    text = label,
+                                    text = tab.label,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontSize = 10.sp,
                                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,

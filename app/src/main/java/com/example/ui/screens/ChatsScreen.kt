@@ -109,6 +109,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -309,10 +310,16 @@ fun ChatsScreen(
     val displayedChats = remember(subscribedOrActiveChats, chatFolders, selectedTab, selectedFolderId, searchQuery) {
         val base = if (searchQuery.isNotBlank()) {
             val q = searchQuery.trim()
+            val qLow = q.lowercase()
             val cleanQ = q.removePrefix("@").trim()
             val qDigits = com.flux.shared.max.MaxMappers.normalizePhoneDigits(q)
+            val savedAliases = listOf("избранное", "избр", "изб", "saved", "saved messages", "заметки", "favorites", "сохраненные", "себе")
+            val matchesSavedAlias = savedAliases.any { alias ->
+                alias.startsWith(qLow) || qLow.startsWith(alias) || alias.contains(qLow)
+            }
             subscribedOrActiveChats.filter { c ->
-                c.title.contains(q, ignoreCase = true) ||
+                (c.kind == ChatKind.SAVED_MESSAGES && matchesSavedAlias) ||
+                    c.title.contains(q, ignoreCase = true) ||
                     (cleanQ.isNotBlank() && c.title.contains(cleanQ, ignoreCase = true)) ||
                     c.lastMessagePreview.contains(q, ignoreCase = true) ||
                     (qDigits.length >= 6 && (
@@ -1810,14 +1817,43 @@ private fun ChatRowItem(
                                 )
                             }
                         } else {
-                            Text(
-                                text = chat.lastMessagePreview,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
+                            val thumbUrl = chat.lastMessageThumbUrl
+                            val cleanPreview = if (!thumbUrl.isNullOrBlank()) {
+                                chat.lastMessagePreview
+                                    .removePrefix("📷 ")
+                                    .removePrefix("🎬 ")
+                                    .removePrefix("⭕ ")
+                                    .removePrefix("✨ ")
+                                    .trim()
+                                    .ifBlank { chat.lastMessagePreview }
+                            } else {
+                                chat.lastMessagePreview
+                            }
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (!thumbUrl.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = thumbUrl,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    )
+                                }
+                                Text(
+                                    text = cleanPreview,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                            }
                         }
 
                         Row(

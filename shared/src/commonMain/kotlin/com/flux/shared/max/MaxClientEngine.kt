@@ -3152,9 +3152,22 @@ class MaxClientEngine {
                             clearTypingIndicator(chatId)
                             val prevMsgs = _messagesByChat.value[chatId].orEmpty()
                             val lastMs = parsedLast.timestampMs.takeIf { it > 0L } ?: (parsedLast.timestampSec * 1000L)
+                            // Heal any false-positive deleted flag if server confirms this message is live
+                            if (parsedLast.id > 0L && deletedMessagesByChat[chatId]?.remove(parsedLast.id) != null) {
+                                saveDeletedMessages()
+                            }
+                            // Only treat older incoming messages as rolled-back deleted; never flag own freshly sent
+                            // outgoing messages or messages within a 25s grace window due to stale NOTIF_CHAT pushes.
                             val newerThanLast = prevMsgs.filter { m ->
                                 val ts = m.timestampMs.takeIf { it > 0L } ?: (m.timestampSec * 1000L)
-                                m.id > 0L && !m.isSending && !m.isDeletedByPeer && m.id != parsedLast.id && ts > lastMs
+                                m.id > 0L &&
+                                    !m.isOutgoing &&
+                                    !m.isSending &&
+                                    !m.isFailed &&
+                                    !m.isDeletedByPeer &&
+                                    m.id != parsedLast.id &&
+                                    (ts - lastMs) > 3_000L &&
+                                    (nowMs - ts) > 25_000L
                             }
                             if (newerThanLast.isNotEmpty()) {
                                 retainOrRemoveDeletedMessages(chatId, newerThanLast.map { it.id }.toSet())
@@ -4238,6 +4251,14 @@ class MaxClientEngine {
             refreshConnectionDiagnostics(connected = true)
             startRealtimeSyncLoop()
 
+            // Auto-sync stories immediately upon entering Flux / establishing session
+            scope.launch {
+                delay(350L)
+                if (sessionAuthenticated) {
+                    runCatching { refreshStoriesFromServer(force = true) }
+                }
+            }
+
             // Re-subscribe immediately to active chat/group after reconnect so live pushes resume
             openChatId?.let { activeCid ->
                 subscribedChatId = activeCid
@@ -5286,8 +5307,19 @@ class MaxClientEngine {
             val minParsedMs = parsed.minOfOrNull { it.timestampMs.takeIf { t -> t > 0L } ?: (it.timestampSec * 1000L) } ?: 0L
             val maxParsedMs = parsed.maxOfOrNull { it.timestampMs.takeIf { t -> t > 0L } ?: (it.timestampSec * 1000L) } ?: 0L
 
-            // Detect peer-deleted messages that vanished within the fetched server window
-            // When fetching the latest page, ALSO catch messages newer than maxParsedMs (deleted newest message!).
+            // Heal false-positive anti-delete records whenever live server history confirms a message exists
+            val chatDeletedBucket = deletedMessagesByChat[chatId]
+            if (chatDeletedBucket != null && parsedIds.isNotEmpty()) {
+                var healed = false
+                for (liveId in parsedIds) {
+                    if (chatDeletedBucket.remove(liveId) != null) healed = true
+                }
+                if (healed) saveDeletedMessages()
+            }
+
+            // Detect peer-deleted messages that vanished within the fetched server window.
+            // Never mark our own outgoing messages or recently sent/received messages (within 25s of request start)
+            // as deleted-by-peer, preventing stale overlapping CHAT_HISTORY responses from flagging live outgoing messages.
             val vanished = previousList.filter { prev ->
                 val ts = prev.timestampMs.takeIf { t -> t > 0L } ?: (prev.timestampSec * 1000L)
                 val inWindow = when {
@@ -5296,11 +5328,13 @@ class MaxClientEngine {
                     else -> ts in minParsedMs..maxParsedMs
                 }
                 prev.id > 0L &&
+                    !prev.isOutgoing &&
                     prev.id !in parsedIds &&
                     prev.id !in activeStoryIds &&
                     !prev.isSending &&
                     !prev.isFailed &&
                     !prev.isDeletedByPeer &&
+                    ts < (nowMs - 25_000L) &&
                     inWindow
             }
             val allDeleted = (vanished + explicitRemovedMessages).distinctBy { it.id }
@@ -5320,10 +5354,10 @@ class MaxClientEngine {
                 }
             }
 
-            parsed.forEach { byId[it.id] = it }
+            parsed.forEach { byId[it.id] = it.copy(isDeletedByPeer = false) }
             if (privacyKeepDeletedMessages) {
                 deletedMessagesByChat[chatId]?.values?.forEach { delMsg ->
-                    if (!byId.containsKey(delMsg.id)) {
+                    if (!byId.containsKey(delMsg.id) && !delMsg.isOutgoing) {
                         byId[delMsg.id] = delMsg.copy(isDeletedByPeer = true)
                     }
                 }
@@ -5377,7 +5411,7 @@ class MaxClientEngine {
         if (privacyKeepDeletedMessages) {
             val bucket = deletedMessagesByChat.getOrPut(chatId) { LinkedHashMap() }
             val updated = existing.map { msg ->
-                if (msg.id in safeIds) {
+                if (msg.id in safeIds && !msg.isSending && !msg.isFailed) {
                     val marked = msg.copy(isDeletedByPeer = true)
                     bucket[marked.id] = marked
                     marked
@@ -8544,20 +8578,47 @@ class MaxClientEngine {
         val looksLikePhoneQuery = phoneDigits.length >= 7 &&
             q.all { it.isDigit() || it == '+' || it == '-' || it == '(' || it == ')' || it == ' ' }
 
+        val qLow = q.lowercase()
+        val savedAliases = listOf("избранное", "избр", "изб", "saved", "saved messages", "заметки", "favorites", "сохраненные", "себе")
+        val matchesSavedQuery = savedAliases.any { alias ->
+            alias.startsWith(qLow) || qLow.startsWith(alias) || alias.contains(qLow)
+        } || (_currentUser.value?.fullName?.contains(q, ignoreCase = true) == true && q.length >= 2)
+
+        val savedCandidate: MaxChat? = if (matchesSavedQuery) {
+            _chats.value.firstOrNull {
+                it.kind == MaxChatKind.SAVED || it.id == 0L || (myId > 0L && it.peerUserId == myId)
+            }?.copy(
+                title = "Избранное",
+                kind = MaxChatKind.SAVED
+            ) ?: MaxChat(
+                id = myId.takeIf { it > 0L } ?: 0L,
+                title = "Избранное",
+                kind = MaxChatKind.SAVED,
+                peerUserId = myId.takeIf { it > 0L },
+                lastMessagePreview = "Личные заметки и сохранённые сообщения"
+            )
+        } else {
+            null
+        }
+
         // 1. Always match local chats and known contacts immediately (case-insensitive + digit-normalized phones)
-        val localChats = _chats.value.filter { chat ->
-            val chatSlug = MaxMappers.extractExactLinkSlug(chat.inviteLink)
-            chat.title.contains(q, ignoreCase = true) ||
-                (cleanHandle.isNotBlank() && chat.title.contains(cleanHandle, ignoreCase = true)) ||
-                (cleanHandle.length >= 2 && chatSlug.isNotBlank() && chatSlug.contains(cleanHandle, ignoreCase = true)) ||
-                chat.peerUserId?.let { uid ->
-                    val u = usersById[uid]
-                    u != null && (
-                        u.fullName.contains(q, ignoreCase = true) ||
-                            (cleanHandle.isNotBlank() && u.username.contains(cleanHandle, ignoreCase = true)) ||
-                            MaxMappers.phoneMatchesQuery(u.phone, q)
-                        )
-                } == true
+        val localChats = buildList {
+            if (savedCandidate != null) add(savedCandidate)
+            _chats.value.filter { chat ->
+                if (savedCandidate != null && (chat.id == savedCandidate.id || chat.kind == MaxChatKind.SAVED)) return@filter false
+                val chatSlug = MaxMappers.extractExactLinkSlug(chat.inviteLink)
+                chat.title.contains(q, ignoreCase = true) ||
+                    (cleanHandle.isNotBlank() && chat.title.contains(cleanHandle, ignoreCase = true)) ||
+                    (cleanHandle.length >= 2 && chatSlug.isNotBlank() && chatSlug.contains(cleanHandle, ignoreCase = true)) ||
+                    chat.peerUserId?.let { uid ->
+                        val u = usersById[uid]
+                        u != null && (
+                            u.fullName.contains(q, ignoreCase = true) ||
+                                (cleanHandle.isNotBlank() && u.username.contains(cleanHandle, ignoreCase = true)) ||
+                                MaxMappers.phoneMatchesQuery(u.phone, q)
+                            )
+                    } == true
+            }.forEach { add(it) }
         }
         val localChatPeerIds = localChats.mapNotNull { it.peerUserId }.toSet()
         val localUsers = usersById.values.filter { u ->
@@ -8992,6 +9053,28 @@ class MaxClientEngine {
     }
 
     suspend fun openGlobalSearchChat(chat: MaxChat): Long? {
+        val myId = _currentUser.value?.id ?: 0L
+        if (chat.kind == MaxChatKind.SAVED) {
+            val existingSaved = _chats.value.firstOrNull {
+                it.kind == MaxChatKind.SAVED || it.id == 0L || (myId > 0L && it.peerUserId == myId)
+            }
+            if (existingSaved != null) {
+                sessionOpenedChatIds.add(existingSaved.id)
+                return existingSaved.id
+            }
+            if (myId > 0L) {
+                val opened = openOrCreateDialog(myId)
+                if (opened != null) {
+                    sessionOpenedChatIds.add(opened)
+                    return opened
+                }
+            }
+            val syntheticSaved = chat.copy(id = 0L, title = "Избранное", kind = MaxChatKind.SAVED)
+            upsertChat(syntheticSaved)
+            sessionOpenedChatIds.add(syntheticSaved.id)
+            return syntheticSaved.id
+        }
+
         val existing = _chats.value.firstOrNull {
             it.id == chat.id || (chat.peerUserId != null && chat.peerUserId > 0L && it.peerUserId == chat.peerUserId)
         }
@@ -9637,6 +9720,14 @@ class MaxClientEngine {
                     }
                 ),
                 StoryUploadPlan(
+                    "video_type_story",
+                    MaxOpcode.VIDEO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
+                        put("type", JsonPrimitive("STORY"))
+                    }
+                ),
+                StoryUploadPlan(
                     "video_story",
                     MaxOpcode.VIDEO_UPLOAD,
                     buildJsonObject {
@@ -9662,19 +9753,27 @@ class MaxClientEngine {
                     }
                 ),
                 StoryUploadPlan(
-                    "photo_story",
-                    MaxOpcode.PHOTO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("story", JsonPrimitive(true))
-                    }
-                ),
-                StoryUploadPlan(
                     "photo_type3",
                     MaxOpcode.PHOTO_UPLOAD,
                     buildJsonObject {
                         put("count", JsonPrimitive(1))
                         put("type", JsonPrimitive(3))
+                    }
+                ),
+                StoryUploadPlan(
+                    "photo_type_story",
+                    MaxOpcode.PHOTO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
+                        put("type", JsonPrimitive("STORY"))
+                    }
+                ),
+                StoryUploadPlan(
+                    "photo_story",
+                    MaxOpcode.PHOTO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
+                        put("story", JsonPrimitive(true))
                     }
                 ),
                 StoryUploadPlan(
@@ -9921,6 +10020,68 @@ class MaxClientEngine {
             val oneofMediaToken = buildNestedOneofMedia(useGenericToken = true)
 
             val rawList = buildList {
+                // 0a. OneMe / TamTam non-null text + elements + attaches (matches MSG_SEND serializer contract)
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("cid", JsonPrimitive(baseCid))
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                    put("attaches", buildJsonArray { add(attachClean) })
+                })
+                // 0b. OneMe / MAX story with non-null text + elements + media + cid + privacy + ttl
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("cid", JsonPrimitive(baseCid + 11L))
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                    put("media", attachClean)
+                    put("privacy", privacyStrAll)
+                    put("ttl", JsonPrimitive(storyTtlSec))
+                })
+                // 0c. OneMe / MAX story with non-null text + elements + media (no ttl/privacy)
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("cid", JsonPrimitive(baseCid + 12L))
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                    put("media", attachClean)
+                })
+                // 0d. Session-inferred (no owner) with cid + text + elements + attaches
+                add(buildJsonObject {
+                    put("cid", JsonPrimitive(baseCid + 13L))
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                    put("attaches", buildJsonArray { add(attachClean) })
+                })
+                // 0e. Nested story { owner, cid, text, elements, attaches }
+                add(buildJsonObject {
+                    put("story", buildJsonObject {
+                        if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                        put("cid", JsonPrimitive(baseCid + 14L))
+                        put("text", JsonPrimitive(trimmedCaption))
+                        put("elements", JsonArray(emptyList()))
+                        put("attaches", buildJsonArray { add(attachClean) })
+                    })
+                })
+                // 0f. Nested story { owner, cid, text, elements, media }
+                add(buildJsonObject {
+                    put("story", buildJsonObject {
+                        if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                        put("cid", JsonPrimitive(baseCid + 15L))
+                        put("text", JsonPrimitive(trimmedCaption))
+                        put("elements", JsonArray(emptyList()))
+                        put("media", attachClean)
+                    })
+                })
+                // 0g. Flat owner + cid + attach + text + elements + ttl
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("cid", JsonPrimitive(baseCid + 16L))
+                    put("text", JsonPrimitive(trimmedCaption))
+                    put("elements", JsonArray(emptyList()))
+                    put("attach", attachClean)
+                    put("ttl", JsonPrimitive(storyTtlSec))
+                })
                 // 1. Strict minimal: owner + media(_type, photoToken / videoId+token), NO spurious empty text/elements
                 add(buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
@@ -10228,7 +10389,9 @@ class MaxClientEngine {
                 break
             }
 
-            val storyPayloads = buildStoryPayloads(planIdx.toLong())
+            val storyPayloads = buildStoryPayloads(planIdx.toLong()).let { all ->
+                if (successfulUploadCount <= 1) all else all.take(18)
+            }
             var hardOffline = false
             var reconnectRecoveries = 0
             for ((idx, payload) in storyPayloads.withIndex()) {
@@ -10277,8 +10440,8 @@ class MaxClientEngine {
                 }
             }
             if (postRes.isSuccess || hardOffline) break
-            // Try at most 2 distinct successful uploads (e.g. plain + story-flagged) to avoid rate-limiting
-            if (successfulUploadCount >= 2) break
+            // Try up to 3 distinct successful uploads (plain + type=3 + type=STORY) without rate-limiting
+            if (successfulUploadCount >= 3) break
         }
 
         // Secondary fallback: if MAX server provided a dedicated `stories-endpoint` HTTP URL in PMS, try publishing there
@@ -11169,8 +11332,9 @@ class MaxClientEngine {
 
         val myId = _currentUser.value?.id ?: 0L
         val postMsg = _messagesByChat.value[channelChatId].orEmpty().firstOrNull { it.id == postMessageId }
+        val channelChat = _chats.value.firstOrNull { it.id == channelChatId }
         var discussionChatId = postMsg?.commentChatId
-            ?: _chats.value.firstOrNull { it.id == channelChatId }?.linkedChatId
+            ?: channelChat?.linkedChatId
 
         // Discover linked discussion chat from fresh CHAT_INFO if not already cached
         if (discussionChatId == null || discussionChatId == 0L) {
@@ -11183,147 +11347,176 @@ class MaxClientEngine {
             val cObj = infoRes?.arr("chats")?.firstOrNull()?.asObjOrNull() ?: infoRes?.obj("chat")
             if (cObj != null) {
                 val parsed = MaxMappers.parseChat(cObj, myId, usersById)
+                val extraLinked = parsed?.linkedChatId
+                    ?: cObj.longOrNull("linkedChatId")
+                    ?: cObj.longOrNull("commentsChatId")
+                    ?: cObj.longOrNull("commentChatId")
+                    ?: cObj.longOrNull("discussionChatId")
+                    ?: cObj.obj("options")?.longOrNull("linkedChatId")
+                    ?: cObj.obj("options")?.longOrNull("commentsChatId")
+                if (extraLinked != null && extraLinked != 0L && extraLinked != channelChatId) {
+                    discussionChatId = extraLinked
+                }
                 if (parsed != null) {
-                    discussionChatId = parsed.linkedChatId
                     val cur = _chats.value.toMutableList()
                     val idx = cur.indexOfFirst { it.id == parsed.id }
                     if (idx >= 0) {
                         cur[idx] = cur[idx].copy(
-                            linkedChatId = parsed.linkedChatId ?: cur[idx].linkedChatId,
-                            commentsEnabled = parsed.commentsEnabled || cur[idx].commentsEnabled
+                            linkedChatId = discussionChatId ?: cur[idx].linkedChatId,
+                            commentsEnabled = (discussionChatId != null) || parsed.commentsEnabled || cur[idx].commentsEnabled
                         )
                         _chats.value = cur
                     }
+                }
+            }
+            // Fallback: check if any already-loaded group chat in _chats holds mirrored forwards from this channel
+            if (discussionChatId == null || discussionChatId == 0L) {
+                val matchedGroup = _messagesByChat.value.entries.firstOrNull { (cid, msgs) ->
+                    cid != channelChatId && msgs.any { m ->
+                        m.forwardedFromChatId == channelChatId || m.forwardedFromMessageId == postMessageId
+                    }
+                }?.key
+                if (matchedGroup != null && matchedGroup != 0L) {
+                    discussionChatId = matchedGroup
                 }
             }
         }
 
         val threadId = postMsg?.commentThreadId ?: postMessageId
         val targetChatId = discussionChatId ?: channelChatId
+        val postPhotoUrl = postMsg?.attachments?.filterIsInstance<MaxAttachment.Photo>()?.firstOrNull()?.url
 
-        // 1. Try MAX thread-aware CHAT_HISTORY (with threadId / commentChatId)
         val rawMessages = mutableListOf<MaxMessage>()
-        suspend fun queryHistory(payload: JsonObject): List<MaxMessage> {
+        suspend fun queryHistory(payload: JsonObject, chatIdForParse: Long = targetChatId): List<MaxMessage> {
             val res = sendRequest(MaxOpcode.CHAT_HISTORY, payload).getOrNull() ?: return emptyList()
-            val list = res.arr("messages")?.mapNotNull { el ->
-                el.asObjOrNull()?.let { MaxMappers.parseMessage(it, targetChatId, myId, usersById) }
+            return res.arr("messages")?.mapNotNull { el ->
+                el.asObjOrNull()?.let { MaxMappers.parseMessage(it, chatIdForParse, myId, usersById) }
             }.orEmpty()
-            return list
         }
 
         val channelMessageIds = _messagesByChat.value[channelChatId].orEmpty().map { it.id }.toSet()
 
         if (discussionChatId != null && discussionChatId != 0L) {
-            val postTextPrefix = postMsg?.text?.trim()?.take(40).orEmpty()
+            val postTextNorm = postMsg?.text?.trim()?.lowercase().orEmpty()
+            val postTextPrefix = postTextNorm.take(40)
             fun matchesMirroredPost(m: MaxMessage): Boolean {
                 if (m.forwardedFromMessageId == postMessageId) return true
                 if (m.id == threadId || m.id == postMessageId || m.commentThreadId == threadId) return true
-                if (postTextPrefix.length >= 6 && m.text.trim().startsWith(postTextPrefix)) return true
+                if (postTextPrefix.length >= 4 && m.text.trim().lowercase().startsWith(postTextPrefix)) return true
+                if (postPhotoUrl != null && m.attachments.filterIsInstance<MaxAttachment.Photo>().any { it.url == postPhotoUrl }) return true
                 if (postMsg != null && m.forwardedFromChatId == channelChatId &&
-                    kotlin.math.abs(m.timestampSec - postMsg.timestampSec) <= 30L
+                    kotlin.math.abs(m.timestampSec - postMsg.timestampSec) <= 120L
+                ) return true
+                // Media-only mirrored post in discussion chat right after channel post
+                if (postMsg != null && postMsg.attachments.isNotEmpty() && m.attachments.isNotEmpty() &&
+                    kotlin.math.abs(m.timestampSec - postMsg.timestampSec) <= 15L &&
+                    m.replyTo == null
                 ) return true
                 return false
             }
 
-            // Try querying by threadId first
-            var byThread = queryHistory(
+            // Ensure subscribed to discussion group so MAX returns its messages reliably
+            runCatching {
+                sendRequest(
+                    MaxOpcode.CHAT_SUBSCRIBE,
+                    buildJsonObject {
+                        put("chatId", JsonPrimitive(discussionChatId))
+                        put("subscribe", JsonPrimitive(true))
+                    }
+                )
+            }
+
+            // 1. Try MAX thread-aware CHAT_HISTORY first
+            val byThread = queryHistory(
                 buildJsonObject {
                     put("chatId", JsonPrimitive(discussionChatId))
                     put("threadId", JsonPrimitive(threadId))
                     put("from", JsonPrimitive(platformEpochMillis()))
                     put("forward", JsonPrimitive(0))
-                    put("backward", JsonPrimitive(50))
+                    put("backward", JsonPrimitive(60))
                     put("getMessages", JsonPrimitive(true))
-                }
+                },
+                discussionChatId
             )
-            if (byThread.isEmpty()) {
-                // Subscribe to the linked discussion group briefly so MAX returns its message history
-                runCatching {
-                    sendRequest(
-                        MaxOpcode.CHAT_SUBSCRIBE,
-                        buildJsonObject {
-                            put("chatId", JsonPrimitive(discussionChatId))
-                            put("subscribe", JsonPrimitive(true))
-                        }
-                    )
-                }
-                byThread = queryHistory(
-                    buildJsonObject {
-                        put("chatId", JsonPrimitive(discussionChatId))
-                        put("from", JsonPrimitive(platformEpochMillis()))
-                        put("forward", JsonPrimitive(0))
-                        put("backward", JsonPrimitive(100))
-                        put("getMessages", JsonPrimitive(true))
+
+            // 2. Also query around the post's timestamp so older posts' mirrored messages & replies are found!
+            val postAnchorMs = postMsg?.timestampMs?.takeIf { it > 0L } ?: platformEpochMillis()
+            val aroundPost = queryHistory(
+                buildJsonObject {
+                    put("chatId", JsonPrimitive(discussionChatId))
+                    put("from", JsonPrimitive(postAnchorMs))
+                    put("forward", JsonPrimitive(60))
+                    put("backward", JsonPrimitive(15))
+                    put("getMessages", JsonPrimitive(true))
+                },
+                discussionChatId
+            )
+
+            // 3. Recent tail of discussion chat to capture newly posted comments
+            val latestDiscussion = queryHistory(
+                buildJsonObject {
+                    put("chatId", JsonPrimitive(discussionChatId))
+                    put("from", JsonPrimitive(platformEpochMillis()))
+                    put("forward", JsonPrimitive(0))
+                    put("backward", JsonPrimitive(100))
+                    put("getMessages", JsonPrimitive(true))
+                },
+                discussionChatId
+            )
+
+            val combined = (byThread + aroundPost + latestDiscussion)
+                .distinctBy { it.id }
+                .sortedBy { it.timestampMs }
+
+            val matchedRoot = combined.firstOrNull { matchesMirroredPost(it) }
+            val resolvedRootId = matchedRoot?.id ?: threadId
+            if (matchedRoot != null) {
+                discussionRootMsgIdByChannelPost[channelChatId to postMessageId] = matchedRoot.id
+            }
+
+            // Collect direct AND nested replies inside this post's comment thread
+            val threadIds = HashSet<Long>().apply {
+                add(resolvedRootId)
+                add(threadId)
+                add(postMessageId)
+            }
+            var expanded = true
+            while (expanded) {
+                expanded = false
+                for (m in combined) {
+                    val repId = m.replyTo?.messageId ?: 0L
+                    val ctId = m.commentThreadId ?: 0L
+                    if (m.id !in threadIds && ((repId != 0L && repId in threadIds) || (ctId != 0L && ctId in threadIds))) {
+                        threadIds.add(m.id)
+                        expanded = true
                     }
-                )
+                }
             }
-            val matchedRootFromThread = byThread.firstOrNull { matchesMirroredPost(it) }
-            val rootId = matchedRootFromThread?.id ?: threadId
-            if (matchedRootFromThread != null) {
-                discussionRootMsgIdByChannelPost[channelChatId to postMessageId] = matchedRootFromThread.id
-            }
-            val strictThreadReplies = byThread.filter { m ->
-                m.id != rootId &&
-                    m.id != postMessageId &&
-                    (m.replyTo?.messageId == rootId ||
-                        m.replyTo?.messageId == postMessageId ||
-                        m.commentThreadId == threadId ||
-                        m.commentThreadId == rootId)
+
+            val strictThreadReplies = combined.filter { m ->
+                !m.isSystem && m.id != resolvedRootId && m.id != postMessageId && m.id in threadIds
             }
             if (strictThreadReplies.isNotEmpty()) {
                 rawMessages.addAll(strictThreadReplies)
-            } else {
-                // Fallback: load discussion chat history and strictly filter replies to this specific post
-                val allDiscussion = if (byThread.size >= 25) byThread else queryHistory(
-                    buildJsonObject {
-                        put("chatId", JsonPrimitive(discussionChatId))
-                        put("from", JsonPrimitive(platformEpochMillis()))
-                        put("forward", JsonPrimitive(0))
-                        put("backward", JsonPrimitive(100))
-                        put("getMessages", JsonPrimitive(true))
-                    }
-                ).ifEmpty { byThread }
-                val matchedRoot = matchedRootFromThread ?: allDiscussion.firstOrNull { matchesMirroredPost(it) }
-                val resolvedRootId = matchedRoot?.id ?: threadId
-                if (matchedRoot != null) {
-                    discussionRootMsgIdByChannelPost[channelChatId to postMessageId] = matchedRoot.id
-                }
-                // Collect direct replies AND transitive replies inside this post's thread
-                val threadIds = HashSet<Long>().apply {
-                    add(resolvedRootId)
-                    add(threadId)
-                    add(postMessageId)
-                }
-                var expanded = true
-                while (expanded) {
-                    expanded = false
-                    for (m in allDiscussion) {
-                        val repId = m.replyTo?.messageId ?: 0L
-                        val ctId = m.commentThreadId ?: 0L
-                        if (m.id !in threadIds && ((repId != 0L && repId in threadIds) || (ctId != 0L && ctId in threadIds))) {
-                            threadIds.add(m.id)
-                            expanded = true
-                        }
-                    }
-                }
-                val threadReplies = allDiscussion.filter { m ->
-                    m.id != resolvedRootId && m.id != postMessageId && m.id in threadIds
-                }
-                rawMessages.addAll(threadReplies)
+            } else if (byThread.isNotEmpty()) {
+                // If MAX returned thread-filtered messages directly, keep non-root replies
+                rawMessages.addAll(byThread.filter { !it.isSystem && it.id != resolvedRootId && it.id != postMessageId })
             }
         } else {
-            // Channel has no separate linked discussion chat ID yet: ONLY show explicit replies to this post
+            // Channel has no separate linked discussion chat ID yet: query inline thread & replies
             val inlineThread = queryHistory(
                 buildJsonObject {
                     put("chatId", JsonPrimitive(channelChatId))
                     put("threadId", JsonPrimitive(threadId))
                     put("from", JsonPrimitive(platformEpochMillis()))
                     put("forward", JsonPrimitive(0))
-                    put("backward", JsonPrimitive(50))
+                    put("backward", JsonPrimitive(60))
                     put("getMessages", JsonPrimitive(true))
-                }
+                },
+                channelChatId
             ).filter { m ->
-                m.id != postMessageId &&
+                !m.isSystem &&
+                    m.id != postMessageId &&
                     m.id !in channelMessageIds &&
                     (m.replyTo?.messageId == postMessageId ||
                         m.replyTo?.messageId == threadId ||
@@ -11334,6 +11527,17 @@ class MaxClientEngine {
         }
 
         val sortedRaw = rawMessages.distinctBy { it.id }.sortedBy { it.timestampMs }
+        // Sync updated comment count onto the channel post bubble
+        if (sortedRaw.isNotEmpty()) {
+            val existingList = _messagesByChat.value[channelChatId].orEmpty()
+            if (existingList.any { it.id == postMessageId && it.replyCount < sortedRaw.size }) {
+                _messagesByChat.value = _messagesByChat.value + (
+                    channelChatId to existingList.map { m ->
+                        if (m.id == postMessageId) m.copy(replyCount = maxOf(m.replyCount, sortedRaw.size)) else m
+                    }
+                )
+            }
+        }
         // Hydrate any missing commenter profiles so commenter names & avatars render cleanly
         val unknownAuthors = sortedRaw
             .map { it.senderId }
@@ -11364,11 +11568,23 @@ class MaxClientEngine {
 
         val cid = platformEpochMillis()
         val postMsg = _messagesByChat.value[channelChatId].orEmpty().firstOrNull { it.id == postMessageId }
-        val resolvedTargetChatId = when {
+        var resolvedTargetChatId = when {
             threadChatId != 0L && threadChatId != channelChatId -> threadChatId
             postMsg?.commentChatId != null && postMsg.commentChatId != 0L -> postMsg.commentChatId
-            else -> _chats.value.firstOrNull { it.id == channelChatId }?.linkedChatId ?: threadChatId
+            else -> _chats.value.firstOrNull { it.id == channelChatId }?.linkedChatId ?: 0L
         }
+
+        // If discussion chat or mirrored post root ID is not known yet, fetch comments once to resolve both!
+        if (resolvedTargetChatId == 0L || discussionRootMsgIdByChannelPost[channelChatId to postMessageId] == null) {
+            val discovered = runCatching { fetchChannelPostComments(channelChatId, postMessageId) }.getOrNull()
+            if (discovered != null && discovered.first != 0L && discovered.first != channelChatId) {
+                resolvedTargetChatId = discovered.first
+            }
+        }
+        if (resolvedTargetChatId == 0L) {
+            resolvedTargetChatId = threadChatId.takeIf { it != 0L } ?: channelChatId
+        }
+
         val cachedRootId = discussionRootMsgIdByChannelPost[channelChatId to postMessageId]
         val replyTargetId = cachedRootId ?: postMsg?.commentThreadId ?: postMessageId
 
@@ -11395,6 +11611,17 @@ class MaxClientEngine {
                     put("notify", JsonPrimitive(true))
                 }
             )
+            if (res.isSuccess) {
+                // Optimistically bump replyCount on the channel post
+                val list = _messagesByChat.value[channelChatId].orEmpty()
+                if (list.any { it.id == postMessageId }) {
+                    _messagesByChat.value = _messagesByChat.value + (
+                        channelChatId to list.map { m ->
+                            if (m.id == postMessageId) m.copy(replyCount = m.replyCount + 1) else m
+                        }
+                    )
+                }
+            }
             return res.isSuccess
         }
 
@@ -11419,10 +11646,11 @@ class MaxClientEngine {
                 )
             }
             if (trySendCommentOnce(includeThreadId = false, includeReplyLink = true, cidOffset = 2L)) return true
+            if (trySendCommentOnce(includeThreadId = true, includeReplyLink = true, cidOffset = 3L)) return true
+            return trySendCommentOnce(includeThreadId = false, includeReplyLink = false, cidOffset = 4L)
         }
 
-        // Final fallback without reply link if replyTargetId belonged to channel instead of discussion chat
-        return trySendCommentOnce(includeThreadId = false, includeReplyLink = false, cidOffset = 3L)
+        return false
     }
 
     private fun parseStickerObj(obj: JsonObject): MaxSticker? {
@@ -15422,38 +15650,219 @@ class MaxClientEngine {
         scope.launch { completion(fetchTwoFactorStatus()) }
     }
 
-    suspend fun setTwoFactorPassword(password: String, hint: String, email: String = ""): String? {
+    suspend fun startTwoFactorSetup(
+        password: String,
+        hint: String,
+        email: String
+    ): MaxTwoFactorEmailStepResult {
         val cleanPass = password.trim()
+        val cleanHint = hint.trim()
+        val cleanEmail = email.trim()
         val minLen = _twoFactorStatus.value.minPasswordLength.coerceAtLeast(4)
-        if (cleanPass.length < minLen) return "Пароль должен содержать минимум $minLen символов"
+        if (cleanPass.length < minLen) {
+            return MaxTwoFactorEmailStepResult(
+                ok = false,
+                errorMessage = "Пароль должен содержать минимум $minLen символов"
+            )
+        }
         if (!isSocketOpen || !handshakeCompleted) waitUntilConnected(4_500L)
-        if (!isSocketOpen || !handshakeCompleted) return "Нет подключения к серверу MAX"
+        if (!isSocketOpen || !handshakeCompleted) {
+            return MaxTwoFactorEmailStepResult(
+                ok = false,
+                errorMessage = "Нет подключения к серверу MAX"
+            )
+        }
+
+        // Fetch fresh 2FA details first so we have an active trackId if server issues one
+        if (_twoFactorStatus.value.trackId.isBlank()) {
+            runCatching { fetchTwoFactorStatus() }
+        }
         val curTrack = _twoFactorStatus.value.trackId
+
         val res = sendRequest(
             MaxOpcode.AUTH_2FA_CREATE,
             buildJsonObject {
                 put("password", JsonPrimitive(cleanPass))
-                put("hint", JsonPrimitive(hint.trim()))
-                if (email.isNotBlank()) put("email", JsonPrimitive(email.trim()))
+                if (cleanHint.isNotBlank()) put("hint", JsonPrimitive(cleanHint))
+                if (cleanEmail.isNotBlank()) {
+                    put("email", JsonPrimitive(cleanEmail))
+                    put("recoveryEmail", JsonPrimitive(cleanEmail))
+                }
                 if (curTrack.isNotBlank()) put("trackId", JsonPrimitive(curTrack))
             }
         )
+
         return res.fold(
             onSuccess = { p ->
-                val newTrack = p.str("trackId") ?: curTrack
+                val newTrack = p.str("trackId")
+                    ?: p.obj("details")?.str("trackId")
+                    ?: p.obj("emailChallenge")?.str("trackId")
+                    ?: p.str("token")
+                    ?: curTrack
+                val emailChallengeObj = p.obj("emailChallenge")
+                    ?: p.obj("emailConfirmation")
+                    ?: p.obj("verifyEmail")
+                    ?: p.obj("codeChallenge")
+                val stateStr = (p.str("state") ?: p.str("status") ?: p.str("nextStep") ?: "").uppercase()
+                val explicitCodeLen = emailChallengeObj?.intOrNull("codeLength")
+                    ?: p.intOrNull("codeLength")
+                    ?: p.intOrNull("verifyCodeLength")
+                    ?: 6
+                val serverConfirmedDone = (p.boolOrNull("enabled") == true || p.boolOrNull("hasPassword") == true) &&
+                    emailChallengeObj == null &&
+                    !stateStr.contains("EMAIL") &&
+                    !stateStr.contains("CODE") &&
+                    !stateStr.contains("VERIFY") &&
+                    !stateStr.contains("CONFIRM")
+                val needsEmailCode = cleanEmail.isNotBlank() && (
+                    emailChallengeObj != null ||
+                        p.boolOrNull("requiresEmailVerification") == true ||
+                        p.boolOrNull("emailCodeSent") == true ||
+                        p.boolOrNull("verifyEmail") == true ||
+                        stateStr.contains("EMAIL") ||
+                        stateStr.contains("CODE") ||
+                        stateStr.contains("VERIFY") ||
+                        stateStr.contains("CONFIRM") ||
+                        (!serverConfirmedDone && newTrack.isNotBlank())
+                    )
+
+                if (needsEmailCode) {
+                    _twoFactorStatus.value = _twoFactorStatus.value.copy(
+                        hint = cleanHint,
+                        email = cleanEmail,
+                        trackId = newTrack
+                    )
+                    MaxTwoFactorEmailStepResult(
+                        ok = true,
+                        requiresEmailCode = true,
+                        trackId = newTrack,
+                        email = emailChallengeObj?.str("email") ?: p.str("email") ?: cleanEmail,
+                        codeLength = explicitCodeLen.coerceIn(4, 8)
+                    )
+                } else {
+                    storage.putString(slotKey(KEY_2FA_ENABLED), "1")
+                    storage.putString(slotKey(KEY_2FA_HINT), cleanHint)
+                    _twoFactorStatus.value = _twoFactorStatus.value.copy(
+                        isEnabled = true,
+                        hint = cleanHint,
+                        email = cleanEmail.ifBlank { _twoFactorStatus.value.email },
+                        trackId = newTrack,
+                        isLoaded = true
+                    )
+                    MaxTwoFactorEmailStepResult(
+                        ok = true,
+                        requiresEmailCode = false,
+                        trackId = newTrack,
+                        email = cleanEmail
+                    )
+                }
+            },
+            onFailure = { err ->
+                MaxTwoFactorEmailStepResult(
+                    ok = false,
+                    errorMessage = err.message ?: "Не удалось отправить данные облачного пароля"
+                )
+            }
+        )
+    }
+
+    fun startTwoFactorSetupAsync(
+        password: String,
+        hint: String,
+        email: String,
+        completion: (MaxTwoFactorEmailStepResult) -> Unit
+    ) {
+        scope.launch { completion(startTwoFactorSetup(password, hint, email)) }
+    }
+
+    suspend fun verifyTwoFactorEmailCode(
+        trackId: String,
+        code: String,
+        password: String,
+        hint: String,
+        email: String
+    ): String? {
+        val cleanCode = code.trim()
+        if (cleanCode.length < 4) return "Введите код подтверждения с почты"
+        if (!isSocketOpen || !handshakeCompleted) waitUntilConnected(4_500L)
+        if (!isSocketOpen || !handshakeCompleted) return "Нет подключения к серверу MAX"
+
+        val effectiveTrack = trackId.ifBlank { _twoFactorStatus.value.trackId }
+        val cleanPass = password.trim()
+        val cleanHint = hint.trim()
+        val cleanEmail = email.trim()
+
+        // Try MAX AUTH_CONFIRM (email verification track) first, then AUTH_2FA_CREATE with verifyCode
+        val confirmRes = sendRequest(
+            MaxOpcode.AUTH_CONFIRM,
+            buildJsonObject {
+                if (effectiveTrack.isNotBlank()) {
+                    put("trackId", JsonPrimitive(effectiveTrack))
+                    put("token", JsonPrimitive(effectiveTrack))
+                }
+                put("verifyCode", JsonPrimitive(cleanCode))
+                put("code", JsonPrimitive(cleanCode))
+                put("authTokenType", JsonPrimitive("CHECK_CODE"))
+                if (cleanEmail.isNotBlank()) put("email", JsonPrimitive(cleanEmail))
+            }
+        )
+        if (confirmRes.isSuccess) {
+            storage.putString(slotKey(KEY_2FA_ENABLED), "1")
+            storage.putString(slotKey(KEY_2FA_HINT), cleanHint)
+            _twoFactorStatus.value = _twoFactorStatus.value.copy(
+                isEnabled = true,
+                hint = cleanHint,
+                email = cleanEmail.ifBlank { _twoFactorStatus.value.email },
+                trackId = confirmRes.getOrNull()?.str("trackId") ?: effectiveTrack,
+                isLoaded = true
+            )
+            return null
+        }
+
+        val createWithCodeRes = sendRequest(
+            MaxOpcode.AUTH_2FA_CREATE,
+            buildJsonObject {
+                put("password", JsonPrimitive(cleanPass))
+                if (cleanHint.isNotBlank()) put("hint", JsonPrimitive(cleanHint))
+                if (cleanEmail.isNotBlank()) put("email", JsonPrimitive(cleanEmail))
+                if (effectiveTrack.isNotBlank()) put("trackId", JsonPrimitive(effectiveTrack))
+                put("verifyCode", JsonPrimitive(cleanCode))
+                put("code", JsonPrimitive(cleanCode))
+            }
+        )
+        return createWithCodeRes.fold(
+            onSuccess = { p ->
                 storage.putString(slotKey(KEY_2FA_ENABLED), "1")
-                storage.putString(slotKey(KEY_2FA_HINT), hint.trim())
+                storage.putString(slotKey(KEY_2FA_HINT), cleanHint)
                 _twoFactorStatus.value = _twoFactorStatus.value.copy(
                     isEnabled = true,
-                    hint = hint.trim(),
-                    email = email.trim().ifBlank { _twoFactorStatus.value.email },
-                    trackId = newTrack,
+                    hint = cleanHint,
+                    email = cleanEmail.ifBlank { _twoFactorStatus.value.email },
+                    trackId = p.str("trackId") ?: effectiveTrack,
                     isLoaded = true
                 )
                 null
             },
-            onFailure = { err -> err.message ?: "Не удалось установить облачный пароль 2FA" }
+            onFailure = { err ->
+                err.message ?: confirmRes.exceptionOrNull()?.message ?: "Неверный код подтверждения с почты"
+            }
         )
+    }
+
+    fun verifyTwoFactorEmailCodeAsync(
+        trackId: String,
+        code: String,
+        password: String,
+        hint: String,
+        email: String,
+        completion: (String?) -> Unit
+    ) {
+        scope.launch { completion(verifyTwoFactorEmailCode(trackId, code, password, hint, email)) }
+    }
+
+    suspend fun setTwoFactorPassword(password: String, hint: String, email: String = ""): String? {
+        val result = startTwoFactorSetup(password, hint, email)
+        return if (result.ok) null else (result.errorMessage ?: "Не удалось установить облачный пароль 2FA")
     }
 
     fun setTwoFactorPasswordAsync(password: String, hint: String, email: String, completion: (String?) -> Unit) {
@@ -18082,6 +18491,9 @@ class MaxClientEngine {
     }
 
     private fun upsertMessage(chatId: Long, message: MaxMessage) {
+        if (!message.isDeletedByPeer && message.id > 0L && deletedMessagesByChat[chatId]?.remove(message.id) != null) {
+            saveDeletedMessages()
+        }
         val map = _messagesByChat.value.toMutableMap()
         val list = map[chatId].orEmpty().toMutableList()
         val idx = list.indexOfFirst { it.id == message.id }
@@ -18104,6 +18516,9 @@ class MaxClientEngine {
     }
 
     private fun replaceOptimisticMessage(chatId: Long, tempId: Long, replacement: MaxMessage) {
+        if (!replacement.isDeletedByPeer && replacement.id > 0L && deletedMessagesByChat[chatId]?.remove(replacement.id) != null) {
+            saveDeletedMessages()
+        }
         val map = _messagesByChat.value.toMutableMap()
         val list = map[chatId].orEmpty().toMutableList()
         val existingReal = if (replacement.id > 0L) list.firstOrNull { it.id == replacement.id } else null
@@ -18153,6 +18568,7 @@ class MaxClientEngine {
                 isVerified = if (isDialogLikeExisting) (knownPeer?.isVerified ?: existing.isVerified) else existing.isVerified,
                 webAppUrl = if (isDialogLikeExisting) (existing.webAppUrl ?: knownPeer?.webAppUrl) else existing.webAppUrl,
                 lastMessagePreview = preview,
+                lastMessageThumbUrl = MaxMappers.extractPreviewThumbUrl(msg),
                 lastMessageTimestampSec = maxOf(existing.lastMessageTimestampSec, msg.timestampSec),
                 lastMessageTimestampMs = maxOf(existing.lastMessageTimestampMs, msgMs),
                 lastMessageId = if (msg.id > 0L) maxOf(existing.lastMessageId, msg.id) else existing.lastMessageId,
@@ -18174,6 +18590,7 @@ class MaxClientEngine {
                 isVerified = knownPeer?.isVerified ?: false,
                 webAppUrl = knownPeer?.webAppUrl,
                 lastMessagePreview = preview,
+                lastMessageThumbUrl = MaxMappers.extractPreviewThumbUrl(msg),
                 lastMessageTimestampSec = msg.timestampSec,
                 lastMessageTimestampMs = msgMs,
                 lastMessageId = msg.id.coerceAtLeast(0L),
@@ -18224,6 +18641,9 @@ class MaxClientEngine {
         val mergedLastSeen = if (allowPresence) {
             maxOf(incoming.lastSeenSeconds, existing.lastSeenSeconds)
         } else 0L
+        val keepExistingThumb = incoming.lastMessageThumbUrl == null &&
+            incoming.lastMessageId != 0L &&
+            incoming.lastMessageId == existing.lastMessageId
         return applyLocalProtectionOverride(
             incoming.copy(
                 title = mergedTitle,
@@ -18244,7 +18664,8 @@ class MaxClientEngine {
                     incoming.isSubscribed || (incoming.id in subscribedServerChatIds)
                 } else {
                     incoming.isSubscribed
-                }
+                },
+                lastMessageThumbUrl = incoming.lastMessageThumbUrl ?: if (keepExistingThumb) existing.lastMessageThumbUrl else null
             )
         )
     }

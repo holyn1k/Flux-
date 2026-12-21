@@ -1873,6 +1873,9 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         backgroundedAtMs = 0L
+        if (max.authStage.value is com.flux.shared.max.MaxAuthStage.Ready) {
+            refreshStories()
+        }
         if (p.backgroundSyncEnabled && p.showBackgroundNotification &&
             max.authStage.value is com.flux.shared.max.MaxAuthStage.Ready &&
             !MaxBackgroundService.isRunning.value
@@ -1907,6 +1910,30 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadTwoFactorStatus() {
         viewModelScope.launch { max.fetchTwoFactorStatus() }
+    }
+
+    suspend fun startTwoFactorSetup(
+        password: String,
+        hint: String,
+        email: String
+    ): com.flux.shared.max.MaxTwoFactorEmailStepResult {
+        val result = max.startTwoFactorSetup(password, hint, email)
+        if (result.ok && !result.requiresEmailCode) {
+            _toastMessage.tryEmit("Облачный пароль 2FA установлен")
+        }
+        return result
+    }
+
+    suspend fun verifyTwoFactorEmailCode(
+        trackId: String,
+        code: String,
+        password: String,
+        hint: String,
+        email: String
+    ): String? {
+        val err = max.verifyTwoFactorEmailCode(trackId, code, password, hint, email)
+        if (err == null) _toastMessage.tryEmit("Почта подтверждена, облачный пароль 2FA включён")
+        return err
     }
 
     suspend fun setTwoFactorPassword(password: String, hint: String, email: String): String? {

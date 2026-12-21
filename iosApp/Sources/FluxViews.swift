@@ -1022,7 +1022,7 @@ private struct FluxFloatingPillTabBar: View {
             pillTabItem(
                 index: 0,
                 title: "Чаты",
-                icon: "text.bubble.fill",
+                icon: "bubble.left.fill",
                 badge: totalUnread,
                 activeColor: activeColor,
                 inactiveColor: inactiveColor,
@@ -1092,13 +1092,19 @@ private struct FluxFloatingPillTabBar: View {
                         .frame(width: 28, height: 22)
 
                     if badge > 0 {
-                        Text(badge > 99 ? "99" : "\(badge)")
+                        Text(badge > 99 ? "99+" : "\(badge)")
                             .font(.system(size: 10, weight: .bold, design: .rounded))
                             .foregroundStyle(isDark ? Color(red: 0.08, green: 0.12, blue: 0.18) : .white)
-                            .padding(.horizontal, 4.5)
+                            .padding(.horizontal, 5)
                             .padding(.vertical, 1.5)
                             .background(activeColor, in: Capsule())
-                            .offset(x: 9, y: -5)
+                            .overlay(
+                                Capsule().stroke(
+                                    isDark ? Color(red: 0.085, green: 0.115, blue: 0.165) : Color(.systemBackground),
+                                    lineWidth: 1.5
+                                )
+                            )
+                            .offset(x: 10, y: -5)
                     }
                 }
                 Text(title)
@@ -1850,30 +1856,14 @@ private struct ChatRowView: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            if chat.isSaved {
-                Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [palette.primary, palette.secondary],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .frame(width: compact ? 44 : 54, height: compact ? 44 : 54)
-                    .overlay(
-                        Image(systemName: "bookmark.fill")
-                            .font(.system(size: compact ? 18 : 22, weight: .semibold))
-                            .foregroundStyle(.white)
-                    )
-            } else {
-                FluxAvatarView(
-                    urlString: chat.avatarUrl,
-                    initials: chat.initials,
-                    size: compact ? 44 : 54,
-                    palette: palette,
-                    isOnline: chat.isBot ? false : chat.isOnline
-                )
-            }
+            FluxAvatarView(
+                urlString: chat.avatarUrl,
+                initials: chat.initials,
+                size: compact ? 44 : 54,
+                palette: palette,
+                isOnline: chat.isBot ? false : chat.isOnline,
+                isSavedMessages: chat.isSaved
+            )
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
@@ -1931,10 +1921,32 @@ private struct ChatRowView: View {
                                 .lineLimit(1)
                         }
                     } else {
-                        Text(effectiveLastMessage)
+                        let isDeletedInFlux = chat.lastMessageId != 0 && badgeStore.deletedIds.contains(String(chat.lastMessageId))
+                        let thumbUrl = isDeletedInFlux ? nil : chat.lastMessageThumbUrl
+                        HStack(spacing: 6) {
+                            if let thumbUrl, !thumbUrl.isEmpty {
+                                FluxRemoteImageView(
+                                    urlString: thumbUrl,
+                                    localPath: nil,
+                                    contentMode: .fill
+                                )
+                                .frame(width: 18, height: 18)
+                                .clipped()
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            }
+                            Text(
+                                (thumbUrl != nil && !(thumbUrl?.isEmpty ?? true))
+                                    ? effectiveLastMessage
+                                        .replacingOccurrences(of: "📷 ", with: "")
+                                        .replacingOccurrences(of: "🎬 ", with: "")
+                                        .replacingOccurrences(of: "⭕ ", with: "")
+                                        .replacingOccurrences(of: "🖼 ", with: "")
+                                    : effectiveLastMessage
+                            )
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                        }
                     }
                     Spacer()
                     if chat.unreadCount > 0 {
@@ -2606,7 +2618,7 @@ private struct SettingsScreen: View {
                         settingsNavRow(
                             icon: "internaldrive.fill",
                             colors: [Color(red: 0.36, green: 0.78, blue: 0.68), Color(red: 0.18, green: 0.62, blue: 0.56)],
-                            title: "Память и кэш",
+                            title: "Данные и кеш",
                             subtitle: cacheSizeLabel.isEmpty ? "Очистка по категориям" : "Занято: \(cacheSizeLabel)"
                         )
                     }
@@ -2728,17 +2740,64 @@ private struct SettingsScreen: View {
             FluxProfilePhotosSheet(palette: palette)
                 .environmentObject(maxClient)
         }
-        .alert("Ссылка на профиль", isPresented: $showProfileQrAlert) {
-            Button("Скопировать ссылку") {
+        .frame(maxWidth: .infinity)
+        .sheet(isPresented: $showProfileQrAlert) {
+            NavigationStack {
                 let uname = maxClient.me.username.trimmingCharacters(in: .whitespacesAndNewlines)
-                let link = uname.isEmpty ? maxClient.me.phone : "https://max.ru/\(uname)"
-                UIPasteboard.general.string = link
-                copiedLinkNotice = true
+                let link = uname.isEmpty
+                    ? (maxClient.me.phone.isEmpty ? "https://max.ru" : "https://max.ru/\(maxClient.me.phone.filter { $0.isNumber || $0 == "+" })")
+                    : "https://max.ru/\(uname)"
+                VStack(spacing: 18) {
+                    Spacer(minLength: 8)
+                    FluxQrCodeImage(content: link, size: 220)
+                        .shadow(color: Color.black.opacity(0.14), radius: 14, x: 0, y: 6)
+
+                    VStack(spacing: 4) {
+                        Text(maxClient.me.fullName)
+                            .font(.title3.bold())
+                        Text(link)
+                            .font(.subheadline)
+                            .foregroundStyle(palette.primary)
+                            .multilineTextAlignment(.center)
+                    }
+
+                    HStack(spacing: 12) {
+                        Button {
+                            UIPasteboard.general.string = link
+                            copiedLinkNotice = true
+                            showProfileQrAlert = false
+                        } label: {
+                            Label("Скопировать", systemImage: "doc.on.doc")
+                                .font(.subheadline.bold())
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(palette.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .foregroundStyle(.white)
+                        }
+                        .buttonStyle(.plain)
+
+                        ShareLink(item: link) {
+                            Label("Поделиться", systemImage: "square.and.arrow.up")
+                                .font(.subheadline.bold())
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(palette.primary.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .foregroundStyle(palette.primary)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    Spacer()
+                }
+                .padding()
+                .navigationTitle("QR-код профиля")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button("Готово") { showProfileQrAlert = false }
+                    }
+                }
             }
-            Button("Закрыть", role: .cancel) {}
-        } message: {
-            let uname = maxClient.me.username.trimmingCharacters(in: .whitespacesAndNewlines)
-            Text(uname.isEmpty ? maxClient.me.phone : "https://max.ru/\(uname)")
+            .presentationDetents([.medium])
         }
     }
 

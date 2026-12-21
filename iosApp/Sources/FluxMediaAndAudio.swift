@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import AVFoundation
+import CoreImage.CIFilterBuiltins
 import AVFAudio
 import Security
 import FluxShared
@@ -468,6 +469,7 @@ struct FluxAvatarView: View {
     let size: CGFloat
     let palette: FluxPalette
     var isOnline: Bool = false
+    var isSavedMessages: Bool = false
 
     @State private var loadedImage: UIImage? = nil
     @State private var loadedKey: String = ""
@@ -479,6 +481,23 @@ struct FluxAvatarView: View {
                     Image(uiImage: img)
                         .resizable()
                         .scaledToFill()
+                } else if isSavedMessages {
+                    Circle()
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 0.30, green: 0.66, blue: 0.96),
+                                    Color(red: 0.14, green: 0.51, blue: 0.80)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .overlay(
+                            Image(systemName: "bookmark.fill")
+                                .font(.system(size: max(14, size * 0.44), weight: .semibold))
+                                .foregroundStyle(.white)
+                        )
                 } else {
                     Circle()
                         .fill(
@@ -498,7 +517,7 @@ struct FluxAvatarView: View {
             .frame(width: size, height: size)
             .clipShape(Circle())
 
-            if isOnline {
+            if isOnline && !isSavedMessages {
                 let dotSize = max(10, size * 0.25)
                 Circle()
                     .fill(Color.green)
@@ -528,6 +547,46 @@ struct FluxAvatarView: View {
                 loadedImage = img
             }
         }
+    }
+}
+
+/// Real ISO/IEC 18004 scannable QR code rendered via CoreImage CIQRCodeGenerator.
+struct FluxQrCodeImage: View {
+    let content: String
+    var size: CGFloat = 210
+
+    private static let ciContext = CIContext()
+
+    private var qrUiImage: UIImage? {
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else { return nil }
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = data
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage else { return nil }
+        let scale = max(8.0, (size * UIScreen.main.scale) / max(1.0, output.extent.width))
+        let transformed = output.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        guard let cgImage = Self.ciContext.createCGImage(transformed, from: transformed.extent) else { return nil }
+        return UIImage(cgImage: cgImage)
+    }
+
+    var body: some View {
+        Group {
+            if let img = qrUiImage {
+                Image(uiImage: img)
+                    .interpolation(.none)
+                    .resizable()
+                    .scaledToFit()
+            } else {
+                Image(systemName: "qrcode")
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundStyle(.primary)
+            }
+        }
+        .frame(width: size, height: size)
+        .padding(14)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 }
 

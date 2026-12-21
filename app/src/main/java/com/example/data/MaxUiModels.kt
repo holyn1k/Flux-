@@ -145,7 +145,8 @@ data class ChatItemUi(
     val isArchived: Boolean = false,
     val lastSeenSeconds: Int = 0,
     val noForwards: Boolean = false,
-    val isSubscribed: Boolean = true
+    val isSubscribed: Boolean = true,
+    val lastMessageThumbUrl: String? = null
 )
 
 @Immutable
@@ -345,7 +346,9 @@ data class MessageItemUi(
     val timestampMs: Long = timestamp.toLong() * 1000L,
     val editHistory: List<MessageEditVersionUi> = emptyList(),
     val isScheduled: Boolean = false,
-    val scheduledAtSec: Long = 0L
+    val scheduledAtSec: Long = 0L,
+    val views: Int = 0,
+    val isSystem: Boolean = false
 )
 
 @Immutable
@@ -887,7 +890,8 @@ fun MaxChat.toUi(): ChatItemUi = ChatItemUi(
     isArchived = isArchived,
     lastSeenSeconds = if (kind == MaxChatKind.BOT) 0 else lastSeenSeconds.toInt(),
     noForwards = noForwards,
-    isSubscribed = isSubscribed
+    isSubscribed = isSubscribed,
+    lastMessageThumbUrl = lastMessageThumbUrl
 )
 
 fun MaxAttachment.toUi(): MessageMediaUi = when (this) {
@@ -1060,7 +1064,9 @@ fun MaxMessage.toUi(): MessageItemUi = MessageItemUi(
     timestampMs = timestampMs,
     editHistory = editHistory.map { MessageEditVersionUi(text = it.text, timestampMs = it.timestampMs) },
     isScheduled = isScheduled,
-    scheduledAtSec = scheduledAtSec
+    scheduledAtSec = scheduledAtSec,
+    views = views,
+    isSystem = isSystem
 )
 
 fun MaxStickerSet.toUi(): StickerSetUi = StickerSetUi(

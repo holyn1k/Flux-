@@ -6,7 +6,12 @@ import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
 import android.os.CancellationSignal
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,6 +36,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
@@ -45,6 +51,7 @@ import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockReset
+import androidx.compose.material.icons.rounded.MarkEmailRead
 import androidx.compose.material.icons.rounded.PersonAddDisabled
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
@@ -80,6 +87,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -94,6 +102,7 @@ import com.example.data.BlockedUserUi
 import com.example.data.UserProfileUi
 import com.example.ui.components.FluxAvatar
 import com.flux.shared.max.MaxProfilePhoto
+import com.flux.shared.max.MaxTwoFactorEmailStepResult
 import com.flux.shared.max.MaxTwoFactorStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -661,12 +670,18 @@ fun TwoFactorSettingsScreen(
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onSetPassword: suspend (password: String, hint: String, email: String) -> String?,
+    onStartPasswordSetup: suspend (password: String, hint: String, email: String) -> MaxTwoFactorEmailStepResult = { p, h, e ->
+        val err = onSetPassword(p, h, e)
+        MaxTwoFactorEmailStepResult(ok = err == null, requiresEmailCode = false, errorMessage = err)
+    },
+    onVerifyEmailCode: suspend (trackId: String, code: String, password: String, hint: String, email: String) -> String? = { _, _, _, _, _ -> null },
     onChangePassword: suspend (currentPassword: String, newPassword: String, hint: String) -> String?,
     onUpdateHint: suspend (currentPassword: String, newHint: String) -> String?,
     onRemovePassword: suspend (currentPassword: String, forceReset: Boolean) -> String?
 ) {
     val scope = rememberCoroutineScope()
-    var activeDialog by remember { mutableStateOf<String?>(null) } // "enable", "change", "hint", "disable", "reset"
+    var showSetupWizard by remember { mutableStateOf(false) }
+    var activeDialog by remember { mutableStateOf<String?>(null) } // "change", "hint", "disable", "reset"
     var currentPass by remember { mutableStateOf("") }
     var newPass by remember { mutableStateOf("") }
     var confirmPass by remember { mutableStateOf("") }
@@ -678,6 +693,21 @@ fun TwoFactorSettingsScreen(
 
     LaunchedEffect(Unit) {
         onRefresh()
+    }
+
+    if (showSetupWizard) {
+        CloudPasswordSetupScreen(
+            minPasswordLength = status.minPasswordLength.coerceAtLeast(6),
+            initialEmail = status.email,
+            onBack = { showSetupWizard = false },
+            onStartSetup = onStartPasswordSetup,
+            onVerifyEmailCode = onVerifyEmailCode,
+            onFinished = {
+                showSetupWizard = false
+                onRefresh()
+            }
+        )
+        return
     }
 
     fun openDialog(kind: String) {
@@ -780,7 +810,7 @@ fun TwoFactorSettingsScreen(
 
             if (!status.isEnabled) {
                 Button(
-                    onClick = { openDialog("enable") },
+                    onClick = { showSetupWizard = true },
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1032,6 +1062,506 @@ fun TwoFactorSettingsScreen(
                 }
             }
         )
+    }
+}
+
+private enum class CloudPasswordWizardStep(val index: Int, val title: String) {
+    PASSWORD(0, "Новый пароль"),
+    CONFIRM_PASSWORD(1, "Повторите пароль"),
+    HINT(2, "Подсказка"),
+    EMAIL(3, "Почта восстановления"),
+    EMAIL_CODE(4, "Код с почты")
+}
+
+@Composable
+private fun CloudPasswordSetupScreen(
+    minPasswordLength: Int,
+    initialEmail: String,
+    onBack: () -> Unit,
+    onStartSetup: suspend (password: String, hint: String, email: String) -> MaxTwoFactorEmailStepResult,
+    onVerifyEmailCode: suspend (trackId: String, code: String, password: String, hint: String, email: String) -> String?,
+    onFinished: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var step by remember { mutableStateOf(CloudPasswordWizardStep.PASSWORD) }
+    var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var hint by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf(initialEmail) }
+    var emailCode by remember { mutableStateOf("") }
+    var pendingTrackId by remember { mutableStateOf("") }
+    var expectedCodeLength by remember { mutableStateOf(6) }
+    var showPassword by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var resendCooldownSec by remember { mutableStateOf(0) }
+
+    LaunchedEffect(resendCooldownSec) {
+        if (resendCooldownSec > 0) {
+            delay(1000L)
+            resendCooldownSec -= 1
+        }
+    }
+
+    fun navigateStepBack() {
+        if (busy) return
+        errorMsg = null
+        step = when (step) {
+            CloudPasswordWizardStep.PASSWORD -> {
+                onBack()
+                return
+            }
+            CloudPasswordWizardStep.CONFIRM_PASSWORD -> CloudPasswordWizardStep.PASSWORD
+            CloudPasswordWizardStep.HINT -> CloudPasswordWizardStep.CONFIRM_PASSWORD
+            CloudPasswordWizardStep.EMAIL -> CloudPasswordWizardStep.HINT
+            CloudPasswordWizardStep.EMAIL_CODE -> CloudPasswordWizardStep.EMAIL
+        }
+    }
+
+    BackHandler {
+        navigateStepBack()
+    }
+
+    fun submitEmailStep(emailToSend: String) {
+        if (busy) return
+        val trimmedEmail = emailToSend.trim()
+        if (trimmedEmail.isNotEmpty() && (!trimmedEmail.contains("@") || !trimmedEmail.contains("."))) {
+            errorMsg = "Введите корректный адрес электронной почты"
+            return
+        }
+        scope.launch {
+            busy = true
+            errorMsg = null
+            val result = runCatching {
+                onStartSetup(password, hint.trim(), trimmedEmail)
+            }.getOrElse {
+                MaxTwoFactorEmailStepResult(ok = false, errorMessage = it.message ?: "Ошибка сети")
+            }
+            busy = false
+            if (!result.ok) {
+                errorMsg = result.errorMessage ?: "Не удалось установить облачный пароль"
+            } else if (result.requiresEmailCode) {
+                pendingTrackId = result.trackId
+                expectedCodeLength = result.codeLength.coerceIn(4, 8)
+                email = result.email.ifBlank { trimmedEmail }
+                emailCode = ""
+                resendCooldownSec = 60
+                step = CloudPasswordWizardStep.EMAIL_CODE
+            } else {
+                onFinished()
+            }
+        }
+    }
+
+    SettingsSubScaffold(
+        title = "Облачный пароль",
+        onBack = { navigateStepBack() }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // Segmented 5-step progress indicator
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                CloudPasswordWizardStep.entries.forEach { s ->
+                    val active = s.index <= step.index
+                    val barColor by animateColorAsState(
+                        targetValue = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                        label = "twofa_step_bar"
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(barColor)
+                    )
+                }
+            }
+            Text(
+                text = "Шаг ${step.index + 1} из ${CloudPasswordWizardStep.entries.size}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 20.dp)
+            )
+
+            AnimatedContent(
+                targetState = step,
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                label = "cloud_password_wizard_step",
+                modifier = Modifier.fillMaxWidth()
+            ) { currentStep ->
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    val icon = when (currentStep) {
+                        CloudPasswordWizardStep.PASSWORD -> Icons.Rounded.Lock
+                        CloudPasswordWizardStep.CONFIRM_PASSWORD -> Icons.Rounded.Key
+                        CloudPasswordWizardStep.HINT -> Icons.Rounded.Edit
+                        CloudPasswordWizardStep.EMAIL -> Icons.Rounded.MarkEmailRead
+                        CloudPasswordWizardStep.EMAIL_CODE -> Icons.Rounded.Security
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                        modifier = Modifier.size(76.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(36.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(20.dp))
+
+                    val headline = when (currentStep) {
+                        CloudPasswordWizardStep.PASSWORD -> "Придумайте облачный пароль"
+                        CloudPasswordWizardStep.CONFIRM_PASSWORD -> "Повторите пароль"
+                        CloudPasswordWizardStep.HINT -> "Подсказка для пароля"
+                        CloudPasswordWizardStep.EMAIL -> "Почта для восстановления"
+                        CloudPasswordWizardStep.EMAIL_CODE -> "Введите код с почты"
+                    }
+                    val subtitle = when (currentStep) {
+                        CloudPasswordWizardStep.PASSWORD ->
+                            "Пароль будет запрашиваться при входе в ваш аккаунт MAX с нового устройства. Минимум $minPasswordLength символов."
+                        CloudPasswordWizardStep.CONFIRM_PASSWORD ->
+                            "Введите придуманный облачный пароль ещё раз, чтобы исключить опечатку."
+                        CloudPasswordWizardStep.HINT ->
+                            "Подсказка поможет вспомнить пароль, если вы его забудете. Не указывайте сам пароль."
+                        CloudPasswordWizardStep.EMAIL ->
+                            "Мы отправим код подтверждения на указанный адрес. Почта понадобится для сброса пароля при утере."
+                        CloudPasswordWizardStep.EMAIL_CODE ->
+                            "Мы отправили $expectedCodeLength-значный код подтверждения на ${email.ifBlank { "вашу почту" }}."
+                    }
+
+                    Text(
+                        text = headline,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 8.dp)
+                    )
+                    Spacer(modifier = Modifier.height(24.dp))
+
+                    val visual = if (showPassword) VisualTransformation.None else PasswordVisualTransformation()
+
+                    when (currentStep) {
+                        CloudPasswordWizardStep.PASSWORD -> {
+                            OutlinedTextField(
+                                value = password,
+                                onValueChange = {
+                                    password = it
+                                    errorMsg = null
+                                },
+                                label = { Text("Облачный пароль") },
+                                singleLine = true,
+                                visualTransformation = visual,
+                                trailingIcon = {
+                                    IconButton(onClick = { showPassword = !showPassword }) {
+                                        Icon(
+                                            imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                            contentDescription = if (showPassword) "Скрыть пароль" else "Показать пароль"
+                                        )
+                                    }
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("twofa_wizard_password_input")
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Символов: ${password.length} / мин. $minPasswordLength",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (password.length >= minPasswordLength) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        CloudPasswordWizardStep.CONFIRM_PASSWORD -> {
+                            OutlinedTextField(
+                                value = confirmPassword,
+                                onValueChange = {
+                                    confirmPassword = it
+                                    errorMsg = null
+                                },
+                                label = { Text("Повторите пароль") },
+                                singleLine = true,
+                                visualTransformation = visual,
+                                trailingIcon = {
+                                    IconButton(onClick = { showPassword = !showPassword }) {
+                                        Icon(
+                                            imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                            contentDescription = if (showPassword) "Скрыть пароль" else "Показать пароль"
+                                        )
+                                    }
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("twofa_wizard_confirm_input")
+                            )
+                        }
+
+                        CloudPasswordWizardStep.HINT -> {
+                            OutlinedTextField(
+                                value = hint,
+                                onValueChange = {
+                                    hint = it
+                                    errorMsg = null
+                                },
+                                label = { Text("Подсказка (необязательно)") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("twofa_wizard_hint_input")
+                            )
+                        }
+
+                        CloudPasswordWizardStep.EMAIL -> {
+                            OutlinedTextField(
+                                value = email,
+                                onValueChange = {
+                                    email = it
+                                    errorMsg = null
+                                },
+                                label = { Text("Электронная почта") },
+                                placeholder = { Text("name@example.com") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("twofa_wizard_email_input")
+                            )
+                        }
+
+                        CloudPasswordWizardStep.EMAIL_CODE -> {
+                            OutlinedTextField(
+                                value = emailCode,
+                                onValueChange = { raw ->
+                                    emailCode = raw.filter { it.isDigit() }.take(expectedCodeLength)
+                                    errorMsg = null
+                                },
+                                label = { Text("Код подтверждения") },
+                                placeholder = { Text("0".repeat(expectedCodeLength)) },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                textStyle = MaterialTheme.typography.headlineSmall.copy(
+                                    textAlign = TextAlign.Center,
+                                    letterSpacing = 6.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("twofa_wizard_code_input")
+                            )
+                        }
+                    }
+
+                    if (!errorMsg.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = errorMsg!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(24.dp))
+
+                    when (currentStep) {
+                        CloudPasswordWizardStep.PASSWORD -> {
+                            Button(
+                                onClick = {
+                                    if (password.length < minPasswordLength) {
+                                        errorMsg = "Пароль должен содержать минимум $minPasswordLength символов"
+                                        return@Button
+                                    }
+                                    confirmPassword = ""
+                                    errorMsg = null
+                                    step = CloudPasswordWizardStep.CONFIRM_PASSWORD
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .testTag("twofa_wizard_next_button")
+                            ) {
+                                Text("Продолжить", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+
+                        CloudPasswordWizardStep.CONFIRM_PASSWORD -> {
+                            Button(
+                                onClick = {
+                                    if (confirmPassword != password) {
+                                        errorMsg = "Пароли не совпадают"
+                                        return@Button
+                                    }
+                                    errorMsg = null
+                                    step = CloudPasswordWizardStep.HINT
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .testTag("twofa_wizard_confirm_button")
+                            ) {
+                                Text("Продолжить", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+
+                        CloudPasswordWizardStep.HINT -> {
+                            Button(
+                                onClick = {
+                                    if (hint.isNotBlank() && hint.trim() == password) {
+                                        errorMsg = "Подсказка не должна совпадать с паролем"
+                                        return@Button
+                                    }
+                                    errorMsg = null
+                                    step = CloudPasswordWizardStep.EMAIL
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .testTag("twofa_wizard_hint_next_button")
+                            ) {
+                                Text("Продолжить", fontWeight = FontWeight.SemiBold)
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            TextButton(
+                                onClick = {
+                                    hint = ""
+                                    errorMsg = null
+                                    step = CloudPasswordWizardStep.EMAIL
+                                },
+                                modifier = Modifier.testTag("twofa_wizard_hint_skip_button")
+                            ) {
+                                Text("Пропустить")
+                            }
+                        }
+
+                        CloudPasswordWizardStep.EMAIL -> {
+                            Button(
+                                enabled = !busy,
+                                onClick = {
+                                    if (email.isBlank()) {
+                                        errorMsg = "Укажите почту или нажмите «Установить без почты»"
+                                        return@Button
+                                    }
+                                    submitEmailStep(email)
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .testTag("twofa_wizard_send_email_button")
+                            ) {
+                                if (busy) {
+                                    CircularProgressIndicator(
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                } else {
+                                    Text("Отправить код на почту", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            TextButton(
+                                enabled = !busy,
+                                onClick = { submitEmailStep("") },
+                                modifier = Modifier.testTag("twofa_wizard_skip_email_button")
+                            ) {
+                                Text("Установить без почты")
+                            }
+                        }
+
+                        CloudPasswordWizardStep.EMAIL_CODE -> {
+                            Button(
+                                enabled = !busy && emailCode.length >= 4,
+                                onClick = {
+                                    scope.launch {
+                                        busy = true
+                                        errorMsg = null
+                                        val err = runCatching {
+                                            onVerifyEmailCode(
+                                                pendingTrackId,
+                                                emailCode.trim(),
+                                                password,
+                                                hint.trim(),
+                                                email.trim()
+                                            )
+                                        }.getOrElse { it.message ?: "Ошибка подтверждения" }
+                                        busy = false
+                                        if (err == null) {
+                                            onFinished()
+                                        } else {
+                                            errorMsg = err
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .testTag("twofa_wizard_verify_code_button")
+                            ) {
+                                if (busy) {
+                                    CircularProgressIndicator(
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                } else {
+                                    Text("Подтвердить и включить 2FA", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            TextButton(
+                                enabled = !busy && resendCooldownSec == 0,
+                                onClick = { submitEmailStep(email) },
+                                modifier = Modifier.testTag("twofa_wizard_resend_code_button")
+                            ) {
+                                Text(
+                                    if (resendCooldownSec > 0) {
+                                        "Отправить код повторно (${resendCooldownSec}с)"
+                                    } else {
+                                        "Отправить код повторно"
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

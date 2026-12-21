@@ -1263,27 +1263,37 @@ fun FluxBottomNavigationPill(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
                             ) {
-                                Box {
+                                Box(contentAlignment = Alignment.Center) {
+                                    val resolvedIcon = if (idx == 0 && selected) FluxIcons.ChatBubbleFilled else icon
                                     Icon(
-                                        imageVector = icon,
+                                        imageVector = resolvedIcon,
                                         contentDescription = label,
                                         tint = contentColor,
-                                        modifier = Modifier.size(if (selected) 23.dp else 21.dp)
+                                        modifier = Modifier.size(if (selected) 23.dp else 22.dp)
                                     )
                                     if (idx == 0 && unreadCount > 0) {
                                         Surface(
                                             shape = CircleShape,
                                             color = MaterialTheme.colorScheme.primary,
+                                            border = BorderStroke(1.5.dp, containerColor.copy(alpha = 0.95f)),
                                             modifier = Modifier
                                                 .align(Alignment.TopEnd)
-                                                .size(16.dp)
+                                                .offset(x = 9.dp, y = (-5).dp)
+                                                .height(17.dp)
+                                                .widthIn(min = 17.dp)
                                         ) {
-                                            Box(contentAlignment = Alignment.Center) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier.padding(horizontal = 4.dp)
+                                            ) {
                                                 Text(
                                                     text = if (unreadCount > 99) "99" else unreadCount.toString(),
                                                     fontSize = 9.sp,
+                                                    lineHeight = 10.sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onPrimary
+                                                    color = MaterialTheme.colorScheme.onPrimary,
+                                                    maxLines = 1,
+                                                    softWrap = false
                                                 )
                                             }
                                         }

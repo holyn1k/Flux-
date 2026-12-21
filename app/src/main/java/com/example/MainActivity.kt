@@ -752,6 +752,18 @@ fun FluxRootApp(
                         },
                         onOpenSection = { section ->
                             navController.navigate("settings_sub/${section.name}")
+                        },
+                        onOpenDigitalId = {
+                            inAppNotifier.show("Открываем Цифровой ID…")
+                            scope.launch {
+                                val resolved = runCatching { viewModel.resolveOfficialDigitalIdMiniAppUrl() }.getOrNull()
+                                val targetUrl = resolved?.url?.takeIf { it.isNotBlank() }
+                                if (targetUrl != null) {
+                                    globalMiniAppState = (resolved.title.ifBlank { "Цифровой ID" }) to targetUrl
+                                } else {
+                                    inAppNotifier.show("Цифровой ID сейчас недоступен")
+                                }
+                            }
                         }
                     )
                 }
@@ -959,6 +971,18 @@ fun FluxRootApp(
                         onBackToChats = { navController.popBackStack() },
                         onOpenSection = { section ->
                             navController.navigate("settings_sub/${section.name}")
+                        },
+                        onOpenDigitalId = {
+                            inAppNotifier.show("Открываем Цифровой ID…")
+                            scope.launch {
+                                val resolved = runCatching { viewModel.resolveOfficialDigitalIdMiniAppUrl() }.getOrNull()
+                                val targetUrl = resolved?.url?.takeIf { it.isNotBlank() }
+                                if (targetUrl != null) {
+                                    globalMiniAppState = (resolved.title.ifBlank { "Цифровой ID" }) to targetUrl
+                                } else {
+                                    inAppNotifier.show("Цифровой ID сейчас недоступен")
+                                }
+                            }
                         }
                     )
                 }
@@ -1425,6 +1449,8 @@ fun FluxRootApp(
                                 onBack = onBack,
                                 onRefresh = { viewModel.loadTwoFactorStatus() },
                                 onSetPassword = { p, h, e -> viewModel.setTwoFactorPassword(p, h, e) },
+                                onStartPasswordSetup = { p, h, e -> viewModel.startTwoFactorSetup(p, h, e) },
+                                onVerifyEmailCode = { tr, c, p, h, e -> viewModel.verifyTwoFactorEmailCode(tr, c, p, h, e) },
                                 onChangePassword = { cur, nw, h -> viewModel.changeTwoFactorPassword(cur, nw, h) },
                                 onUpdateHint = { cur, h -> viewModel.updateTwoFactorHint(cur, h) },
                                 onRemovePassword = { cur, reset -> viewModel.removeTwoFactorPassword(cur, reset) }

@@ -42,7 +42,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -158,6 +160,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.text.style.TextAlign
+import coil.compose.AsyncImage
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -169,6 +173,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -222,6 +227,7 @@ import coil.request.ImageRequest
 import coil.size.Size
 import com.example.data.ChatItemUi
 import com.example.data.ChatKind
+import com.example.data.ChatMemberUi
 import com.example.data.ForumTopicUi
 import com.example.data.GifItemUi
 import com.example.data.GroupCallUi
@@ -480,11 +486,8 @@ fun ChatDetailScreen(
     var forwardHideAuthor by remember { mutableStateOf(false) }
     var selectedMessageIds by remember(chatId) { mutableStateOf<Set<Long>>(emptySet()) }
     var editHistoryDialogMessage by remember(chatId) { mutableStateOf<MessageItemUi?>(null) }
-    BackHandler(enabled = selectedMessageIds.isNotEmpty()) {
-        selectedMessageIds = emptySet()
-    }
     var activeMediaEditor by remember { mutableStateOf<InAppMediaInput?>(null) }
-    var previewRemotePhotoUrl by remember { mutableStateOf<String?>(null) }
+    var previewPhotoViewerState by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
     var previewRemoteVideoUrl by remember { mutableStateOf<String?>(null) }
     var showAttachMenu by remember { mutableStateOf(false) }
     var showTopMenu by remember { mutableStateOf(false) }
@@ -493,6 +496,19 @@ fun ChatDetailScreen(
     var showStickersSheet by remember { mutableStateOf(false) }
     var showGifSheet by remember { mutableStateOf(false) }
     var showPollDialog by remember { mutableStateOf(false) }
+    BackHandler(enabled = !isSupportOnlyBannedMode) {
+        when {
+            selectedMessageIds.isNotEmpty() -> selectedMessageIds = emptySet()
+            forwardSourceMessages.isNotEmpty() -> forwardSourceMessages = emptyList()
+            showAttachMenu -> showAttachMenu = false
+            showEmojiSheet -> showEmojiSheet = false
+            showStickersSheet -> showStickersSheet = false
+            showGifSheet -> showGifSheet = false
+            showPollDialog -> showPollDialog = false
+            showTopMenu -> showTopMenu = false
+            else -> onBack()
+        }
+    }
     var showVideoNoteRecorder by remember { mutableStateOf(false) }
     var showScheduleDialog by remember { mutableStateOf(false) }
     var showContactPicker by remember { mutableStateOf(false) }
@@ -845,17 +861,12 @@ fun ChatDetailScreen(
     val reversedMessages = remember(effectiveMessages) {
         effectiveMessages.distinctBy { it.id }.asReversed()
     }
-    val allChatPhotoPaths = remember(effectiveMessages) {
-        effectiveMessages.flatMap { m ->
-            val list = if (m.attachments.isNotEmpty()) m.attachments else listOf(m.media)
-            list.mapNotNull { att ->
-                (att as? MessageMediaUi.Photo)?.let { p ->
-                    p.localPath?.takeIf { File(it).exists() } ?: p.remoteUrl?.takeIf { it.isNotBlank() }
-                }
-            }
-        }
+    val pinnedMessages = remember(effectiveMessages) { effectiveMessages.filter { it.isPinned } }
+    var activePinnedIndex by remember(chatId, pinnedMessages.size) {
+        mutableStateOf((pinnedMessages.size - 1).coerceAtLeast(0))
     }
-    val pinnedMessage = remember(effectiveMessages) { effectiveMessages.lastOrNull { it.isPinned } }
+    val pinnedMessage = pinnedMessages.getOrNull(activePinnedIndex.coerceIn(0, (pinnedMessages.size - 1).coerceAtLeast(0)))
+        ?: pinnedMessages.lastOrNull()
     val showScrollToBottom by remember {
         derivedStateOf { listState.firstVisibleItemIndex > 1 }
     }
@@ -924,7 +935,8 @@ fun ChatDetailScreen(
     // Swipe left-to-right anywhere in chat (except own outgoing message bubbles) to exit chat
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val swipeBackDensity = LocalDensity.current
-        val swipeBackThresholdPx = remember(swipeBackDensity) { with(swipeBackDensity) { 88.dp.toPx() } }
+        val swipeBackThresholdPx = remember(swipeBackDensity) { with(swipeBackDensity) { 84.dp.toPx() } }
+        val swipeBackEdgePx = remember(swipeBackDensity) { with(swipeBackDensity) { 48.dp.toPx() } }
         val swipeBackMaxPx = remember(constraints.maxWidth, swipeBackDensity) {
             constraints.maxWidth.toFloat().coerceAtLeast(with(swipeBackDensity) { 360.dp.toPx() })
         }
@@ -932,6 +944,9 @@ fun ChatDetailScreen(
         var exitSwipeHapticFired by remember(chatId) { mutableStateOf(false) }
         val swipeBackHaptic = LocalHapticFeedback.current
         val canSwipeBack = !isSupportOnlyBannedMode && selectedMessageIds.isEmpty() && !isRecording
+        LaunchedEffect(chatId) {
+            exitSwipeOffset.snapTo(0f)
+        }
 
         val handleSwipeBackDrag: (Float) -> Unit = { delta ->
             if (canSwipeBack) {
@@ -954,6 +969,7 @@ fun ChatDetailScreen(
                             animationSpec = tween(140, easing = FastOutSlowInEasing)
                         )
                     }
+                    exitSwipeOffset.snapTo(0f)
                     onBack()
                 }
             } else {
@@ -961,53 +977,52 @@ fun ChatDetailScreen(
                     if (visual.isUltraLite) {
                         exitSwipeOffset.snapTo(0f)
                     } else {
-                        exitSwipeOffset.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium))
+                        exitSwipeOffset.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMedium))
                     }
                 }
             }
         }
         val handleSwipeBackCancel: () -> Unit = {
             exitSwipeHapticFired = false
-            scope.launch {
-                if (visual.isUltraLite) exitSwipeOffset.snapTo(0f) else exitSwipeOffset.animateTo(0f)
-            }
+            scope.launch { exitSwipeOffset.snapTo(0f) }
         }
-        val swipeProgress = (exitSwipeOffset.value / swipeBackMaxPx).coerceIn(0f, 1f)
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(chatId, canSwipeBack) {
+                .pointerInput(chatId, canSwipeBack, swipeBackEdgePx) {
                     if (!canSwipeBack) return@pointerInput
-                    var draggingRight = false
+                    var draggingFromEdge = false
                     detectHorizontalDragGestures(
-                        onDragStart = { draggingRight = false },
+                        onDragStart = { startOffset ->
+                            draggingFromEdge = startOffset.x <= swipeBackEdgePx
+                        },
                         onDragEnd = {
-                            if (draggingRight) handleSwipeBackEnd()
-                            draggingRight = false
+                            if (draggingFromEdge) handleSwipeBackEnd()
+                            draggingFromEdge = false
                         },
                         onDragCancel = {
-                            if (draggingRight) handleSwipeBackCancel()
-                            draggingRight = false
+                            if (draggingFromEdge) handleSwipeBackCancel()
+                            draggingFromEdge = false
                         },
                         onHorizontalDrag = { _, dragAmount ->
-                            if (!draggingRight && dragAmount > 2f) {
-                                draggingRight = true
-                            }
-                            if (draggingRight) {
+                            if (draggingFromEdge) {
                                 handleSwipeBackDrag(dragAmount)
                             }
                         }
                     )
                 }
         ) {
-            if (exitSwipeOffset.value > 0f) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.24f * (1f - swipeProgress)))
-                )
-            }
+            // Zero-recomposition GPU scrim while swiping back from left edge
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val p = (exitSwipeOffset.value / swipeBackMaxPx).coerceIn(0f, 1f)
+                        alpha = if (p > 0.001f) 0.24f * (1f - p) else 0f
+                    }
+                    .background(Color.Black)
+            )
             Scaffold(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1015,20 +1030,145 @@ fun ChatDetailScreen(
                 containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0),
         bottomBar = {
+            val isSelectionBarActive = selectedMessageIds.isNotEmpty()
             val isReadOnlyChannel = chat?.kind == ChatKind.CHANNEL && (!chat.canWrite || !chat.isSubscribed) && !isSupportOnlyBannedMode
+            val useTransparentBottomContainer = isSelectionBarActive || isReadOnlyChannel
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
+                    .background(
+                        if (useTransparentBottomContainer) Color.Transparent
+                        else MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+                    )
                     .navigationBarsPadding()
                     .imePadding()
             ) {
-                HorizontalDivider(
-                    thickness = 0.75.dp,
-                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)
-                )
+                if (!useTransparentBottomContainer) {
+                    HorizontalDivider(
+                        thickness = 0.75.dp,
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)
+                    )
+                }
 
-                if (isReadOnlyChannel && chat != null) {
+                if (isSelectionBarActive) {
+                    val chosenMsgs = effectiveMessages.filter { it.id in selectedMessageIds }
+                    val singleSelected = if (chosenMsgs.size == 1) chosenMsgs.first() else null
+                    val hasCopyableText = !isCopyProtected && chosenMsgs.any { it.text.isNotBlank() }
+                    val hasDeletableOutgoing = chosenMsgs.any { it.isOutgoing }
+                    val glassPillBg = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f)
+                    val glassPillBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.34f)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (singleSelected != null && !isReadOnlyChannel) {
+                            Surface(
+                                shape = CircleShape,
+                                color = glassPillBg,
+                                border = BorderStroke(0.8.dp, glassPillBorder),
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        replyingTo = singleSelected
+                                        selectedMessageIds = emptySet()
+                                    }
+                                    .testTag("selection_bottom_reply_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(FluxIcons.Reply, contentDescription = strings.reply, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(strings.reply, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                        if (hasCopyableText) {
+                            Surface(
+                                shape = CircleShape,
+                                color = glassPillBg,
+                                border = BorderStroke(0.8.dp, glassPillBorder),
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        val joined = chosenMsgs.filter { it.text.isNotBlank() }.joinToString("\n") { it.text }
+                                        if (joined.isNotBlank()) clipboard.setText(AnnotatedString(joined))
+                                        selectedMessageIds = emptySet()
+                                    }
+                                    .testTag("selection_bottom_copy_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(FluxIcons.Copy, contentDescription = strings.copy, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Копировать", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                        if (!isCopyProtected && chosenMsgs.isNotEmpty()) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.94f),
+                                shadowElevation = 5.dp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        forwardHideAuthor = false
+                                        forwardSourceMessages = chosenMsgs
+                                    }
+                                    .testTag("selection_bottom_forward_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(FluxIcons.Forward, contentDescription = strings.forward, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(strings.forward, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                        if (hasDeletableOutgoing) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.92f),
+                                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.25f)),
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        chosenMsgs.filter { it.isOutgoing }.forEach { m -> onDeleteMessage(chatId, m.id, true) }
+                                        selectedMessageIds = emptySet()
+                                    }
+                                    .testTag("selection_bottom_delete_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = strings.deleteForAll, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                        }
+                    }
+                } else if (isReadOnlyChannel && chat != null) {
+                    val channelGlassBg = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f)
+                    val channelGlassBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.34f)
                     if (!chat.isSubscribed) {
                         Box(
                             modifier = Modifier
@@ -1036,19 +1176,26 @@ fun ChatDetailScreen(
                                 .padding(horizontal = 16.dp, vertical = 10.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Button(
-                                onClick = { onSubscribeChannel?.invoke(chatId) },
-                                shape = RoundedCornerShape(14.dp),
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.94f),
+                                border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.18f)),
+                                shadowElevation = 6.dp,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 46.dp)
+                                    .heightIn(min = 48.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onSubscribeChannel?.invoke(chatId) }
                                     .testTag("channel_subscribe_bar_button")
                             ) {
-                                Text(
-                                    text = "Подписаться",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 12.dp)) {
+                                    Text(
+                                        text = "Подписаться",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                }
                             }
                         }
                     } else {
@@ -1056,49 +1203,67 @@ fun ChatDetailScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
+                            Surface(
+                                shape = CircleShape,
+                                color = channelGlassBg,
+                                border = BorderStroke(0.8.dp, channelGlassBorder),
+                                shadowElevation = 5.dp,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .heightIn(min = 48.dp)
+                                    .clip(CircleShape)
                                     .clickable { onToggleMute(chatId, !muted) }
-                                    .padding(horizontal = 10.dp, vertical = 10.dp)
-                                    .testTag("channel_toggle_mute_bar"),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
+                                    .testTag("channel_toggle_mute_bar")
                             ) {
-                                Icon(
-                                    imageVector = if (muted) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (muted) "Включить звук" else "Выключить звук",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = if (muted) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = if (muted) "Включить звук" else "Уведомления",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                             if (onUnsubscribeChannel != null && !chat.canWrite) {
-                                TextButton(
-                                    onClick = { onUnsubscribeChannel(chatId) },
+                                Surface(
+                                    shape = CircleShape,
+                                    color = channelGlassBg,
+                                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.30f)),
+                                    shadowElevation = 5.dp,
                                     modifier = Modifier
-                                        .minimumInteractiveComponentSize()
+                                        .heightIn(min = 48.dp)
+                                        .clip(CircleShape)
+                                        .clickable { onUnsubscribeChannel(chatId) }
                                         .testTag("channel_unsubscribe_bar_button")
                                 ) {
-                                    Text(
-                                        text = "Отписаться",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.error
-                                    )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                                    ) {
+                                        Text(
+                                            text = "Выйти",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1229,18 +1394,127 @@ fun ChatDetailScreen(
                     )
                 }
 
-                if (botCommands.isNotEmpty() && inputField.text.trimStart().startsWith("/")) {
-                    BotCommandsAutocompleteDropdown(
-                        commands = botCommands,
-                        query = inputField.text.trimStart(),
-                        onSelectCommand = { cmd ->
-                            val textWithSpace = "${cmd.command} "
-                            inputField = TextFieldValue(
-                                text = textWithSpace,
-                                selection = TextRange(textWithSpace.length)
-                            )
+                // Full-width Telegram-style @mention member picker above composer (works in groups even if CHAT_MEMBERS is partial)
+                val activeMentionQuery = remember(inputField.text, inputField.selection) {
+                    val cursor = inputField.selection.end.coerceIn(0, inputField.text.length)
+                    val before = inputField.text.substring(0, cursor)
+                    val atIdx = before.lastIndexOf('@')
+                    if (atIdx >= 0 && (atIdx == 0 || before[atIdx - 1].isWhitespace())) {
+                        val token = before.substring(atIdx + 1)
+                        if (!token.contains(' ') && !token.contains('\n')) token else null
+                    } else null
+                }
+                val isGroupLikeChat = chat?.kind == ChatKind.GROUP || chat?.kind == ChatKind.SUPERGROUP || chat?.kind == ChatKind.CHANNEL
+                LaunchedEffect(activeMentionQuery != null, groupMembers.isEmpty(), chatId) {
+                    if (activeMentionQuery != null && isGroupLikeChat && groupMembers.isEmpty()) {
+                        val fetched = runCatching { onFetchChatMembers(chatId) }.getOrDefault(emptyList())
+                        if (fetched.isNotEmpty()) groupMembers = fetched
+                    }
+                }
+                val mentionCandidates: List<ChatMemberUi> = remember(groupMembers, effectiveMessages, isGroupLikeChat) {
+                    if (!isGroupLikeChat) emptyList()
+                    else {
+                        val byId = LinkedHashMap<Long, ChatMemberUi>()
+                        groupMembers.forEach { m ->
+                            if (m.displayName.isNotBlank()) {
+                                byId[m.userId] = m
+                            }
                         }
-                    )
+                        effectiveMessages.asReversed().forEach { msg ->
+                            val sid = msg.sender.id
+                            if (!msg.isOutgoing && sid > 0L && !byId.containsKey(sid) && msg.senderName.isNotBlank()) {
+                                byId[sid] = ChatMemberUi(
+                                    userId = sid,
+                                    displayName = msg.senderName,
+                                    avatarPath = msg.senderAvatarPath,
+                                    roleLabel = "",
+                                    isOnline = false
+                                )
+                            }
+                        }
+                        byId.values.toList()
+                    }
+                }
+                val filteredMentionMembers = remember(activeMentionQuery, mentionCandidates) {
+                    if (activeMentionQuery == null || mentionCandidates.isEmpty()) emptyList()
+                    else mentionCandidates.filter { m ->
+                        activeMentionQuery.isEmpty() ||
+                            m.displayName.contains(activeMentionQuery, ignoreCase = true) ||
+                            m.displayName.replace(" ", "_").contains(activeMentionQuery, ignoreCase = true)
+                    }.take(12)
+                }
+                if (filteredMentionMembers.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .testTag("group_mentions_picker")
+                    ) {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 210.dp)
+                                .padding(vertical = 4.dp)
+                        ) {
+                            items(filteredMentionMembers, key = { it.userId }) { member ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            val cursor = inputField.selection.end.coerceIn(0, inputField.text.length)
+                                            val before = inputField.text.substring(0, cursor)
+                                            val after = inputField.text.substring(cursor)
+                                            val atIdx = before.lastIndexOf('@')
+                                            if (atIdx >= 0) {
+                                                val handle = member.displayName.trim().replace(Regex("\\s+"), "_")
+                                                val insert = "@$handle "
+                                                val updated = before.substring(0, atIdx) + insert + after
+                                                val newCursor = atIdx + insert.length
+                                                inputField = TextFieldValue(updated, selection = TextRange(newCursor))
+                                            }
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    FluxAvatar(
+                                        title = member.displayName,
+                                        localPath = member.avatarPath,
+                                        size = 34.dp,
+                                        isOnline = member.isOnline
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = member.displayName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "@${member.displayName.trim().replace(Regex("\\s+"), "_")}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (member.roleLabel.isNotBlank()) {
+                                        Text(
+                                            text = member.roleLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 Row(
@@ -1409,62 +1683,7 @@ fun ChatDetailScreen(
                             }
                         }
 
-                        val mentionQuery = remember(inputField.text, inputField.selection) {
-                            val cursor = inputField.selection.end.coerceIn(0, inputField.text.length)
-                            val before = inputField.text.substring(0, cursor)
-                            val atIdx = before.lastIndexOf('@')
-                            if (atIdx >= 0 && (atIdx == 0 || before[atIdx - 1].isWhitespace())) {
-                                val token = before.substring(atIdx + 1)
-                                if (!token.contains(' ') && !token.contains('\n')) token else null
-                            } else null
-                        }
-                        val mentionMatches = remember(mentionQuery, groupMembers) {
-                            if (mentionQuery == null || groupMembers.isEmpty()) emptyList()
-                            else groupMembers.filter {
-                                mentionQuery.isEmpty() || it.displayName.contains(mentionQuery, ignoreCase = true)
-                            }.take(6)
-                        }
-                        if (mentionMatches.isNotEmpty()) {
-                            LazyRow(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                items(mentionMatches, key = { it.userId }) { member ->
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = MaterialTheme.colorScheme.secondaryContainer,
-                                        modifier = Modifier.clickable {
-                                            val cursor = inputField.selection.end.coerceIn(0, inputField.text.length)
-                                            val before = inputField.text.substring(0, cursor)
-                                            val after = inputField.text.substring(cursor)
-                                            val atIdx = before.lastIndexOf('@')
-                                            if (atIdx >= 0) {
-                                                val insert = "@${member.displayName.replace(" ", "_")} "
-                                                val updated = before.substring(0, atIdx) + insert + after
-                                                val newCursor = atIdx + insert.length
-                                                inputField = TextFieldValue(updated, selection = TextRange(newCursor))
-                                            }
-                                        }
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            FluxAvatar(title = member.displayName, localPath = member.avatarPath, size = 22.dp)
-                                            Text(
-                                                text = member.displayName,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        // Group @mentions are rendered full-width right above the composer row
 
                         OutlinedTextField(
                             value = inputField,
@@ -1544,59 +1763,18 @@ fun ChatDetailScreen(
                             },
                             leadingIcon = null,
                             trailingIcon = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(0.dp)
+                                IconButton(
+                                    onClick = { showEmojiSheet = true },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("emoji_stickers_button")
                                 ) {
-                                    if (botCommands.isNotEmpty() || chat?.isBot == true) {
-                                        IconButton(
-                                            onClick = { showBotCommandsSheet = true },
-                                            modifier = Modifier
-                                                .minimumInteractiveComponentSize()
-                                                .testTag("bot_commands_menu_button")
-                                        ) {
-                                            Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                            ) {
-                                                Text(
-                                                    text = "/",
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                    IconButton(
-                                        onClick = { showEmojiSheet = true },
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .testTag("emoji_stickers_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = FluxIcons.StickerFace,
-                                            contentDescription = strings.emojiTab,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    }
-                                    if (inputField.text.isBlank()) {
-                                        IconButton(
-                                            onClick = { showVideoNoteRecorder = true },
-                                            modifier = Modifier
-                                                .minimumInteractiveComponentSize()
-                                                .testTag("composer_camera_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = FluxIcons.Camera,
-                                                contentDescription = strings.sendVideoNote,
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(21.dp)
-                                            )
-                                        }
-                                    }
+                                    Icon(
+                                        imageVector = FluxIcons.StickerFace,
+                                        contentDescription = strings.emojiTab,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(22.dp)
+                                    )
                                 }
                             },
                             colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
@@ -1684,32 +1862,25 @@ fun ChatDetailScreen(
                         }
                     } else if (!isRecordingLocked) {
                         MorphingRecordActionButton(
-                            isVideoNoteMode = isVideoNoteMode,
+                            isVideoNoteMode = false,
                             isRecording = isRecording,
                             isRecordingLocked = isRecordingLocked,
                             voiceContentDescription = strings.voiceLabel,
-                            videoNoteContentDescription = strings.sendVideoNote,
+                            videoNoteContentDescription = strings.voiceLabel,
                             onToggleMode = {
-                                if (!isRecording) {
-                                    isVideoNoteMode = !isVideoNoteMode
-                                }
+                                // Voice-only composer action; video circles live in the Attachment sheet
+                                isVideoNoteMode = false
                             },
                             onStartHoldRecord = {
-                                if (isVideoNoteMode) {
+                                isVideoNoteMode = false
+                                val granted = ContextCompat.checkSelfPermission(
+                                    context, Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (granted) {
                                     isRecordingLocked = false
-                                    videoStopSignal = 0
-                                    videoCancelSignal = 0
-                                    isRecording = true
+                                    startVoiceRecording()
                                 } else {
-                                    val granted = ContextCompat.checkSelfPermission(
-                                        context, Manifest.permission.RECORD_AUDIO
-                                    ) == PackageManager.PERMISSION_GRANTED
-                                    if (granted) {
-                                        isRecordingLocked = false
-                                        startVoiceRecording()
-                                    } else {
-                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                    }
+                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                 }
                             },
                             onLockRecording = {
@@ -1718,22 +1889,12 @@ fun ChatDetailScreen(
                                 }
                             },
                             onCancelHoldRecord = {
-                                if (isVideoNoteMode) {
-                                    videoCancelSignal++
-                                    isRecording = false
-                                    isRecordingLocked = false
-                                } else {
-                                    isRecordingLocked = false
-                                    stopVoiceRecording(false)
-                                }
+                                isRecordingLocked = false
+                                stopVoiceRecording(false)
                             },
                             onStopAndSendHoldRecord = {
-                                if (isVideoNoteMode) {
-                                    videoStopSignal++
-                                } else {
-                                    isRecordingLocked = false
-                                    stopVoiceRecording(true)
-                                }
+                                isRecordingLocked = false
+                                stopVoiceRecording(true)
                             }
                         )
                     }
@@ -1748,6 +1909,29 @@ fun ChatDetailScreen(
                 .padding(bottom = innerPadding.calculateBottomPadding())
         ) {
             FluxWallpaperBackground()
+            val dragSelectHaptic = LocalHapticFeedback.current
+            val dragSelectEdgePx = with(LocalDensity.current) { 74.dp.toPx() }
+            var dragAutoScrollVelocity by remember(chatId) { mutableFloatStateOf(0f) }
+            val currentSelectionActive by rememberUpdatedState(selectedMessageIds.isNotEmpty())
+            val currentReversedMessages by rememberUpdatedState(reversedMessages)
+
+            LaunchedEffect(dragAutoScrollVelocity, currentSelectionActive) {
+                if (!currentSelectionActive || dragAutoScrollVelocity == 0f) return@LaunchedEffect
+                while (currentSelectionActive && dragAutoScrollVelocity != 0f) {
+                    listState.scrollBy(dragAutoScrollVelocity)
+                    val info = listState.layoutInfo
+                    val edgeY = if (dragAutoScrollVelocity > 0f) dragSelectEdgePx else (info.viewportEndOffset - dragSelectEdgePx)
+                    val hit = info.visibleItemsInfo.firstOrNull { item ->
+                        edgeY >= item.offset && edgeY <= (item.offset + item.size)
+                    }
+                    val hitId = (hit?.key as? Long)
+                    if (hitId != null && hitId !in selectedMessageIds) {
+                        selectedMessageIds = selectedMessageIds + hitId
+                    }
+                    kotlinx.coroutines.delay(16L)
+                }
+            }
+
             Box(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
                     state = listState,
@@ -1761,6 +1945,69 @@ fun ChatDetailScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxSize()
+                        .pointerInput(chatId, currentSelectionActive) {
+                            if (!currentSelectionActive) return@pointerInput
+                            var lastTouchedId: Long? = null
+                            var selectingMode = true
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { startOffset ->
+                                    val hit = listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                                        startOffset.y >= item.offset && startOffset.y <= (item.offset + item.size)
+                                    }
+                                    val hitId = hit?.key as? Long
+                                    lastTouchedId = hitId
+                                    if (hitId != null) {
+                                        selectingMode = hitId !in selectedMessageIds
+                                        selectedMessageIds = if (selectingMode) {
+                                            selectedMessageIds + hitId
+                                        } else {
+                                            selectedMessageIds - hitId
+                                        }
+                                        dragSelectHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                },
+                                onDragEnd = {
+                                    dragAutoScrollVelocity = 0f
+                                    lastTouchedId = null
+                                },
+                                onDragCancel = {
+                                    dragAutoScrollVelocity = 0f
+                                    lastTouchedId = null
+                                },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    val y = change.position.y
+                                    val vpHeight = size.height.toFloat().coerceAtLeast(1f)
+                                    dragAutoScrollVelocity = when {
+                                        y < dragSelectEdgePx -> {
+                                            val strength = ((dragSelectEdgePx - y) / dragSelectEdgePx).coerceIn(0.15f, 1f)
+                                            26f * strength // reverseLayout=true: positive scroll moves up toward older msgs
+                                        }
+                                        y > vpHeight - dragSelectEdgePx -> {
+                                            val strength = ((y - (vpHeight - dragSelectEdgePx)) / dragSelectEdgePx).coerceIn(0.15f, 1f)
+                                            -26f * strength
+                                        }
+                                        else -> 0f
+                                    }
+                                    val hit = listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                                        y >= item.offset && y <= (item.offset + item.size)
+                                    }
+                                    val hitId = hit?.key as? Long
+                                    if (hitId != null && hitId != lastTouchedId) {
+                                        lastTouchedId = hitId
+                                        val next = if (selectingMode) {
+                                            selectedMessageIds + hitId
+                                        } else {
+                                            selectedMessageIds - hitId
+                                        }
+                                        if (next != selectedMessageIds) {
+                                            selectedMessageIds = next
+                                            dragSelectHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    }
+                                }
+                            )
+                        }
                         .testTag("messages_list")
                 ) {
                     items(
@@ -1776,10 +2023,21 @@ fun ChatDetailScreen(
                                 chatDayKey(msg.timestamp) != chatDayKey(olderMsg.timestamp)
                             )
                         val isVoiceActive = playingMessageId == msg.id
+                        val isRealSystemMsg = msg.isSystem || isLegacySystemControlMessage(msg)
                         Column(modifier = Modifier.fillMaxWidth()) {
                             if (showDateHeader) {
                                 ChatDateSeparatorPill(timestampSec = msg.timestamp)
                             }
+                            if (isRealSystemMsg) {
+                                ChatSystemMessagePill(
+                                    text = msg.text.ifBlank { "Системное сообщение" },
+                                    onClick = {
+                                        val jumpId = msg.replyTo?.messageId?.takeIf { it > 0L }
+                                            ?: if (msg.text.contains("закрепил", ignoreCase = true)) pinnedMessage?.id else null
+                                        if (jumpId != null) jumpToMessage(jumpId)
+                                    }
+                                )
+                            } else {
                             MessageBubbleRow(
                             message = msg,
                             textSizeSp = textSizeSp,
@@ -1796,6 +2054,7 @@ fun ChatDetailScreen(
                             showSenderAvatar = !msg.isOutgoing && (chat?.kind == ChatKind.GROUP || chat?.kind == ChatKind.SUPERGROUP),
                             isHighlighted = highlightedMessageId == msg.id,
                             isBotChat = chat?.isBot == true,
+                            isChannelChat = chat?.kind == ChatKind.CHANNEL,
                             isSelectionMode = selectedMessageIds.isNotEmpty(),
                             isSelected = msg.id in selectedMessageIds,
                             isCurrentUserOwner = isCurrentUserOwner,
@@ -1914,7 +2173,17 @@ fun ChatDetailScreen(
                                 Modifier
                             },
                             onPhotoClick = { path ->
-                                previewRemotePhotoUrl = path
+                                // Only group photos that belong to THIS specific message (album), never unrelated photos from the whole chat
+                                val msgPhotos = (if (msg.attachments.isNotEmpty()) msg.attachments else listOf(msg.media))
+                                    .mapNotNull { att ->
+                                        (att as? MessageMediaUi.Photo)?.let { p ->
+                                            p.localPath?.takeIf { File(it).exists() } ?: p.remoteUrl?.takeIf { it.isNotBlank() }
+                                        }
+                                    }
+                                    .distinct()
+                                val sources = if (path in msgPhotos) msgPhotos else listOf(path)
+                                val idx = sources.indexOf(path).coerceAtLeast(0)
+                                previewPhotoViewerState = sources to idx
                             },
                             onVideoClick = { path ->
                                 if (path.startsWith("http", ignoreCase = true)) {
@@ -2150,6 +2419,7 @@ fun ChatDetailScreen(
                         onRetryFailed = { onRetryFailedMessage(chatId, msg.id) },
                         onCancelFailed = { onCancelFailedMessage(chatId, msg.id) }
                     )
+                            }
                     }
                 }
 
@@ -2187,17 +2457,11 @@ fun ChatDetailScreen(
         }
 
         val isSelectionHeaderActive = selectedMessageIds.isNotEmpty()
-        val headerBgColor = when {
-            isSelectionHeaderActive -> Color.Transparent
-            visual.isGlassActive -> MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
-            visual.chatDesignStyle == ChatDesignStyle.MODERN -> MaterialTheme.colorScheme.surface.copy(alpha = 0.98f)
-            else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
-        }
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .background(headerBgColor)
+                .background(Color.Transparent)
                 .zIndex(2f)
                 .onSizeChanged { topOverlayHeightPx = it.height }
         ) {
@@ -2447,8 +2711,8 @@ fun ChatDetailScreen(
                         .background(
                             Brush.verticalGradient(
                                 listOf(
-                                    MaterialTheme.colorScheme.background.copy(alpha = 0.72f),
-                                    MaterialTheme.colorScheme.background.copy(alpha = 0.28f),
+                                    MaterialTheme.colorScheme.background.copy(alpha = 0.34f),
+                                    MaterialTheme.colorScheme.background.copy(alpha = 0.10f),
                                     Color.Transparent
                                 )
                             )
@@ -2908,30 +3172,119 @@ fun ChatDetailScreen(
             }
 
             if (pinnedMessage != null) {
+                val pinnedThumb = remember(pinnedMessage.id, pinnedMessage.media, pinnedMessage.attachments) {
+                    val mediaList = if (pinnedMessage.attachments.isNotEmpty()) pinnedMessage.attachments else listOf(pinnedMessage.media)
+                    mediaList.firstNotNullOfOrNull { att ->
+                        when (att) {
+                            is MessageMediaUi.Photo -> att.localPath?.takeIf { File(it).exists() } ?: att.remoteUrl
+                            is MessageMediaUi.Video -> att.thumbnailPath ?: att.localPath ?: att.remoteUrl
+                            is MessageMediaUi.Sticker -> att.remoteUrl ?: att.localPath
+                            else -> null
+                        }
+                    }
+                }
+                val pinnedTotal = pinnedMessages.size.coerceAtLeast(1)
+                val currentPinIdx = activePinnedIndex.coerceIn(0, pinnedTotal - 1)
+                val pinnedPreviewText = pinnedMessage.text.ifBlank { messageMediaPreviewLabel(pinnedMessage, strings) }
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.86f),
+                    border = BorderStroke(
+                        0.65.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)
+                    ),
+                    shadowElevation = 4.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { jumpToMessage(pinnedMessage.id) }
+                        .padding(horizontal = 10.dp, vertical = 2.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable {
+                            jumpToMessage(pinnedMessage.id)
+                            if (pinnedTotal > 1) {
+                                activePinnedIndex = if (currentPinIdx > 0) currentPinIdx - 1 else pinnedTotal - 1
+                            }
+                        }
                         .testTag("pinned_message_banner")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PushPin,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = pinnedMessage.text.ifBlank { messageMediaPreviewLabel(pinnedMessage, strings) },
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        // Telegram segmented vertical accent bar on the left
+                        val segments = pinnedTotal.coerceAtMost(4)
+                        val activeSeg = if (pinnedTotal <= 1) 0 else (currentPinIdx % segments)
+                        Column(
+                            modifier = Modifier.height(32.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            for (seg in 0 until segments) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .weight(1f)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (seg == activeSeg) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                                        )
+                                )
+                            }
+                        }
+                        if (!pinnedThumb.isNullOrBlank()) {
+                            AsyncImage(
+                                model = pinnedThumb,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = if (pinnedTotal > 1) {
+                                        "Закреплённое сообщение #${currentPinIdx + 1}"
+                                    } else {
+                                        "Закреплённое сообщение"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = pinnedPreviewText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = { onPinMessage(chatId, pinnedMessage.id) },
+                            modifier = Modifier.testTag("pinned_message_unpin_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = strings.unpin,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -3229,65 +3582,166 @@ fun ChatDetailScreen(
     }
 
     if (forwardSourceMessages.isNotEmpty()) {
-        AlertDialog(
+        var forwardSearchQuery by remember(forwardSourceMessages) { mutableStateOf("") }
+        val sortedForwardChats = remember(allChats, forwardSearchQuery) {
+            val q = forwardSearchQuery.trim()
+            val saved = allChats.filter { it.kind == ChatKind.SAVED_MESSAGES }
+            val others = allChats.filter { it.kind != ChatKind.SAVED_MESSAGES }
+            val combined = saved + others
+            if (q.isEmpty()) combined
+            else combined.filter { it.title.contains(q, ignoreCase = true) }
+        }
+        ModalBottomSheet(
             onDismissRequest = { forwardSourceMessages = emptyList() },
-            title = {
-                Text(
-                    if (forwardSourceMessages.size > 1) "${strings.forward} (${forwardSourceMessages.size})"
-                    else strings.forward
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = !forwardHideAuthor,
-                            onClick = { forwardHideAuthor = false },
-                            label = { Text("С автором") },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("forward_with_author_chip")
-                        )
-                        FilterChip(
-                            selected = forwardHideAuthor,
-                            onClick = { forwardHideAuthor = true },
-                            label = { Text("Без автора") },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("forward_without_author_chip")
-                        )
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f),
+            contentWindowInsets = { WindowInsets(0) }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (forwardSourceMessages.size > 1) "${strings.forward} (${forwardSourceMessages.size})"
+                        else strings.forward,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    TextButton(onClick = { forwardSourceMessages = emptyList() }) {
+                        Text(strings.cancel)
                     }
-                    LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
-                        items(allChats, key = { it.id }) { target ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        val ids = forwardSourceMessages.map { it.id }
-                                        onForwardMessages(target.id, chatId, ids, forwardHideAuthor)
-                                        forwardSourceMessages = emptyList()
-                                        selectedMessageIds = emptySet()
-                                    }
-                                    .padding(vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                FluxAvatar(title = target.title, localPath = target.avatarLocalPath, size = 38.dp)
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(target.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+
+                OutlinedTextField(
+                    value = forwardSearchQuery,
+                    onValueChange = { forwardSearchQuery = it },
+                    placeholder = { Text("Поиск чата...") },
+                    leadingIcon = { Icon(FluxIcons.Search, contentDescription = null, modifier = Modifier.size(19.dp)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("forward_search_input")
+                )
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 240.dp, max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    items(sortedForwardChats, key = { it.id }) { target ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    val ids = forwardSourceMessages.map { it.id }
+                                    onForwardMessages(target.id, chatId, ids, forwardHideAuthor)
+                                    forwardSourceMessages = emptyList()
+                                    selectedMessageIds = emptySet()
+                                }
+                                .padding(horizontal = 8.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FluxAvatar(
+                                title = target.title,
+                                localPath = target.avatarLocalPath,
+                                size = 44.dp,
+                                isSavedMessages = target.kind == ChatKind.SAVED_MESSAGES
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (target.kind == ChatKind.SAVED_MESSAGES) strings.savedMessages else target.title,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (target.lastMessagePreview.isNotBlank()) {
+                                    Text(
+                                        text = target.lastMessagePreview,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = FluxIcons.Send,
+                                contentDescription = strings.forward,
+                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Floating bottom Telegram author toggle pill
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = if (!forwardHideAuthor) MaterialTheme.colorScheme.primary else Color.Transparent,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .clickable { forwardHideAuthor = false }
+                                .testTag("forward_with_author_chip")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 10.dp)) {
+                                Text(
+                                    text = "С автором",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (!forwardHideAuthor) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = if (forwardHideAuthor) MaterialTheme.colorScheme.primary else Color.Transparent,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .clickable { forwardHideAuthor = true }
+                                .testTag("forward_without_author_chip")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 10.dp)) {
+                                Text(
+                                    text = "Без автора",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (forwardHideAuthor) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { forwardSourceMessages = emptyList() }) {
-                    Text(strings.cancel)
-                }
             }
-        )
+        }
     }
 
     if (showStickersSheet) {
@@ -3326,7 +3780,25 @@ fun ChatDetailScreen(
                 }
             },
             onPickContact = { showContactPicker = true },
-            onCreatePoll = { showPollDialog = true }
+            onCreatePoll = { showPollDialog = true },
+            onSendLocalFiles = { files, captionText ->
+                files.forEachIndexed { idx, file ->
+                    onSendEditedPhotoFile(
+                        chatId,
+                        file.absolutePath,
+                        if (idx == 0) captionText else "",
+                        false,
+                        selectedTopicId
+                    )
+                }
+            },
+            onCreatePollDirect = { question, options, isAnon, allowMulti ->
+                onSendPoll(chatId, question, options, isAnon, allowMulti)
+            },
+            onFetchContactsDirect = onFetchContacts,
+            onSelectContactDirect = { user ->
+                onSendContact(chatId, user, selectedTopicId)
+            }
         )
     }
 
@@ -3417,19 +3889,13 @@ fun ChatDetailScreen(
         )
     }
 
-    previewRemotePhotoUrl?.let { photoUrl ->
-        val gallerySources = remember(allChatPhotoPaths, photoUrl) {
-            if (photoUrl in allChatPhotoPaths) allChatPhotoPaths else listOf(photoUrl)
-        }
-        val initialIdx = remember(gallerySources, photoUrl) {
-            gallerySources.indexOf(photoUrl).coerceAtLeast(0)
-        }
+    previewPhotoViewerState?.let { (gallerySources, initialIdx) ->
         com.example.ui.components.FluxZoomablePhotoViewerDialog(
             photoSources = gallerySources,
-            initialIndex = initialIdx,
+            initialIndex = initialIdx.coerceIn(0, (gallerySources.size - 1).coerceAtLeast(0)),
             title = chat?.title.orEmpty(),
             closeContentDescription = strings.close,
-            onDismiss = { previewRemotePhotoUrl = null },
+            onDismiss = { previewPhotoViewerState = null },
             onSavePhoto = if (isCopyProtected) null else { src ->
                 onSaveUrlMedia(src, false)
             }
@@ -4009,6 +4475,7 @@ private fun MessageBubbleRow(
     showSenderAvatar: Boolean = showSenderName,
     isHighlighted: Boolean = false,
     isBotChat: Boolean = false,
+    isChannelChat: Boolean = false,
     isSelectionMode: Boolean = false,
     isSelected: Boolean = false,
     isCurrentUserOwner: Boolean = false,
@@ -5446,6 +5913,19 @@ private fun MessageBubbleRow(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
+                                if (isChannelChat && message.views > 0) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Visibility,
+                                        contentDescription = "Просмотры",
+                                        tint = Color.White.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = formatChannelViewsCount(message.views),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.88f)
+                                    )
+                                }
                                 Text(
                                     text = MaxUiHelpers.formatMessageTime(message.timestamp),
                                     style = MaterialTheme.typography.labelSmall,
@@ -5475,6 +5955,20 @@ private fun MessageBubbleRow(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            if (isChannelChat && message.views > 0) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Visibility,
+                                    contentDescription = "Просмотры",
+                                    tint = bubbleText.copy(alpha = 0.65f),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = formatChannelViewsCount(message.views),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = bubbleText.copy(alpha = 0.68f)
+                                )
+                                Spacer(modifier = Modifier.width(2.dp))
+                            }
                             if (message.isEdited) {
                                 Text(
                                     text = strings.editedLabel,
@@ -5521,35 +6015,98 @@ private fun MessageBubbleRow(
                 shape = RoundedCornerShape(22.dp),
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
             ) {
-                // Floating frosted reaction pill row inside menu
+                var reactionsExpanded by remember(showMenu) { mutableStateOf(false) }
+                // Floating frosted expandable reaction pill inside menu (Screenshot 13-15-35-072 style)
                 Surface(
                     shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
-                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f)),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f),
+                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.24f)),
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        listOf("👍", "❤️", "🔥", "😂", "😮", "😢").forEach { emoji ->
-                            val chosen = message.reactions.any { it.emoji == emoji && it.isChosen }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf("❤️", "👍", "🔥", "😂", "😮", "😢").forEach { emoji ->
+                                val chosen = message.reactions.any { it.emoji == emoji && it.isChosen }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (chosen) MaterialTheme.colorScheme.primary.copy(alpha = 0.24f) else Color.Transparent,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            showMenu = false
+                                            onToggleReaction(emoji, chosen)
+                                        }
+                                ) {
+                                    Text(
+                                        text = emoji,
+                                        fontSize = 21.sp,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
                             Surface(
                                 shape = CircleShape,
-                                color = if (chosen) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else Color.Transparent,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
                                 modifier = Modifier
+                                    .size(30.dp)
                                     .clip(CircleShape)
-                                    .clickable {
-                                        showMenu = false
-                                        onToggleReaction(emoji, chosen)
-                                    }
+                                    .clickable { reactionsExpanded = !reactionsExpanded }
+                                    .testTag("expand_reactions_button")
                             ) {
-                                Text(
-                                    text = emoji,
-                                    fontSize = 20.sp,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = FluxIcons.ChevronDown,
+                                        contentDescription = "Все реакции",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .graphicsLayer { rotationZ = if (reactionsExpanded) 180f else 0f }
+                                    )
+                                }
+                            }
+                        }
+                        if (reactionsExpanded) {
+                            val extendedReactions = remember {
+                                listOf(
+                                    "👎", "🥰", "👏", "😁", "🤔", "🤯",
+                                    "😱", "🤬", "🎉", "🤩", "🙏", "👌",
+                                    "💯", "🤣", "⚡", "🏆", "💔", "🍓",
+                                    "😍", "🤝", "✨", "🫡", "😴", "🤡"
                                 )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                extendedReactions.chunked(6).forEach { rowEmojis ->
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        rowEmojis.forEach { emoji ->
+                                            val chosen = message.reactions.any { it.emoji == emoji && it.isChosen }
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = if (chosen) MaterialTheme.colorScheme.primary.copy(alpha = 0.24f) else Color.Transparent,
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .clickable {
+                                                        showMenu = false
+                                                        onToggleReaction(emoji, chosen)
+                                                    }
+                                            ) {
+                                                Text(
+                                                    text = emoji,
+                                                    fontSize = 20.sp,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -5777,6 +6334,75 @@ private fun ChatDateSeparatorPill(timestampSec: Int) {
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+            )
+        }
+    }
+}
+
+private fun formatChannelViewsCount(count: Int): String = when {
+    count >= 1_000_000 -> {
+        val v = count / 1_000_000.0
+        val rounded = (v * 10.0).toInt() / 10.0
+        if (rounded % 1.0 == 0.0) "${rounded.toInt()}M" else "${rounded}M"
+    }
+    count >= 1_000 -> {
+        val v = count / 1_000.0
+        val rounded = (v * 10.0).toInt() / 10.0
+        if (rounded % 1.0 == 0.0) "${rounded.toInt()}K" else "${rounded}K"
+    }
+    else -> count.toString()
+}
+
+private fun isLegacySystemControlMessage(msg: MessageItemUi): Boolean {
+    if (msg.media !is MessageMediaUi.None || msg.attachments.isNotEmpty() || msg.inlineButtons.isNotEmpty()) return false
+    val t = msg.text.trim()
+    if (t.isEmpty() || t.length > 140) return false
+    return t == "Закрепил(а) сообщение" ||
+        t == "Открепил(а) сообщение" ||
+        t == "Покинул(а) чат" ||
+        t == "Присоединился(лась) по ссылке" ||
+        t == "Обновил(а) фото чата" ||
+        t == "Системное сообщение" ||
+        t == "Событие чата" ||
+        t.startsWith("Создал(а) чат") ||
+        t.startsWith("Добавил(а) участника") ||
+        t.startsWith("Удалил(а) участника") ||
+        t.startsWith("Изменил(а) название")
+}
+
+@Composable
+private fun ChatSystemMessagePill(
+    text: String,
+    onClick: () -> Unit = {}
+) {
+    val visual = LocalFluxVisualConfig.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = when {
+                visual.isGlassActive -> MaterialTheme.colorScheme.surface.copy(alpha = 0.62f)
+                visual.chatDesignStyle == ChatDesignStyle.MODERN -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.76f)
+                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.82f)
+            },
+            border = if (visual.isGlassActive) BorderStroke(0.75.dp, Color.White.copy(alpha = 0.28f)) else null,
+            shadowElevation = 0.dp,
+            modifier = Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .clickable(onClick = onClick)
+                .testTag("chat_system_message_pill")
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
             )
         }
     }

@@ -534,8 +534,12 @@ struct FluxTwoFactorSettingsView: View {
 
             Section("Управление 2FA") {
                 if !maxClient.twoFactorStatus.isEnabled {
-                    Button {
-                        openModal(.enable)
+                    NavigationLink {
+                        FluxCloudPasswordSetupView(palette: palette) {
+                            statusBanner = "Облачный пароль установлен"
+                            Task { await maxClient.fetchTwoFactorStatus() }
+                        }
+                        .environmentObject(maxClient)
                     } label: {
                         Label("Установить облачный пароль", systemImage: "key.fill")
                             .font(.subheadline.weight(.semibold))
@@ -691,6 +695,443 @@ struct FluxTwoFactorSettingsView: View {
                 } else {
                     statusBanner = "Настройки 2FA обновлены"
                     activeModal = nil
+                }
+            }
+        }
+    }
+}
+
+private struct FluxCloudPasswordSetupView: View {
+    @EnvironmentObject private var maxClient: FluxMaxClient
+    @Environment(\.dismiss) private var dismiss
+    let palette: FluxPalette
+    let onFinished: () -> Void
+
+    private enum WizardStep: Int, CaseIterable {
+        case password = 0
+        case confirmPassword = 1
+        case hint = 2
+        case email = 3
+        case emailCode = 4
+    }
+
+    @State private var step: WizardStep = .password
+    @State private var password = ""
+    @State private var confirmPassword = ""
+    @State private var hint = ""
+    @State private var email = ""
+    @State private var emailCode = ""
+    @State private var pendingTrackId = ""
+    @State private var expectedCodeLength = 6
+    @State private var showPassword = false
+    @State private var isBusy = false
+    @State private var errorMsg: String? = nil
+    @State private var resendCooldown = 0
+
+    private var minLen: Int {
+        max(6, maxClient.twoFactorStatus.minPasswordLength)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 20) {
+                VStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        ForEach(WizardStep.allCases, id: \.rawValue) { s in
+                            Capsule()
+                                .fill(s.rawValue <= step.rawValue ? palette.primary : Color.secondary.opacity(0.22))
+                                .frame(height: 4)
+                        }
+                    }
+                    Text("Шаг \(step.rawValue + 1) из \(WizardStep.allCases.count)")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+
+                ZStack {
+                    Circle()
+                        .fill(palette.primary.opacity(0.14))
+                        .frame(width: 74, height: 74)
+                    Image(systemName: stepIcon)
+                        .font(.system(size: 32, weight: .semibold))
+                        .foregroundStyle(palette.primary)
+                }
+                .padding(.top, 4)
+
+                VStack(spacing: 8) {
+                    Text(stepTitle)
+                        .font(.title3.bold())
+                        .multilineTextAlignment(.center)
+                    Text(stepSubtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(.horizontal, 8)
+
+                stepInputField
+
+                if let errorMsg, !errorMsg.isEmpty {
+                    Text(errorMsg)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                }
+
+                stepActionButtons
+            }
+            .padding(20)
+        }
+        .navigationTitle("Облачный пароль")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(step != .password)
+        .toolbar {
+            if step != .password {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button {
+                        goBackStep()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.left")
+                            Text("Назад")
+                        }
+                    }
+                    .disabled(isBusy)
+                }
+            }
+        }
+        .onAppear {
+            if email.isEmpty {
+                email = maxClient.twoFactorStatus.email
+            }
+        }
+        .task(id: resendCooldown) {
+            guard resendCooldown > 0 else { return }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            if resendCooldown > 0 {
+                resendCooldown -= 1
+            }
+        }
+    }
+
+    private var stepIcon: String {
+        switch step {
+        case .password: return "lock.fill"
+        case .confirmPassword: return "key.fill"
+        case .hint: return "text.bubble.fill"
+        case .email: return "envelope.badge.fill"
+        case .emailCode: return "checkmark.shield.fill"
+        }
+    }
+
+    private var stepTitle: String {
+        switch step {
+        case .password: return "Придумайте облачный пароль"
+        case .confirmPassword: return "Повторите пароль"
+        case .hint: return "Подсказка для пароля"
+        case .email: return "Почта для восстановления"
+        case .emailCode: return "Введите код с почты"
+        }
+    }
+
+    private var stepSubtitle: String {
+        switch step {
+        case .password:
+            return "Пароль будет запрашиваться при входе в MAX с нового устройства. Минимум \(minLen) символов."
+        case .confirmPassword:
+            return "Введите придуманный облачный пароль ещё раз, чтобы исключить опечатку."
+        case .hint:
+            return "Подсказка поможет вспомнить пароль, если вы его забудете. Не указывайте сам пароль."
+        case .email:
+            return "Мы отправим код подтверждения на указанный адрес. Почта понадобится для сброса пароля при утере."
+        case .emailCode:
+            return "Мы отправили \(expectedCodeLength)-значный код подтверждения на \(email.isEmpty ? "вашу почту" : email)."
+        }
+    }
+
+    @ViewBuilder
+    private var stepInputField: some View {
+        switch step {
+        case .password:
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    if showPassword {
+                        TextField("Облачный пароль", text: $password)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    } else {
+                        SecureField("Облачный пароль", text: $password)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    Button {
+                        showPassword.toggle()
+                    } label: {
+                        Image(systemName: showPassword ? "eye.slash" : "eye")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(14)
+                .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .onChange(of: password) { _ in errorMsg = nil }
+
+                Text("Символов: \(password.count) / мин. \(minLen)")
+                    .font(.caption)
+                    .foregroundStyle(password.count >= minLen ? palette.primary : .secondary)
+            }
+
+        case .confirmPassword:
+            HStack {
+                if showPassword {
+                    TextField("Повторите пароль", text: $confirmPassword)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } else {
+                    SecureField("Повторите пароль", text: $confirmPassword)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                Button {
+                    showPassword.toggle()
+                } label: {
+                    Image(systemName: showPassword ? "eye.slash" : "eye")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(14)
+            .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .onChange(of: confirmPassword) { _ in errorMsg = nil }
+
+        case .hint:
+            TextField("Подсказка (необязательно)", text: $hint)
+                .padding(14)
+                .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .onChange(of: hint) { _ in errorMsg = nil }
+
+        case .email:
+            TextField("name@example.com", text: $email)
+                .keyboardType(.emailAddress)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .padding(14)
+                .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .onChange(of: email) { _ in errorMsg = nil }
+
+        case .emailCode:
+            TextField(String(repeating: "0", count: expectedCodeLength), text: $emailCode)
+                .keyboardType(.numberPad)
+                .multilineTextAlignment(.center)
+                .font(.title2.bold().monospacedDigit())
+                .padding(14)
+                .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .onChange(of: emailCode) { newValue in
+                    let digits = newValue.filter(\.isNumber)
+                    if digits != newValue || digits.count > expectedCodeLength {
+                        emailCode = String(digits.prefix(expectedCodeLength))
+                    }
+                    errorMsg = nil
+                }
+        }
+    }
+
+    @ViewBuilder
+    private var stepActionButtons: some View {
+        VStack(spacing: 10) {
+            switch step {
+            case .password:
+                Button {
+                    if password.count < minLen {
+                        errorMsg = "Пароль должен содержать минимум \(minLen) символов"
+                        return
+                    }
+                    confirmPassword = ""
+                    errorMsg = nil
+                    withAnimation { step = .confirmPassword }
+                } label: {
+                    Text("Продолжить")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(palette.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .foregroundStyle(.white)
+                }
+
+            case .confirmPassword:
+                Button {
+                    if confirmPassword != password {
+                        errorMsg = "Пароли не совпадают"
+                        return
+                    }
+                    errorMsg = nil
+                    withAnimation { step = .hint }
+                } label: {
+                    Text("Продолжить")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(palette.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .foregroundStyle(.white)
+                }
+
+            case .hint:
+                Button {
+                    let trimmed = hint.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty && trimmed == password {
+                        errorMsg = "Подсказка не должна совпадать с паролем"
+                        return
+                    }
+                    errorMsg = nil
+                    withAnimation { step = .email }
+                } label: {
+                    Text("Продолжить")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(palette.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .foregroundStyle(.white)
+                }
+                Button("Пропустить") {
+                    hint = ""
+                    errorMsg = nil
+                    withAnimation { step = .email }
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.secondary)
+                .padding(.top, 4)
+
+            case .email:
+                Button {
+                    let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty {
+                        errorMsg = "Укажите почту или нажмите «Установить без почты»"
+                        return
+                    }
+                    submitEmailStep(trimmed)
+                } label: {
+                    Group {
+                        if isBusy {
+                            ProgressView().tint(.white)
+                        } else {
+                            Text("Отправить код на почту").font(.headline)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(palette.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .foregroundStyle(.white)
+                }
+                .disabled(isBusy)
+
+                Button("Установить без почты") {
+                    submitEmailStep("")
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.secondary)
+                .disabled(isBusy)
+                .padding(.top, 4)
+
+            case .emailCode:
+                Button {
+                    verifyCodeStep()
+                } label: {
+                    Group {
+                        if isBusy {
+                            ProgressView().tint(.white)
+                        } else {
+                            Text("Подтвердить и включить 2FA").font(.headline)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(
+                        emailCode.count >= 4 ? palette.primary : palette.primary.opacity(0.45),
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    )
+                    .foregroundStyle(.white)
+                }
+                .disabled(isBusy || emailCode.count < 4)
+
+                Button(resendCooldown > 0 ? "Отправить код повторно (\(resendCooldown)с)" : "Отправить код повторно") {
+                    submitEmailStep(email)
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(resendCooldown > 0 ? .secondary : palette.primary)
+                .disabled(isBusy || resendCooldown > 0)
+                .padding(.top, 4)
+            }
+        }
+    }
+
+    private func goBackStep() {
+        guard !isBusy else { return }
+        errorMsg = nil
+        withAnimation {
+            switch step {
+            case .password: dismiss()
+            case .confirmPassword: step = .password
+            case .hint: step = .confirmPassword
+            case .email: step = .hint
+            case .emailCode: step = .email
+            }
+        }
+    }
+
+    private func submitEmailStep(_ targetEmail: String) {
+        guard !isBusy else { return }
+        let cleanEmail = targetEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanEmail.isEmpty && (!cleanEmail.contains("@") || !cleanEmail.contains(".")) {
+            errorMsg = "Введите корректный адрес электронной почты"
+            return
+        }
+        isBusy = true
+        errorMsg = nil
+        Task {
+            let res = await maxClient.startTwoFactorSetup(
+                password: password,
+                hint: hint.trimmingCharacters(in: .whitespacesAndNewlines),
+                email: cleanEmail
+            )
+            await MainActor.run {
+                isBusy = false
+                if !res.ok {
+                    errorMsg = res.errorMessage ?? "Не удалось установить облачный пароль"
+                } else if res.requiresEmailCode {
+                    pendingTrackId = res.trackId
+                    expectedCodeLength = min(max(res.codeLength, 4), 8)
+                    email = res.email.isEmpty ? cleanEmail : res.email
+                    emailCode = ""
+                    resendCooldown = 60
+                    withAnimation { step = .emailCode }
+                } else {
+                    onFinished()
+                    dismiss()
+                }
+            }
+        }
+    }
+
+    private func verifyCodeStep() {
+        guard !isBusy else { return }
+        isBusy = true
+        errorMsg = nil
+        Task {
+            let err = await maxClient.verifyTwoFactorEmailCode(
+                trackId: pendingTrackId,
+                code: emailCode.trimmingCharacters(in: .whitespacesAndNewlines),
+                password: password,
+                hint: hint.trimmingCharacters(in: .whitespacesAndNewlines),
+                email: email.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+            await MainActor.run {
+                isBusy = false
+                if let err {
+                    errorMsg = err
+                } else {
+                    onFinished()
+                    dismiss()
                 }
             }
         }

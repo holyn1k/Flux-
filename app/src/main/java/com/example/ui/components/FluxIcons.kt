@@ -644,36 +644,103 @@ object FluxIcons {
         }
     }
 
-    /** Sleek speech bubble chat icon */
+    /** Crisp Telegram-style speech bubble chat icon */
     val ChatBubble: ImageVector by lazy {
         strokeIcon("ChatBubble", 1.85f) { sw ->
             strokePath(sw) {
-                moveTo(12f, 4.0f)
-                curveTo(16.7f, 4.0f, 20.4f, 7.35f, 20.4f, 11.55f)
-                curveTo(20.4f, 15.75f, 16.7f, 19.1f, 12f, 19.1f)
-                curveTo(10.65f, 19.1f, 9.38f, 18.82f, 8.25f, 18.32f)
-                lineTo(4.2f, 19.6f)
-                lineTo(5.35f, 16.05f)
-                curveTo(4.25f, 14.78f, 3.6f, 13.22f, 3.6f, 11.55f)
-                curveTo(3.6f, 7.35f, 7.3f, 4.0f, 12f, 4.0f)
+                moveTo(6.6f, 4.4f)
+                lineTo(17.4f, 4.4f)
+                curveTo(19.35f, 4.4f, 20.6f, 5.65f, 20.6f, 7.6f)
+                lineTo(20.6f, 14.4f)
+                curveTo(20.6f, 16.35f, 19.35f, 17.6f, 17.4f, 17.6f)
+                lineTo(9.4f, 17.6f)
+                lineTo(5.1f, 20.2f)
+                curveTo(4.65f, 20.45f, 4.15f, 20.1f, 4.25f, 19.6f)
+                lineTo(4.9f, 16.6f)
+                curveTo(3.95f, 15.95f, 3.4f, 15.2f, 3.4f, 14.4f)
+                lineTo(3.4f, 7.6f)
+                curveTo(3.4f, 5.65f, 4.65f, 4.4f, 6.6f, 4.4f)
+                close()
+            }
+            strokePath(1.65f) {
+                moveTo(7.8f, 9.5f)
+                lineTo(16.2f, 9.5f)
+            }
+            strokePath(1.65f) {
+                moveTo(7.8f, 13.0f)
+                lineTo(13.2f, 13.0f)
+            }
+        }
+    }
+
+    /** Filled Telegram-style speech bubble for active tab and action tiles */
+    val ChatBubbleFilled: ImageVector by lazy {
+        strokeIcon("ChatBubbleFilled") {
+            fillPath {
+                moveTo(6.6f, 4.2f)
+                lineTo(17.4f, 4.2f)
+                curveTo(19.45f, 4.2f, 20.8f, 5.55f, 20.8f, 7.6f)
+                lineTo(20.8f, 14.4f)
+                curveTo(20.8f, 16.45f, 19.45f, 17.8f, 17.4f, 17.8f)
+                lineTo(9.35f, 17.8f)
+                lineTo(4.85f, 20.45f)
+                curveTo(4.35f, 20.72f, 3.85f, 20.32f, 3.98f, 19.78f)
+                lineTo(4.7f, 16.75f)
+                curveTo(3.75f, 16.12f, 3.2f, 15.32f, 3.2f, 14.4f)
+                lineTo(3.2f, 7.6f)
+                curveTo(3.2f, 5.55f, 4.55f, 4.2f, 6.6f, 4.2f)
                 close()
             }
         }
     }
 
-    /** Filled speech bubble for action tiles and chat contact cards */
-    val ChatBubbleFilled: ImageVector by lazy {
-        strokeIcon("ChatBubbleFilled") {
-            fillPath {
-                moveTo(12f, 3.8f)
-                curveTo(16.8f, 3.8f, 20.6f, 7.25f, 20.6f, 11.55f)
-                curveTo(20.6f, 15.85f, 16.8f, 19.3f, 12f, 19.3f)
-                curveTo(10.6f, 19.3f, 9.25f, 19.0f, 8.1f, 18.48f)
-                lineTo(3.9f, 19.8f)
-                lineTo(5.15f, 16.1f)
-                curveTo(4.05f, 14.8f, 3.4f, 13.22f, 3.4f, 11.55f)
-                curveTo(3.4f, 7.25f, 7.2f, 3.8f, 12f, 3.8f)
+    /** Sleek rounded ID card icon for Digital ID */
+    val DigitalId: ImageVector by lazy {
+        strokeIcon("DigitalId", 1.85f) { sw ->
+            strokePath(sw) {
+                moveTo(4.6f, 5.2f)
+                lineTo(19.4f, 5.2f)
+                curveTo(20.6f, 5.2f, 21.4f, 6.0f, 21.4f, 7.2f)
+                lineTo(21.4f, 16.8f)
+                curveTo(21.4f, 18.0f, 20.6f, 18.8f, 19.4f, 18.8f)
+                lineTo(4.6f, 18.8f)
+                curveTo(3.4f, 18.8f, 2.6f, 18.0f, 2.6f, 16.8f)
+                lineTo(2.6f, 7.2f)
+                curveTo(2.6f, 6.0f, 3.4f, 5.2f, 4.6f, 5.2f)
                 close()
+            }
+            strokePath(1.65f) {
+                moveTo(8.3f, 8.8f)
+                arcTo(1.7f, 1.7f, 0f, true, true, 8.29f, 8.8f)
+                close()
+            }
+            strokePath(1.65f) {
+                moveTo(5.8f, 15.4f)
+                curveTo(6.1f, 13.7f, 7.1f, 13.0f, 8.3f, 13.0f)
+                curveTo(9.5f, 13.0f, 10.5f, 13.7f, 10.8f, 15.4f)
+            }
+            strokePath(1.65f) {
+                moveTo(13.2f, 9.6f)
+                lineTo(18.4f, 9.6f)
+            }
+            strokePath(1.65f) {
+                moveTo(13.2f, 13.0f)
+                lineTo(18.4f, 13.0f)
+            }
+            strokePath(1.65f) {
+                moveTo(13.2f, 15.6f)
+                lineTo(16.4f, 15.6f)
+            }
+        }
+    }
+
+    /** Downward chevron for expandable reaction trays */
+    val ExpandMore: ImageVector by lazy {
+        strokeIcon("ExpandMore", 2.0f) { sw ->
+            strokePath(sw) {
+                moveTo(6.4f, 9.2f)
+                lineTo(12.0f, 14.8f)
+                lineTo(17.6f, 9.2f)
             }
         }
     }

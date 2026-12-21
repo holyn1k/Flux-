@@ -453,8 +453,33 @@ object MaxMappers {
             canWrite = canWrite,
             lastSeenSeconds = if (allowPresence) (peerUser?.lastSeenSeconds ?: 0L) else 0L,
             noForwards = noForwards,
-            isSubscribed = isSubscribed
+            isSubscribed = isSubscribed,
+            lastMessageThumbUrl = extractPreviewThumbUrl(parsedLastMsg)
         )
+    }
+
+    fun extractPreviewThumbUrl(msg: MaxMessage?): String? {
+        if (msg == null) return null
+        for (att in msg.attachments) {
+            when (att) {
+                is MaxAttachment.Photo -> {
+                    val u = att.localPath?.takeIf { it.isNotBlank() } ?: att.url?.takeIf { it.isNotBlank() }
+                    if (u != null) return u
+                }
+                is MaxAttachment.Video -> {
+                    val u = att.thumbUrl?.takeIf { it.isNotBlank() }
+                        ?: att.localPath?.takeIf { it.isNotBlank() }
+                        ?: att.url?.takeIf { it.isNotBlank() }
+                    if (u != null) return u
+                }
+                is MaxAttachment.Sticker -> {
+                    val u = att.url?.takeIf { it.isNotBlank() }
+                    if (u != null) return u
+                }
+                else -> Unit
+            }
+        }
+        return null
     }
 
     fun formatMessagePreview(msg: MaxMessage): String {
@@ -641,13 +666,36 @@ object MaxMappers {
             attachments = attachments.filterNot { it is MaxAttachment.Photo }
         }
 
+        val rawAttaches = obj.arr("attaches")
+        val hasControlAttach = rawAttaches?.any { el ->
+            val t = el.asObjOrNull()?.let { it.str("_type") ?: it.str("type") }?.uppercase().orEmpty()
+            t == "CONTROL"
+        } == true
+        val rawMsgType = (obj.str("type") ?: obj.str("_type"))?.uppercase().orEmpty()
+        val isSystemMessage = hasControlAttach || rawMsgType in setOf("SYSTEM", "CONTROL", "SERVICE")
+
         // Extract human-readable text for CONTROL, SHARE, STORY, PRESENT, APP, or other server attachments
         // so messages never render as blank empty bubbles with only a timestamp.
-        if (text.isBlank() && attachments.isEmpty()) {
-            val fallbackAttachText = extractFallbackTextFromAttaches(obj.arr("attaches"), usersById)
+        if (hasControlAttach) {
+            val controlText = extractFallbackTextFromAttaches(
+                arr = rawAttaches,
+                usersById = usersById,
+                actorName = senderName,
+                isActorMe = senderId == myUserId && myUserId != 0L
+            )
+            if (controlText.isNotBlank()) {
+                text = controlText
+            }
+        } else if (text.isBlank() && attachments.isEmpty()) {
+            val fallbackAttachText = extractFallbackTextFromAttaches(
+                arr = rawAttaches,
+                usersById = usersById,
+                actorName = senderName,
+                isActorMe = senderId == myUserId && myUserId != 0L
+            )
                 .ifBlank {
                     obj.obj("link")?.obj("message")?.arr("attaches")?.let {
-                        extractFallbackTextFromAttaches(it, usersById)
+                        extractFallbackTextFromAttaches(it, usersById, senderName, senderId == myUserId && myUserId != 0L)
                     }.orEmpty()
                 }
             if (fallbackAttachText.isNotBlank()) {
@@ -657,7 +705,7 @@ object MaxMappers {
             }
         } else if (text.isBlank()) {
             // Even when a SHARE attach accompanies a Photo preview, preserve its title/url if text is empty
-            val shareText = extractShareTextFromAttaches(obj.arr("attaches"))
+            val shareText = extractShareTextFromAttaches(rawAttaches)
             if (shareText.isNotBlank()) {
                 text = shareText
             }
@@ -665,7 +713,14 @@ object MaxMappers {
 
         val reactions = parseReactions(obj.obj("reactionInfo") ?: obj.obj("reactions"))
         val statsObj = obj.obj("stats") ?: obj.obj("stat")
-        val views = statsObj?.intOrNull("views") ?: obj.intOrNull("views") ?: 0
+        val views = statsObj?.intOrNull("views")
+            ?: statsObj?.intOrNull("viewsCount")
+            ?: statsObj?.intOrNull("viewCount")
+            ?: statsObj?.intOrNull("count")
+            ?: obj.intOrNull("views")
+            ?: obj.intOrNull("viewsCount")
+            ?: obj.intOrNull("viewCount")
+            ?: 0
         val threadObj = obj.obj("thread")
             ?: obj.obj("comments")
             ?: obj.obj("commentInfo")
@@ -713,7 +768,7 @@ object MaxMappers {
             isEdited = isEdited,
             isRead = obj.boolOrNull("read") ?: false,
             isPinned = obj.boolOrNull("pinned") ?: false,
-            views = views,
+            views = views.coerceAtLeast(0),
             forwardedFrom = forwardedFrom,
             forwardedFromUserId = forwardedFromUserId,
             forwardedFromChatId = forwardedFromChatId,
@@ -728,7 +783,8 @@ object MaxMappers {
             commentThreadId = commentThreadId,
             isScheduled = scheduledAtSec > 0L,
             scheduledAtSec = scheduledAtSec,
-            timestampMs = timeMs
+            timestampMs = timeMs,
+            isSystem = isSystemMessage
         )
     }
 
@@ -1340,8 +1396,23 @@ object MaxMappers {
         return ""
     }
 
-    private fun extractFallbackTextFromAttaches(arr: JsonArray?, usersById: Map<Long, MaxUser>): String {
+    private fun extractFallbackTextFromAttaches(
+        arr: JsonArray?,
+        usersById: Map<Long, MaxUser>,
+        actorName: String = "",
+        isActorMe: Boolean = false
+    ): String {
         if (arr == null) return ""
+        val actorPrefix = when {
+            isActorMe -> "Вы"
+            actorName.isNotBlank() && actorName != "Пользователь" -> actorName
+            else -> ""
+        }
+        fun withActor(verbMe: String, verbOther: String): String = when {
+            isActorMe -> "Вы $verbMe"
+            actorPrefix.isNotBlank() -> "$actorPrefix $verbOther"
+            else -> verbOther.replaceFirstChar { it.uppercase() }
+        }
         val parts = mutableListOf<String>()
         for (el in arr) {
             val obj = el.asObjOrNull() ?: continue
@@ -1355,15 +1426,23 @@ object MaxMappers {
                         ?: 0L
                     val targetName = usersById[uid]?.fullName?.takeIf { it.isNotBlank() }
                     val controlText = when (event) {
-                        "NEW", "CREATE", "CHAT_CREATED" -> if (title.isNotBlank()) "Создал(а) чат «$title»" else "Создал(а) чат"
-                        "ADD" -> if (targetName != null) "Добавил(а) участника: $targetName" else "Добавил(а) участника"
-                        "REMOVE" -> if (targetName != null) "Удалил(а) участника: $targetName" else "Удалил(а) участника"
-                        "LEAVE" -> "Покинул(а) чат"
-                        "JOIN_BY_LINK", "JOIN" -> "Присоединился(лась) по ссылке"
-                        "TITLE" -> if (title.isNotBlank()) "Изменил(а) название на «$title»" else "Изменил(а) название чата"
-                        "ICON", "PHOTO" -> "Обновил(а) фото чата"
-                        "PIN_MESSAGE", "PIN" -> "Закрепил(а) сообщение"
-                        "UNPIN_MESSAGE", "UNPIN" -> "Открепил(а) сообщение"
+                        "NEW", "CREATE", "CHAT_CREATED" ->
+                            if (title.isNotBlank()) withActor("создали чат «$title»", "создал(а) чат «$title»")
+                            else withActor("создали чат", "создал(а) чат")
+                        "ADD" ->
+                            if (targetName != null) withActor("добавили $targetName", "добавил(а) $targetName")
+                            else withActor("добавили участника", "добавил(а) участника")
+                        "REMOVE" ->
+                            if (targetName != null) withActor("удалили $targetName", "удалил(а) $targetName")
+                            else withActor("удалили участника", "удалил(а) участника")
+                        "LEAVE" -> withActor("покинули чат", "покинул(а) чат")
+                        "JOIN_BY_LINK", "JOIN" -> withActor("присоединились по ссылке", "присоединился(лась) по ссылке")
+                        "TITLE" ->
+                            if (title.isNotBlank()) withActor("изменили название на «$title»", "изменил(а) название на «$title»")
+                            else withActor("изменили название чата", "изменил(а) название чата")
+                        "ICON", "PHOTO" -> withActor("обновили фото чата", "обновил(а) фото чата")
+                        "PIN_MESSAGE", "PIN" -> withActor("закрепили сообщение", "закрепил(а) сообщение")
+                        "UNPIN_MESSAGE", "UNPIN" -> withActor("открепили сообщение", "открепил(а) сообщение")
                         "HELLO", "SYSTEM" -> obj.str("message") ?: obj.str("text") ?: "Системное сообщение"
                         "CALL" -> "Звонок в чате"
                         else -> obj.str("message") ?: obj.str("text") ?: title.ifBlank { "Событие чата" }

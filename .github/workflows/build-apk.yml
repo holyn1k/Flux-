@@ -55,10 +55,21 @@ jobs:
           gradle-version: "9.3.1"
 
       - name: Prepare debug keystore and .env
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         shell: bash
         run: |
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ] && [ ! -s debug.keystore ]; then
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > debug.keystore || rm -f debug.keystore
+          fi
           if [ -f debug.keystore.base64 ] && [ ! -s debug.keystore ]; then
-            tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
+            tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
+          fi
+          if [ -s debug.keystore ]; then
+            if ! keytool -list -keystore debug.keystore -storepass android >/dev/null 2>&1; then
+              echo "Warning: decoded debug.keystore failed keytool validation, regenerating..."
+              rm -f debug.keystore
+            fi
           fi
           if [ ! -s debug.keystore ]; then
             echo "Generating debug.keystore via keytool..."

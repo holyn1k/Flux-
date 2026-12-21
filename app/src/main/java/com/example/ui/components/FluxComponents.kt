@@ -539,10 +539,22 @@ fun FluxAvatar(
             Modifier.fillMaxSize()
         }
 
-        Box(
-            modifier = ringModifier
+        val savedTelegramBlueBrush = remember {
+            Brush.linearGradient(
+                listOf(Color(0xFF4CA8F5), Color(0xFF2481CC))
+            )
+        }
+        val baseModifier = if (isSavedMessages) {
+            ringModifier
                 .clip(CircleShape)
-                .background(if (isSavedMessages) MaterialTheme.colorScheme.primary else fallbackBg),
+                .background(savedTelegramBlueBrush)
+        } else {
+            ringModifier
+                .clip(CircleShape)
+                .background(fallbackBg)
+        }
+        Box(
+            modifier = baseModifier,
             contentAlignment = Alignment.Center
         ) {
             val context = LocalContext.current
@@ -560,12 +572,12 @@ fun FluxAvatar(
                 }
             }
             when {
-                isSavedMessages -> {
+                isSavedMessages && resolvedAvatarModel == null -> {
                     Icon(
                         imageVector = Icons.Rounded.Bookmark,
                         contentDescription = title,
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(size * 0.48f)
+                        tint = Color.White,
+                        modifier = Modifier.size(size * 0.50f)
                     )
                 }
                 resolvedAvatarModel != null -> {
