@@ -375,7 +375,7 @@ fun ProfileDetailScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text(
+                                    com.example.ui.components.AppleEmojiText(
                                         text = resolvedTitle,
                                         style = MaterialTheme.typography.headlineSmall,
                                         fontWeight = FontWeight.Bold,
@@ -470,7 +470,7 @@ fun ProfileDetailScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text(
+                                    com.example.ui.components.AppleEmojiText(
                                         text = resolvedTitle,
                                         style = MaterialTheme.typography.headlineSmall,
                                         fontWeight = FontWeight.Bold,

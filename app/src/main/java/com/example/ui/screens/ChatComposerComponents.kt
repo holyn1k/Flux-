@@ -134,11 +134,18 @@ import com.example.data.MaxUiHelpers
 import com.example.data.StickerItemUi
 import com.example.data.StickerSetUi
 import com.example.localization.FluxStrings
+import android.content.ContentUris
+import android.content.Context
+import android.net.Uri
+import android.provider.MediaStore
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import com.example.ui.components.FluxIcons
 import com.example.ui.theme.LocalFluxVisualConfig
 import com.flux.shared.gif.FluxGifService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 private enum class AttachSheetTab(val id: String, val label: String) {
@@ -147,6 +154,193 @@ private enum class AttachSheetTab(val id: String, val label: String) {
     LOCATION("location", "Место"),
     POLL("poll", "Опрос"),
     CONTACT("contact", "Контакт")
+}
+
+data class AttachGalleryItem(
+    val id: String,
+    val model: Any,
+    val contentUri: Uri? = null,
+    val file: File? = null,
+    val isVideo: Boolean = false,
+    val durationMs: Long = 0L,
+    val modifiedMs: Long = 0L
+)
+
+object FluxRecentGalleryStore {
+    private const val PREFS_NAME = "flux_recent_gallery_v1"
+    private const val KEY_ENTRIES = "entries"
+    private const val MAX_ITEMS = 48
+
+    fun recordUri(context: Context, uri: Uri, isVideo: Boolean = false) {
+        runCatching {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val entry = "${if (isVideo) "V" else "I"}|U|${System.currentTimeMillis()}|$uri"
+            saveEntry(prefs, entry, uri.toString())
+        }
+    }
+
+    fun recordFile(context: Context, file: File, isVideo: Boolean = false) {
+        if (!file.exists() || file.length() <= 0L) return
+        runCatching {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val entry = "${if (isVideo) "V" else "I"}|F|${System.currentTimeMillis()}|${file.absolutePath}"
+            saveEntry(prefs, entry, file.absolutePath)
+        }
+    }
+
+    private fun saveEntry(prefs: android.content.SharedPreferences, newEntry: String, dedupKey: String) {
+        val current = prefs.getString(KEY_ENTRIES, "").orEmpty()
+            .split("\n")
+            .filter { it.isNotBlank() && !it.endsWith("|$dedupKey") }
+        val updated = (listOf(newEntry) + current).take(MAX_ITEMS).joinToString("\n")
+        prefs.edit().putString(KEY_ENTRIES, updated).apply()
+    }
+
+    fun loadGalleryItems(context: Context): List<AttachGalleryItem> {
+        val items = mutableListOf<AttachGalleryItem>()
+        val seenIds = HashSet<String>()
+
+        // 1. Zero-permission MediaStore query (returns all accessible media owned/shared on device)
+        fun queryMediaStore(collection: Uri, isVideo: Boolean) {
+            runCatching {
+                val projection = if (isVideo) {
+                    arrayOf(
+                        MediaStore.MediaColumns._ID,
+                        MediaStore.MediaColumns.DATE_MODIFIED,
+                        MediaStore.Video.VideoColumns.DURATION
+                    )
+                } else {
+                    arrayOf(
+                        MediaStore.MediaColumns._ID,
+                        MediaStore.MediaColumns.DATE_MODIFIED
+                    )
+                }
+                context.contentResolver.query(
+                    collection,
+                    projection,
+                    null,
+                    null,
+                    "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                    val dateCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                    val durCol = if (isVideo) cursor.getColumnIndex(MediaStore.Video.VideoColumns.DURATION) else -1
+                    var count = 0
+                    while (cursor.moveToNext() && count < 40) {
+                        if (idCol < 0) break
+                        val rowId = cursor.getLong(idCol)
+                        val contentUri = ContentUris.withAppendedId(collection, rowId)
+                        val key = contentUri.toString()
+                        if (seenIds.add(key)) {
+                            val modMs = if (dateCol >= 0) cursor.getLong(dateCol) * 1000L else 0L
+                            val durMs = if (durCol >= 0) cursor.getLong(durCol).coerceAtLeast(0L) else 0L
+                            items.add(
+                                AttachGalleryItem(
+                                    id = key,
+                                    model = contentUri,
+                                    contentUri = contentUri,
+                                    isVideo = isVideo,
+                                    durationMs = durMs,
+                                    modifiedMs = modMs
+                                )
+                            )
+                            count++
+                        }
+                    }
+                }
+            }
+        }
+        queryMediaStore(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, isVideo = false)
+        queryMediaStore(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, isVideo = true)
+
+        // 2. Persisted recent picks from Android Photo Picker / in-app editor
+        runCatching {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.getString(KEY_ENTRIES, "").orEmpty()
+                .split("\n")
+                .filter { it.isNotBlank() }
+                .forEach { raw ->
+                    val parts = raw.split("|", limit = 4)
+                    if (parts.size == 4) {
+                        val isVid = parts[0] == "V"
+                        val kind = parts[1]
+                        val ts = parts[2].toLongOrNull() ?: 0L
+                        val target = parts[3]
+                        if (kind == "F") {
+                            val f = File(target)
+                            if (f.exists() && f.length() > 1_024L && seenIds.add(f.absolutePath)) {
+                                items.add(
+                                    AttachGalleryItem(
+                                        id = f.absolutePath,
+                                        model = f,
+                                        file = f,
+                                        isVideo = isVid,
+                                        modifiedMs = maxOf(ts, f.lastModified())
+                                    )
+                                )
+                            }
+                        } else if (kind == "U" && seenIds.add(target)) {
+                            val uri = Uri.parse(target)
+                            val readable = runCatching {
+                                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+                            }.getOrDefault(false)
+                            if (readable) {
+                                items.add(
+                                    AttachGalleryItem(
+                                        id = target,
+                                        model = uri,
+                                        contentUri = uri,
+                                        isVideo = isVid,
+                                        modifiedMs = ts
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+        }
+
+        // 3. App-scoped cached/downloaded photos & videos
+        val dirs = listOfNotNull(
+            context.cacheDir,
+            File(context.cacheDir, "media"),
+            File(context.filesDir, "media"),
+            File(context.filesDir, "flux_media"),
+            File(context.filesDir, "downloads"),
+            context.filesDir
+        ).distinctBy { it.absolutePath }
+        val imgExts = setOf("jpg", "jpeg", "png", "webp")
+        val vidExts = setOf("mp4", "mov", "webm")
+        dirs.forEach { d ->
+            runCatching {
+                d.listFiles()
+                    ?.filter { f ->
+                        val ext = f.extension.lowercase()
+                        f.isFile &&
+                            f.length() > 4_096L &&
+                            (ext in imgExts || ext in vidExts) &&
+                            !f.name.startsWith("avatar_") &&
+                            !f.name.startsWith("voice_") &&
+                            !f.name.startsWith("sticker_")
+                    }
+                    ?.forEach { f ->
+                        if (seenIds.add(f.absolutePath)) {
+                            items.add(
+                                AttachGalleryItem(
+                                    id = f.absolutePath,
+                                    model = f,
+                                    file = f,
+                                    isVideo = f.extension.lowercase() in vidExts,
+                                    modifiedMs = f.lastModified()
+                                )
+                            )
+                        }
+                    }
+            }
+        }
+
+        return items.sortedByDescending { it.modifiedMs }.take(48)
+    }
 }
 
 /**
@@ -160,47 +354,30 @@ fun ChatAttachmentModalSheet(
     strings: FluxStrings,
     onDismiss: () -> Unit,
     onPickMedia: () -> Unit,
-    onRecordVideoNote: () -> Unit,
+    onRecordVideoNote: () -> Unit = {},
     onPickDocument: () -> Unit,
     onPickAudio: () -> Unit,
     onPickLocation: () -> Unit,
     onPickContact: () -> Unit,
     onCreatePoll: () -> Unit,
     onSendLocalFiles: ((List<File>, String) -> Unit)? = null,
+    onSendGalleryItems: ((List<AttachGalleryItem>, String) -> Unit)? = null,
     onCreatePollDirect: ((question: String, options: List<String>, isAnonymous: Boolean, allowMultiple: Boolean) -> Unit)? = null,
     onFetchContactsDirect: (suspend () -> List<com.example.data.UserProfileUi>)? = null,
     onSelectContactDirect: ((com.example.data.UserProfileUi) -> Unit)? = null
 ) {
     val context = LocalContext.current
     var activeTab by remember { mutableStateOf(AttachSheetTab.GALLERY) }
-    var selectedPhotos by remember { mutableStateOf<List<File>>(emptyList()) }
+    var selectedGalleryItems by remember { mutableStateOf<List<AttachGalleryItem>>(emptyList()) }
     var photoCaption by remember { mutableStateOf("") }
+    var galleryItems by remember { mutableStateOf<List<AttachGalleryItem>>(emptyList()) }
+    var galleryLoaded by remember { mutableStateOf(false) }
 
-    // Recent local photos already stored in app cache/files (zero broad storage permissions!)
-    val recentMediaFiles = remember(context) {
-        val dirs = listOfNotNull(
-            context.cacheDir,
-            File(context.cacheDir, "media"),
-            File(context.filesDir, "media"),
-            File(context.filesDir, "flux_media"),
-            context.filesDir
-        ).distinctBy { it.absolutePath }
-        val imgExts = setOf("jpg", "jpeg", "png", "webp")
-        dirs.flatMap { d ->
-            runCatching {
-                d.listFiles()
-                    ?.filter { f ->
-                        f.isFile &&
-                            f.length() > 4_096L &&
-                            f.extension.lowercase() in imgExts &&
-                            !f.name.startsWith("avatar_")
-                    }
-                    .orEmpty()
-            }.getOrDefault(emptyList())
+    LaunchedEffect(context) {
+        galleryItems = withContext(Dispatchers.IO) {
+            FluxRecentGalleryStore.loadGalleryItems(context)
         }
-            .distinctBy { it.absolutePath }
-            .sortedByDescending { it.lastModified() }
-            .take(36)
+        galleryLoaded = true
     }
 
     val recentDocFiles = remember(context) {
@@ -298,45 +475,7 @@ fun ChatAttachmentModalSheet(
                                     .fillMaxWidth()
                                     .heightIn(min = 210.dp, max = 300.dp)
                             ) {
-                                // Tile 1: Camera / Video circle
-                                item(key = "tile_camera") {
-                                    Surface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(106.dp)
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .clickable {
-                                                onDismiss()
-                                                onRecordVideoNote()
-                                            }
-                                            .testTag("attach_tile_videonote")
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.fillMaxSize().padding(8.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = FluxIcons.Camera,
-                                                contentDescription = "Камера",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(28.dp)
-                                            )
-                                            Spacer(modifier = Modifier.height(6.dp))
-                                            Text(
-                                                text = "Кружок",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
-                                }
-
-                                // Tile 2: Open system Android Photo Picker (zero storage permission)
+                                // Tile 1: Open system Android Photo Picker (zero broad storage permissions)
                                 item(key = "tile_picker") {
                                     Surface(
                                         shape = RoundedCornerShape(16.dp),
@@ -374,10 +513,11 @@ fun ChatAttachmentModalSheet(
                                     }
                                 }
 
-                                // Recent local media thumbnails with circular checkboxes
-                                items(recentMediaFiles, key = { it.absolutePath }) { file ->
-                                    val selIndex = selectedPhotos.indexOfFirst { it.absolutePath == file.absolutePath }
+                                // Immediate gallery & recent media thumbnails with numbered circular badges
+                                items(galleryItems, key = { it.id }) { item ->
+                                    val selIndex = selectedGalleryItems.indexOfFirst { it.id == item.id }
                                     val isSelected = selIndex >= 0
+                                    val canSendDirectly = onSendGalleryItems != null || (onSendLocalFiles != null && item.file != null)
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -385,11 +525,13 @@ fun ChatAttachmentModalSheet(
                                             .clip(RoundedCornerShape(16.dp))
                                             .background(MaterialTheme.colorScheme.surfaceVariant)
                                             .clickable {
-                                                if (onSendLocalFiles != null) {
-                                                    selectedPhotos = if (isSelected) {
-                                                        selectedPhotos.filterNot { it.absolutePath == file.absolutePath }
+                                                if (canSendDirectly) {
+                                                    selectedGalleryItems = if (isSelected) {
+                                                        selectedGalleryItems.filterNot { it.id == item.id }
+                                                    } else if (selectedGalleryItems.size < 10) {
+                                                        selectedGalleryItems + item
                                                     } else {
-                                                        selectedPhotos + file
+                                                        selectedGalleryItems
                                                     }
                                                 } else {
                                                     onDismiss()
@@ -398,14 +540,36 @@ fun ChatAttachmentModalSheet(
                                             }
                                     ) {
                                         AsyncImage(
-                                            model = file,
-                                            contentDescription = "Недавнее фото",
+                                            model = item.model,
+                                            contentDescription = if (item.isVideo) "Видео из галереи" else "Фото из галереи",
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .scale(if (isSelected) 0.92f else 1f)
                                         )
-                                        // Circular Telegram-style selection check
+                                        if (item.isVideo) {
+                                            val totalSec = (item.durationMs / 1000L).toInt().coerceAtLeast(0)
+                                            val durLabel = if (totalSec > 0) {
+                                                String.format("%d:%02d", totalSec / 60, totalSec % 60)
+                                            } else {
+                                                "Видео"
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = Color.Black.copy(alpha = 0.62f),
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomStart)
+                                                    .padding(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = durLabel,
+                                                    color = Color.White,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
                                         Box(
                                             modifier = Modifier
                                                 .align(Alignment.TopEnd)
@@ -436,9 +600,48 @@ fun ChatAttachmentModalSheet(
                                         }
                                     }
                                 }
+
+                                if (galleryLoaded && galleryItems.size < 4) {
+                                    item(key = "tile_more_device_gallery", span = { GridItemSpan(3) }) {
+                                        Surface(
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .clickable {
+                                                    onDismiss()
+                                                    onPickMedia()
+                                                }
+                                                .testTag("attach_pick_device_gallery_banner")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = FluxIcons.Gallery,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                                Text(
+                                                    text = "Выбрать фото и видео из галереи устройства",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
-                            if (selectedPhotos.isNotEmpty() && onSendLocalFiles != null) {
+                            if (selectedGalleryItems.isNotEmpty() && (onSendGalleryItems != null || onSendLocalFiles != null)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -454,15 +657,22 @@ fun ChatAttachmentModalSheet(
                                     )
                                     Button(
                                         onClick = {
-                                            val chosen = selectedPhotos
+                                            val chosen = selectedGalleryItems
                                             val cap = photoCaption.trim()
                                             onDismiss()
-                                            onSendLocalFiles(chosen, cap)
+                                            if (onSendGalleryItems != null) {
+                                                onSendGalleryItems(chosen, cap)
+                                            } else {
+                                                val files = chosen.mapNotNull { it.file }
+                                                if (files.isNotEmpty()) {
+                                                    onSendLocalFiles?.invoke(files, cap)
+                                                }
+                                            }
                                         },
                                         shape = CircleShape,
                                         modifier = Modifier.testTag("attach_send_selected_photos")
                                     ) {
-                                        Text("Отправить (${selectedPhotos.size})")
+                                        Text("Отправить (${selectedGalleryItems.size})")
                                     }
                                 }
                             }
@@ -1072,7 +1282,10 @@ fun EmojiStickersGifSheet(
                                         .clickable { onInsertEmoji(emoji) },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(text = emoji, fontSize = 24.sp)
+                                    com.example.ui.components.AppleEmojiIcon(
+                                        emoji = emoji,
+                                        size = 28.dp
+                                    )
                                 }
                             }
                         }

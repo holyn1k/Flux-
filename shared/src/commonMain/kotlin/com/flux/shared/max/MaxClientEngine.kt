@@ -12064,19 +12064,19 @@ class MaxClientEngine {
                 add(buildJsonObject {
                     put("botId", JsonPrimitive(targetBotId))
                     if (extractedStartParam.isNotBlank()) put("startParam", JsonPrimitive(extractedStartParam))
+                })
+                add(buildJsonObject {
+                    put("botId", JsonPrimitive(targetBotId))
+                    if (extractedStartParam.isNotBlank()) put("startParam", JsonPrimitive(extractedStartParam))
+                    if (safeDirect.isNotBlank()) put("url", JsonPrimitive(safeDirect))
+                    put("platform", JsonPrimitive(platform))
+                })
+                add(buildJsonObject {
+                    put("botId", JsonPrimitive(targetBotId))
+                    if (extractedStartParam.isNotBlank()) put("startParam", JsonPrimitive(extractedStartParam))
                     if (safeDirect.isNotBlank()) put("url", JsonPrimitive(safeDirect))
                     put("platform", JsonPrimitive(platform))
                     put("deviceId", JsonPrimitive(sessionDeviceId))
-                })
-                add(buildJsonObject {
-                    put("botId", JsonPrimitive(targetBotId))
-                    if (extractedStartParam.isNotBlank()) put("startParam", JsonPrimitive(extractedStartParam))
-                    if (safeDirect.isNotBlank()) put("url", JsonPrimitive(safeDirect))
-                    put("platform", JsonPrimitive(platform))
-                })
-                add(buildJsonObject {
-                    put("botId", JsonPrimitive(targetBotId))
-                    if (extractedStartParam.isNotBlank()) put("startParam", JsonPrimitive(extractedStartParam))
                 })
                 if (isDirectBotDialog && chatId != 0L) {
                     add(buildJsonObject {
@@ -12176,10 +12176,13 @@ class MaxClientEngine {
         val knownMatchUser = usersById.values.firstOrNull { u ->
             val un = u.username.lowercase()
             val fn = u.fullName.lowercase()
+            val wa = u.webAppUrl.orEmpty().lowercase()
             (botUserId > 0L && u.id == botUserId) ||
                 un == "digitalid_bot" || un == "digital_id_bot" || un == "digitalid" ||
+                un == "digital-id" || un == "digital_id" ||
                 un == "id_bot" || un == "gosuslugi_bot" || un == "gosuslugi" ||
                 un == "esia_bot" || un == "maxid_bot" ||
+                wa.contains("digital-id.max.ru") || wa.contains("digital-id") || wa.contains("digital_id") ||
                 (u.isBot && (fn.contains("цифровой id") || fn.contains("цифровой айди") || fn.contains("digital id")))
         }
         if (knownMatchUser != null) {
@@ -12189,11 +12192,13 @@ class MaxClientEngine {
         }
         val knownMatchChat = _chats.value.firstOrNull { c ->
             val low = c.title.lowercase()
+            val inv = c.inviteLink.lowercase()
+            val wa = c.webAppUrl.orEmpty().lowercase()
             (botUserId > 0L && c.peerUserId == botUserId) ||
                 low.contains("цифровой id") ||
                 low.contains("digital id") ||
-                c.inviteLink.lowercase().contains("digitalid") ||
-                c.webAppUrl.orEmpty().lowercase().contains("digitalid")
+                inv.contains("digitalid") || inv.contains("digital-id") || inv.contains("digital_id") ||
+                wa.contains("digital-id.max.ru") || wa.contains("digitalid") || wa.contains("digital-id") || wa.contains("digital_id")
         }
         if (knownMatchChat != null) {
             botChatId = knownMatchChat.id
@@ -12209,6 +12214,8 @@ class MaxClientEngine {
             // 2. Resolve official Digital ID / Gosuslugi bot handles via LINK_INFO (89)
             if (botUserId <= 0L && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
                 val linkCandidates = listOf(
+                    "https://max.ru/digital-id",
+                    "https://max.ru/digital_id",
                     "https://max.ru/digitalid_bot",
                     "https://max.ru/digital_id_bot",
                     "https://max.ru/id_bot",

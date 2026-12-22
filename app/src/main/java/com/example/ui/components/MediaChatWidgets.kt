@@ -31,8 +31,14 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
+import android.os.CancellationSignal
+import android.provider.Settings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalView
@@ -437,15 +443,44 @@ fun RichFormattedMessageText(
         )
     }
 
+    val jumboEmojis = remember(text, entities) {
+        if (entities.isEmpty()) extractJumboEmojisOrNull(text) else null
+    }
+
     var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
     val currentOpenLink by rememberUpdatedState(onOpenInAppLink)
     val currentNonLinkTap by rememberUpdatedState(onNonLinkTap)
     val currentDoubleTap by rememberUpdatedState(onDoubleTap)
     val currentLongPress by rememberUpdatedState(onLongPress)
 
-    Text(
-        text = annotated,
+    if (jumboEmojis != null) {
+        val jumboSize = when (jumboEmojis.size) {
+            1 -> 44.dp
+            2 -> 38.dp
+            else -> 32.dp
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = modifier.pointerInput(text) {
+                detectTapGestures(
+                    onDoubleTap = { currentDoubleTap?.invoke() },
+                    onLongPress = { currentLongPress?.invoke() },
+                    onTap = { currentNonLinkTap?.invoke() }
+                )
+            }
+        ) {
+            jumboEmojis.forEach { emoji ->
+                AppleEmojiIcon(emoji = emoji, size = jumboSize)
+            }
+        }
+        return
+    }
+
+    AppleEmojiAnnotatedText(
+        annotated = annotated,
         style = baseStyle,
+        hideEmojisInsideSpoiler = !spoilerRevealed,
         onTextLayout = { layoutResult = it },
         modifier = modifier.pointerInput(annotated) {
             detectTapGestures(
@@ -825,7 +860,7 @@ fun StickerBubbleView(
                 .clickable { onClick?.invoke() ?: onDownloadFile(sticker.fileId) },
             contentAlignment = Alignment.Center
         ) {
-            Text(text = sticker.emoji.ifBlank { "🙂" }, fontSize = 52.sp)
+            AppleEmojiIcon(emoji = sticker.emoji.ifBlank { "🙂" }, size = 56.dp)
         }
         return
     }
@@ -860,7 +895,7 @@ fun StickerBubbleView(
                     modifier = Modifier.size(size).then(clickMod)
                 )
             } else {
-                Text(text = sticker.emoji.ifBlank { "✨" }, fontSize = 52.sp)
+                AppleEmojiIcon(emoji = sticker.emoji.ifBlank { "✨" }, size = 56.dp)
             }
         }
         StickerFormatKind.WEBM -> {
@@ -2998,85 +3033,40 @@ private fun isMiniAppInternalAuthOrServiceUrl(url: String): Boolean {
         lower.contains("digital-id")
 }
 
-private const val MAX_WEBVIEW_EVENT_DISPATCHER_JS = """
+private fun buildCleanFallbackMiniAppJs(bridgeConfigJson: String): String {
+    val safeCfg = bridgeConfigJson.trim().takeIf { it.startsWith("{") && it.endsWith("}") } ?: "{}"
+    val escapedCfg = org.json.JSONObject.quote(safeCfg)
+    return """
 (function() {
   try {
-    if (!window.__fluxListeners) window.__fluxListeners = {};
-    window.__fluxEmitEvent = function(ev, payload) {
+    if (window.WebApp) {
+      return;
+    }
+    var cfg = {};
+    try { cfg = JSON.parse($escapedCfg); } catch (e) { cfg = {}; }
+    var listeners = {};
+    var post = function(type, data) {
       try {
-        var arr = window.__fluxListeners[ev] || [];
-        for (var i = 0; i < arr.length; i++) { try { arr[i](payload); } catch (e) {} }
-      } catch (e) {}
-      try {
-        if (window.WebView && typeof window.WebView.receiveEvent === 'function' && window.WebView.receiveEvent !== window.__fluxReceiveEvent) {
-          window.WebView.receiveEvent(ev, payload);
-        }
-      } catch (e) {}
-      try {
-        window.dispatchEvent(new CustomEvent('max:webapp:' + ev, { detail: payload || {} }));
-      } catch (e) {}
-    };
-    window.__fluxReceiveEvent = function(ev, payload) {
-      try {
-        var parsed = typeof payload === 'string' ? JSON.parse(payload) : (payload || {});
-        var arr = window.__fluxListeners[ev] || [];
-        for (var i = 0; i < arr.length; i++) { try { arr[i](parsed); } catch (e) {} }
-        if (window.WebView && window.WebView._fluxHandlers && window.WebView._fluxHandlers[ev]) {
-          var h = window.WebView._fluxHandlers[ev];
-          for (var j = 0; j < h.length; j++) { try { h[j](ev, parsed); } catch (e) {} }
+        if (window.WebViewHandler && typeof window.WebViewHandler.postEvent === 'function') {
+          window.WebViewHandler.postEvent(String(type), typeof data === 'string' ? data : JSON.stringify(data || {}));
         }
       } catch (e) {}
     };
     if (!window.WebView) {
       window.WebView = {
-        _fluxHandlers: {},
-        receiveEvent: window.__fluxReceiveEvent,
-        onEvent: function(ev, cb) {
-          this._fluxHandlers[ev] = this._fluxHandlers[ev] || [];
-          this._fluxHandlers[ev].push(cb);
-        },
-        offEvent: function(ev, cb) {
-          this._fluxHandlers[ev] = (this._fluxHandlers[ev] || []).filter(function(f){ return f !== cb; });
+        receiveEvent: function(ev, payload) {
+          try {
+            var parsed = typeof payload === 'string' ? JSON.parse(payload) : (payload || {});
+            var arr = listeners[ev] || [];
+            for (var i = 0; i < arr.length; i++) { try { arr[i](parsed); } catch (e) {} }
+          } catch (e) {}
         },
         postEvent: function(ev, cb, data) {
-          try {
-            if (window.WebViewHandler && window.WebViewHandler.postEvent) {
-              window.WebViewHandler.postEvent(String(ev), typeof data === 'string' ? data : JSON.stringify(data || {}));
-            }
-            if (typeof cb === 'function') cb();
-          } catch (e) {}
+          post(ev, data);
+          if (typeof cb === 'function') { try { cb(); } catch (e) {} }
         }
       };
     }
-  } catch (e) {}
-})();
-"""
-
-private const val MAX_WEBAPP_FALLBACK_SHIM_JS = """
-(function() {
-  try {
-    if (window.WebApp) {
-      // Official max-web-app.js is already loaded — never overwrite it.
-      if (!window.MaxWebApp) window.MaxWebApp = window.WebApp;
-      return;
-    }
-    if (window.__fluxFallbackInstalled) return;
-    window.__fluxFallbackInstalled = true;
-    var cfg = {};
-    try {
-      if (window.FluxMiniAppBridge && window.FluxMiniAppBridge.getInitConfigJson) {
-        cfg = JSON.parse(window.FluxMiniAppBridge.getInitConfigJson() || '{}');
-      }
-    } catch (e) { cfg = {}; }
-    var post = function(type, data) {
-      try {
-        if (window.WebViewHandler && window.WebViewHandler.postEvent) {
-          window.WebViewHandler.postEvent(String(type), typeof data === 'string' ? data : JSON.stringify(data || {}));
-        }
-      } catch (e) {}
-    };
-    var listeners = window.__fluxListeners || {};
-    window.__fluxListeners = listeners;
     var backBtn = {
       isVisible: false,
       show: function() { this.isVisible = true; post('WebAppSetupBackButton', { is_visible: true }); },
@@ -3140,7 +3130,7 @@ private const val MAX_WEBAPP_FALLBACK_SHIM_JS = """
       SecureStorage: storage,
       CloudStorage: storage,
       BiometricManager: {
-        isInited: true,
+        isInited: false,
         isBiometricAvailable: false,
         biometricType: 'unknown',
         isAccessRequested: false,
@@ -3160,12 +3150,11 @@ private const val MAX_WEBAPP_FALLBACK_SHIM_JS = """
       offEvent: function(ev, cb) { listeners[ev] = (listeners[ev] || []).filter(function(f){ return f !== cb; }); }
     };
     window.WebApp = api;
-    window.MaxWebApp = api;
-    window.Telegram = window.Telegram || {};
-    if (!window.Telegram.WebApp) window.Telegram.WebApp = api;
   } catch (e) {}
 })();
-"""
+""".trimIndent()
+}
+
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -3215,7 +3204,6 @@ fun MiniAppWebViewDialog(
         val payloadJson = payload.toString()
         val js = "(function(){try{" +
             "if(window.WebView&&typeof window.WebView.receiveEvent==='function'){window.WebView.receiveEvent($evQuoted,$payloadJson);}" +
-            "if(window.__fluxEmitEvent){window.__fluxEmitEvent($evQuoted,$payloadJson);}" +
             "}catch(e){}})();"
         wv.evaluateJavascript(js, null)
     }
@@ -3241,7 +3229,6 @@ fun MiniAppWebViewDialog(
             webViewRef?.apply {
                 stopLoading()
                 removeJavascriptInterface("WebViewHandler")
-                removeJavascriptInterface("FluxMiniAppBridge")
                 destroy()
             }
             webViewRef = null
@@ -3469,9 +3456,24 @@ fun MiniAppWebViewDialog(
                                     loadWithOverviewMode = true
                                     mediaPlaybackRequiresUserGesture = false
                                     runCatching {
-                                        val baseUa = userAgentString.orEmpty()
-                                        if (!baseUa.contains("Max/", ignoreCase = true)) {
-                                            userAgentString = "$baseUa Max/$spoofedMaxVer"
+                                        if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                                            // Suppress Chromium's automatic X-Requested-With: ru.flux.app on all subresources/XHR/fetch
+                                            WebSettingsCompat.setRequestedWithHeaderOriginAllowList(this, emptySet())
+                                        }
+                                    }
+                                    runCatching {
+                                        val cleanUa = userAgentString.orEmpty()
+                                            .replace("; wv", "")
+                                            .replace("wv)", ")")
+                                            .trim()
+                                        userAgentString = buildString {
+                                            append(cleanUa)
+                                            if (!cleanUa.contains("OneMe/", ignoreCase = true)) {
+                                                append(" OneMe/").append(spoofedMaxVer)
+                                            }
+                                            if (!cleanUa.contains("Max/", ignoreCase = true)) {
+                                                append(" Max/").append(spoofedMaxVer)
+                                            }
                                         }
                                     }
                                 }
@@ -3499,9 +3501,43 @@ fun MiniAppWebViewDialog(
                                     }
                                 }
 
+                                fun queryBiometryStatus(): Pair<Boolean, String> {
+                                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false to "unknown"
+                                    val bm = context.getSystemService(BiometricManager::class.java) ?: return false to "unknown"
+                                    val canAuth = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                        bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                                    } else {
+                                        @Suppress("DEPRECATION")
+                                        bm.canAuthenticate()
+                                    }
+                                    val available = canAuth == BiometricManager.BIOMETRIC_SUCCESS
+                                    val type = if (available) {
+                                        if (context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_FINGERPRINT)) {
+                                            "finger"
+                                        } else {
+                                            "face"
+                                        }
+                                    } else "unknown"
+                                    return available to type
+                                }
+
+                                fun buildBiometryInfoPayload(): org.json.JSONObject {
+                                    val origin = storageOriginKey()
+                                    val (avail, bioType) = queryBiometryStatus()
+                                    val requested = miniAppPrefs.getBoolean("bio_req_$origin", false)
+                                    val granted = miniAppPrefs.getBoolean("bio_grant_$origin", avail)
+                                    val tokenSaved = !miniAppPrefs.getString("bio_tok_$origin", null).isNullOrEmpty()
+                                    return org.json.JSONObject()
+                                        .put("available", avail)
+                                        .put("biometric_type", bioType)
+                                        .put("type", bioType)
+                                        .put("access_requested", requested)
+                                        .put("access_granted", avail && granted)
+                                        .put("token_saved", tokenSaved)
+                                        .put("device_id", sessionDeviceId)
+                                }
+
                                 val nativeBridge = object {
-                                    @JavascriptInterface
-                                    fun getInitConfigJson(): String = bridgeConfigJson
 
                                     @JavascriptInterface
                                     fun postEvent(eventType: String?, eventData: String?) {
@@ -3649,25 +3685,109 @@ fun MiniAppWebViewDialog(
                                                     echoRequestId(parsed, out)
                                                     dispatchWebViewEvent(wvInstance, "viewport_changed", out)
                                                 }
-                                                "WebAppBiometryGetInfo", "web_app_biometry_get_info" -> {
+                                                "WebAppGetAppInfo", "web_app_get_app_info" -> {
                                                     val out = org.json.JSONObject()
-                                                        .put("available", false)
-                                                        .put("biometric_type", "unknown")
-                                                        .put("access_requested", false)
-                                                        .put("access_granted", false)
-                                                        .put("token_saved", false)
+                                                        .put("platform", "android")
+                                                        .put("version", spoofedMaxVer)
+                                                        .put("app_version", spoofedMaxVer)
+                                                        .put("package", "ru.oneme.app")
                                                         .put("device_id", sessionDeviceId)
+                                                    echoRequestId(parsed, out)
+                                                    dispatchWebViewEvent(wvInstance, "app_info_received", out)
+                                                }
+                                                "WebAppBiometryInit", "web_app_biometry_init",
+                                                "WebAppBiometryGetInfo", "web_app_biometry_get_info" -> {
+                                                    val out = buildBiometryInfoPayload()
                                                     echoRequestId(parsed, out)
                                                     dispatchWebViewEvent(wvInstance, "biometry_info_received", out)
                                                 }
-                                                "WebAppBiometryRequestAccess", "web_app_biometry_request_access",
-                                                "WebAppBiometryRequestAuth", "web_app_biometry_request_auth" -> {
-                                                    val out = org.json.JSONObject()
-                                                        .put("status", "failed")
-                                                        .put("available", false)
-                                                        .put("device_id", sessionDeviceId)
+                                                "WebAppBiometryRequestAccess", "web_app_biometry_request_access" -> {
+                                                    val origin = storageOriginKey()
+                                                    val (avail, _) = queryBiometryStatus()
+                                                    miniAppPrefs.edit()
+                                                        .putBoolean("bio_req_$origin", true)
+                                                        .putBoolean("bio_grant_$origin", avail)
+                                                        .apply()
+                                                    val out = buildBiometryInfoPayload()
+                                                        .put("status", if (avail) "authorized" else "failed")
                                                     echoRequestId(parsed, out)
-                                                    dispatchWebViewEvent(wvInstance, "biometry_auth_requested", out)
+                                                    dispatchWebViewEvent(wvInstance, "biometry_info_received", out)
+                                                }
+                                                "WebAppBiometryRequestAuth", "web_app_biometry_request_auth" -> {
+                                                    val origin = storageOriginKey()
+                                                    val (avail, _) = queryBiometryStatus()
+                                                    val savedToken = miniAppPrefs.getString("bio_tok_$origin", "").orEmpty()
+                                                    if (avail && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                                        val reason = parsed?.optString("reason").orEmpty()
+                                                            .ifBlank { "Подтвердите личность для Цифрового ID" }
+                                                        runCatching {
+                                                            val cancelSignal = CancellationSignal()
+                                                            val prompt = BiometricPrompt.Builder(context)
+                                                                .setTitle("Подтверждение")
+                                                                .setSubtitle(reason)
+                                                                .setNegativeButton("Отмена", context.mainExecutor) { _, _ ->
+                                                                    val failOut = org.json.JSONObject()
+                                                                        .put("status", "failed")
+                                                                        .put("device_id", sessionDeviceId)
+                                                                    echoRequestId(parsed, failOut)
+                                                                    dispatchWebViewEvent(wvInstance, "biometry_auth_requested", failOut)
+                                                                }
+                                                                .build()
+                                                            prompt.authenticate(
+                                                                cancelSignal,
+                                                                context.mainExecutor,
+                                                                object : BiometricPrompt.AuthenticationCallback() {
+                                                                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+                                                                        val okOut = org.json.JSONObject()
+                                                                            .put("status", "authorized")
+                                                                            .put("token", savedToken)
+                                                                            .put("device_id", sessionDeviceId)
+                                                                        echoRequestId(parsed, okOut)
+                                                                        dispatchWebViewEvent(wvInstance, "biometry_auth_requested", okOut)
+                                                                    }
+                                                                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                                                                        val errOut = org.json.JSONObject()
+                                                                            .put("status", "failed")
+                                                                            .put("device_id", sessionDeviceId)
+                                                                        echoRequestId(parsed, errOut)
+                                                                        dispatchWebViewEvent(wvInstance, "biometry_auth_requested", errOut)
+                                                                    }
+                                                                }
+                                                            )
+                                                        }.onFailure {
+                                                            val errOut = org.json.JSONObject()
+                                                                .put("status", "failed")
+                                                                .put("device_id", sessionDeviceId)
+                                                            echoRequestId(parsed, errOut)
+                                                            dispatchWebViewEvent(wvInstance, "biometry_auth_requested", errOut)
+                                                        }
+                                                    } else {
+                                                        val out = org.json.JSONObject()
+                                                            .put("status", "failed")
+                                                            .put("available", false)
+                                                            .put("device_id", sessionDeviceId)
+                                                        echoRequestId(parsed, out)
+                                                        dispatchWebViewEvent(wvInstance, "biometry_auth_requested", out)
+                                                    }
+                                                }
+                                                "WebAppBiometryUpdateToken", "web_app_biometry_update_token" -> {
+                                                    val origin = storageOriginKey()
+                                                    val tok = parsed?.optString("token").orEmpty()
+                                                    val editor = miniAppPrefs.edit()
+                                                    if (tok.isEmpty()) editor.remove("bio_tok_$origin") else editor.putString("bio_tok_$origin", tok)
+                                                    editor.apply()
+                                                    val out = org.json.JSONObject()
+                                                        .put("status", if (tok.isEmpty()) "removed" else "updated")
+                                                    echoRequestId(parsed, out)
+                                                    dispatchWebViewEvent(wvInstance, "biometry_token_updated", out)
+                                                }
+                                                "WebAppBiometryOpenSettings", "web_app_biometry_open_settings" -> {
+                                                    runCatching {
+                                                        context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+                                                    }
+                                                    val out = org.json.JSONObject().put("status", "ok")
+                                                    echoRequestId(parsed, out)
+                                                    dispatchWebViewEvent(wvInstance, "biometry_settings_opened", out)
                                                 }
                                                 "WebAppVerifyMobileId", "web_app_verify_mobile_id", "verify_mobile_id" -> {
                                                     val out = org.json.JSONObject()
@@ -3781,7 +3901,6 @@ fun MiniAppWebViewDialog(
                                     }
                                 }
                                 addJavascriptInterface(nativeBridge, "WebViewHandler")
-                                addJavascriptInterface(nativeBridge, "FluxMiniAppBridge")
 
                                 webViewClient = object : WebViewClient() {
                                     override fun shouldOverrideUrlLoading(
@@ -3831,8 +3950,6 @@ fun MiniAppWebViewDialog(
                                         mainFrameError = null
                                         if (!pageUrl.isNullOrBlank()) currentUrl = pageUrl
                                         canGoBack = view?.canGoBack() == true
-                                        view?.evaluateJavascript(MAX_WEBVIEW_EVENT_DISPATCHER_JS, null)
-                                        view?.evaluateJavascript(MAX_WEBAPP_FALLBACK_SHIM_JS, null)
                                     }
 
                                     override fun onPageFinished(view: WebView?, pageUrl: String?) {
@@ -3840,8 +3957,7 @@ fun MiniAppWebViewDialog(
                                         hasLoadedMainPage = true
                                         if (!pageUrl.isNullOrBlank()) currentUrl = pageUrl
                                         canGoBack = view?.canGoBack() == true
-                                        view?.evaluateJavascript(MAX_WEBVIEW_EVENT_DISPATCHER_JS, null)
-                                        view?.evaluateJavascript(MAX_WEBAPP_FALLBACK_SHIM_JS, null)
+                                        view?.evaluateJavascript(buildCleanFallbackMiniAppJs(bridgeConfigJson), null)
                                     }
 
                                     override fun onReceivedError(

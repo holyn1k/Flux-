@@ -673,10 +673,14 @@ fun CallOverlay(
                                 tint = Color(0xFF81E6A8),
                                 modifier = Modifier.size(14.dp)
                             )
-                            Text(
-                                text = call.emojis.joinToString(" "),
-                                fontSize = 18.sp
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                call.emojis.forEach { emoji ->
+                                    com.example.ui.components.AppleEmojiIcon(emoji = emoji, size = 20.dp)
+                                }
+                            }
                         }
                     }
                 } else {
@@ -1010,11 +1014,14 @@ fun CallOverlay(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = call.emojis.joinToString(" "),
-                            fontSize = 32.sp,
-                            textAlign = TextAlign.Center
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            call.emojis.forEach { emoji ->
+                                com.example.ui.components.AppleEmojiIcon(emoji = emoji, size = 36.dp)
+                            }
+                        }
                         Text(
                             text = "Если эти 4 эмодзи совпадают на экране ${call.peerName}, ваш звонок защищён сквозным шифрованием на 100%.",
                             style = MaterialTheme.typography.bodyMedium,

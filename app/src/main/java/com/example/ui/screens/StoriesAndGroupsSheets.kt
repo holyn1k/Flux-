@@ -232,11 +232,17 @@ fun StoryStatsBottomSheet(
                                 shape = RoundedCornerShape(999.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant
                             ) {
-                                Text(
-                                    text = "$emoji $count",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    com.example.ui.components.AppleEmojiIcon(emoji = emoji, size = 18.dp)
+                                    Text(
+                                        text = count.toString(),
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
                             }
                         }
                     }
@@ -278,7 +284,7 @@ fun StoryStatsBottomSheet(
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
+                                    com.example.ui.components.AppleEmojiText(
                                         text = viewer.displayName,
                                         style = MaterialTheme.typography.bodyLarge,
                                         fontWeight = FontWeight.Medium,
@@ -298,11 +304,15 @@ fun StoryStatsBottomSheet(
                                         shape = CircleShape,
                                         color = MaterialTheme.colorScheme.secondaryContainer
                                     ) {
-                                        Text(
-                                            text = viewer.reactionEmoji,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                        )
+                                        Box(
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            com.example.ui.components.AppleEmojiIcon(
+                                                emoji = viewer.reactionEmoji,
+                                                size = 20.dp
+                                            )
+                                        }
                                     }
                                 }
                             }

@@ -512,14 +512,8 @@ fun FluxAvatar(
     modifier: Modifier = Modifier
 ) {
     val fluxColors = LocalFluxColors.current
-    val initials = remember(title) {
-        title
-            .trim()
-            .split(AVATAR_WHITESPACE_REGEX)
-            .filter { it.isNotEmpty() }
-            .take(2)
-            .joinToString("") { it.first().uppercaseChar().toString() }
-            .ifEmpty { "F" }
+    val (initials, isEmojiInitial) = remember(title) {
+        extractAvatarInitialsOrEmoji(title)
     }
     val fallbackBg = AVATAR_BG_PALETTE[(title.hashCode() and Int.MAX_VALUE) % AVATAR_BG_PALETTE.size]
 
@@ -606,13 +600,21 @@ fun FluxAvatar(
                     )
                 }
                 else -> {
-                    Text(
-                        text = initials,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        fontSize = (size.value * 0.36f).sp
-                    )
+                    if (isEmojiInitial) {
+                        AppleEmojiIcon(
+                            emoji = initials,
+                            size = size * 0.56f,
+                            contentDescription = title
+                        )
+                    } else {
+                        Text(
+                            text = initials,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            fontSize = (size.value * 0.36f).sp
+                        )
+                    }
                 }
             }
         }

@@ -768,6 +768,21 @@ fun ChatDetailScreen(
         }
     }
 
+    val videoNotePermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { perms ->
+        val camOk = perms[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val audOk = perms[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (camOk && audOk && isVideoNoteMode) {
+            isRecordingLocked = false
+            isRecording = true
+        } else if (!camOk || !audOk) {
+            inAppNotifier.show("Разрешите доступ к камере и микрофону для записи кружков")
+        }
+    }
+
     @SuppressLint("MissingPermission")
     fun openInteractiveLocationPickerWithGps() {
         val fineOk = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -823,10 +838,12 @@ fun ChatDetailScreen(
             scope.launch {
                 val mime = context.contentResolver.getType(uri).orEmpty()
                 val isVideo = mime.startsWith("video/")
+                FluxRecentGalleryStore.recordUri(context, uri, isVideo)
                 val file = withContext(Dispatchers.IO) {
                     MaxUiHelpers.copyUriToTempFile(context, uri, if (isVideo) "vid" else "img")
                 }
                 if (file != null) {
+                    FluxRecentGalleryStore.recordFile(context, file, isVideo)
                     activeMediaEditor = if (isVideo) {
                         InAppMediaInput.VideoSingle(file.absolutePath, startInEditor = true)
                     } else {
@@ -835,6 +852,10 @@ fun ChatDetailScreen(
                 }
             }
         } else if (uris.size > 1) {
+            uris.forEach { u ->
+                val isVid = context.contentResolver.getType(u).orEmpty().startsWith("video/")
+                FluxRecentGalleryStore.recordUri(context, u, isVid)
+            }
             pendingAlbumUris = uris
             pendingAlbumCaption = ""
         }
@@ -1862,25 +1883,42 @@ fun ChatDetailScreen(
                         }
                     } else if (!isRecordingLocked) {
                         MorphingRecordActionButton(
-                            isVideoNoteMode = false,
+                            isVideoNoteMode = isVideoNoteMode,
                             isRecording = isRecording,
                             isRecordingLocked = isRecordingLocked,
                             voiceContentDescription = strings.voiceLabel,
-                            videoNoteContentDescription = strings.voiceLabel,
+                            videoNoteContentDescription = "Кружок",
                             onToggleMode = {
-                                // Voice-only composer action; video circles live in the Attachment sheet
-                                isVideoNoteMode = false
+                                if (!isRecording) {
+                                    isVideoNoteMode = !isVideoNoteMode
+                                }
                             },
                             onStartHoldRecord = {
-                                isVideoNoteMode = false
-                                val granted = ContextCompat.checkSelfPermission(
-                                    context, Manifest.permission.RECORD_AUDIO
-                                ) == PackageManager.PERMISSION_GRANTED
-                                if (granted) {
-                                    isRecordingLocked = false
-                                    startVoiceRecording()
+                                if (isVideoNoteMode) {
+                                    val camGranted = ContextCompat.checkSelfPermission(
+                                        context, Manifest.permission.CAMERA
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    val micGranted = ContextCompat.checkSelfPermission(
+                                        context, Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (camGranted && micGranted) {
+                                        isRecordingLocked = false
+                                        isRecording = true
+                                    } else {
+                                        videoNotePermLauncher.launch(
+                                            arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+                                        )
+                                    }
                                 } else {
-                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context, Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) {
+                                        isRecordingLocked = false
+                                        startVoiceRecording()
+                                    } else {
+                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
                                 }
                             },
                             onLockRecording = {
@@ -1889,12 +1927,22 @@ fun ChatDetailScreen(
                                 }
                             },
                             onCancelHoldRecord = {
-                                isRecordingLocked = false
-                                stopVoiceRecording(false)
+                                if (isVideoNoteMode) {
+                                    videoCancelSignal++
+                                    isRecording = false
+                                    isRecordingLocked = false
+                                } else {
+                                    isRecordingLocked = false
+                                    stopVoiceRecording(false)
+                                }
                             },
                             onStopAndSendHoldRecord = {
-                                isRecordingLocked = false
-                                stopVoiceRecording(true)
+                                if (isVideoNoteMode) {
+                                    videoStopSignal++
+                                } else {
+                                    isRecordingLocked = false
+                                    stopVoiceRecording(true)
+                                }
                             }
                         )
                     }
@@ -2780,7 +2828,7 @@ fun ChatDetailScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
-                                        Text(
+                                        com.example.ui.components.AppleEmojiText(
                                             text = if (isSupportOnlyBannedMode) "Администратор Flux"
                                             else if (chat?.kind == ChatKind.SAVED_MESSAGES) strings.savedMessages
                                             else chat?.title?.takeIf { it.isNotBlank() } ?: "Загрузка…",
@@ -3266,7 +3314,7 @@ fun ChatDetailScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Text(
+                            com.example.ui.components.AppleEmojiText(
                                 text = pinnedPreviewText,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
@@ -3767,7 +3815,6 @@ fun ChatDetailScreen(
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                 )
             },
-            onRecordVideoNote = { showVideoNoteRecorder = true },
             onPickDocument = { docPickerLauncher.launch(arrayOf("*/*")) },
             onPickAudio = { audioPickerLauncher.launch(arrayOf("audio/*")) },
             onPickLocation = {
@@ -3790,6 +3837,45 @@ fun ChatDetailScreen(
                         false,
                         selectedTopicId
                     )
+                }
+            },
+            onSendGalleryItems = { items, captionText ->
+                val uriItems = items.mapNotNull { it.contentUri }
+                if (uriItems.size == items.size && uriItems.size > 1) {
+                    onSendMediaAlbumUris(chatId, uriItems, captionText, replyingTo?.id)
+                    replyingTo = null
+                } else {
+                    scope.launch {
+                        items.forEachIndexed { idx, item ->
+                            val cap = if (idx == 0) captionText else ""
+                            val resolvedFile = item.file ?: item.contentUri?.let { uri ->
+                                withContext(Dispatchers.IO) {
+                                    MaxUiHelpers.copyUriToTempFile(context, uri, if (item.isVideo) "vid" else "img")
+                                }
+                            }
+                            if (resolvedFile != null) {
+                                if (item.isVideo) {
+                                    val durSec = (item.durationMs / 1000L).toInt().coerceAtLeast(1)
+                                    onSendEditedVideoFile(
+                                        chatId,
+                                        resolvedFile.absolutePath,
+                                        cap,
+                                        false,
+                                        durSec,
+                                        selectedTopicId
+                                    )
+                                } else {
+                                    onSendEditedPhotoFile(
+                                        chatId,
+                                        resolvedFile.absolutePath,
+                                        cap,
+                                        false,
+                                        selectedTopicId
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             },
             onCreatePollDirect = { question, options, isAnon, allowMulti ->
@@ -4378,7 +4464,15 @@ fun ChatDetailScreen(
                                 onClick = {
                                     reactionsFilterEmoji = if (reactionsFilterEmoji == emoji) null else emoji
                                 },
-                                label = { Text("$emoji $cnt") }
+                                label = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        com.example.ui.components.AppleEmojiIcon(emoji = emoji, size = 16.dp)
+                                        Text(cnt.toString())
+                                    }
+                                }
                             )
                         }
                     }
@@ -4434,7 +4528,7 @@ fun ChatDetailScreen(
                                     localPath = entry.avatarUrl,
                                     size = 38.dp
                                 )
-                                Text(
+                                com.example.ui.components.AppleEmojiText(
                                     text = entry.displayName,
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium,
@@ -4442,9 +4536,9 @@ fun ChatDetailScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
-                                Text(
-                                    text = entry.emoji,
-                                    fontSize = 20.sp
+                                com.example.ui.components.AppleEmojiIcon(
+                                    emoji = entry.emoji,
+                                    size = 22.dp
                                 )
                             }
                         }
@@ -5795,7 +5889,7 @@ private fun MessageBubbleRow(
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.Bold
                                 )
-                                Text(
+                                com.example.ui.components.AppleEmojiText(
                                     text = message.translatedText,
                                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = textSizeSp.sp),
                                     color = bubbleText
@@ -5865,11 +5959,20 @@ private fun MessageBubbleRow(
                                         onLongClick = { onShowReactions(reaction.emoji) }
                                     )
                                 ) {
-                                    Text(
-                                        text = "${reaction.emoji} ${reaction.count}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    ) {
+                                        com.example.ui.components.AppleEmojiIcon(
+                                            emoji = reaction.emoji,
+                                            size = 15.dp
+                                        )
+                                        Text(
+                                            text = reaction.count.toString(),
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
                                 }
                             }
                             Surface(
@@ -6043,11 +6146,15 @@ private fun MessageBubbleRow(
                                             onToggleReaction(emoji, chosen)
                                         }
                                 ) {
-                                    Text(
-                                        text = emoji,
-                                        fontSize = 21.sp,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
-                                    )
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        com.example.ui.components.AppleEmojiIcon(
+                                            emoji = emoji,
+                                            size = 23.dp
+                                        )
+                                    }
                                 }
                             }
                             Surface(
@@ -6098,11 +6205,15 @@ private fun MessageBubbleRow(
                                                         onToggleReaction(emoji, chosen)
                                                     }
                                             ) {
-                                                Text(
-                                                    text = emoji,
-                                                    fontSize = 20.sp,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
-                                                )
+                                                Box(
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    com.example.ui.components.AppleEmojiIcon(
+                                                        emoji = emoji,
+                                                        size = 22.dp
+                                                    )
+                                                }
                                             }
                                         }
                                     }

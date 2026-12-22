@@ -1717,7 +1717,7 @@ private fun ChatRowItem(
                                         .padding(end = 3.dp)
                                 )
                             }
-                            Text(
+                            com.example.ui.components.AppleEmojiText(
                                 text = if (chat.kind == ChatKind.SAVED_MESSAGES) strings.savedMessages else chat.title,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
@@ -1808,7 +1808,7 @@ private fun ChatRowItem(
                                     color = MaterialTheme.colorScheme.error,
                                     maxLines = 1
                                 )
-                                Text(
+                                com.example.ui.components.AppleEmojiText(
                                     text = chat.draftText,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1845,7 +1845,7 @@ private fun ChatRowItem(
                                             .background(MaterialTheme.colorScheme.surfaceVariant)
                                     )
                                 }
-                                Text(
+                                com.example.ui.components.AppleEmojiText(
                                     text = cleanPreview,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2533,8 +2533,8 @@ private fun StoryViewerDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
-                                Text(
-                                    story.senderName,
+                                com.example.ui.components.AppleEmojiText(
+                                    text = story.senderName,
                                     style = MaterialTheme.typography.titleMedium,
                                     color = Color.White,
                                     maxLines = 1,
@@ -2597,7 +2597,7 @@ private fun StoryViewerDialog(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 if (story.caption.isNotBlank()) {
-                    Text(
+                    com.example.ui.components.AppleEmojiText(
                         text = story.caption,
                         style = MaterialTheme.typography.bodyLarge,
                         color = Color.White,
@@ -2617,6 +2617,7 @@ private fun StoryViewerDialog(
                                 shape = CircleShape,
                                 color = if (selected) Color.White.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.14f),
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .size(44.dp)
                                     .clickable {
                                         chosenReaction = emoji
@@ -2624,7 +2625,7 @@ private fun StoryViewerDialog(
                                     }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Text(text = emoji, style = MaterialTheme.typography.titleMedium)
+                                    com.example.ui.components.AppleEmojiIcon(emoji = emoji, size = 24.dp)
                                 }
                             }
                         }

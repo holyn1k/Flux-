@@ -1,6 +1,8 @@
 import SwiftUI
 import UIKit
+import Photos
 import PhotosUI
+import LocalAuthentication
 import UniformTypeIdentifiers
 import AVFoundation
 import AVKit
@@ -2845,7 +2847,7 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
                 jsonStr = "{}"
             }
             let escapedEv = eventName.replacingOccurrences(of: "'", with: "\\'")
-            let js = "(function(){try{if(window.WebView&&typeof window.WebView.receiveEvent==='function'){window.WebView.receiveEvent('\(escapedEv)',\(jsonStr));}if(window.__maxEmitEvent){window.__maxEmitEvent('\(escapedEv)',\(jsonStr));}}catch(e){}})();"
+            let js = "(function(){try{if(window.WebView&&typeof window.WebView.receiveEvent==='function'){window.WebView.receiveEvent('\(escapedEv)',\(jsonStr));}}catch(e){}})();"
             DispatchQueue.main.async {
                 wv.evaluateJavaScript(js, completionHandler: nil)
             }
@@ -3015,17 +3017,105 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
                 var out: [String: Any] = ["status": "ok"]
                 attachRequestId(from: parsed, to: &out)
                 dispatchEvent(isSec ? "secure_storage_cleared" : "device_storage_cleared", payload: out)
-            case "WebAppBiometryGetInfo", "web_app_biometry_get_info":
+            case "WebAppGetAppInfo", "web_app_get_app_info":
+                let ver = (bridgeConfigDict["version"] as? String) ?? "26.37.1"
                 var out: [String: Any] = [
-                    "available": false,
-                    "biometric_type": "unknown",
-                    "access_requested": false,
-                    "access_granted": false,
-                    "token_saved": false,
+                    "platform": "ios",
+                    "version": ver,
+                    "app_version": ver,
+                    "bundle_id": "ru.oneme.app",
+                    "device_id": sessionDeviceId
+                ]
+                attachRequestId(from: parsed, to: &out)
+                dispatchEvent("app_info_received", payload: out)
+            case "WebAppBiometryInit", "web_app_biometry_init",
+                 "WebAppBiometryGetInfo", "web_app_biometry_get_info":
+                let bioCtx = LAContext()
+                var err: NSError?
+                let avail = bioCtx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &err)
+                let bioType: String = {
+                    guard avail else { return "unknown" }
+                    switch bioCtx.biometryType {
+                    case .faceID: return "face"
+                    case .touchID: return "finger"
+                    default: return "unknown"
+                    }
+                }()
+                let origin = storageOriginKey()
+                let reqFlag = defaults.bool(forKey: "max_bio_req_\(origin)")
+                let grantFlag = defaults.object(forKey: "max_bio_grant_\(origin)") as? Bool ?? avail
+                let hasTok = !(defaults.string(forKey: "max_bio_tok_\(origin)") ?? "").isEmpty
+                var out: [String: Any] = [
+                    "available": avail,
+                    "biometric_type": bioType,
+                    "type": bioType,
+                    "access_requested": reqFlag,
+                    "access_granted": avail && grantFlag,
+                    "token_saved": hasTok,
                     "device_id": sessionDeviceId
                 ]
                 attachRequestId(from: parsed, to: &out)
                 dispatchEvent("biometry_info_received", payload: out)
+            case "WebAppBiometryRequestAccess", "web_app_biometry_request_access":
+                let bioCtx = LAContext()
+                var err: NSError?
+                let avail = bioCtx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &err)
+                let origin = storageOriginKey()
+                defaults.set(true, forKey: "max_bio_req_\(origin)")
+                defaults.set(avail, forKey: "max_bio_grant_\(origin)")
+                let bioType: String = avail ? (bioCtx.biometryType == .faceID ? "face" : "finger") : "unknown"
+                var out: [String: Any] = [
+                    "available": avail,
+                    "biometric_type": bioType,
+                    "type": bioType,
+                    "access_requested": true,
+                    "access_granted": avail,
+                    "status": avail ? "authorized" : "failed",
+                    "device_id": sessionDeviceId
+                ]
+                attachRequestId(from: parsed, to: &out)
+                dispatchEvent("biometry_info_received", payload: out)
+            case "WebAppBiometryRequestAuth", "web_app_biometry_request_auth":
+                let bioCtx = LAContext()
+                var err: NSError?
+                let origin = storageOriginKey()
+                let savedTok = defaults.string(forKey: "max_bio_tok_\(origin)") ?? ""
+                if bioCtx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &err) {
+                    let reason = (parsed?["reason"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                        ?? "Подтвердите личность для Цифрового ID"
+                    bioCtx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { [weak self] success, _ in
+                        guard let self else { return }
+                        var out: [String: Any] = [
+                            "status": success ? "authorized" : "failed",
+                            "token": success ? savedTok : "",
+                            "device_id": self.sessionDeviceId
+                        ]
+                        self.attachRequestId(from: parsed, to: &out)
+                        self.dispatchEvent("biometry_auth_requested", payload: out)
+                    }
+                } else {
+                    var out: [String: Any] = ["status": "failed", "available": false, "device_id": sessionDeviceId]
+                    attachRequestId(from: parsed, to: &out)
+                    dispatchEvent("biometry_auth_requested", payload: out)
+                }
+            case "WebAppBiometryUpdateToken", "web_app_biometry_update_token":
+                let origin = storageOriginKey()
+                let tok = (parsed?["token"] as? String) ?? ""
+                if tok.isEmpty {
+                    defaults.removeObject(forKey: "max_bio_tok_\(origin)")
+                } else {
+                    defaults.set(tok, forKey: "max_bio_tok_\(origin)")
+                }
+                var out: [String: Any] = ["status": tok.isEmpty ? "removed" : "updated"]
+                attachRequestId(from: parsed, to: &out)
+                dispatchEvent("biometry_token_updated", payload: out)
+            case "WebAppBiometryOpenSettings", "web_app_biometry_open_settings":
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    DispatchQueue.main.async { UIApplication.shared.open(url) }
+                }
+                var out: [String: Any] = ["status": "ok"]
+                attachRequestId(from: parsed, to: &out)
+                dispatchEvent("biometry_settings_opened", payload: out)
             case "WebAppVerifyMobileId", "web_app_verify_mobile_id", "verify_mobile_id":
                 var out: [String: Any] = ["status": "ok", "device_id": sessionDeviceId]
                 attachRequestId(from: parsed, to: &out)
@@ -3098,28 +3188,40 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
         }()
 
         let b64 = Data(bridgeConfigJson.utf8).base64EncodedString()
-        let bridgeScript = """
+        let startHandlerScript = """
         (function() {
           try {
+            if (!window.WebViewHandler) {
+              window.WebViewHandler = {
+                postEvent: function(t, d) {
+                  try {
+                    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.WebViewHandler) {
+                      window.webkit.messageHandlers.WebViewHandler.postMessage({ type: String(t), data: typeof d === 'string' ? d : JSON.stringify(d || {}) });
+                    }
+                  } catch(e) {}
+                }
+              };
+            }
+          } catch(e) {}
+        })();
+        """
+        let fallbackScript = """
+        (function() {
+          try {
+            if (window.WebApp) {
+              if (!window.MaxWebApp) { window.MaxWebApp = window.WebApp; }
+              return;
+            }
             var cfg = {};
             try { cfg = JSON.parse(decodeURIComponent(escape(atob('\(b64)')))); } catch(e) {}
             var post = function(t, d) {
               try {
-                if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.WebViewHandler) {
-                  window.webkit.messageHandlers.WebViewHandler.postMessage({ type: String(t), data: typeof d === 'string' ? d : JSON.stringify(d || {}) });
+                if (window.WebViewHandler && window.WebViewHandler.postEvent) {
+                  window.WebViewHandler.postEvent(String(t), typeof d === 'string' ? d : JSON.stringify(d || {}));
                 }
               } catch(e) {}
             };
             var listeners = {};
-            window.__maxEmitEvent = function(ev, payload) {
-              try {
-                var arr = listeners[ev] || [];
-                for (var i = 0; i < arr.length; i++) { try { arr[i](payload); } catch(e) {} }
-              } catch(e) {}
-              try {
-                window.dispatchEvent(new CustomEvent('max:webapp:' + ev, { detail: payload || {} }));
-              } catch(e) {}
-            };
             if (!window.WebView) {
               window.WebView = {
                 _handlers: {},
@@ -3127,13 +3229,14 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
                   var parsed = typeof payload === 'string' ? (function(){try{return JSON.parse(payload);}catch(e){return {};}})() : (payload || {});
                   var arr = this._handlers[ev] || [];
                   for (var i = 0; i < arr.length; i++) { try { arr[i](ev, parsed); } catch(e) {} }
+                  var l = listeners[ev] || [];
+                  for (var j = 0; j < l.length; j++) { try { l[j](parsed); } catch(e) {} }
                 },
                 onEvent: function(ev, cb) { this._handlers[ev] = this._handlers[ev] || []; this._handlers[ev].push(cb); },
                 offEvent: function(ev, cb) { this._handlers[ev] = (this._handlers[ev] || []).filter(function(f){ return f !== cb; }); },
                 postEvent: function(ev, cb, data) { post(ev, data); if (typeof cb === 'function') cb(); }
               };
             }
-            window.WebViewHandler = window.WebViewHandler || { postEvent: post };
             var storage = {
               setItem: function(k, v, cb) { try { localStorage.setItem('max_wa_' + k, String(v)); if (cb) cb(null, true); } catch(e) { if (cb) cb(e); } },
               getItem: function(k, cb) { try { var v = localStorage.getItem('max_wa_' + k); if (cb) cb(null, v); return v; } catch(e) { if (cb) cb(e); return null; } },
@@ -3165,14 +3268,12 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
               SecureStorage: storage,
               CloudStorage: storage,
               BiometricManager: {
-                isInited: true,
-                isBiometricAvailable: false,
-                biometricType: 'unknown',
-                isAccessRequested: false,
-                isAccessGranted: false,
-                isBiometricTokenSaved: false,
+                isInited: false, isBiometricAvailable: false, biometricType: 'unknown',
+                isAccessRequested: false, isAccessGranted: false, isBiometricTokenSaved: false,
                 deviceId: devId,
-                init: function(cb) { post('WebAppBiometryGetInfo', {}); if (cb) cb(); return this; }
+                init: function(cb) { post('WebAppBiometryInit', {}); if (cb) cb(); return this; },
+                requestAccess: function(p, cb) { post('WebAppBiometryRequestAccess', p || {}); if (cb) cb(true); return this; },
+                authenticate: function(p, cb) { post('WebAppBiometryRequestAuth', p || {}); if (cb) cb(true); return this; }
               },
               BackButton: { isVisible: false, show: function(){ post('WebAppSetupBackButton', { is_visible: true }); }, hide: function(){ post('WebAppSetupBackButton', { is_visible: false }); }, onClick: function(cb){ listeners.backButtonClicked = listeners.backButtonClicked || []; listeners.backButtonClicked.push(cb); }, offClick: function(){} },
               MainButton: { text: '', isVisible: false, show: function(){}, hide: function(){}, setText: function(){}, onClick: function(){}, offClick: function(){} },
@@ -3182,14 +3283,13 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
                 selectionChanged: function(){ post('WebAppHapticFeedback', { type: 'selection_change' }); }
               }
             };
-            if (!window.WebApp) { window.WebApp = api; }
-            if (!window.MaxWebApp) { window.MaxWebApp = window.WebApp; }
-            window.Telegram = window.Telegram || {};
-            if (!window.Telegram.WebApp) { window.Telegram.WebApp = window.WebApp; }
+            window.WebApp = api;
+            window.MaxWebApp = api;
           } catch(e) {}
         })();
         """
-        controller.addUserScript(WKUserScript(source: bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        controller.addUserScript(WKUserScript(source: startHandlerScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        controller.addUserScript(WKUserScript(source: fallbackScript, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
         config.userContentController = controller
 
         let webView = WKWebView(frame: .zero, configuration: config)
@@ -3471,9 +3571,45 @@ private struct ChatAttachmentSheet: View {
 
     @State private var activeTab: AttachTab = .gallery
     @State private var pickedPhotos: [PhotosPickerItem] = []
+    @State private var recentAssets: [PHAsset] = []
+    @State private var selectedAssetIds: [String] = []
+    @State private var galleryCaption = ""
+    @State private var isSendingGallery = false
+    @State private var photoAuthStatus: PHAuthorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     @State private var pollQuestion = ""
     @State private var pollOptions: [String] = ["", ""]
     @State private var contactSearch = ""
+
+    private func loadRecentLibraryAssets() {
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        photoAuthStatus = status
+        if status == .notDetermined {
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { newStatus in
+                DispatchQueue.main.async {
+                    self.photoAuthStatus = newStatus
+                    if newStatus == .authorized || newStatus == .limited {
+                        self.fetchAssetsFromPhotoLibrary()
+                    }
+                }
+            }
+        } else if status == .authorized || status == .limited {
+            fetchAssetsFromPhotoLibrary()
+        }
+    }
+
+    private func fetchAssetsFromPhotoLibrary() {
+        let opts = PHFetchOptions()
+        opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        opts.fetchLimit = 48
+        let result = PHAsset.fetchAssets(with: opts)
+        var loaded: [PHAsset] = []
+        result.enumerateObjects { asset, _, _ in
+            if asset.mediaType == .image || asset.mediaType == .video {
+                loaded.append(asset)
+            }
+        }
+        recentAssets = loaded
+    }
 
     private var filteredContacts: [FluxUserItem] {
         let q = contactSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -3506,114 +3642,170 @@ private struct ChatAttachmentSheet: View {
             Group {
                 switch activeTab {
                 case .gallery:
-                    ScrollView {
-                        VStack(spacing: 14) {
-                            PhotosPicker(selection: $pickedPhotos, maxSelectionCount: 10, matching: .any(of: [.images, .videos])) {
-                                HStack(spacing: 14) {
-                                    ZStack {
-                                        Circle()
-                                            .fill(LinearGradient(
-                                                colors: [Color(red: 0.22, green: 0.56, blue: 0.98), Color(red: 0.36, green: 0.38, blue: 0.96)],
-                                                startPoint: .topLeading, endPoint: .bottomTrailing
-                                            ))
-                                            .frame(width: 52, height: 52)
+                    VStack(spacing: 0) {
+                        ScrollView {
+                            let gridCols = [
+                                GridItem(.flexible(), spacing: 4),
+                                GridItem(.flexible(), spacing: 4),
+                                GridItem(.flexible(), spacing: 4)
+                            ]
+                            LazyVGrid(columns: gridCols, spacing: 4) {
+                                PhotosPicker(selection: $pickedPhotos, maxSelectionCount: 10, matching: .any(of: [.images, .videos])) {
+                                    VStack(spacing: 6) {
                                         Image(systemName: "photo.on.rectangle.angled")
-                                            .font(.system(size: 22, weight: .semibold))
-                                            .foregroundStyle(.white)
-                                    }
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text("Выбрать фото или видео")
-                                            .font(.subheadline.bold())
+                                            .font(.system(size: 24, weight: .semibold))
+                                            .foregroundStyle(palette.primary)
+                                        Text("Галерея")
+                                            .font(.caption.weight(.semibold))
                                             .foregroundStyle(.primary)
-                                        Text("До 10 файлов • поддержка альбомов и редактора")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
                                     }
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption.bold())
-                                        .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 112)
+                                    .background(palette.primary.opacity(0.12))
+                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                                 }
-                                .padding(14)
-                                .fluxCard(cornerRadius: 18)
-                            }
-                            .buttonStyle(.plain)
-                            .onChange(of: pickedPhotos) { items in
-                                guard !items.isEmpty else { return }
-                                Task {
-                                    if items.count == 1, let single = items.first {
-                                        let isMovie = single.supportedContentTypes.contains(where: { $0.conforms(to: .movie) })
-                                        if isMovie, let mov = try? await single.loadTransferable(type: FluxPickedMovieFile.self),
-                                           let onEditSingleVideo {
-                                            pickedPhotos = []
-                                            onEditSingleVideo(mov.url)
-                                            return
-                                        } else if !isMovie, let data = try? await single.loadTransferable(type: Data.self),
-                                                  !data.isEmpty, let onEditSinglePhoto {
-                                            pickedPhotos = []
-                                            onEditSinglePhoto(data)
-                                            return
+                                .buttonStyle(.plain)
+                                .onChange(of: pickedPhotos) { items in
+                                    guard !items.isEmpty else { return }
+                                    Task {
+                                        if items.count == 1, let single = items.first {
+                                            let isMovie = single.supportedContentTypes.contains(where: { $0.conforms(to: .movie) })
+                                            if isMovie, let mov = try? await single.loadTransferable(type: FluxPickedMovieFile.self),
+                                               let onEditSingleVideo {
+                                                pickedPhotos = []
+                                                onEditSingleVideo(mov.url)
+                                                return
+                                            } else if !isMovie, let data = try? await single.loadTransferable(type: Data.self),
+                                                      !data.isEmpty, let onEditSinglePhoto {
+                                                pickedPhotos = []
+                                                onEditSinglePhoto(data)
+                                                return
+                                            }
                                         }
-                                    }
-                                    var payload: [(kind: String, fileName: String, mimeType: String, data: Data)] = []
-                                    let ts = Int(Date().timeIntervalSince1970)
-                                    for (idx, item) in items.enumerated() {
-                                        let isMovie = item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) })
-                                        if isMovie, let mov = try? await item.loadTransferable(type: FluxPickedMovieFile.self),
-                                           let data = try? Data(contentsOf: mov.url), !data.isEmpty {
-                                            payload.append((kind: "VIDEO", fileName: "vid_\(ts)_\(idx).mp4", mimeType: "video/mp4", data: data))
-                                        } else if let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty {
-                                            payload.append((kind: "PHOTO", fileName: "img_\(ts)_\(idx).jpg", mimeType: "image/jpeg", data: data))
+                                        var payload: [(kind: String, fileName: String, mimeType: String, data: Data)] = []
+                                        let ts = Int(Date().timeIntervalSince1970)
+                                        for (idx, item) in items.enumerated() {
+                                            let isMovie = item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) })
+                                            if isMovie, let mov = try? await item.loadTransferable(type: FluxPickedMovieFile.self),
+                                               let data = try? Data(contentsOf: mov.url), !data.isEmpty {
+                                                payload.append((kind: "VIDEO", fileName: "vid_\(ts)_\(idx).mp4", mimeType: "video/mp4", data: data))
+                                            } else if let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty {
+                                                payload.append((kind: "PHOTO", fileName: "img_\(ts)_\(idx).jpg", mimeType: "image/jpeg", data: data))
+                                            }
                                         }
+                                        if payload.count == 1, let first = payload.first {
+                                            await maxClient.sendAttachment(
+                                                chatId: chatId,
+                                                kind: first.kind,
+                                                fileName: first.fileName,
+                                                mimeType: first.mimeType,
+                                                data: first.data
+                                            )
+                                        } else if payload.count > 1 {
+                                            await maxClient.sendMediaAlbum(chatId: chatId, items: payload)
+                                        }
+                                        pickedPhotos = []
+                                        dismiss()
                                     }
-                                    if payload.count == 1, let first = payload.first {
-                                        await maxClient.sendAttachment(
-                                            chatId: chatId,
-                                            kind: first.kind,
-                                            fileName: first.fileName,
-                                            mimeType: first.mimeType,
-                                            data: first.data
-                                        )
-                                    } else if payload.count > 1 {
-                                        await maxClient.sendMediaAlbum(chatId: chatId, items: payload)
-                                    }
-                                    pickedPhotos = []
-                                    dismiss()
                                 }
-                            }
 
-                            Button { onOpenVideoNote() } label: {
-                                HStack(spacing: 14) {
-                                    ZStack {
-                                        Circle()
-                                            .fill(LinearGradient(
-                                                colors: [Color(red: 0.62, green: 0.32, blue: 0.96), Color(red: 0.86, green: 0.28, blue: 0.64)],
-                                                startPoint: .topLeading, endPoint: .bottomTrailing
-                                            ))
-                                            .frame(width: 52, height: 52)
-                                        Image(systemName: "record.circle")
-                                            .font(.system(size: 22, weight: .semibold))
-                                            .foregroundStyle(.white)
+                                ForEach(recentAssets, id: \.localIdentifier) { asset in
+                                    let selIdx = selectedAssetIds.firstIndex(of: asset.localIdentifier)
+                                    FluxPHAssetGridCell(
+                                        asset: asset,
+                                        selectionIndex: selIdx,
+                                        accent: palette.primary
+                                    ) {
+                                        if let idx = selIdx {
+                                            selectedAssetIds.remove(at: idx)
+                                        } else if selectedAssetIds.count < 10 {
+                                            selectedAssetIds.append(asset.localIdentifier)
+                                        }
                                     }
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text("Записать видеокружок")
-                                            .font(.subheadline.bold())
-                                            .foregroundStyle(.primary)
-                                        Text("Короткое круглое видеосообщение")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption.bold())
-                                        .foregroundStyle(.secondary)
                                 }
-                                .padding(14)
-                                .fluxCard(cornerRadius: 18)
                             }
-                            .buttonStyle(.plain)
+                            .padding(10)
+
+                            if recentAssets.isEmpty && (photoAuthStatus == .denied || photoAuthStatus == .restricted) {
+                                VStack(spacing: 8) {
+                                    Text("Разрешите доступ к Фото для мгновенного просмотра галереи в скрепке или нажмите «Галерея» выше.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .multilineTextAlignment(.center)
+                                    Button("Открыть настройки Фото") {
+                                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                                            UIApplication.shared.open(url)
+                                        }
+                                    }
+                                    .font(.caption.bold())
+                                    .foregroundStyle(palette.primary)
+                                }
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 12)
+                            }
                         }
-                        .padding(16)
+                        .onAppear { loadRecentLibraryAssets() }
+
+                        if !selectedAssetIds.isEmpty {
+                            Divider()
+                            HStack(spacing: 8) {
+                                TextField("Добавить подпись...", text: $galleryCaption)
+                                    .textFieldStyle(.roundedBorder)
+                                Button {
+                                    guard !isSendingGallery else { return }
+                                    isSendingGallery = true
+                                    let chosenAssets = selectedAssetIds.compactMap { id in
+                                        recentAssets.first(where: { $0.localIdentifier == id })
+                                    }
+                                    let cap = galleryCaption.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    Task {
+                                        var payload: [(kind: String, fileName: String, mimeType: String, data: Data)] = []
+                                        let ts = Int(Date().timeIntervalSince1970)
+                                        for (idx, asset) in chosenAssets.enumerated() {
+                                            if asset.mediaType == .video {
+                                                if let url = await fluxLoadVideoURL(for: asset),
+                                                   let data = try? Data(contentsOf: url), !data.isEmpty {
+                                                    payload.append((kind: "VIDEO", fileName: "vid_\(ts)_\(idx).mp4", mimeType: "video/mp4", data: data))
+                                                }
+                                            } else if let data = await fluxLoadPhotoData(for: asset), !data.isEmpty {
+                                                payload.append((kind: "PHOTO", fileName: "img_\(ts)_\(idx).jpg", mimeType: "image/jpeg", data: data))
+                                            }
+                                        }
+                                        if payload.count == 1, let first = payload.first {
+                                            await maxClient.sendAttachment(
+                                                chatId: chatId,
+                                                kind: first.kind,
+                                                fileName: first.fileName,
+                                                mimeType: first.mimeType,
+                                                data: first.data,
+                                                caption: cap
+                                            )
+                                        } else if payload.count > 1 {
+                                            await maxClient.sendMediaAlbum(chatId: chatId, items: payload, caption: cap)
+                                        }
+                                        isSendingGallery = false
+                                        selectedAssetIds = []
+                                        galleryCaption = ""
+                                        dismiss()
+                                    }
+                                } label: {
+                                    if isSendingGallery {
+                                        ProgressView().tint(.white)
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 8)
+                                    } else {
+                                        Text("Отправить (\(selectedAssetIds.count))")
+                                            .font(.subheadline.bold())
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 8)
+                                    }
+                                }
+                                .background(palette.primary, in: Capsule())
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                        }
                     }
 
                 case .file:
@@ -3846,6 +4038,143 @@ private struct ChatAttachmentSheet: View {
             .padding(.vertical, 10)
         }
         .background(Color(.systemBackground))
+    }
+}
+
+private struct FluxPHAssetGridCell: View {
+    let asset: PHAsset
+    let selectionIndex: Int?
+    let accent: Color
+    let onTap: () -> Void
+
+    @State private var thumbnail: UIImage? = nil
+
+    private var durationLabel: String? {
+        guard asset.mediaType == .video else { return nil }
+        let sec = max(0, Int(asset.duration.rounded()))
+        return String(format: "%d:%02d", sec / 60, sec % 60)
+    }
+
+    var body: some View {
+        Button(action: onTap) {
+            ZStack {
+                if let thumbnail {
+                    Image(uiImage: thumbnail)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Color(.secondarySystemBackground)
+                }
+
+                if selectionIndex != nil {
+                    Color.black.opacity(0.20)
+                }
+
+                // Video duration badge (bottom-left)
+                if let durationLabel {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            HStack(spacing: 3) {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 8, weight: .bold))
+                                Text(durationLabel)
+                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.black.opacity(0.62), in: Capsule())
+                            Spacer()
+                        }
+                        .padding(5)
+                    }
+                }
+
+                // Telegram-style circular selection badge (top-right)
+                VStack {
+                    HStack {
+                        Spacer()
+                        ZStack {
+                            Circle()
+                                .fill(selectionIndex != nil ? accent : Color.black.opacity(0.32))
+                                .frame(width: 24, height: 24)
+                            Circle()
+                                .stroke(Color.white, lineWidth: 1.6)
+                                .frame(width: 24, height: 24)
+                            if let idx = selectionIndex {
+                                Text("\(idx + 1)")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                    }
+                    .padding(6)
+                    Spacer()
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 112)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(selectionIndex != nil ? accent : Color.clear, lineWidth: 2.2)
+            )
+        }
+        .buttonStyle(.plain)
+        .onAppear {
+            guard thumbnail == nil else { return }
+            let opts = PHImageRequestOptions()
+            opts.deliveryMode = .opportunistic
+            opts.resizeMode = .fast
+            opts.isNetworkAccessAllowed = true
+            PHCachingImageManager.default().requestImage(
+                for: asset,
+                targetSize: CGSize(width: 300, height: 300),
+                contentMode: .aspectFill,
+                options: opts
+            ) { img, _ in
+                if let img {
+                    DispatchQueue.main.async {
+                        self.thumbnail = img
+                    }
+                }
+            }
+        }
+    }
+}
+
+private func fluxLoadPhotoData(for asset: PHAsset) async -> Data? {
+    await withCheckedContinuation { continuation in
+        let opts = PHImageRequestOptions()
+        opts.deliveryMode = .highQualityFormat
+        opts.isNetworkAccessAllowed = true
+        opts.isSynchronous = false
+        var didResume = false
+        PHImageManager.default().requestImageDataAndOrientation(for: asset, options: opts) { data, _, _, info in
+            let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+            guard !isDegraded, !didResume else { return }
+            didResume = true
+            continuation.resume(returning: data)
+        }
+    }
+}
+
+private func fluxLoadVideoURL(for asset: PHAsset) async -> URL? {
+    await withCheckedContinuation { continuation in
+        let opts = PHVideoRequestOptions()
+        opts.deliveryMode = .mediumQualityFormat
+        opts.isNetworkAccessAllowed = true
+        var didResume = false
+        PHImageManager.default().requestAVAsset(forVideo: asset, options: opts) { avAsset, _, _ in
+            guard !didResume else { return }
+            didResume = true
+            if let urlAsset = avAsset as? AVURLAsset {
+                continuation.resume(returning: urlAsset.url)
+            } else {
+                continuation.resume(returning: nil)
+            }
+        }
     }
 }
 
