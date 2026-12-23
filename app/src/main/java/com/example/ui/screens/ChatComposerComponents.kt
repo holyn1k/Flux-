@@ -65,8 +65,11 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contacts
@@ -79,6 +82,8 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -88,9 +93,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -1061,19 +1064,19 @@ fun ChatAttachmentModalSheet(
                 }
             }
 
-            // Bottom floating liquid-glass pill tab bar (switches in-place inside this sheet!)
+            // Komet-style floating liquid-glass capsule tab bar (active tab expands into pill with label)
             Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
                 border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
-                shadowElevation = 4.dp,
+                shadowElevation = 6.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 5.dp, vertical = 5.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val tabs = listOf(
@@ -1086,34 +1089,38 @@ fun ChatAttachmentModalSheet(
                     tabs.forEach { (tab, icon) ->
                         val active = activeTab == tab
                         Surface(
-                            shape = RoundedCornerShape(22.dp),
-                            color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent,
+                            shape = CircleShape,
+                            color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else Color.Transparent,
                             modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(22.dp))
+                                .heightIn(min = 48.dp)
+                                .clip(CircleShape)
                                 .clickable { activeTab = tab }
                                 .testTag("attach_tab_${tab.id}")
                         ) {
-                            Column(
-                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 2.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            Row(
+                                modifier = Modifier.padding(
+                                    horizontal = if (active) 16.dp else 13.dp,
+                                    vertical = 10.dp
+                                ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
                             ) {
                                 Icon(
                                     imageVector = icon,
                                     contentDescription = tab.label,
                                     tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(21.dp)
                                 )
-                                Text(
-                                    text = tab.label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontSize = 10.sp,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                AnimatedVisibility(visible = active) {
+                                    Text(
+                                        text = tab.label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
@@ -1187,6 +1194,13 @@ fun EmojiStickersGifSheet(
         }
     }
 
+    val ctx = LocalContext.current
+    var emojiSearchQuery by remember { mutableStateOf("") }
+    var recentEmojis by remember { mutableStateOf(com.example.ui.components.FluxRecentEmojiStore.load(ctx)) }
+    val filteredAnimatedEmojis = remember(emojiSearchQuery) {
+        com.example.ui.components.searchAnimatedEmojis(emojiSearchQuery)
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         contentWindowInsets = { WindowInsets(0) }
@@ -1197,16 +1211,6 @@ fun EmojiStickersGifSheet(
                 .navigationBarsPadding()
                 .padding(bottom = 12.dp)
         ) {
-            SecondaryTabRow(selectedTabIndex = tab) {
-                listOf(strings.emojiTab, strings.stickersTab, strings.gifTab).forEachIndexed { idx, label ->
-                    Tab(
-                        selected = tab == idx,
-                        onClick = { tab = idx },
-                        text = { Text(label) }
-                    )
-                }
-            }
-
             when (tab) {
                 0 -> {
                     val liveAnimoji = remember(animojiSets, stickerSets) {
@@ -1221,70 +1225,167 @@ fun EmojiStickersGifSheet(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(280.dp)
+                            .height(352.dp)
                     ) {
-                        if (liveAnimoji.isNotEmpty()) {
-                            Text(
-                                text = "Живые эмодзи",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 4.dp)
-                            )
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                items(liveAnimoji, key = { (setId, st) -> "animoji_${setId}_${st.stickerId}_${st.fileId}" }) { (setId, st) ->
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .clickable { onSelectSticker(st) }
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(4.dp)) {
-                                            com.example.ui.components.StickerBubbleView(
-                                                sticker = com.example.data.MessageMediaUi.Sticker(
-                                                    fileId = st.fileId,
-                                                    localPath = st.localPath,
-                                                    remoteUrl = st.remoteUrl ?: st.thumbPath,
-                                                    emoji = st.emoji,
-                                                    format = st.format,
-                                                    stickerId = st.stickerId,
-                                                    setId = setId,
-                                                    lottieUrl = st.lottieUrl,
-                                                    isAnimated = true
-                                                ),
-                                                size = 40.dp,
-                                                onDownloadFile = {},
-                                                onClick = { onSelectSticker(st) }
-                                            )
+                        // Komet-style search bar + quick category strip
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = emojiSearchQuery,
+                                onValueChange = { emojiSearchQuery = it },
+                                placeholder = { Text("Поиск эмодзи", style = MaterialTheme.typography.bodyMedium) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                },
+                                trailingIcon = if (emojiSearchQuery.isNotBlank()) {
+                                    {
+                                        IconButton(onClick = { emojiSearchQuery = "" }) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "Очистить", modifier = Modifier.size(18.dp))
                                         }
                                     }
-                                }
-                            }
+                                } else null,
+                                singleLine = true,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("emoji_search_input")
+                            )
                         }
+
                         LazyVerticalGrid(
-                            columns = GridCells.Fixed(8),
-                            contentPadding = PaddingValues(14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            columns = GridCells.Fixed(6),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f)
                         ) {
-                            items(popularEmojis) { emoji ->
+                            if (emojiSearchQuery.isBlank() && recentEmojis.isNotEmpty()) {
+                                item(key = "header_recent", span = { GridItemSpan(6) }) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Schedule,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "Недавние",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                items(recentEmojis.take(12), key = { "rec_$it" }) { emoji ->
+                                    Box(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                com.example.ui.components.FluxRecentEmojiStore.record(ctx, emoji)
+                                                recentEmojis = com.example.ui.components.FluxRecentEmojiStore.load(ctx)
+                                                onInsertEmoji(emoji)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        com.example.ui.components.AnimatedEmojiIcon(
+                                            emoji = emoji,
+                                            size = 34.dp
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (emojiSearchQuery.isBlank() && liveAnimoji.isNotEmpty()) {
+                                item(key = "header_max_animoji", span = { GridItemSpan(6) }) {
+                                    Text(
+                                        text = "Живые стикер-эмодзи MAX",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                                    )
+                                }
+                                items(liveAnimoji.take(12), key = { (setId, st) -> "animoji_${setId}_${st.stickerId}_${st.fileId}" }) { (setId, st) ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { onSelectSticker(st) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        com.example.ui.components.StickerBubbleView(
+                                            sticker = com.example.data.MessageMediaUi.Sticker(
+                                                fileId = st.fileId,
+                                                localPath = st.localPath,
+                                                remoteUrl = st.remoteUrl ?: st.thumbPath,
+                                                emoji = st.emoji,
+                                                format = st.format,
+                                                stickerId = st.stickerId,
+                                                setId = setId,
+                                                lottieUrl = st.lottieUrl,
+                                                isAnimated = true
+                                            ),
+                                            size = 40.dp,
+                                            onDownloadFile = {},
+                                            onClick = { onSelectSticker(st) }
+                                        )
+                                    }
+                                }
+                            }
+
+                            item(key = "header_animated", span = { GridItemSpan(6) }) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = if (emojiSearchQuery.isBlank()) "Анимированные" else "Результаты поиска",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            items(filteredAnimatedEmojis, key = { "anim_${it.emoji}" }) { entry ->
                                 Box(
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable { onInsertEmoji(emoji) },
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            com.example.ui.components.FluxRecentEmojiStore.record(ctx, entry.emoji)
+                                            recentEmojis = com.example.ui.components.FluxRecentEmojiStore.load(ctx)
+                                            onInsertEmoji(entry.emoji)
+                                        },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    com.example.ui.components.AppleEmojiIcon(
-                                        emoji = emoji,
-                                        size = 28.dp
+                                    com.example.ui.components.AnimatedEmojiIcon(
+                                        emoji = entry.emoji,
+                                        size = 36.dp
                                     )
                                 }
                             }
@@ -1558,6 +1659,77 @@ fun EmojiStickersGifSheet(
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            // Komet Video 2 floating liquid-glass bottom pill switcher ([Эмодзи | Стикеры | GIF] + catalog)
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
+                    shadowElevation = 4.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val tabs = listOf(
+                            0 to "Эмодзи",
+                            1 to "Стикеры",
+                            2 to strings.gifLabel
+                        )
+                        tabs.forEach { (idx, label) ->
+                            val selected = tab == idx
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(CircleShape)
+                                    .clickable { tab = idx }
+                                    .testTag("emoji_sheet_tab_$idx")
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .clickable { tab = 1 }
+                        .testTag("emoji_sheet_sticker_catalog_btn")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "Каталог стикеров",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
             }

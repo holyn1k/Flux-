@@ -75,6 +75,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -4967,12 +4968,24 @@ private fun MessageBubbleRow(
                     ChatDesignStyle.GLASS -> visual.bubbleCornerDp.coerceIn(16f, 24f)
                 }
                 val tailDp = if (visual.chatDesignStyle == ChatDesignStyle.MODERN) 5f else (cornerDp * 0.3f).coerceAtLeast(4f)
+                val hasInlineButtons = message.inlineButtons.isNotEmpty()
                 val bubbleShape = RoundedCornerShape(
                     topStart = cornerDp.dp,
                     topEnd = cornerDp.dp,
-                    bottomStart = if (message.isOutgoing) cornerDp.dp else tailDp.dp,
-                    bottomEnd = if (message.isOutgoing) tailDp.dp else cornerDp.dp
+                    bottomStart = when {
+                        hasInlineButtons -> 10.dp
+                        message.isOutgoing -> cornerDp.dp
+                        else -> tailDp.dp
+                    },
+                    bottomEnd = when {
+                        hasInlineButtons -> 10.dp
+                        message.isOutgoing -> tailDp.dp
+                        else -> cornerDp.dp
+                    }
                 )
+                Column(
+                    horizontalAlignment = if (message.isOutgoing) Alignment.End else Alignment.Start
+                ) {
                 Surface(
                     shape = bubbleShape,
                     color = if (isFramelessMedia) Color.Transparent else bubbleBg,
@@ -5898,16 +5911,6 @@ private fun MessageBubbleRow(
                         }
                     }
 
-                    if (message.inlineButtons.isNotEmpty()) {
-                        InlineKeyboardMarkupView(
-                            rows = message.inlineButtons,
-                            onCallbackClick = onCallbackClick,
-                            onUrlClick = onOpenInAppLink,
-                            onWebAppClick = onWebAppClick,
-                            onCallbackButtonClick = onCallbackButtonClick
-                        )
-                    }
-
                     if (message.commentCount > 0 || showChannelCommentsButton) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Surface(
@@ -6102,6 +6105,18 @@ private fun MessageBubbleRow(
                     }
                 }
             }
+                if (message.inlineButtons.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    InlineKeyboardMarkupView(
+                        rows = message.inlineButtons,
+                        onCallbackClick = onCallbackClick,
+                        onUrlClick = onOpenInAppLink,
+                        onWebAppClick = onWebAppClick,
+                        onCallbackButtonClick = onCallbackButtonClick,
+                        modifier = Modifier.widthIn(min = 180.dp, max = 314.dp)
+                    )
+                }
+                }
 
             androidx.compose.animation.AnimatedVisibility(
                 visible = showDoubleTapHeart,
@@ -6119,49 +6134,54 @@ private fun MessageBubbleRow(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
             ) {
                 var reactionsExpanded by remember(showMenu) { mutableStateOf(false) }
-                // Floating frosted expandable reaction pill inside menu (Screenshot 13-15-35-072 style)
+                var reactionSearchQuery by remember(showMenu) { mutableStateOf("") }
+                val reactionCtx = LocalContext.current
+                // Floating frosted expandable animated reaction pill (Komet Screenshot 1 style)
                 Surface(
                     shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f),
-                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.24f)),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.78f),
+                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.26f)),
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            listOf("❤️", "👍", "🔥", "😂", "😮", "😢").forEach { emoji ->
+                            listOf("👍", "❤️", "😂", "🔥", "😭", "😍").forEach { emoji ->
                                 val chosen = message.reactions.any { it.emoji == emoji && it.isChosen }
                                 Surface(
                                     shape = CircleShape,
                                     color = if (chosen) MaterialTheme.colorScheme.primary.copy(alpha = 0.24f) else Color.Transparent,
                                     modifier = Modifier
+                                        .minimumInteractiveComponentSize()
                                         .clip(CircleShape)
                                         .clickable {
+                                            com.example.ui.components.FluxRecentEmojiStore.record(reactionCtx, emoji)
                                             showMenu = false
                                             onToggleReaction(emoji, chosen)
                                         }
                                 ) {
                                     Box(
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 4.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        com.example.ui.components.AppleEmojiIcon(
+                                        com.example.ui.components.AnimatedEmojiIcon(
                                             emoji = emoji,
-                                            size = 23.dp
+                                            size = 24.dp
                                         )
                                     }
                                 }
                             }
                             Surface(
                                 shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
                                 modifier = Modifier
-                                    .size(30.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .size(32.dp)
                                     .clip(CircleShape)
                                     .clickable { reactionsExpanded = !reactionsExpanded }
                                     .testTag("expand_reactions_button")
@@ -6179,42 +6199,103 @@ private fun MessageBubbleRow(
                             }
                         }
                         if (reactionsExpanded) {
-                            val extendedReactions = remember {
-                                listOf(
-                                    "👎", "🥰", "👏", "😁", "🤔", "🤯",
-                                    "😱", "🤬", "🎉", "🤩", "🙏", "👌",
-                                    "💯", "🤣", "⚡", "🏆", "💔", "🍓",
-                                    "😍", "🤝", "✨", "🫡", "😴", "🤡"
-                                )
+                            val filteredReactionEmojis = remember(reactionSearchQuery) {
+                                com.example.ui.components.searchAnimatedEmojis(reactionSearchQuery).take(60)
                             }
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                extendedReactions.chunked(6).forEach { rowEmojis ->
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.24f)),
+                                modifier = Modifier
+                                    .width(268.dp)
+                                    .height(38.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    androidx.compose.foundation.text.BasicTextField(
+                                        value = reactionSearchQuery,
+                                        onValueChange = { reactionSearchQuery = it },
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        ),
+                                        decorationBox = { inner ->
+                                            Box(contentAlignment = Alignment.CenterStart) {
+                                                if (reactionSearchQuery.isEmpty()) {
+                                                    Text(
+                                                        text = "Поиск эмодзи",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                                                    )
+                                                }
+                                                inner()
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("reaction_emoji_search_input")
+                                    )
+                                    if (reactionSearchQuery.isNotEmpty()) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Очистить",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clickable { reactionSearchQuery = "" }
+                                        )
+                                    }
+                                }
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .width(268.dp)
+                                    .heightIn(max = 228.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                filteredReactionEmojis.chunked(6).forEach { rowEmojis ->
                                     Row(
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        rowEmojis.forEach { emoji ->
+                                        rowEmojis.forEach { item ->
+                                            val emoji = item.emoji
                                             val chosen = message.reactions.any { it.emoji == emoji && it.isChosen }
                                             Surface(
                                                 shape = CircleShape,
                                                 color = if (chosen) MaterialTheme.colorScheme.primary.copy(alpha = 0.24f) else Color.Transparent,
                                                 modifier = Modifier
+                                                    .size(40.dp)
                                                     .clip(CircleShape)
                                                     .clickable {
+                                                        com.example.ui.components.FluxRecentEmojiStore.record(reactionCtx, emoji)
                                                         showMenu = false
                                                         onToggleReaction(emoji, chosen)
                                                     }
                                             ) {
-                                                Box(
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    com.example.ui.components.AppleEmojiIcon(
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    com.example.ui.components.AnimatedEmojiIcon(
                                                         emoji = emoji,
-                                                        size = 22.dp
+                                                        size = 26.dp
                                                     )
                                                 }
                                             }
+                                        }
+                                        repeat(6 - rowEmojis.size) {
+                                            Spacer(modifier = Modifier.size(40.dp))
                                         }
                                     }
                                 }

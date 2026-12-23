@@ -137,13 +137,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.ripple
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -152,6 +159,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -455,9 +463,9 @@ fun RichFormattedMessageText(
 
     if (jumboEmojis != null) {
         val jumboSize = when (jumboEmojis.size) {
-            1 -> 44.dp
-            2 -> 38.dp
-            else -> 32.dp
+            1 -> 52.dp
+            2 -> 42.dp
+            else -> 34.dp
         }
         Row(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -471,7 +479,7 @@ fun RichFormattedMessageText(
             }
         ) {
             jumboEmojis.forEach { emoji ->
-                AppleEmojiIcon(emoji = emoji, size = jumboSize)
+                AnimatedEmojiIcon(emoji = emoji, size = jumboSize)
             }
         }
         return
@@ -2943,59 +2951,159 @@ fun InlineKeyboardMarkupView(
     onCallbackClick: (ByteArray) -> Unit,
     onUrlClick: (String) -> Unit,
     onWebAppClick: (InlineButtonUi) -> Unit,
-    onCallbackButtonClick: ((InlineButtonUi) -> Unit)? = null
+    onCallbackButtonClick: ((InlineButtonUi) -> Unit)? = null,
+    modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
+    if (rows.isEmpty()) return
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    var activeCallbackKey by remember(rows) { mutableStateOf<String?>(null) }
+
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        rows.forEach { row ->
+        rows.forEachIndexed { rowIdx, row ->
+            if (row.isEmpty()) return@forEachIndexed
+            val isLastRow = rowIdx == rows.lastIndex
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                row.forEach { btn ->
-                    OutlinedButton(
-                        onClick = {
-                            when (btn.kind) {
-                                InlineButtonTypeKind.CALLBACK -> {
-                                    if (onCallbackButtonClick != null) {
-                                        onCallbackButtonClick(btn)
-                                    } else {
-                                        onCallbackClick(btn.callbackData)
-                                    }
-                                }
-                                InlineButtonTypeKind.URL -> {
-                                    // Always route URL buttons through Flux in-app link handler (max.ru opens natively, web opens in Flux WebView)
-                                    onUrlClick(btn.url)
-                                }
-                                InlineButtonTypeKind.WEB_APP -> onWebAppClick(btn)
-                            }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                row.forEachIndexed { colIdx, btn ->
+                    val isFirstCol = colIdx == 0
+                    val isLastCol = colIdx == row.lastIndex
+                    val btnShape = RoundedCornerShape(
+                        topStart = 10.dp,
+                        topEnd = 10.dp,
+                        bottomStart = if (isLastRow && isFirstCol) 18.dp else 10.dp,
+                        bottomEnd = if (isLastRow && isLastCol) 18.dp else 10.dp
+                    )
+                    val intentUpper = btn.intent.uppercase()
+                    val containerColor = when (intentUpper) {
+                        "POSITIVE" -> Color(0xFF1F9D61).copy(alpha = 0.22f)
+                        "NEGATIVE" -> MaterialTheme.colorScheme.error.copy(alpha = 0.20f)
+                        else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.86f)
+                    }
+                    val borderColor = when (intentUpper) {
+                        "POSITIVE" -> Color(0xFF34D399).copy(alpha = 0.44f)
+                        "NEGATIVE" -> MaterialTheme.colorScheme.error.copy(alpha = 0.42f)
+                        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.34f)
+                    }
+                    val labelColor = when (intentUpper) {
+                        "POSITIVE" -> Color(0xFF22C55E)
+                        "NEGATIVE" -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.onSurface
+                    }
+
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val isPressed by interactionSource.collectIsPressedAsState()
+                    val pressScale by animateFloatAsState(
+                        targetValue = if (isPressed) 0.965f else 1f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessHigh
+                        ),
+                        label = "inlineBtnScale"
+                    )
+                    val btnKey = "${rowIdx}_${colIdx}_${btn.text}"
+                    val isLoadingCallback = activeCallbackKey == btnKey
+
+                    Surface(
+                        shape = btnShape,
+                        color = containerColor,
+                        border = BorderStroke(0.75.dp, borderColor),
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 40.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            if (btn.kind == InlineButtonTypeKind.WEB_APP) {
-                                Icon(Icons.Rounded.Widgets, contentDescription = null, modifier = Modifier.size(14.dp))
+                            .minimumInteractiveComponentSize()
+                            .heightIn(min = 44.dp)
+                            .graphicsLayer {
+                                scaleX = pressScale
+                                scaleY = pressScale
                             }
-                            Text(
-                                text = btn.text,
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            .clip(btnShape)
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = ripple(bounded = true),
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    when (btn.kind) {
+                                        InlineButtonTypeKind.CALLBACK -> {
+                                            activeCallbackKey = btnKey
+                                            scope.launch {
+                                                delay(850)
+                                                if (activeCallbackKey == btnKey) activeCallbackKey = null
+                                            }
+                                            if (onCallbackButtonClick != null) {
+                                                onCallbackButtonClick(btn)
+                                            } else {
+                                                onCallbackClick(btn.callbackData)
+                                            }
+                                        }
+                                        InlineButtonTypeKind.URL -> {
+                                            onUrlClick(btn.url)
+                                        }
+                                        InlineButtonTypeKind.WEB_APP -> {
+                                            onWebAppClick(btn)
+                                        }
+                                    }
+                                }
                             )
+                            .testTag("inline_btn_${rowIdx}_${colIdx}")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                if (isLoadingCallback) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 1.8.dp,
+                                        color = labelColor.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                } else if (btn.kind == InlineButtonTypeKind.WEB_APP) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Widgets,
+                                        contentDescription = null,
+                                        tint = labelColor.copy(alpha = 0.88f),
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                                AppleEmojiText(
+                                    text = btn.text,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.5.sp,
+                                        textAlign = TextAlign.Center
+                                    ),
+                                    color = labelColor,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             if (btn.kind == InlineButtonTypeKind.URL) {
-                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                    contentDescription = null,
+                                    tint = labelColor.copy(alpha = 0.56f),
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(11.dp)
+                                )
+                            } else if (btn.kind == InlineButtonTypeKind.WEB_APP) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.78f))
+                                )
                             }
                         }
                     }
@@ -3202,8 +3310,16 @@ fun MiniAppWebViewDialog(
         if (wv == null) return
         val evQuoted = org.json.JSONObject.quote(eventName)
         val payloadJson = payload.toString()
+        val msgEnvelope = org.json.JSONObject()
+            .put("eventType", eventName)
+            .put("eventData", payload)
+            .toString()
+        val msgQuoted = org.json.JSONObject.quote(msgEnvelope)
         val js = "(function(){try{" +
-            "if(window.WebView&&typeof window.WebView.receiveEvent==='function'){window.WebView.receiveEvent($evQuoted,$payloadJson);}" +
+            "var d=$payloadJson;" +
+            "if(window.WebView&&typeof window.WebView.receiveEvent==='function'){window.WebView.receiveEvent($evQuoted,d);}" +
+            "else if(window.WebApp&&typeof window.WebApp.receiveEvent==='function'){window.WebApp.receiveEvent($evQuoted,d);}" +
+            "try{window.dispatchEvent(new MessageEvent('message',{data:$msgQuoted,origin:window.location.origin||'*'}));}catch(_e){}" +
             "}catch(e){}})();"
         wv.evaluateJavascript(js, null)
     }
@@ -3229,6 +3345,7 @@ fun MiniAppWebViewDialog(
             webViewRef?.apply {
                 stopLoading()
                 removeJavascriptInterface("WebViewHandler")
+                removeJavascriptInterface("WebViewProxy")
                 destroy()
             }
             webViewRef = null
@@ -3658,6 +3775,38 @@ fun MiniAppWebViewDialog(
                                                     }
                                                     dispatchWebViewEvent(wvInstance, respEvent, out)
                                                 }
+                                                "WebAppDeviceStorageRemoveKey", "web_app_device_storage_remove_key",
+                                                "WebAppSecureStorageRemoveKey", "web_app_secure_storage_remove_key" -> {
+                                                    val key = parsed?.optString("key").orEmpty()
+                                                    val prefix = if (ev.lowercase().contains("secure")) "sec_" else "dev_"
+                                                    if (key.isNotBlank()) {
+                                                        miniAppPrefs.edit().remove("${prefix}${storageOriginKey()}_$key").apply()
+                                                    }
+                                                    val out = org.json.JSONObject().put("status", "ok").put("key", key)
+                                                    echoRequestId(parsed, out)
+                                                    val respEvent = if (ev.lowercase().contains("secure")) {
+                                                        "secure_storage_key_removed"
+                                                    } else {
+                                                        "device_storage_key_removed"
+                                                    }
+                                                    dispatchWebViewEvent(wvInstance, respEvent, out)
+                                                }
+                                                "WebAppDeviceStorageGetKeys", "web_app_device_storage_get_keys",
+                                                "WebAppSecureStorageGetKeys", "web_app_secure_storage_get_keys" -> {
+                                                    val prefix = (if (ev.lowercase().contains("secure")) "sec_" else "dev_") + "${storageOriginKey()}_"
+                                                    val keysArr = org.json.JSONArray()
+                                                    miniAppPrefs.all.keys
+                                                        .filter { it.startsWith(prefix) }
+                                                        .forEach { keysArr.put(it.removePrefix(prefix)) }
+                                                    val out = org.json.JSONObject().put("keys", keysArr)
+                                                    echoRequestId(parsed, out)
+                                                    val respEvent = if (ev.lowercase().contains("secure")) {
+                                                        "secure_storage_keys_received"
+                                                    } else {
+                                                        "device_storage_keys_received"
+                                                    }
+                                                    dispatchWebViewEvent(wvInstance, respEvent, out)
+                                                }
                                                 "WebAppDeviceStorageClear", "web_app_device_storage_clear",
                                                 "WebAppSecureStorageClear", "web_app_secure_storage_clear" -> {
                                                     val prefix = (if (ev.lowercase().contains("secure")) "sec_" else "dev_") + "${storageOriginKey()}_"
@@ -3879,8 +4028,19 @@ fun MiniAppWebViewDialog(
                                                         }
                                                     }
                                                 }
-                                                "WebAppHapticFeedback", "web_app_trigger_haptic_feedback" -> {
+                                                "WebAppHapticFeedback", "web_app_trigger_haptic_feedback",
+                                                "WebAppHapticImpact", "WebAppHapticNotification", "WebAppHapticSelectionChange" -> {
                                                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                                    if (parsed != null && (parsed.has("requestId") || parsed.has("req_id") || parsed.has("request_id"))) {
+                                                        val out = org.json.JSONObject().put("status", "ok")
+                                                        echoRequestId(parsed, out)
+                                                        dispatchWebViewEvent(wvInstance, "haptic_feedback_triggered", out)
+                                                    }
+                                                }
+                                                "WebAppOpenCodeReader", "web_app_open_code_reader" -> {
+                                                    val out = org.json.JSONObject().put("status", "cancelled")
+                                                    echoRequestId(parsed, out)
+                                                    dispatchWebViewEvent(wvInstance, "code_reader_closed", out)
                                                 }
                                                 "WebAppCopyText", "web_app_copy_text" -> {
                                                     val textToCopy = parsed?.optString("text").orEmpty()
@@ -3896,11 +4056,27 @@ fun MiniAppWebViewDialog(
                                                         onDismiss()
                                                     }
                                                 }
+                                                else -> {
+                                                    // Never leave an unhandled MAX bridge Promise hanging until timeout («Техническая заминка»)
+                                                    if (parsed != null && (parsed.has("requestId") || parsed.has("req_id") || parsed.has("request_id"))) {
+                                                        val out = org.json.JSONObject()
+                                                            .put("status", "ok")
+                                                            .put("device_id", sessionDeviceId)
+                                                        echoRequestId(parsed, out)
+                                                        val normalizedEvent = ev
+                                                            .replace(Regex("([a-z0-9])([A-Z])"), "$1_$2")
+                                                            .lowercase()
+                                                            .removePrefix("web_app_")
+                                                            .ifBlank { "event" }
+                                                        dispatchWebViewEvent(wvInstance, "${normalizedEvent}_result", out)
+                                                    }
+                                                }
                                             }
                                         }
                                     }
                                 }
                                 addJavascriptInterface(nativeBridge, "WebViewHandler")
+                                addJavascriptInterface(nativeBridge, "WebViewProxy")
 
                                 webViewClient = object : WebViewClient() {
                                     override fun shouldOverrideUrlLoading(

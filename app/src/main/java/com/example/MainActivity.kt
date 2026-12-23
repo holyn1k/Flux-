@@ -273,7 +273,7 @@ fun FluxRootApp(
         badgesSnapshot.users[currentUserIdStr]?.isOwner == true
 
     var showGroupCallSheet by remember { mutableStateOf(false) }
-    var globalMiniAppState by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var globalMiniAppState by remember { mutableStateOf<MiniAppLaunchTarget?>(null) }
     var bannedSupportChatId by remember { mutableStateOf<Long?>(null) }
     var checkingBanStatus by remember { mutableStateOf(false) }
     val connectionProtocolMode by viewModel.connectionProtocolMode.collectAsStateWithLifecycle()
@@ -450,7 +450,12 @@ fun FluxRootApp(
                     }
                     resolved?.kind == "WEB_APP" -> {
                         val targetUrl = resolved.url.ifBlank { trimmedUrl }
-                        globalMiniAppState = (resolved.title.ifBlank { strings.openMiniApp }) to targetUrl
+                        globalMiniAppState = MiniAppLaunchTarget(
+                            title = resolved.title.ifBlank { strings.openMiniApp },
+                            url = targetUrl,
+                            botUserId = resolved.userId ?: 0L,
+                            chatId = resolved.chatId ?: 0L
+                        )
                     }
                     resolved?.kind == "MAX_UNRESOLVED" -> {
                         val cid = resolved.chatId
@@ -483,7 +488,10 @@ fun FluxRootApp(
                             normalized.startsWith("http://", ignoreCase = true)
                         ) {
                             val host = runCatching { Uri.parse(normalized).host.orEmpty() }.getOrDefault("")
-                            globalMiniAppState = host.ifBlank { "Браузер Flux" } to normalized
+                            globalMiniAppState = MiniAppLaunchTarget(
+                                title = host.ifBlank { "Браузер Flux" },
+                                url = normalized
+                            )
                         } else {
                             runCatching {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trimmedUrl)))
@@ -759,7 +767,12 @@ fun FluxRootApp(
                                 val resolved = runCatching { viewModel.resolveOfficialDigitalIdMiniAppUrl() }.getOrNull()
                                 val targetUrl = resolved?.url?.takeIf { it.isNotBlank() }
                                 if (targetUrl != null) {
-                                    globalMiniAppState = (resolved.title.ifBlank { "Цифровой ID" }) to targetUrl
+                                    globalMiniAppState = MiniAppLaunchTarget(
+                                        title = resolved.title.ifBlank { "Цифровой ID" },
+                                        url = targetUrl,
+                                        botUserId = resolved.userId ?: 0L,
+                                        chatId = resolved.chatId ?: 0L
+                                    )
                                 } else {
                                     inAppNotifier.show("Цифровой ID сейчас недоступен")
                                 }
@@ -978,7 +991,12 @@ fun FluxRootApp(
                                 val resolved = runCatching { viewModel.resolveOfficialDigitalIdMiniAppUrl() }.getOrNull()
                                 val targetUrl = resolved?.url?.takeIf { it.isNotBlank() }
                                 if (targetUrl != null) {
-                                    globalMiniAppState = (resolved.title.ifBlank { "Цифровой ID" }) to targetUrl
+                                    globalMiniAppState = MiniAppLaunchTarget(
+                                        title = resolved.title.ifBlank { "Цифровой ID" },
+                                        url = targetUrl,
+                                        botUserId = resolved.userId ?: 0L,
+                                        chatId = resolved.chatId ?: 0L
+                                    )
                                 } else {
                                     inAppNotifier.show("Цифровой ID сейчас недоступен")
                                 }
@@ -1701,7 +1719,7 @@ fun FluxRootApp(
                 onDismissGroupCallSheet = { showGroupCallSheet = false }
             )
 
-            globalMiniAppState?.let { (waTitle, waUrl) ->
+            globalMiniAppState?.let { target ->
                 val cs = androidx.compose.material3.MaterialTheme.colorScheme
                 val isDarkScheme = (cs.background.red + cs.background.green + cs.background.blue) < 1.5f
                 fun colorToHex(c: androidx.compose.ui.graphics.Color): String {
@@ -1711,13 +1729,13 @@ fun FluxRootApp(
                     return "#%02X%02X%02X".format(r, g, b)
                 }
                 MiniAppWebViewDialog(
-                    title = waTitle,
-                    url = waUrl,
+                    title = target.title,
+                    url = target.url,
                     strings = strings,
                     bridgeConfigJson = viewModel.buildMiniAppBridgeConfig(
-                        botUserId = 0L,
-                        chatId = 0L,
-                        url = waUrl,
+                        botUserId = target.botUserId,
+                        chatId = target.chatId,
+                        url = target.url,
                         isDark = isDarkScheme,
                         primaryHex = colorToHex(cs.primary),
                         bgHex = colorToHex(cs.background),
@@ -1988,3 +2006,11 @@ private fun FluxCallOverlaysHost(
         )
     }
 }
+
+private data class MiniAppLaunchTarget(
+    val title: String,
+    val url: String,
+    val botUserId: Long = 0L,
+    val chatId: Long = 0L
+)
+

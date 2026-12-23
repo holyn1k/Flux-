@@ -2722,48 +2722,73 @@ private struct MessageBubble: View {
     }
 
     private var botButtonsSection: some View {
-        VStack(spacing: 6) {
-            ForEach(Array(msg.inlineButtons.enumerated()), id: \.offset) { _, row in
-                botButtonsRow(row)
+        VStack(spacing: 4) {
+            ForEach(Array(msg.inlineButtons.enumerated()), id: \.offset) { rowIdx, row in
+                botButtonsRow(row, isLastRow: rowIdx == msg.inlineButtons.count - 1)
             }
         }
-        .frame(maxWidth: 280)
+        .frame(maxWidth: 296)
     }
 
-    private func botButtonsRow(_ row: [FluxInlineButtonItem]) -> some View {
-        HStack(spacing: 6) {
-            ForEach(row) { btn in
-                botButtonView(btn)
+    private func botButtonsRow(_ row: [FluxInlineButtonItem], isLastRow: Bool) -> some View {
+        HStack(spacing: 4) {
+            ForEach(Array(row.enumerated()), id: \.element.id) { colIdx, btn in
+                botButtonView(
+                    btn,
+                    isBottomLeading: isLastRow && colIdx == 0,
+                    isBottomTrailing: isLastRow && colIdx == row.count - 1
+                )
             }
         }
     }
 
-    private func botButtonView(_ btn: FluxInlineButtonItem) -> some View {
+    private func botButtonView(
+        _ btn: FluxInlineButtonItem,
+        isBottomLeading: Bool,
+        isBottomTrailing: Bool
+    ) -> some View {
         let kind = btn.kind.uppercased()
+        let cornerRadius: CGFloat = (isBottomLeading || isBottomTrailing) ? 14 : 10
         return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
             onBotButtonTap(btn)
         } label: {
-            HStack(spacing: 5) {
-                if kind == "WEB_APP" || kind == "OPEN_APP" {
-                    Image(systemName: "app.badge.fill")
-                        .font(.caption2)
-                } else if kind == "URL" || kind == "LINK" {
-                    Image(systemName: "arrow.up.right.square")
-                        .font(.caption2)
+            ZStack(alignment: .topTrailing) {
+                HStack(spacing: 5) {
+                    if kind == "WEB_APP" || kind == "OPEN_APP" {
+                        Image(systemName: "app.badge.fill")
+                            .font(.caption2)
+                            .foregroundStyle(palette.primary)
+                    }
+                    Text(btn.text)
+                        .font(.subheadline.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
                 }
-                Text(btn.text)
-                    .font(.caption.bold())
-                    .lineLimit(1)
+                .frame(maxWidth: .infinity, minHeight: 42)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+
+                if kind == "URL" || kind == "LINK" {
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(palette.textSecondary.opacity(0.75))
+                        .padding(.top, 6)
+                        .padding(.trailing, 7)
+                } else if kind == "WEB_APP" || kind == "OPEN_APP" {
+                    Circle()
+                        .fill(palette.primary.opacity(0.85))
+                        .frame(width: 6, height: 6)
+                        .padding(.top, 6)
+                        .padding(.trailing, 7)
+                }
             }
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 9)
-            .background(palette.primary.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(palette.surfaceElevated.opacity(0.88), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(palette.primary.opacity(0.32), lineWidth: 0.8)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(palette.textSecondary.opacity(0.22), lineWidth: 0.75)
             )
-            .foregroundStyle(palette.primary)
+            .foregroundStyle(palette.textPrimary)
         }
         .buttonStyle(.plain)
     }
@@ -3162,8 +3187,24 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
                 } else if let safeUrl = sanitizeIosMiniAppUrl(rawUrl) {
                     DispatchQueue.main.async { UIApplication.shared.open(safeUrl) }
                 }
+            case "WebAppDeviceStorageRemoveKey", "web_app_device_storage_remove_key",
+                 "WebAppSecureStorageRemoveKey", "web_app_secure_storage_remove_key":
+                let key = (parsed?["key"] as? String) ?? ""
+                let isSec = eventType.lowercased().contains("secure")
+                if !key.isEmpty {
+                    let fullKey = "max_wa_\(isSec ? "sec" : "dev")_\(storageOriginKey())_\(key)"
+                    defaults.removeObject(forKey: fullKey)
+                }
+                var out: [String: Any] = ["status": "ok", "key": key]
+                attachRequestId(from: parsed, to: &out)
+                dispatchEvent(isSec ? "secure_storage_key_removed" : "device_storage_key_removed", payload: out)
             default:
-                break
+                if let parsed = parsed,
+                   parsed["requestId"] != nil || parsed["req_id"] != nil || parsed["request_id"] != nil {
+                    var out: [String: Any] = ["status": "ok"]
+                    attachRequestId(from: parsed, to: &out)
+                    dispatchEvent("custom_method_invoked", payload: out)
+                }
             }
         }
     }

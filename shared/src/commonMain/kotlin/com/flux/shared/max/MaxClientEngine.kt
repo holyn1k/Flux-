@@ -496,31 +496,50 @@ class MaxClientEngine {
             if (!ak.isNullOrBlank()) {
                 serverCallsAppKey = ak
             }
-            val digIdEp = serverObj.str("digital-id-url")
+            var digIdEp = serverObj.str("digital-id-url")
                 ?: serverObj.str("digitalIdUrl")
                 ?: serverObj.str("digital_id_url")
                 ?: serverObj.str("digitalIdMiniAppUrl")
-                ?: serverObj.entries.firstOrNull { (k, v) ->
-                    val kl = k.lowercase()
-                    (kl.contains("digital") || kl.contains("esia") || kl.contains("gosuslug")) &&
-                        runCatching { v.jsonPrimitive.contentOrNull }.getOrNull()
-                            ?.startsWith("https://", ignoreCase = true) == true
-                }?.value?.let { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }
-            if (!digIdEp.isNullOrBlank() && digIdEp.startsWith("http", ignoreCase = true)) {
-                serverDigitalIdUrl = digIdEp
-            }
-            val digBotId = serverObj.longOrNull("digital-id-bot-id")
+            var digBotId = serverObj.longOrNull("digital-id-bot-id")
                 ?: serverObj.longOrNull("digitalIdBotId")
                 ?: serverObj.longOrNull("gosuslugi-bot-id")
                 ?: serverObj.longOrNull("gosuslugiBotId")
                 ?: serverObj.longOrNull("esia-bot-id")
-                ?: serverObj.entries.firstOrNull { (k, v) ->
-                    val kl = k.lowercase()
-                    (kl.contains("digital") || kl.contains("esia") || kl.contains("gosuslug")) &&
-                        kl.contains("bot") &&
-                        (runCatching { v.jsonPrimitive.longOrNull }.getOrNull() ?: 0L) > 0L
-                }?.value?.let { runCatching { it.jsonPrimitive.longOrNull }.getOrNull() }
                 ?: 0L
+            for ((k, v) in serverObj.entries) {
+                val kl = k.lowercase()
+                if (!(kl.contains("digital") || kl.contains("esia") || kl.contains("gosuslug"))) continue
+                val primStr = runCatching { v.jsonPrimitive.contentOrNull }.getOrNull()?.trim()
+                val nestedObj = v.asObjOrNull() ?: primStr?.takeIf { it.startsWith("{") }?.let { raw ->
+                    runCatching { MaxPacketCodec.json.decodeFromString(JsonObject.serializer(), raw) }.getOrNull()
+                }
+                if (nestedObj != null) {
+                    if (digIdEp.isNullOrBlank()) {
+                        digIdEp = nestedObj.str("url")
+                            ?: nestedObj.str("webAppUrl")
+                            ?: nestedObj.str("miniAppUrl")
+                            ?: nestedObj.str("link")
+                    }
+                    if (digBotId <= 0L) {
+                        digBotId = nestedObj.longOrNull("botId")
+                            ?: nestedObj.longOrNull("bot_id")
+                            ?: nestedObj.longOrNull("id")
+                            ?: nestedObj.longOrNull("userId")
+                            ?: 0L
+                    }
+                } else if (!primStr.isNullOrBlank()) {
+                    if (digIdEp.isNullOrBlank() && primStr.startsWith("https://", ignoreCase = true)) {
+                        digIdEp = primStr
+                    }
+                    if (digBotId <= 0L && kl.contains("bot")) {
+                        val parsedId = primStr.toLongOrNull() ?: 0L
+                        if (parsedId > 0L) digBotId = parsedId
+                    }
+                }
+            }
+            if (!digIdEp.isNullOrBlank() && digIdEp.startsWith("http", ignoreCase = true)) {
+                serverDigitalIdUrl = digIdEp
+            }
             if (digBotId > 0L) {
                 serverDigitalIdBotId = digBotId
             }
@@ -9537,6 +9556,9 @@ class MaxClientEngine {
         val nowMs = platformEpochMillis()
         if (storiesRefreshInFlight) return
         if (!force && lastStoriesRefreshMs > 0L && (nowMs - lastStoriesRefreshMs) < 90_000L) return
+        if (force) {
+            storiesFeedUnsupported = false
+        }
         if (!isSocketOpen || !handshakeCompleted) {
             if (!force || !waitUntilConnected(4_500L)) return
         }
@@ -9548,7 +9570,7 @@ class MaxClientEngine {
             val ownersToFetch = LinkedHashSet<Pair<Long, Int>>()
             val readProgressByOwner = LinkedHashMap<Long, Pair<Int, Int>>()
 
-            // 1. Single clean STORIES_LIST (opcode 208) request — never send empty cursor fallback which triggers server disconnects
+            // 1. Clean STORIES_LIST (opcode 208) request
             if (!storiesFeedUnsupported) {
                 runCatching {
                     val feedRes = sendRequest(
@@ -9556,16 +9578,27 @@ class MaxClientEngine {
                         buildJsonObject { put("count", JsonPrimitive(50)) }
                     )
                     feedRes.onSuccess { res ->
-                        res.arr("storiesPreviews")?.forEach { el ->
-                            val prev = el.asObjOrNull() ?: return@forEach
-                            val ownerObj = prev.obj("owner")
-                            val ownerId = ownerObj?.longOrNull("ownerId") ?: prev.longOrNull("ownerId") ?: 0L
-                            val ownerType = ownerObj?.intOrNull("type") ?: 0
-                            val totalCount = prev.intOrNull("totalCount") ?: 1
-                            val readCount = prev.intOrNull("readCount") ?: 0
-                            if (ownerId > 0L && totalCount > 0) {
-                                ownersToFetch.add(ownerId to ownerType)
-                                readProgressByOwner[ownerId] = readCount to totalCount
+                        val previewArrays = listOfNotNull(
+                            res.arr("storiesPreviews"),
+                            res.arr("previews"),
+                            res.arr("owners")
+                        )
+                        previewArrays.forEach { arr ->
+                            arr.forEach { el ->
+                                val prev = el.asObjOrNull() ?: return@forEach
+                                val ownerObj = prev.obj("owner")
+                                val ownerId = ownerObj?.longOrNull("ownerId")
+                                    ?: ownerObj?.longOrNull("id")
+                                    ?: prev.longOrNull("ownerId")
+                                    ?: prev.longOrNull("userId")
+                                    ?: 0L
+                                val ownerType = ownerObj?.intOrNull("type") ?: prev.intOrNull("ownerType") ?: 0
+                                val totalCount = prev.intOrNull("totalCount") ?: prev.intOrNull("count") ?: 1
+                                val readCount = prev.intOrNull("readCount") ?: 0
+                                if (ownerId > 0L && totalCount > 0) {
+                                    ownersToFetch.add(ownerId to ownerType)
+                                    readProgressByOwner[ownerId] = readCount to totalCount
+                                }
                             }
                         }
                         val directStories = MaxMappers.extractStoriesFromContainer(res, usersById)
@@ -9575,27 +9608,50 @@ class MaxClientEngine {
                         }
                     }.onFailure { err ->
                         val msg = err.message.orEmpty().lowercase()
-                        if (msg.contains("unsupported") || msg.contains("feature.disabled") || msg.contains("method.not.found")) {
+                        if (msg.contains("method.not.found") || msg.contains("feature.disabled")) {
                             storiesFeedUnsupported = true
                         }
                     }
                 }
             }
 
-            // 2. Include self + returned preview owners (or max 12 recent peers if feed returned no previews)
-            _currentUser.value?.id?.takeIf { it > 0L }?.let { ownersToFetch.add(it to 0) }
+            // 2. Include self + returned preview owners (or recent peers if feed returned no previews)
+            val selfId = _currentUser.value?.id?.takeIf { it > 0L } ?: inferSelfUserIdFromLocalChats()
+            if (selfId > 0L) ownersToFetch.add(selfId to 0)
             if (ownersToFetch.size <= 1) {
                 _chats.value
                     .mapNotNull { it.peerUserId }
                     .filter { it > 0L }
                     .distinct()
-                    .take(12)
+                    .take(15)
                     .forEach { ownersToFetch.add(it to 0) }
             }
 
-            // 3. Single batched STORIES_GET_BY_OWNER (opcode 210)
+            // 3. Batched STORIES_GET_BY_OWNER (opcode 210) + fallback STORIES_LIST_BY_OWNER (opcode 209) for self
+            val countBefore = _stories.value.size
             if (ownersToFetch.isNotEmpty() && isSocketOpen && handshakeCompleted) {
                 fetchStoriesForOwners(ownersToFetch.toList())
+            }
+            if (_stories.value.size == countBefore && selfId > 0L && isSocketOpen && handshakeCompleted) {
+                runCatching {
+                    val selfRes = sendRequest(
+                        MaxOpcode.STORIES_LIST_BY_OWNER,
+                        buildJsonObject {
+                            put("owner", buildJsonObject {
+                                put("ownerId", JsonPrimitive(selfId))
+                                put("type", JsonPrimitive(0))
+                            })
+                            put("count", JsonPrimitive(30))
+                        }
+                    ).getOrNull()
+                    if (selfRes != null) {
+                        val parsed = MaxMappers.extractStoriesFromContainer(selfRes, usersById)
+                        if (parsed.isNotEmpty()) {
+                            mergeStories(parsed)
+                            saveLocalStories(_stories.value)
+                        }
+                    }
+                }
             }
 
             if (readProgressByOwner.isNotEmpty()) {
@@ -10002,304 +10058,94 @@ class MaxClientEngine {
             val baseCid = cid + planOffset * 100L
             val attachClean = buildAttachObj(useUnderscoreType = true)
             val attachCleanToken = buildAttachObj(useUnderscoreType = true, useGenericTokenKey = true)
-            val attachCleanPhotoId = buildAttachObj(useUnderscoreType = true, photoIdOnly = true)
-            val attachCleanFull = buildAttachObj(
-                useUnderscoreType = true,
-                includePhotoId = true,
-                includeVideoTokenKey = true,
-                includeVideoDuration = true
-            )
             val attachCleanDims = buildAttachObj(useUnderscoreType = true, includeDims = true, includeVideoDuration = true)
-            val attachBareNoType = buildAttachObj(useUnderscoreType = false, useTypeKey = false)
-            val attachBareToken = buildAttachObj(useUnderscoreType = false, useTypeKey = false, useGenericTokenKey = true)
             val attachPlainType = buildAttachObj(useUnderscoreType = false, useTypeKey = true)
-            val attachPlainTypeToken = buildAttachObj(useUnderscoreType = false, useTypeKey = true, useGenericTokenKey = true)
-            val attachNumericZero = buildAttachObj(useUnderscoreType = false, numericType = if (isVideo) 1 else 0)
-            val attachNumericOne = buildAttachObj(useUnderscoreType = false, numericType = if (isVideo) 2 else 1)
             val oneofMedia = buildNestedOneofMedia(useGenericToken = false)
-            val oneofMediaToken = buildNestedOneofMedia(useGenericToken = true)
 
             val rawList = buildList {
-                // 0a. OneMe / TamTam non-null text + elements + attaches (matches MSG_SEND serializer contract)
+                // 1. Canonical OneMe / MAX story: owner + cid + media + privacy + ttl
                 add(buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
                     put("cid", JsonPrimitive(baseCid))
-                    put("text", JsonPrimitive(trimmedCaption))
-                    put("elements", JsonArray(emptyList()))
-                    put("attaches", buildJsonArray { add(attachClean) })
-                })
-                // 0b. OneMe / MAX story with non-null text + elements + media + cid + privacy + ttl
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("cid", JsonPrimitive(baseCid + 11L))
-                    put("text", JsonPrimitive(trimmedCaption))
-                    put("elements", JsonArray(emptyList()))
                     put("media", attachClean)
                     put("privacy", privacyStrAll)
                     put("ttl", JsonPrimitive(storyTtlSec))
+                    putCaptionIfPresent(includeEmptyElements = true)
                 })
-                // 0c. OneMe / MAX story with non-null text + elements + media (no ttl/privacy)
+                // 2. Canonical minimal: owner + media(_type, photoToken/videoId+token)
                 add(buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("cid", JsonPrimitive(baseCid + 12L))
-                    put("text", JsonPrimitive(trimmedCaption))
-                    put("elements", JsonArray(emptyList()))
                     put("media", attachClean)
+                    putCaptionIfPresent()
                 })
-                // 0d. Session-inferred (no owner) with cid + text + elements + attaches
+                // 3. Canonical minimal with cid + attaches[] (MSG_SEND contract)
                 add(buildJsonObject {
-                    put("cid", JsonPrimitive(baseCid + 13L))
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("cid", JsonPrimitive(baseCid + 1L))
                     put("text", JsonPrimitive(trimmedCaption))
                     put("elements", JsonArray(emptyList()))
                     put("attaches", buildJsonArray { add(attachClean) })
                 })
-                // 0e. Nested story { owner, cid, text, elements, attaches }
+                // 4. Canonical with generic "token" key + dims
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    put("media", attachCleanToken)
+                    put("privacy", privacyIntZero)
+                    put("ttl", JsonPrimitive(storyTtlHours))
+                    putCaptionIfPresent()
+                })
+                // 5. Story wrapper with owner + cid + media
                 add(buildJsonObject {
                     put("story", buildJsonObject {
                         if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                        put("cid", JsonPrimitive(baseCid + 14L))
+                        put("cid", JsonPrimitive(baseCid + 2L))
+                        put("media", attachClean)
+                        putCaptionIfPresent()
+                    })
+                })
+                // 6. Story wrapper with attaches[]
+                add(buildJsonObject {
+                    put("story", buildJsonObject {
+                        if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                        put("cid", JsonPrimitive(baseCid + 3L))
                         put("text", JsonPrimitive(trimmedCaption))
                         put("elements", JsonArray(emptyList()))
                         put("attaches", buildJsonArray { add(attachClean) })
                     })
                 })
-                // 0f. Nested story { owner, cid, text, elements, media }
-                add(buildJsonObject {
-                    put("story", buildJsonObject {
-                        if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                        put("cid", JsonPrimitive(baseCid + 15L))
-                        put("text", JsonPrimitive(trimmedCaption))
-                        put("elements", JsonArray(emptyList()))
-                        put("media", attachClean)
-                    })
-                })
-                // 0g. Flat owner + cid + attach + text + elements + ttl
+                // 7. Flat attach + owner + ttl
                 add(buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("cid", JsonPrimitive(baseCid + 16L))
-                    put("text", JsonPrimitive(trimmedCaption))
-                    put("elements", JsonArray(emptyList()))
+                    put("cid", JsonPrimitive(baseCid + 4L))
                     put("attach", attachClean)
                     put("ttl", JsonPrimitive(storyTtlSec))
-                })
-                // 1. Strict minimal: owner + media(_type, photoToken / videoId+token), NO spurious empty text/elements
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", attachClean)
                     putCaptionIfPresent()
                 })
-                // 2. Strict minimal with generic "token" key inside media(_type)
+                // 8. Layers[] story composition schema
                 add(buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", attachCleanToken)
+                    put("layers", buildJsonArray { add(attachCleanDims) })
                     putCaptionIfPresent()
                 })
-                // 3. Strict minimal with owner + media + cid
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("cid", JsonPrimitive(baseCid))
-                    put("media", attachClean)
-                    putCaptionIfPresent()
-                })
-                // 4. Strict minimal with owner + media + privacy { type: "ALL" } + ttl (sec)
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", attachClean)
-                    put("privacy", privacyStrAll)
-                    put("ttl", JsonPrimitive(storyTtlSec))
-                    putCaptionIfPresent()
-                })
-                // 5. Strict minimal with owner + media + privacy { type: 1 } (1-based enum) + ttl (sec)
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", attachClean)
-                    put("privacy", privacyIntOne)
-                    put("ttl", JsonPrimitive(storyTtlSec))
-                    putCaptionIfPresent()
-                })
-                // 6. Strict minimal with owner + media + privacy { type: 0 } + ttl (hours from PMS stories-default-ttl-options)
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", attachClean)
-                    put("privacy", privacyIntZero)
-                    put("ttl", JsonPrimitive(storyTtlHours))
-                    putCaptionIfPresent()
-                })
-                // 7. Strict minimal with owner + media + lifeTime (sec / ms)
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", attachClean)
-                    put("lifeTime", JsonPrimitive(storyTtlSec))
-                    putCaptionIfPresent()
-                })
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", attachClean)
-                    put("lifetime", JsonPrimitive(storyTtlMs))
-                    putCaptionIfPresent()
-                })
-                // 8. Strict minimal with privacy: "CONTACTS" / { type: "CONTACTS" }
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", attachClean)
-                    put("privacy", privacyStrContacts)
-                    putCaptionIfPresent()
-                })
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", attachClean)
-                    put("privacy", JsonPrimitive("ALL"))
-                    putCaptionIfPresent()
-                })
-                // 9. OneMe / MAX stickerpost-layer schema: layers[]
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("layers", buildJsonArray { add(attachClean) })
-                    putCaptionIfPresent()
-                })
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", attachClean)
-                    put("layers", JsonArray(emptyList()))
-                    putCaptionIfPresent()
-                })
-                // 10. Content wrapper schema: content { _type / photo / video }
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("content", attachClean)
-                    putCaptionIfPresent()
-                })
+                // 9. Content oneof wrapper schema
                 add(buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
                     put("content", oneofMedia)
                     putCaptionIfPresent()
                 })
-                // 11. Clean attach / attaches[] without empty elements
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("attach", attachClean)
-                    putCaptionIfPresent()
-                })
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("attach", attachCleanToken)
-                    putCaptionIfPresent()
-                })
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("attaches", buildJsonArray { add(attachClean) })
-                    putCaptionIfPresent()
-                })
-                // 12. Clean story wrapper (outer owner & inner owner, no empty elements)
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("story", buildJsonObject {
-                        put("media", attachClean)
-                        putCaptionIfPresent()
-                    })
-                })
-                add(buildJsonObject {
-                    put("story", buildJsonObject {
-                        if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                        put("cid", JsonPrimitive(baseCid + 1L))
-                        put("media", attachClean)
-                        putCaptionIfPresent()
-                    })
-                })
-                // 13. Clean stories[] batch (outer owner & inner owner)
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("stories", buildJsonArray {
-                        add(buildJsonObject {
-                            put("cid", JsonPrimitive(baseCid + 2L))
-                            put("media", attachClean)
-                            putCaptionIfPresent()
-                        })
-                    })
-                })
-                add(buildJsonObject {
-                    put("stories", buildJsonArray {
-                        add(buildJsonObject {
-                            if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                            put("cid", JsonPrimitive(baseCid + 3L))
-                            put("media", attachClean)
-                            putCaptionIfPresent()
-                        })
-                    })
-                })
-                // 14. PhotoId-only & full attach variants
-                if (!isVideo && photoId > 0L) {
-                    add(buildJsonObject {
-                        if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                        put("media", attachCleanPhotoId)
-                        putCaptionIfPresent()
-                    })
-                }
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", attachCleanFull)
-                    putCaptionIfPresent()
-                })
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", attachCleanDims)
-                    putCaptionIfPresent()
-                })
-                // 15. Bare media (no _type) & plain "type" & numeric type & oneof media
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", attachBareNoType)
-                    putCaptionIfPresent()
-                })
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", attachBareToken)
-                    putCaptionIfPresent()
-                })
+                // 10. Plain "type" media key without underscore
                 add(buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
                     put("media", attachPlainType)
                     putCaptionIfPresent()
                 })
+                // 11. Session-inferred (no owner) media + cid
                 add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", attachPlainTypeToken)
-                    putCaptionIfPresent()
-                })
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", oneofMedia)
-                    putCaptionIfPresent()
-                })
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", oneofMediaToken)
-                    putCaptionIfPresent()
-                })
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", attachNumericZero)
-                    putCaptionIfPresent()
-                })
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("media", attachNumericOne)
-                    putCaptionIfPresent()
-                })
-                // 16. Session-inferred (no owner field) minimal variants
-                add(buildJsonObject {
+                    put("cid", JsonPrimitive(baseCid + 5L))
                     put("media", attachClean)
                     putCaptionIfPresent()
                 })
-                add(buildJsonObject {
-                    put("media", attachCleanToken)
-                    putCaptionIfPresent()
-                })
-                add(buildJsonObject {
-                    put("attach", attachClean)
-                    putCaptionIfPresent()
-                })
-                // 17. Flat top-level token fields (with & without owner)
+                // 12. Flat top-level token / id fields
                 add(buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj())
                     if (isVideo) {
@@ -10311,56 +10157,7 @@ class MaxClientEngine {
                     }
                     putCaptionIfPresent()
                 })
-                add(buildJsonObject {
-                    if (isVideo) {
-                        if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
-                        if (videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
-                    } else {
-                        if (photoToken.isNotBlank()) put("photoToken", JsonPrimitive(photoToken))
-                        else if (photoId > 0L) put("photoId", JsonPrimitive(photoId))
-                    }
-                    putCaptionIfPresent()
-                })
-                // 18. Alternative owner keys (ownerId+ownerType, owner.type="USER", owner.id)
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) {
-                        put("ownerId", JsonPrimitive(myOwnerId))
-                        put("ownerType", JsonPrimitive(0))
-                    }
-                    put("media", attachClean)
-                    putCaptionIfPresent()
-                })
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = true))
-                    put("media", attachClean)
-                    putCaptionIfPresent()
-                })
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "id"))
-                    put("media", attachClean)
-                    putCaptionIfPresent()
-                })
-                // 19. MSG_SEND-style message wrapper (owner + message / chatId + message)
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("message", buildJsonObject {
-                        put("cid", JsonPrimitive(negCid - planOffset))
-                        put("attaches", buildJsonArray { add(attachClean) })
-                        putCaptionIfPresent(includeEmptyElements = true)
-                    })
-                })
-                if (myOwnerId > 0L) {
-                    add(buildJsonObject {
-                        put("chatId", JsonPrimitive(myOwnerId))
-                        put("message", buildJsonObject {
-                            put("cid", JsonPrimitive(negCid - 10L - planOffset))
-                            put("attaches", buildJsonArray { add(attachClean) })
-                            putCaptionIfPresent(includeEmptyElements = true)
-                        })
-                    })
-                }
             }
-            // Deduplicate identical JSON payloads before transmitting
             val seen = LinkedHashSet<String>()
             return rawList.filter { seen.add(it.toString()) }
         }
@@ -10381,16 +10178,15 @@ class MaxClientEngine {
             successfulUploadCount++
 
             // Give MAX CDN time to index the uploaded media before STORIES_SEND
-            delay(if (isVideo) 1_100L else 400L)
+            delay(if (isVideo) 1_100L else 450L)
 
-            // Re-verify live connection AFTER HTTP upload (never fail because socket reconnected during upload!)
             if (!ensureLiveSession()) {
                 postRes = Result.failure(IllegalStateException("Нет подключения к серверу MAX"))
                 break
             }
 
             val storyPayloads = buildStoryPayloads(planIdx.toLong()).let { all ->
-                if (successfulUploadCount <= 1) all else all.take(18)
+                if (successfulUploadCount <= 1) all else all.take(6)
             }
             var hardOffline = false
             var reconnectRecoveries = 0
@@ -10404,12 +10200,12 @@ class MaxClientEngine {
                             break
                         }
                     }
-                    delay(35L)
+                    delay(115L)
                 }
                 val attemptRes = sendRequestWithNotReadyRetry(
                     opcode = MaxOpcode.STORIES_SEND,
                     payload = payload,
-                    maxAttempts = if (isVideo) 6 else 4,
+                    maxAttempts = if (isVideo) 4 else 3,
                     retryDelayMs = if (isVideo) 850L else 550L
                 )
                 postRes = attemptRes
@@ -10440,8 +10236,7 @@ class MaxClientEngine {
                 }
             }
             if (postRes.isSuccess || hardOffline) break
-            // Try up to 3 distinct successful uploads (plain + type=3 + type=STORY) without rate-limiting
-            if (successfulUploadCount >= 3) break
+            if (successfulUploadCount >= 2) break
         }
 
         // Secondary fallback: if MAX server provided a dedicated `stories-endpoint` HTTP URL in PMS, try publishing there
@@ -12047,61 +11842,84 @@ class MaxClientEngine {
         }
 
         // 1. Ask MAX server for a signed Mini App launch URL (#WebAppData=...) via WEB_APP_INFO (opcode 160)
-        if (targetBotId > 0L) {
+        if (targetBotId > 0L || safeDirect.isNotBlank()) {
             if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
                 waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 5_000L)
             }
         }
-        if (targetBotId > 0L && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
+        if ((targetBotId > 0L || safeDirect.isNotBlank()) && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
             // CRITICAL: NEVER pass a CHANNEL or GROUP chatId to WEB_APP_INFO — MAX rejects it with
             // "Bot is not active chat member". Always request with botId only first!
-            val isDirectBotDialog = chatObj != null &&
+            val isDirectBotDialog = targetBotId > 0L && chatObj != null &&
                 (chatObj.kind == MaxChatKind.BOT || chatObj.kind == MaxChatKind.DIALOG) &&
                 chatObj.peerUserId == targetBotId
             val sessionDeviceId = deviceId()
             val spoofedVer = currentSpoofedAppVersion().ifBlank { "26.37.1" }
             val requestVariants = buildList {
-                add(buildJsonObject {
-                    put("botId", JsonPrimitive(targetBotId))
-                    if (extractedStartParam.isNotBlank()) put("startParam", JsonPrimitive(extractedStartParam))
-                })
-                add(buildJsonObject {
-                    put("botId", JsonPrimitive(targetBotId))
-                    if (extractedStartParam.isNotBlank()) put("startParam", JsonPrimitive(extractedStartParam))
-                    if (safeDirect.isNotBlank()) put("url", JsonPrimitive(safeDirect))
-                    put("platform", JsonPrimitive(platform))
-                })
-                add(buildJsonObject {
-                    put("botId", JsonPrimitive(targetBotId))
-                    if (extractedStartParam.isNotBlank()) put("startParam", JsonPrimitive(extractedStartParam))
-                    if (safeDirect.isNotBlank()) put("url", JsonPrimitive(safeDirect))
-                    put("platform", JsonPrimitive(platform))
-                    put("deviceId", JsonPrimitive(sessionDeviceId))
-                })
-                if (isDirectBotDialog && chatId != 0L) {
+                if (targetBotId > 0L) {
                     add(buildJsonObject {
                         put("botId", JsonPrimitive(targetBotId))
-                        put("chatId", JsonPrimitive(chatId))
+                        if (extractedStartParam.isNotBlank()) put("startParam", JsonPrimitive(extractedStartParam))
+                    })
+                    add(buildJsonObject {
+                        put("botId", JsonPrimitive(targetBotId))
+                        if (extractedStartParam.isNotBlank()) put("startParam", JsonPrimitive(extractedStartParam))
+                        if (safeDirect.isNotBlank()) put("url", JsonPrimitive(safeDirect))
+                        put("platform", JsonPrimitive(platform))
+                    })
+                    add(buildJsonObject {
+                        put("botId", JsonPrimitive(targetBotId))
                         if (extractedStartParam.isNotBlank()) put("startParam", JsonPrimitive(extractedStartParam))
                         if (safeDirect.isNotBlank()) put("url", JsonPrimitive(safeDirect))
                         put("platform", JsonPrimitive(platform))
                         put("deviceId", JsonPrimitive(sessionDeviceId))
                     })
+                    if (isDirectBotDialog && chatId != 0L) {
+                        add(buildJsonObject {
+                            put("botId", JsonPrimitive(targetBotId))
+                            put("chatId", JsonPrimitive(chatId))
+                            if (extractedStartParam.isNotBlank()) put("startParam", JsonPrimitive(extractedStartParam))
+                            if (safeDirect.isNotBlank()) put("url", JsonPrimitive(safeDirect))
+                            put("platform", JsonPrimitive(platform))
+                            put("deviceId", JsonPrimitive(sessionDeviceId))
+                        })
+                    }
+                } else if (safeDirect.isNotBlank()) {
+                    add(buildJsonObject {
+                        put("url", JsonPrimitive(safeDirect))
+                        put("platform", JsonPrimitive(platform))
+                        if (extractedStartParam.isNotBlank()) put("startParam", JsonPrimitive(extractedStartParam))
+                    })
+                    add(buildJsonObject {
+                        put("url", JsonPrimitive(safeDirect))
+                        if (extractedStartParam.isNotBlank()) put("startParam", JsonPrimitive(extractedStartParam))
+                    })
+                    if (safeDirect.contains("digital-id", ignoreCase = true)) {
+                        add(buildJsonObject {
+                            put("webAppName", JsonPrimitive("digital-id"))
+                            put("platform", JsonPrimitive(platform))
+                        })
+                    }
                 }
             }
             for (req in requestVariants) {
                 val resp = sendRequest(MaxOpcode.WEB_APP_INFO, req).getOrNull() ?: continue
+                val webAppObj = resp.obj("webApp") ?: resp.obj("info")
                 val signedUrl = resp.str("url")
                     ?: resp.str("webAppUrl")
                     ?: resp.str("appUrl")
-                    ?: resp.obj("webApp")?.str("url")
+                    ?: resp.str("link")
+                    ?: webAppObj?.str("url")
+                    ?: webAppObj?.str("webAppUrl")
                 val safeSigned = normalizeSafeWebAppUrl(signedUrl.orEmpty())
                 val initDataFromResp = resp.str("initData")
                     ?: resp.str("webAppData")
                     ?: resp.str("query")
+                    ?: resp.str("queryId")
                     ?: resp.str("data")
-                    ?: resp.obj("webApp")?.str("initData")
-                    ?: resp.obj("webApp")?.str("webAppData")
+                    ?: webAppObj?.str("initData")
+                    ?: webAppObj?.str("webAppData")
+                    ?: webAppObj?.str("query")
                 if (safeSigned.isNotBlank() && !isGenericMaxProfileUrl(safeSigned)) {
                     val finalSigned = if (!initDataFromResp.isNullOrBlank() && !safeSigned.contains("WebAppData=", ignoreCase = true)) {
                         val base = safeSigned.substringBefore("#")
@@ -12109,7 +11927,9 @@ class MaxClientEngine {
                     } else {
                         safeSigned
                     }
-                    updateBotVerifiedWebAppUrl(targetBotId, if (isDirectBotDialog) chatId else 0L, finalSigned)
+                    if (targetBotId > 0L) {
+                        updateBotVerifiedWebAppUrl(targetBotId, if (isDirectBotDialog) chatId else 0L, finalSigned)
+                    }
                     return finalSigned
                 }
                 if (!initDataFromResp.isNullOrBlank() && safeDirect.isNotBlank()) {
@@ -12209,12 +12029,13 @@ class MaxClientEngine {
             if (knownMatchChat.title.isNotBlank()) title = knownMatchChat.title
         }
 
-        // Bound remote discovery strictly to 4.5s total so Digital ID screen never hangs or freezes the button.
-        withTimeoutOrNull(4_500L) {
+        // Bound remote discovery to 7.0s total so signing via WEB_APP_INFO (160) completes reliably.
+        withTimeoutOrNull(7_000L) {
             // 2. Resolve official Digital ID / Gosuslugi bot handles via LINK_INFO (89)
             if (botUserId <= 0L && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
                 val linkCandidates = listOf(
                     "https://max.ru/digital-id",
+                    "https://max.ru/digitalid",
                     "https://max.ru/digital_id",
                     "https://max.ru/digitalid_bot",
                     "https://max.ru/digital_id_bot",
@@ -12231,12 +12052,14 @@ class MaxClientEngine {
                             buildJsonObject { put("link", JsonPrimitive(cand)) }
                         ).getOrNull()
                     } ?: continue
-                    val cObj = res.obj("contact") ?: res.obj("user")
+                    val cObj = res.obj("contact") ?: res.obj("user") ?: res.obj("bot")
                     val chatObj = res.obj("chat")
                     val resolvedUid = cObj?.longOrNull("id")
+                        ?: res.longOrNull("botId")
                         ?: res.longOrNull("contactId")
                         ?: res.longOrNull("userId")
                         ?: chatObj?.longOrNull("peerUserId")
+                        ?: chatObj?.longOrNull("owner")
                         ?: 0L
                     val resolvedCid = chatObj?.longOrNull("id") ?: res.longOrNull("chatId") ?: 0L
                     val resolvedAppUrl = res.str("webAppUrl")
@@ -12258,15 +12081,15 @@ class MaxClientEngine {
                 }
             }
 
-            // 3. Fallback search via PUBLIC_SEARCH (60) for official MAX Digital ID bot
+            // 3. Fallback search via PUBLIC_SEARCH (60) inspecting contacts, users AND chats
             if (botUserId <= 0L && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
                 for (q in listOf("Цифровой ID", "digitalid_bot", "Госуслуги")) {
-                    val searchRes = withTimeoutOrNull(1_200L) {
+                    val searchRes = withTimeoutOrNull(1_300L) {
                         sendRequest(
                             MaxOpcode.PUBLIC_SEARCH,
                             buildJsonObject {
                                 put("query", JsonPrimitive(q))
-                                put("count", JsonPrimitive(10))
+                                put("count", JsonPrimitive(12))
                                 put("type", JsonPrimitive("ALL"))
                             }
                         ).getOrNull()
@@ -12287,12 +12110,27 @@ class MaxClientEngine {
                         if (rawWebAppUrl.isBlank()) rawWebAppUrl = match.webAppUrl.orEmpty()
                         break
                     }
+                    val chatMatch = searchRes.arr("chats").orEmpty()
+                        .mapNotNull { it.asObjOrNull() }
+                        .firstOrNull { ch ->
+                            val t = ch.str("title").orEmpty().lowercase()
+                            val wa = ch.str("webAppUrl").orEmpty().lowercase()
+                            t.contains("цифровой id") || t.contains("digital id") || wa.contains("digital-id")
+                        }
+                    if (chatMatch != null) {
+                        val cid = chatMatch.longOrNull("id") ?: 0L
+                        val peerId = chatMatch.longOrNull("peerUserId") ?: chatMatch.longOrNull("owner") ?: 0L
+                        if (cid != 0L) botChatId = cid
+                        if (peerId > 0L) botUserId = peerId
+                        if (rawWebAppUrl.isBlank()) rawWebAppUrl = chatMatch.str("webAppUrl").orEmpty()
+                        if (botUserId > 0L || rawWebAppUrl.isNotBlank()) break
+                    }
                 }
             }
 
-            // 4. Request signed MAX Mini App URL via official WEB_APP_INFO (160)
-            if (botUserId > 0L) {
-                val signedUrl = withTimeoutOrNull(2_000L) {
+            // 4. ALWAYS request signed MAX Mini App URL via official WEB_APP_INFO (160) when either botUserId or rawWebAppUrl is known
+            if (botUserId > 0L || rawWebAppUrl.isNotBlank()) {
+                val signedUrl = withTimeoutOrNull(3_200L) {
                     requestBotMiniAppUrl(
                         botUserId = botUserId,
                         chatId = botChatId,

@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.content.Context
+import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -34,6 +36,8 @@ import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImagePainter
 import coil.compose.rememberAsyncImagePainter
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
 import coil.request.ImageRequest
 import coil.size.Size
 import java.util.concurrent.ConcurrentHashMap
@@ -42,8 +46,154 @@ private const val APPLE_EMOJI_CDN_PRIMARY =
     "https://cdn.jsdelivr.net/npm/emoji-datasource-apple@15.1.2/img/apple/64/"
 private const val APPLE_EMOJI_CDN_FALLBACK =
     "https://unpkg.com/emoji-datasource-apple@15.1.2/img/apple/64/"
+private const val NOTO_ANIMATED_EMOJI_CDN =
+    "https://fonts.gstatic.com/s/e/notoemoji/latest/"
 
 private val resolvedAppleEmojiUrlCache = ConcurrentHashMap<String, String>()
+private val resolvedAnimatedEmojiUrlCache = ConcurrentHashMap<String, String>()
+private val unsupportedAnimatedEmojiSet = ConcurrentHashMap.newKeySet<String>()
+
+data class AnimatedEmojiEntry(
+    val emoji: String,
+    val keywords: String
+)
+
+/**
+ * Curated catalog of real Google Noto Animated Emojis (matching Komet's animated emoji sheet
+ * & quick-reaction picker), with Russian & English search keywords.
+ */
+val FLUX_ANIMATED_EMOJIS: List<AnimatedEmojiEntry> = listOf(
+    AnimatedEmojiEntry("👍", "лайк класс палец вверх да ок like thumbs up ok"),
+    AnimatedEmojiEntry("❤️", "сердце любовь красное heart love red"),
+    AnimatedEmojiEntry("😂", "смех слезы хаха lol laugh joy tears"),
+    AnimatedEmojiEntry("🔥", "огонь топ круто fire lit hot"),
+    AnimatedEmojiEntry("😭", "плач слезы грусть cry sob sad"),
+    AnimatedEmojiEntry("😍", "влюблен сердечки глаза heart eyes love"),
+    AnimatedEmojiEntry("💯", "сто процентов идеал 100 hundred perfect"),
+    AnimatedEmojiEntry("✅", "галочка готово да check done yes"),
+    AnimatedEmojiEntry("💩", "какашка шутка poop"),
+    AnimatedEmojiEntry("😡", "злой гнев бесит angry mad rage"),
+    AnimatedEmojiEntry("🎉", "праздник хлопушка ура party tada confetti"),
+    AnimatedEmojiEntry("👎", "дизлайк палец вниз нет dislike thumbs down no"),
+    AnimatedEmojiEntry("😱", "шок ужас страх scream shock omg"),
+    AnimatedEmojiEntry("🥺", "пожалуйста милый умоляю pleading puppy eyes"),
+    AnimatedEmojiEntry("⚡", "молния быстро энергия zap lightning bolt"),
+    AnimatedEmojiEntry("💔", "разбитое сердце боль broken heart"),
+    AnimatedEmojiEntry("🤩", "звезды восторг вау star struck wow"),
+    AnimatedEmojiEntry("💀", "череп умер смешно skull dead"),
+    AnimatedEmojiEntry("🤟", "рок круто любовь rock love you"),
+    AnimatedEmojiEntry("🤡", "клоун цирк clown"),
+    AnimatedEmojiEntry("😎", "крутой очки стиль cool sunglasses"),
+    AnimatedEmojiEntry("🙄", "закатил глаза ну да eye roll"),
+    AnimatedEmojiEntry("😐", "нейтральный без эмоций neutral poker"),
+    AnimatedEmojiEntry("🤯", "взрыв мозга шок mind blown exploding"),
+    AnimatedEmojiEntry("😀", "улыбка радость grin smile happy"),
+    AnimatedEmojiEntry("😜", "язык подмигивание шутка wink tongue crazy"),
+    AnimatedEmojiEntry("🙂", "улыбка ок smile slight"),
+    AnimatedEmojiEntry("🤤", "слюнки вкусно drool yummy"),
+    AnimatedEmojiEntry("😇", "ангел нимб добрый angel halo innocent"),
+    AnimatedEmojiEntry("😗", "поцелуй чмок kiss"),
+    AnimatedEmojiEntry("🥳", "день рождения праздник party celebrate"),
+    AnimatedEmojiEntry("🥰", "любовь сердечки мило smiling hearts adore"),
+    AnimatedEmojiEntry("🤔", "думаю вопрос хм thinking hmm"),
+    AnimatedEmojiEntry("🙏", "спасибо пожалуйста молитва pray thanks please"),
+    AnimatedEmojiEntry("👌", "ок отлично супер ok perfect"),
+    AnimatedEmojiEntry("👏", "аплодисменты браво clap applause"),
+    AnimatedEmojiEntry("✨", "искры магия блеск sparkles magic"),
+    AnimatedEmojiEntry("🚀", "ракета космос поехали rocket launch"),
+    AnimatedEmojiEntry("🤝", "рукопожатие сделка handshake deal"),
+    AnimatedEmojiEntry("😴", "спать сон устал sleep zzz tired"),
+    AnimatedEmojiEntry("😈", "дьявол хитрый чертик devil imp"),
+    AnimatedEmojiEntry("🤬", "мат ярость злость cursing angry"),
+    AnimatedEmojiEntry("🥶", "холодно мороз замерз cold freezing"),
+    AnimatedEmojiEntry("🥵", "жарко пот hot sweating"),
+    AnimatedEmojiEntry("🤢", "тошнит фу sick nauseated"),
+    AnimatedEmojiEntry("🤮", "рвота фу vomit"),
+    AnimatedEmojiEntry("🤧", "чих простуда sneeze"),
+    AnimatedEmojiEntry("😵‍💫", "головокружение спираль dizzy spiral"),
+    AnimatedEmojiEntry("🤠", "ковбой шляпа cowboy"),
+    AnimatedEmojiEntry("🤑", "деньги богатый money rich"),
+    AnimatedEmojiEntry("🤗", "обнимашки объятия hug"),
+    AnimatedEmojiEntry("🤫", "тихо секрет тсс shush quiet secret"),
+    AnimatedEmojiEntry("🤭", "ой смешок хихи giggle oops"),
+    AnimatedEmojiEntry("🤨", "подозрение бровь raised eyebrow"),
+    AnimatedEmojiEntry("😏", "ухмылка хитрый smirk"),
+    AnimatedEmojiEntry("😒", "недовольный скучно unamused"),
+    AnimatedEmojiEntry("😔", "грустный печаль pensive sad"),
+    AnimatedEmojiEntry("😌", "спокойствие облегчение relieved calm"),
+    AnimatedEmojiEntry("🙃", "перевернутый сарказм upside down"),
+    AnimatedEmojiEntry("😉", "подмигивание wink"),
+    AnimatedEmojiEntry("😊", "стесняюсь улыбка blush happy"),
+    AnimatedEmojiEntry("😘", "поцелуй сердечко kiss heart"),
+    AnimatedEmojiEntry("😋", "вкусно ням yum delicious"),
+    AnimatedEmojiEntry("🤪", "сумасшедший веселье zany crazy"),
+    AnimatedEmojiEntry("🤓", "ботан очки умный nerd smart"),
+    AnimatedEmojiEntry("🧐", "монокль проверка monocle inspect"),
+    AnimatedEmojiEntry("😮", "ого удивление wow open mouth"),
+    AnimatedEmojiEntry("😲", "шок удивлен astonished"),
+    AnimatedEmojiEntry("😳", "смущение краснею flushed embarrassed"),
+    AnimatedEmojiEntry("😢", "слеза грусть cry tear"),
+    AnimatedEmojiEntry("🥱", "зеваю скучно yawn bored"),
+    AnimatedEmojiEntry("😤", "пар фыркает triumph huff"),
+    AnimatedEmojiEntry("👻", "привидение бу ghost boo"),
+    AnimatedEmojiEntry("👽", "инопланетянин нло alien"),
+    AnimatedEmojiEntry("🤖", "робот бот robot bot"),
+    AnimatedEmojiEntry("🎃", "тыква хэллоуин pumpkin halloween"),
+    AnimatedEmojiEntry("🙈", "не вижу стыдно monkey see no evil"),
+    AnimatedEmojiEntry("🙉", "не слышу monkey hear no evil"),
+    AnimatedEmojiEntry("🙊", "не говорю monkey speak no evil"),
+    AnimatedEmojiEntry("🫶", "сердце руками любовь heart hands"),
+    AnimatedEmojiEntry("👀", "глаза смотрю eyes look"),
+    AnimatedEmojiEntry("🌹", "роза цветок rose flower"),
+    AnimatedEmojiEntry("🏆", "кубок победа трофей trophy win"),
+    AnimatedEmojiEntry("💎", "алмаз бриллиант gem diamond"),
+    AnimatedEmojiEntry("🎵", "музыка нота music note"),
+    AnimatedEmojiEntry("🌟", "звезда сияние star glow"),
+    AnimatedEmojiEntry("☀️", "солнце тепло sun"),
+    AnimatedEmojiEntry("🌈", "радуга rainbow"),
+    AnimatedEmojiEntry("🍕", "пицца еда pizza food"),
+    AnimatedEmojiEntry("☕", "кофе чай утро coffee tea"),
+    AnimatedEmojiEntry("🎂", "торт день рождения cake birthday"),
+    AnimatedEmojiEntry("🫡", "есть сэр салют salute"),
+    AnimatedEmojiEntry("🫠", "таю расплавился melting"),
+    AnimatedEmojiEntry("🥹", "умиление слезы радости holding back tears"),
+    AnimatedEmojiEntry("🤣", "ржу катаюсь rofl laughing"),
+    AnimatedEmojiEntry("🍓", "клубника ягода strawberry")
+)
+
+fun searchAnimatedEmojis(query: String): List<AnimatedEmojiEntry> {
+    val q = query.trim().lowercase()
+    if (q.isEmpty()) return FLUX_ANIMATED_EMOJIS
+    return FLUX_ANIMATED_EMOJIS.filter { entry ->
+        entry.emoji == q || entry.keywords.contains(q)
+    }
+}
+
+object FluxRecentEmojiStore {
+    private const val PREFS = "flux_recent_emojis_v1"
+    private const val KEY = "recent_list"
+    private const val MAX_ITEMS = 18
+
+    fun load(context: Context): List<String> {
+        val raw = runCatching {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, "").orEmpty()
+        }.getOrDefault("")
+        if (raw.isBlank()) return listOf("👍", "❤️", "😂", "🔥", "😭", "😍", "🎉", "😎")
+        return raw.split("\u001F").filter { it.isNotBlank() }.distinct().take(MAX_ITEMS)
+    }
+
+    fun record(context: Context, emoji: String) {
+        if (emoji.isBlank()) return
+        val existing = load(context).filterNot { it == emoji }
+        val updated = (listOf(emoji) + existing).take(MAX_ITEMS)
+        runCatching {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY, updated.joinToString("\u001F"))
+                .apply()
+        }
+    }
+}
 
 internal data class AppleEmojiRun(
     val start: Int,
@@ -406,6 +556,133 @@ fun AppleEmojiIcon(
                 color = Color.Unspecified,
                 maxLines = 1,
                 softWrap = false
+            )
+        }
+        Image(
+            painter = painter,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.size(size)
+        )
+    }
+}
+
+internal fun animatedEmojiCandidateUrls(emoji: String): List<String> {
+    if (emoji.isBlank() || unsupportedAnimatedEmojiSet.contains(emoji)) return emptyList()
+    resolvedAnimatedEmojiUrlCache[emoji]?.let { return listOf(it) }
+
+    val cps = mutableListOf<Int>()
+    var idx = 0
+    while (idx < emoji.length) {
+        val cp = Character.codePointAt(emoji, idx)
+        cps.add(cp)
+        idx += Character.charCount(cp)
+    }
+    if (cps.isEmpty()) return emptyList()
+
+    fun List<Int>.toNotoSlug(): String = joinToString("_") { cp ->
+        cp.toString(16).lowercase()
+    }
+
+    val slugs = LinkedHashSet<String>()
+    val withoutFe0f = cps.filter { it != 0xFE0F }
+    val first = withoutFe0f.firstOrNull() ?: cps.first()
+    val hasZwj = cps.contains(0x200D)
+
+    if (hasZwj) {
+        if (withoutFe0f.isNotEmpty()) slugs.add(withoutFe0f.toNotoSlug())
+        slugs.add(cps.toNotoSlug())
+    } else if (withoutFe0f.size == 1 && needsTrailingFe0fInDatasource(first)) {
+        slugs.add(listOf(first, 0xFE0F).toNotoSlug())
+        slugs.add(listOf(first).toNotoSlug())
+    } else {
+        if (withoutFe0f.isNotEmpty()) slugs.add(withoutFe0f.toNotoSlug())
+        slugs.add(cps.toNotoSlug())
+    }
+
+    val preferWebp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+    val urls = ArrayList<String>(slugs.size * 2)
+    for (slug in slugs) {
+        if (preferWebp) {
+            urls.add("$NOTO_ANIMATED_EMOJI_CDN$slug/512.webp")
+        }
+        urls.add("$NOTO_ANIMATED_EMOJI_CDN$slug/512.gif")
+    }
+    return urls
+}
+
+/**
+ * Renders a real animated emoji (Google Noto Animated Emoji WebP/GIF via Coil ImageDecoder/GifDecoder)
+ * with instant Apple PNG placeholder underneath and seamless Apple PNG fallback if unavailable.
+ */
+@Composable
+fun AnimatedEmojiIcon(
+    emoji: String,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    contentDescription: String? = null
+) {
+    val candidates = remember(emoji) { animatedEmojiCandidateUrls(emoji) }
+    var candidateIdx by remember(emoji) { mutableIntStateOf(0) }
+    val currentUrl = candidates.getOrNull(candidateIdx)
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val px = remember(size, density) {
+        with(density) { size.roundToPx() }.coerceIn(48, 256)
+    }
+
+    if (currentUrl == null) {
+        AppleEmojiIcon(
+            emoji = emoji,
+            size = size,
+            modifier = modifier,
+            contentDescription = contentDescription
+        )
+        return
+    }
+
+    val request = remember(currentUrl, px) {
+        ImageRequest.Builder(context)
+            .data(currentUrl)
+            .size(Size(px, px))
+            .decoderFactory(
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    ImageDecoderDecoder.Factory()
+                } else {
+                    GifDecoder.Factory()
+                }
+            )
+            .memoryCacheKey("anim_emoji_${currentUrl}_$px")
+            .diskCacheKey("anim_emoji_$currentUrl")
+            .crossfade(false)
+            .build()
+    }
+    val painter = rememberAsyncImagePainter(
+        model = request,
+        onState = { state ->
+            when (state) {
+                is AsyncImagePainter.State.Success -> {
+                    resolvedAnimatedEmojiUrlCache[emoji] = currentUrl
+                }
+                is AsyncImagePainter.State.Error -> {
+                    if (candidateIdx + 1 < candidates.size) {
+                        candidateIdx += 1
+                    } else {
+                        unsupportedAnimatedEmojiSet.add(emoji)
+                        candidateIdx = candidates.size
+                    }
+                }
+                else -> Unit
+            }
+        }
+    )
+
+    Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
+        if (painter.state !is AsyncImagePainter.State.Success) {
+            AppleEmojiIcon(
+                emoji = emoji,
+                size = size,
+                contentDescription = null
             )
         }
         Image(
