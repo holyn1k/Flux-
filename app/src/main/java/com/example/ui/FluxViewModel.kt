@@ -334,7 +334,8 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             max.setVpnBypassEnabled(initial.vpnBypassEnabled)
             max.setPrivacyFlags(
                 hideTyping = initial.privacyHideTyping,
-                ghostRead = initial.privacyGhostRead
+                ghostRead = initial.privacyGhostRead,
+                antiStoryView = initial.privacyAntiStoryView
             )
             max.setKeepDeletedMessages(initial.privacyKeepDeletedMessages)
             max.setKeepEditHistory(initial.privacyKeepEditHistory)
@@ -1788,7 +1789,8 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             val p = prefsRepo.preferencesFlow.first()
             max.setPrivacyFlags(
                 hideTyping = p.privacyHideTyping,
-                ghostRead = p.privacyGhostRead
+                ghostRead = p.privacyGhostRead,
+                antiStoryView = p.privacyAntiStoryView
             )
             max.setKeepDeletedMessages(p.privacyKeepDeletedMessages)
             max.setKeepEditHistory(p.privacyKeepEditHistory)

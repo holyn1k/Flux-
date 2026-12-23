@@ -1304,7 +1304,7 @@ fun EmojiStickersGifSheet(
                                             },
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        com.example.ui.components.AnimatedEmojiIcon(
+                                        com.example.ui.components.AppleEmojiIcon(
                                             emoji = emoji,
                                             size = 34.dp
                                         )
@@ -1363,7 +1363,7 @@ fun EmojiStickersGifSheet(
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Text(
-                                        text = if (emojiSearchQuery.isBlank()) "Анимированные" else "Результаты поиска",
+                                        text = if (emojiSearchQuery.isBlank()) "Эмодзи" else "Результаты поиска",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1383,7 +1383,7 @@ fun EmojiStickersGifSheet(
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    com.example.ui.components.AnimatedEmojiIcon(
+                                    com.example.ui.components.AppleEmojiIcon(
                                         emoji = entry.emoji,
                                         size = 36.dp
                                     )

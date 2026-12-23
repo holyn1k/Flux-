@@ -777,6 +777,17 @@ fun FluxRootApp(
                                     inAppNotifier.show("Цифровой ID сейчас недоступен")
                                 }
                             }
+                        },
+                        onOpenSavedMessages = {
+                            scope.launch {
+                                val cid = viewModel.openSavedMessages()
+                                if (cid != null) {
+                                    navController.navigate("chat/$cid")
+                                }
+                            }
+                        },
+                        onOpenSferum = {
+                            openLinkInFlux("https://max.ru/sferum")
                         }
                     )
                 }
@@ -1001,6 +1012,17 @@ fun FluxRootApp(
                                     inAppNotifier.show("Цифровой ID сейчас недоступен")
                                 }
                             }
+                        },
+                        onOpenSavedMessages = {
+                            scope.launch {
+                                val cid = viewModel.openSavedMessages()
+                                if (cid != null) {
+                                    navController.navigate("chat/$cid")
+                                }
+                            }
+                        },
+                        onOpenSferum = {
+                            openLinkInFlux("https://max.ru/sferum")
                         }
                     )
                 }

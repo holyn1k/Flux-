@@ -612,8 +612,7 @@ internal fun animatedEmojiCandidateUrls(emoji: String): List<String> {
 }
 
 /**
- * Renders a real animated emoji (Google Noto Animated Emoji WebP/GIF via Coil ImageDecoder/GifDecoder)
- * with instant Apple PNG placeholder underneath and seamless Apple PNG fallback if unavailable.
+ * Renders crisp Apple-style emoji (Noto animated emojis intentionally disabled per user preference).
  */
 @Composable
 fun AnimatedEmojiIcon(
@@ -622,76 +621,12 @@ fun AnimatedEmojiIcon(
     modifier: Modifier = Modifier,
     contentDescription: String? = null
 ) {
-    val candidates = remember(emoji) { animatedEmojiCandidateUrls(emoji) }
-    var candidateIdx by remember(emoji) { mutableIntStateOf(0) }
-    val currentUrl = candidates.getOrNull(candidateIdx)
-    val context = LocalContext.current
-    val density = LocalDensity.current
-    val px = remember(size, density) {
-        with(density) { size.roundToPx() }.coerceIn(48, 256)
-    }
-
-    if (currentUrl == null) {
-        AppleEmojiIcon(
-            emoji = emoji,
-            size = size,
-            modifier = modifier,
-            contentDescription = contentDescription
-        )
-        return
-    }
-
-    val request = remember(currentUrl, px) {
-        ImageRequest.Builder(context)
-            .data(currentUrl)
-            .size(Size(px, px))
-            .decoderFactory(
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    ImageDecoderDecoder.Factory()
-                } else {
-                    GifDecoder.Factory()
-                }
-            )
-            .memoryCacheKey("anim_emoji_${currentUrl}_$px")
-            .diskCacheKey("anim_emoji_$currentUrl")
-            .crossfade(false)
-            .build()
-    }
-    val painter = rememberAsyncImagePainter(
-        model = request,
-        onState = { state ->
-            when (state) {
-                is AsyncImagePainter.State.Success -> {
-                    resolvedAnimatedEmojiUrlCache[emoji] = currentUrl
-                }
-                is AsyncImagePainter.State.Error -> {
-                    if (candidateIdx + 1 < candidates.size) {
-                        candidateIdx += 1
-                    } else {
-                        unsupportedAnimatedEmojiSet.add(emoji)
-                        candidateIdx = candidates.size
-                    }
-                }
-                else -> Unit
-            }
-        }
+    AppleEmojiIcon(
+        emoji = emoji,
+        size = size,
+        modifier = modifier,
+        contentDescription = contentDescription
     )
-
-    Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
-        if (painter.state !is AsyncImagePainter.State.Success) {
-            AppleEmojiIcon(
-                emoji = emoji,
-                size = size,
-                contentDescription = null
-            )
-        }
-        Image(
-            painter = painter,
-            contentDescription = contentDescription,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier.size(size)
-        )
-    }
 }
 
 @Composable

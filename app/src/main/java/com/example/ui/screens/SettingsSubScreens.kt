@@ -2582,6 +2582,14 @@ fun PrivacySettingsScreen(
                             )
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                             PrivacyToggleRow(
+                                title = "Невидимка для историй",
+                                subtitle = "Просматривать истории контактов и каналов без отметки о просмотре",
+                                checked = prefs.privacyAntiStoryView,
+                                testTag = "privacy_anti_story_view_switch",
+                                onCheckedChange = { onUpdatePrivacyToggle("anti_story_view", it) }
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                            PrivacyToggleRow(
                                 title = "Следить за онлайном",
                                 subtitle = "Запоминать, когда собеседник был в сети, даже если время скрыто",
                                 checked = prefs.privacyTrackOnline,

@@ -2506,11 +2506,19 @@ fun ChatDetailScreen(
         }
 
         val isSelectionHeaderActive = selectedMessageIds.isNotEmpty()
+        val headerScrimColor = MaterialTheme.colorScheme.background
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .background(Color.Transparent)
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to headerScrimColor.copy(alpha = 0.98f),
+                        0.68f to headerScrimColor.copy(alpha = 0.88f),
+                        0.88f to headerScrimColor.copy(alpha = 0.42f),
+                        1.0f to Color.Transparent
+                    )
+                )
                 .zIndex(2f)
                 .onSizeChanged { topOverlayHeightPx = it.height }
         ) {
@@ -6134,9 +6142,8 @@ private fun MessageBubbleRow(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
             ) {
                 var reactionsExpanded by remember(showMenu) { mutableStateOf(false) }
-                var reactionSearchQuery by remember(showMenu) { mutableStateOf("") }
                 val reactionCtx = LocalContext.current
-                // Floating frosted expandable animated reaction pill (Komet Screenshot 1 style)
+                // Clean floating frosted expandable Apple-emoji reaction pill (no search bar)
                 Surface(
                     shape = RoundedCornerShape(24.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.78f),
@@ -6169,7 +6176,7 @@ private fun MessageBubbleRow(
                                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 4.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        com.example.ui.components.AnimatedEmojiIcon(
+                                        com.example.ui.components.AppleEmojiIcon(
                                             emoji = emoji,
                                             size = 24.dp
                                         )
@@ -6199,64 +6206,8 @@ private fun MessageBubbleRow(
                             }
                         }
                         if (reactionsExpanded) {
-                            val filteredReactionEmojis = remember(reactionSearchQuery) {
-                                com.example.ui.components.searchAnimatedEmojis(reactionSearchQuery).take(60)
-                            }
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.24f)),
-                                modifier = Modifier
-                                    .width(268.dp)
-                                    .height(38.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(horizontal = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Search,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    androidx.compose.foundation.text.BasicTextField(
-                                        value = reactionSearchQuery,
-                                        onValueChange = { reactionSearchQuery = it },
-                                        singleLine = true,
-                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        ),
-                                        decorationBox = { inner ->
-                                            Box(contentAlignment = Alignment.CenterStart) {
-                                                if (reactionSearchQuery.isEmpty()) {
-                                                    Text(
-                                                        text = "Поиск эмодзи",
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
-                                                    )
-                                                }
-                                                inner()
-                                            }
-                                        },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("reaction_emoji_search_input")
-                                    )
-                                    if (reactionSearchQuery.isNotEmpty()) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Очистить",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier
-                                                .size(16.dp)
-                                                .clickable { reactionSearchQuery = "" }
-                                        )
-                                    }
-                                }
+                            val reactionEmojis = remember {
+                                com.example.ui.components.searchAnimatedEmojis("").take(48)
                             }
                             Column(
                                 modifier = Modifier
@@ -6265,7 +6216,7 @@ private fun MessageBubbleRow(
                                     .verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                filteredReactionEmojis.chunked(6).forEach { rowEmojis ->
+                                reactionEmojis.chunked(6).forEach { rowEmojis ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -6278,6 +6229,7 @@ private fun MessageBubbleRow(
                                                 shape = CircleShape,
                                                 color = if (chosen) MaterialTheme.colorScheme.primary.copy(alpha = 0.24f) else Color.Transparent,
                                                 modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
                                                     .size(40.dp)
                                                     .clip(CircleShape)
                                                     .clickable {
@@ -6287,7 +6239,7 @@ private fun MessageBubbleRow(
                                                     }
                                             ) {
                                                 Box(contentAlignment = Alignment.Center) {
-                                                    com.example.ui.components.AnimatedEmojiIcon(
+                                                    com.example.ui.components.AppleEmojiIcon(
                                                         emoji = emoji,
                                                         size = 26.dp
                                                     )

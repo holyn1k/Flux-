@@ -2872,7 +2872,7 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
                 jsonStr = "{}"
             }
             let escapedEv = eventName.replacingOccurrences(of: "'", with: "\\'")
-            let js = "(function(){try{if(window.WebView&&typeof window.WebView.receiveEvent==='function'){window.WebView.receiveEvent('\(escapedEv)',\(jsonStr));}}catch(e){}})();"
+            let js = "(function(){try{var d=\(jsonStr);if(window.WebView&&typeof window.WebView.receiveEvent==='function'){window.WebView.receiveEvent('\(escapedEv)',d);}if(window.WebApp&&typeof window.WebApp.receiveEvent==='function'&&window.WebApp!==window.WebView){window.WebApp.receiveEvent('\(escapedEv)',d);}try{window.dispatchEvent(new CustomEvent('\(escapedEv)',{detail:d}));}catch(_e){}}catch(e){}})();"
             DispatchQueue.main.async {
                 wv.evaluateJavaScript(js, completionHandler: nil)
             }
@@ -2937,7 +2937,13 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
                 }
                 decisionHandler(.cancel)
             } else if scheme == "max" || scheme == "oneme" {
-                if isUserLinkClick {
+                let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                let embedded = ["url", "link", "redirect", "redirect_uri", "callback"].compactMap { key in
+                    comps?.queryItems?.first(where: { $0.name == key })?.value
+                }.compactMap { sanitizeIosMiniAppUrl($0) }.first
+                if let embedded {
+                    webView.load(URLRequest(url: embedded))
+                } else if isUserLinkClick || hasUserInteracted {
                     DispatchQueue.main.async {
                         self.onClose()
                         self.onOpenInAppLink(absStr)
@@ -3071,13 +3077,20 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
                 let grantFlag = defaults.object(forKey: "max_bio_grant_\(origin)") as? Bool ?? avail
                 let hasTok = !(defaults.string(forKey: "max_bio_tok_\(origin)") ?? "").isEmpty
                 var out: [String: Any] = [
+                    "isInited": true,
                     "available": avail,
+                    "isBiometricAvailable": avail,
                     "biometric_type": bioType,
+                    "biometricType": bioType,
                     "type": bioType,
                     "access_requested": reqFlag,
+                    "isAccessRequested": reqFlag,
                     "access_granted": avail && grantFlag,
+                    "isAccessGranted": avail && grantFlag,
                     "token_saved": hasTok,
-                    "device_id": sessionDeviceId
+                    "isBiometricTokenSaved": hasTok,
+                    "device_id": sessionDeviceId,
+                    "deviceId": sessionDeviceId
                 ]
                 attachRequestId(from: parsed, to: &out)
                 dispatchEvent("biometry_info_received", payload: out)
@@ -3090,13 +3103,19 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
                 defaults.set(avail, forKey: "max_bio_grant_\(origin)")
                 let bioType: String = avail ? (bioCtx.biometryType == .faceID ? "face" : "finger") : "unknown"
                 var out: [String: Any] = [
+                    "isInited": true,
                     "available": avail,
+                    "isBiometricAvailable": avail,
                     "biometric_type": bioType,
+                    "biometricType": bioType,
                     "type": bioType,
                     "access_requested": true,
+                    "isAccessRequested": true,
                     "access_granted": avail,
+                    "isAccessGranted": avail,
                     "status": avail ? "authorized" : "failed",
-                    "device_id": sessionDeviceId
+                    "device_id": sessionDeviceId,
+                    "deviceId": sessionDeviceId
                 ]
                 attachRequestId(from: parsed, to: &out)
                 dispatchEvent("biometry_info_received", payload: out)
@@ -3105,24 +3124,45 @@ private struct FluxMiniAppWebView: UIViewRepresentable {
                 var err: NSError?
                 let origin = storageOriginKey()
                 let savedTok = defaults.string(forKey: "max_bio_tok_\(origin)") ?? ""
-                if bioCtx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &err) {
+                let policy: LAPolicy = bioCtx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &err)
+                    ? .deviceOwnerAuthenticationWithBiometrics
+                    : .deviceOwnerAuthentication
+                if bioCtx.canEvaluatePolicy(policy, error: &err) {
                     let reason = (parsed?["reason"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                         ?? "Подтвердите личность для Цифрового ID"
-                    bioCtx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { [weak self] success, _ in
+                    bioCtx.evaluatePolicy(policy, localizedReason: reason) { [weak self] success, _ in
                         guard let self else { return }
                         var out: [String: Any] = [
                             "status": success ? "authorized" : "failed",
+                            "isAuthorized": success,
                             "token": success ? savedTok : "",
-                            "device_id": self.sessionDeviceId
+                            "device_id": self.sessionDeviceId,
+                            "deviceId": self.sessionDeviceId
                         ]
                         self.attachRequestId(from: parsed, to: &out)
                         self.dispatchEvent("biometry_auth_requested", payload: out)
                     }
                 } else {
-                    var out: [String: Any] = ["status": "failed", "available": false, "device_id": sessionDeviceId]
+                    var out: [String: Any] = ["status": "failed", "isAuthorized": false, "available": false, "device_id": sessionDeviceId, "deviceId": sessionDeviceId]
                     attachRequestId(from: parsed, to: &out)
                     dispatchEvent("biometry_auth_requested", payload: out)
                 }
+            case "WebAppNfcIsAvailable", "web_app_nfc_is_available":
+                var out: [String: Any] = ["available": false, "isAvailable": false, "enabled": false, "isEnabled": false]
+                attachRequestId(from: parsed, to: &out)
+                dispatchEvent("nfc_availability_received", payload: out)
+            case "WebAppNfcStartScan", "web_app_nfc_start_scan":
+                var out: [String: Any] = ["status": "ok"]
+                attachRequestId(from: parsed, to: &out)
+                dispatchEvent("nfc_scan_started", payload: out)
+            case "WebAppNfcStopScan", "web_app_nfc_stop_scan":
+                var out: [String: Any] = ["status": "ok"]
+                attachRequestId(from: parsed, to: &out)
+                dispatchEvent("nfc_scan_stopped", payload: out)
+            case "WebAppSetScreenBrightness", "web_app_set_screen_brightness":
+                var out: [String: Any] = ["status": "ok"]
+                attachRequestId(from: parsed, to: &out)
+                dispatchEvent("screen_brightness_changed", payload: out)
             case "WebAppBiometryUpdateToken", "web_app_biometry_update_token":
                 let origin = storageOriginKey()
                 let tok = (parsed?["token"] as? String) ?? ""

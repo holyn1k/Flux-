@@ -91,6 +91,7 @@ data class UserAppPreferences(
     val privacyFindByPhone: Boolean = true,
     val privacyHideTyping: Boolean = false,
     val privacyGhostRead: Boolean = false,
+    val privacyAntiStoryView: Boolean = false,
     val privacyKeepDeletedMessages: Boolean = false,
     val privacyKeepEditHistory: Boolean = false,
     val privacyBlockScreenshots: Boolean = false,
@@ -164,6 +165,7 @@ class PreferencesRepository(private val context: Context) {
         val PRIVACY_FIND_BY_PHONE = booleanPreferencesKey("privacy_find_by_phone")
         val PRIVACY_HIDE_TYPING = booleanPreferencesKey("privacy_hide_typing")
         val PRIVACY_GHOST_READ = booleanPreferencesKey("privacy_ghost_read")
+        val PRIVACY_ANTI_STORY_VIEW = booleanPreferencesKey("privacy_anti_story_view")
         val PRIVACY_KEEP_DELETED = booleanPreferencesKey("privacy_keep_deleted")
         val PRIVACY_KEEP_EDIT_HISTORY = booleanPreferencesKey("privacy_keep_edit_history")
         val PRIVACY_BLOCK_SCREENSHOTS = booleanPreferencesKey("privacy_block_screenshots")
@@ -305,6 +307,7 @@ class PreferencesRepository(private val context: Context) {
             privacyFindByPhone = prefs[Keys.PRIVACY_FIND_BY_PHONE] ?: true,
             privacyHideTyping = prefs[Keys.PRIVACY_HIDE_TYPING] ?: false,
             privacyGhostRead = prefs[Keys.PRIVACY_GHOST_READ] ?: false,
+            privacyAntiStoryView = prefs[Keys.PRIVACY_ANTI_STORY_VIEW] ?: false,
             privacyKeepDeletedMessages = prefs[Keys.PRIVACY_KEEP_DELETED] ?: false,
             privacyKeepEditHistory = prefs[Keys.PRIVACY_KEEP_EDIT_HISTORY] ?: false,
             privacyBlockScreenshots = prefs[Keys.PRIVACY_BLOCK_SCREENSHOTS] ?: false,
@@ -511,6 +514,7 @@ class PreferencesRepository(private val context: Context) {
                 "find_by_phone" -> it[Keys.PRIVACY_FIND_BY_PHONE] = enabled
                 "hide_typing" -> it[Keys.PRIVACY_HIDE_TYPING] = enabled
                 "ghost_read" -> it[Keys.PRIVACY_GHOST_READ] = enabled
+                "anti_story_view" -> it[Keys.PRIVACY_ANTI_STORY_VIEW] = enabled
                 "keep_deleted" -> it[Keys.PRIVACY_KEEP_DELETED] = enabled
                 "keep_edit_history" -> it[Keys.PRIVACY_KEEP_EDIT_HISTORY] = enabled
                 "block_screenshots" -> it[Keys.PRIVACY_BLOCK_SCREENSHOTS] = enabled

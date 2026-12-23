@@ -58,20 +58,28 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.LockClock
+import androidx.compose.material.icons.rounded.Password
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -663,6 +671,7 @@ fun BlockedUsersScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TwoFactorSettingsScreen(
     strings: FluxStrings,
@@ -682,6 +691,8 @@ fun TwoFactorSettingsScreen(
     val scope = rememberCoroutineScope()
     var showSetupWizard by remember { mutableStateOf(false) }
     var activeDialog by remember { mutableStateOf<String?>(null) } // "change", "hint", "disable", "reset"
+    var showRestrictionSheet by remember { mutableStateOf(false) }
+    var restrictionDetail by remember { mutableStateOf<String?>(null) }
     var currentPass by remember { mutableStateOf("") }
     var newPass by remember { mutableStateOf("") }
     var confirmPass by remember { mutableStateOf("") }
@@ -690,6 +701,18 @@ fun TwoFactorSettingsScreen(
     var showPasswords by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    fun isMaxTempRestriction(err: String?): Boolean {
+        val low = err.orEmpty().lowercase()
+        return low.contains("огранич") ||
+            low.contains("24") ||
+            low.contains("temporar") ||
+            low.contains("fresh") ||
+            low.contains("session") ||
+            low.contains("сеанс") ||
+            low.contains("flood") ||
+            low.contains("limit")
+    }
 
     LaunchedEffect(Unit) {
         onRefresh()
@@ -725,6 +748,15 @@ fun TwoFactorSettingsScreen(
         title = "Облачный пароль (2FA)",
         onBack = onBack,
         actions = {
+            IconButton(
+                onClick = {
+                    restrictionDetail = null
+                    showRestrictionSheet = true
+                },
+                modifier = Modifier.testTag("twofa_restriction_info_button")
+            ) {
+                Icon(Icons.Rounded.Info, contentDescription = "О временных ограничениях MAX")
+            }
             IconButton(onClick = onRefresh, modifier = Modifier.testTag("twofa_refresh_button")) {
                 Icon(Icons.Rounded.Refresh, contentDescription = "Обновить статус 2FA")
             }
@@ -1037,6 +1069,10 @@ fun TwoFactorSettingsScreen(
                             busy = false
                             if (err == null) {
                                 activeDialog = null
+                            } else if (isMaxTempRestriction(err)) {
+                                activeDialog = null
+                                restrictionDetail = err
+                                showRestrictionSheet = true
                             } else {
                                 errorMsg = err
                             }
@@ -1062,6 +1098,122 @@ fun TwoFactorSettingsScreen(
                 }
             }
         )
+    }
+
+    if (showRestrictionSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showRestrictionSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 24.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.38f),
+                    modifier = Modifier.size(84.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.LockClock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(44.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = "Аккаунт временно ограничен",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = restrictionDetail?.takeIf { it.isNotBlank() }
+                        ?: "После входа на новом устройстве сервер MAX вводит временную защиту (обычно до 24 часов).",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Password,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp).size(22.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "Двухфакторная аутентификация",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Нельзя установить или снять пароль для входа.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Devices,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp).size(22.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "Завершение сеансов",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Нельзя завершить все сеансы сразу.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = "Это ограничения от сервера MAX. Flux на них не влияет.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                Button(
+                    onClick = { showRestrictionSheet = false },
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("account_restriction_ok_button")
+                ) {
+                    Text("Понятно", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
     }
 }
 

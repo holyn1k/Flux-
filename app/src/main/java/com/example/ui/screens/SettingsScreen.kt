@@ -32,25 +32,32 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,7 +65,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+import java.io.File
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -97,6 +110,7 @@ enum class SettingsSection {
     ABOUT
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     strings: FluxStrings,
@@ -107,6 +121,8 @@ fun SettingsScreen(
     onBackToChats: () -> Unit,
     onOpenSection: (SettingsSection) -> Unit,
     onOpenDigitalId: () -> Unit = {},
+    onOpenSavedMessages: () -> Unit = {},
+    onOpenSferum: () -> Unit = {},
     showEdgeRail: Boolean = true
 ) {
     val context = LocalContext.current
@@ -117,6 +133,8 @@ fun SettingsScreen(
     var filterQuery by remember { mutableStateOf("") }
     var showMoreMenu by remember { mutableStateOf(false) }
     var showProfileQrDialog by remember { mutableStateOf(false) }
+    var phoneRevealed by remember { mutableStateOf(false) }
+    var showAvatarZoomDialog by remember { mutableStateOf(false) }
 
     val glassSurface = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.80f)
     val glassCard = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
@@ -127,11 +145,22 @@ fun SettingsScreen(
         currentUser?.lastName?.takeIf { it.isNotBlank() }
     ).joinToString(" ").ifBlank { strings.profile }
 
+    val rawPhone = currentUser?.phoneNumber?.takeIf { it.isNotBlank() }.orEmpty()
+    val maskedPhone = remember(rawPhone) {
+        if (rawPhone.length <= 4) rawPhone
+        else {
+            val digits = rawPhone.filter { it.isDigit() }
+            val lastTwo = digits.takeLast(2)
+            val prefix = if (rawPhone.startsWith("+7")) "+7" else rawPhone.take(2)
+            "$prefix (•••) •••-••-$lastTwo"
+        }
+    }
+    val rawUsername = currentUser?.username?.takeIf { it.isNotBlank() }?.let { "@${it.removePrefix("@")}" }.orEmpty()
     val profileSubtitle = buildString {
-        currentUser?.phoneNumber?.takeIf { it.isNotBlank() }?.let { append(it) }
-        currentUser?.username?.takeIf { it.isNotBlank() }?.let {
+        if (rawPhone.isNotEmpty()) append(if (phoneRevealed) rawPhone else maskedPhone)
+        if (rawUsername.isNotEmpty()) {
             if (isNotEmpty()) append(" • ")
-            append("@$it")
+            append(rawUsername)
         }
     }
 
@@ -344,7 +373,17 @@ fun SettingsScreen(
                         FluxAvatar(
                             title = displayName,
                             localPath = currentUser?.avatarLocalPath,
-                            size = 96.dp
+                            size = 96.dp,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable {
+                                    if (!currentUser?.avatarLocalPath.isNullOrBlank()) {
+                                        showAvatarZoomDialog = true
+                                    } else {
+                                        onOpenSection(SettingsSection.PROFILE)
+                                    }
+                                }
+                                .testTag("settings_profile_avatar")
                         )
                         // Vibrant floating camera badge on bottom-right of avatar
                         Box(
@@ -353,7 +392,8 @@ fun SettingsScreen(
                                 .offset(x = 2.dp, y = 2.dp)
                                 .size(34.dp)
                                 .background(MaterialTheme.colorScheme.primary, CircleShape)
-                                .border(3.dp, MaterialTheme.colorScheme.background, CircleShape),
+                                .border(3.dp, MaterialTheme.colorScheme.background, CircleShape)
+                                .clickable { onOpenSection(SettingsSection.PROFILE) },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -394,15 +434,44 @@ fun SettingsScreen(
                     }
 
                     if (profileSubtitle.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = profileSubtitle,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center
-                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Surface(
+                            shape = CircleShape,
+                            color = if (rawPhone.isNotEmpty()) {
+                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
+                            } else {
+                                Color.Transparent
+                            },
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(enabled = rawPhone.isNotEmpty()) {
+                                    phoneRevealed = !phoneRevealed
+                                }
+                                .testTag("settings_phone_privacy_pill")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = profileSubtitle,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
+                                )
+                                if (rawPhone.isNotEmpty()) {
+                                    Icon(
+                                        imageVector = if (phoneRevealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = if (phoneRevealed) "Скрыть номер" else "Показать номер",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -542,6 +611,28 @@ fun SettingsScreen(
                                 testTag = "settings_digital_id"
                             )
                         }
+                        if (matchesFilter("Облачное хранилище", "избранное", "облако", "сохранённые", "saved")) {
+                            maybeDivider()
+                            SettingsMenuRow(
+                                icon = Icons.Rounded.CloudQueue,
+                                iconBg = Color(0xFF0EA5E9),
+                                title = "Облачное хранилище",
+                                moreLabel = "Избранное",
+                                onClick = onOpenSavedMessages,
+                                testTag = "settings_cloud_storage"
+                            )
+                        }
+                        if (matchesFilter("Сферум", "войти в сферум", "sferum", "учёба", "школа")) {
+                            maybeDivider()
+                            SettingsMenuRow(
+                                icon = Icons.Rounded.School,
+                                iconBg = Color(0xFF7C3AED),
+                                title = "Войти в Сферум",
+                                moreLabel = "Учёба в MAX",
+                                onClick = onOpenSferum,
+                                testTag = "settings_sferum"
+                            )
+                        }
                         if (showStorage) {
                             maybeDivider()
                             SettingsMenuRow(
@@ -676,88 +767,155 @@ fun SettingsScreen(
         }
     }
 
-    if (showProfileQrDialog) {
-        AlertDialog(
-            onDismissRequest = { showProfileQrDialog = false },
-            shape = RoundedCornerShape(28.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = {
-                Text(
-                    text = displayName,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
+    if (showAvatarZoomDialog && !currentUser?.avatarLocalPath.isNullOrBlank()) {
+        val avatarPath = currentUser!!.avatarLocalPath!!
+        Dialog(
+            onDismissRequest = { showAvatarZoomDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.92f))
+                    .clickable { showAvatarZoomDialog = false },
+                contentAlignment = Alignment.Center
+            ) {
+                val model: Any = if (avatarPath.startsWith("http", ignoreCase = true)) avatarPath else File(avatarPath)
+                AsyncImage(
+                    model = model,
+                    contentDescription = displayName,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp)
+                        .clip(RoundedCornerShape(24.dp))
                 )
-            },
-            text = {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                IconButton(
+                    onClick = { showAvatarZoomDialog = false },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(12.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = Color.White,
-                        shadowElevation = 4.dp
+                    Icon(
+                        imageVector = FluxIcons.Close,
+                        contentDescription = strings.close,
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+        }
+    }
+
+    if (showProfileQrDialog) {
+        val qrSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showProfileQrDialog = false },
+            sheetState = qrSheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 24.dp)
+            ) {
+                Text(
+                    text = "Мой QR-код",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = Color.White,
+                    shadowElevation = 6.dp
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(18.dp)
                     ) {
                         FluxQrCodeView(
                             content = profileLink,
-                            modifier = Modifier
-                                .size(220.dp)
-                                .padding(14.dp),
+                            modifier = Modifier.size(230.dp),
                             foregroundColor = Color(0xFF101828),
                             backgroundColor = Color.White
                         )
-                    }
-                    Text(
-                        text = profileLink,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center
-                    )
-                    Text(
-                        text = "Отсканируйте QR-код или поделитесь ссылкой, чтобы вас могли быстро найти в MAX.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showProfileQrDialog = false
-                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, profileLink)
+                        // Centered Flux monogram badge inside QR
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary,
+                            border = BorderStroke(3.dp, Color.White),
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "F",
+                                    fontFamily = RubikFontFamily,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                            }
                         }
-                        context.startActivity(Intent.createChooser(sendIntent, "Поделиться профилем"))
                     }
-                ) {
-                    Icon(FluxIcons.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Поделиться")
                 }
-            },
-            dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(
+                Text(
+                    text = displayName,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = profileLink,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Button(
                         onClick = {
                             clipboard.setText(AnnotatedString(profileLink))
                             showProfileQrDialog = false
-                        }
+                        },
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .testTag("settings_qr_copy_link_button")
                     ) {
-                        Icon(FluxIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Копировать")
+                        Icon(FluxIcons.Copy, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Копировать ссылку", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    TextButton(onClick = { showProfileQrDialog = false }) {
-                        Text(strings.close)
+                    OutlinedButton(
+                        onClick = {
+                            showProfileQrDialog = false
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, profileLink)
+                            }
+                            context.startActivity(Intent.createChooser(sendIntent, "Поделиться профилем"))
+                        },
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .height(50.dp)
+                            .testTag("settings_qr_share_button")
+                    ) {
+                        Icon(FluxIcons.Share, contentDescription = "Поделиться", modifier = Modifier.size(18.dp))
                     }
                 }
             }
-        )
+        }
     }
 }
 
