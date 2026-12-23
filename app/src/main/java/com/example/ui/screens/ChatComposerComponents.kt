@@ -87,7 +87,11 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -97,6 +101,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -415,23 +420,28 @@ fun ChatAttachmentModalSheet(
         }
     }
 
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f),
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.98f),
         contentWindowInsets = { WindowInsets(0) }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .height(492.dp)
                 .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = 12.dp, vertical = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Top contextual header
+            // Top contextual header (stable height across all tabs)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .height(40.dp)
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -450,43 +460,41 @@ fun ChatAttachmentModalSheet(
                         },
                         modifier = Modifier.testTag("attach_open_system_gallery")
                     ) {
-                        Text("Все фото", fontWeight = FontWeight.SemiBold)
+                        Text("Все фото и видео", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
 
-            // In-sheet active workspace
-            AnimatedContent(
-                targetState = activeTab,
-                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
-                label = "attach_sheet_tab_content",
+            // Fixed-weight workspace so switching tabs or scrolling NEVER jumps or collapses the sheet
+            Box(
                 modifier = Modifier
+                    .weight(1f)
                     .fillMaxWidth()
-                    .heightIn(min = 270.dp, max = 380.dp)
-            ) { tab ->
-                when (tab) {
+            ) {
+                when (activeTab) {
                     AttachSheetTab.GALLERY -> {
                         Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             LazyVerticalGrid(
                                 columns = GridCells.Fixed(3),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
                                 modifier = Modifier
+                                    .weight(1f)
                                     .fillMaxWidth()
-                                    .heightIn(min = 210.dp, max = 300.dp)
+                                    .clip(RoundedCornerShape(14.dp))
                             ) {
-                                // Tile 1: Open system Android Photo Picker (zero broad storage permissions)
+                                // Tile 1: Telegram-style compact photo picker tile (zero storage permissions)
                                 item(key = "tile_picker") {
                                     Surface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.68f),
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.92f),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(106.dp)
-                                            .clip(RoundedCornerShape(16.dp))
+                                            .aspectRatio(1f)
+                                            .clip(RoundedCornerShape(8.dp))
                                             .clickable {
                                                 onDismiss()
                                                 onPickMedia()
@@ -498,25 +506,33 @@ fun ChatAttachmentModalSheet(
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                             verticalArrangement = Arrangement.Center
                                         ) {
-                                            Icon(
-                                                imageVector = FluxIcons.Gallery,
-                                                contentDescription = strings.sendPhoto,
-                                                tint = MaterialTheme.colorScheme.secondary,
-                                                modifier = Modifier.size(28.dp)
-                                            )
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                                modifier = Modifier.size(40.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = FluxIcons.Gallery,
+                                                        contentDescription = strings.sendPhoto,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(22.dp)
+                                                    )
+                                                }
+                                            }
                                             Spacer(modifier = Modifier.height(6.dp))
                                             Text(
                                                 text = "Галерея",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                color = MaterialTheme.colorScheme.onSurface,
                                                 maxLines = 1
                                             )
                                         }
                                     }
                                 }
 
-                                // Immediate gallery & recent media thumbnails with numbered circular badges
+                                // Tight 3-column Telegram-style square media grid with numbered badges & video duration
                                 items(galleryItems, key = { it.id }) { item ->
                                     val selIndex = selectedGalleryItems.indexOfFirst { it.id == item.id }
                                     val isSelected = selIndex >= 0
@@ -524,8 +540,8 @@ fun ChatAttachmentModalSheet(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(106.dp)
-                                            .clip(RoundedCornerShape(16.dp))
+                                            .aspectRatio(1f)
+                                            .clip(RoundedCornerShape(6.dp))
                                             .background(MaterialTheme.colorScheme.surfaceVariant)
                                             .clickable {
                                                 if (canSendDirectly) {
@@ -548,7 +564,7 @@ fun ChatAttachmentModalSheet(
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier
                                                 .fillMaxSize()
-                                                .scale(if (isSelected) 0.92f else 1f)
+                                                .scale(if (isSelected) 0.90f else 1f)
                                         )
                                         if (item.isVideo) {
                                             val totalSec = (item.durationMs / 1000L).toInt().coerceAtLeast(0)
@@ -558,30 +574,41 @@ fun ChatAttachmentModalSheet(
                                                 "Видео"
                                             }
                                             Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = Color.Black.copy(alpha = 0.62f),
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = Color.Black.copy(alpha = 0.65f),
                                                 modifier = Modifier
                                                     .align(Alignment.BottomStart)
-                                                    .padding(6.dp)
+                                                    .padding(5.dp)
                                             ) {
-                                                Text(
-                                                    text = durLabel,
-                                                    color = Color.White,
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                )
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.PlayArrow,
+                                                        contentDescription = null,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(11.dp)
+                                                    )
+                                                    Text(
+                                                        text = durLabel,
+                                                        color = Color.White,
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                }
                                             }
                                         }
                                         Box(
                                             modifier = Modifier
                                                 .align(Alignment.TopEnd)
-                                                .padding(6.dp)
-                                                .size(24.dp)
+                                                .padding(5.dp)
+                                                .size(23.dp)
                                                 .clip(CircleShape)
                                                 .background(
                                                     if (isSelected) MaterialTheme.colorScheme.primary
-                                                    else Color.Black.copy(alpha = 0.35f)
+                                                    else Color.Black.copy(alpha = 0.34f)
                                                 ),
                                             contentAlignment = Alignment.Center
                                         ) {
@@ -596,22 +623,23 @@ fun ChatAttachmentModalSheet(
                                                 Surface(
                                                     shape = CircleShape,
                                                     color = Color.Transparent,
-                                                    border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.85f)),
-                                                    modifier = Modifier.size(20.dp)
+                                                    border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.88f)),
+                                                    modifier = Modifier.size(19.dp)
                                                 ) {}
                                             }
                                         }
                                     }
                                 }
 
-                                if (galleryLoaded && galleryItems.size < 4) {
+                                if (galleryLoaded && galleryItems.size < 5) {
                                     item(key = "tile_more_device_gallery", span = { GridItemSpan(3) }) {
                                         Surface(
-                                            shape = RoundedCornerShape(16.dp),
+                                            shape = RoundedCornerShape(14.dp),
                                             color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f),
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clip(RoundedCornerShape(16.dp))
+                                                .padding(top = 6.dp)
+                                                .clip(RoundedCornerShape(14.dp))
                                                 .clickable {
                                                     onDismiss()
                                                     onPickMedia()
@@ -632,7 +660,7 @@ fun ChatAttachmentModalSheet(
                                                     modifier = Modifier.size(20.dp)
                                                 )
                                                 Text(
-                                                    text = "Выбрать фото и видео из галереи устройства",
+                                                    text = "Открыть фото и видео устройства",
                                                     style = MaterialTheme.typography.bodySmall,
                                                     fontWeight = FontWeight.Medium,
                                                     color = MaterialTheme.colorScheme.onSurface,
@@ -655,27 +683,38 @@ fun ChatAttachmentModalSheet(
                                         onValueChange = { photoCaption = it },
                                         placeholder = { Text("Добавить подпись...") },
                                         singleLine = true,
-                                        shape = RoundedCornerShape(22.dp),
+                                        shape = RoundedCornerShape(24.dp),
                                         modifier = Modifier.weight(1f)
                                     )
-                                    Button(
-                                        onClick = {
-                                            val chosen = selectedGalleryItems
-                                            val cap = photoCaption.trim()
-                                            onDismiss()
-                                            if (onSendGalleryItems != null) {
-                                                onSendGalleryItems(chosen, cap)
-                                            } else {
-                                                val files = chosen.mapNotNull { it.file }
-                                                if (files.isNotEmpty()) {
-                                                    onSendLocalFiles?.invoke(files, cap)
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                val chosen = selectedGalleryItems
+                                                val cap = photoCaption.trim()
+                                                onDismiss()
+                                                if (onSendGalleryItems != null) {
+                                                    onSendGalleryItems(chosen, cap)
+                                                } else {
+                                                    val files = chosen.mapNotNull { it.file }
+                                                    if (files.isNotEmpty()) {
+                                                        onSendLocalFiles?.invoke(files, cap)
+                                                    }
                                                 }
                                             }
-                                        },
-                                        shape = CircleShape,
-                                        modifier = Modifier.testTag("attach_send_selected_photos")
+                                            .testTag("attach_send_selected_photos")
                                     ) {
-                                        Text("Отправить (${selectedGalleryItems.size})")
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.Send,
+                                                contentDescription = "Отправить (${selectedGalleryItems.size})",
+                                                tint = MaterialTheme.colorScheme.onPrimary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -683,117 +722,116 @@ fun ChatAttachmentModalSheet(
                     }
 
                     AttachSheetTab.FILE -> {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .clickable {
-                                            onDismiss()
-                                            onPickDocument()
-                                        }
-                                        .testTag("attach_tile_file")
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = FluxIcons.FileDoc,
-                                            contentDescription = strings.sendFile,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(26.dp)
-                                        )
-                                        Text(
-                                            text = "Выбрать документ",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = "PDF, архивы, APK и др.",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                            item(key = "file_action_storage") {
+                                TelegramAttachActionRow(
+                                    icon = Icons.Rounded.Folder,
+                                    badgeColor = Color(0xFF34C759),
+                                    title = "Внутреннее хранилище",
+                                    subtitle = "Документы, архивы, PDF, APK и др.",
+                                    testTag = "attach_tile_file",
+                                    onClick = {
+                                        onDismiss()
+                                        onPickDocument()
                                     }
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .clickable {
-                                            onDismiss()
-                                            onPickAudio()
-                                        }
-                                        .testTag("attach_tile_audio")
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.MusicNote,
-                                            contentDescription = strings.sendAudio,
-                                            tint = MaterialTheme.colorScheme.secondary,
-                                            modifier = Modifier.size(26.dp)
-                                        )
-                                        Text(
-                                            text = "Выбрать аудио",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = "Музыка и записи",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                )
+                            }
+                            item(key = "file_action_gallery_raw") {
+                                TelegramAttachActionRow(
+                                    icon = FluxIcons.Gallery,
+                                    badgeColor = Color(0xFFFF9F0A),
+                                    title = "Галерея",
+                                    subtitle = "Отправить фото и видео без сжатия",
+                                    testTag = "attach_tile_file_gallery",
+                                    onClick = {
+                                        onDismiss()
+                                        onPickMedia()
                                     }
-                                }
+                                )
+                            }
+                            item(key = "file_action_audio") {
+                                TelegramAttachActionRow(
+                                    icon = Icons.Rounded.MusicNote,
+                                    badgeColor = Color(0xFFAF52DE),
+                                    title = "Аудио и музыка",
+                                    subtitle = "Выбрать аудиофайл или запись",
+                                    testTag = "attach_tile_audio",
+                                    onClick = {
+                                        onDismiss()
+                                        onPickAudio()
+                                    }
+                                )
                             }
                             if (recentDocFiles.isNotEmpty()) {
-                                Text(
-                                    text = "Недавние файлы",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 4.dp)
-                                )
-                                LazyColumn(
-                                    modifier = Modifier.heightIn(max = 150.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    items(recentDocFiles, key = { it.absolutePath }) { f ->
-                                        Surface(
-                                            shape = RoundedCornerShape(14.dp),
-                                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(14.dp))
-                                                .clickable {
-                                                    onDismiss()
+                                item(key = "recent_files_header") {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(vertical = 6.dp),
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.24f)
+                                    )
+                                    Text(
+                                        text = "Недавние файлы",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                                items(recentDocFiles, key = { it.absolutePath }) { f ->
+                                    val ext = f.extension.lowercase().take(4).ifBlank { "file" }
+                                    val extColor = when (ext) {
+                                        "mp3", "m4a", "ogg", "wav" -> Color(0xFFAF52DE)
+                                        "pdf" -> Color(0xFFFF453A)
+                                        "zip", "rar", "7z" -> Color(0xFFFF9F0A)
+                                        "apk" -> Color(0xFF34C759)
+                                        else -> MaterialTheme.colorScheme.primary
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable {
+                                                onDismiss()
+                                                if (onSendLocalFiles != null) {
+                                                    onSendLocalFiles(listOf(f), "")
+                                                } else {
                                                     onPickDocument()
                                                 }
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                            ) {
-                                                Icon(FluxIcons.FileDoc, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(f.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                                                    Text(MaxUiHelpers.formatFileSize(f.length()), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                }
                                             }
+                                            .padding(horizontal = 6.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = extColor.copy(alpha = 0.20f),
+                                            modifier = Modifier.size(40.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Text(
+                                                    text = ext,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = extColor,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = f.name,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Text(
+                                                text = MaxUiHelpers.formatFileSize(f.length()),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
                                     }
                                 }
@@ -803,59 +841,104 @@ fun ChatAttachmentModalSheet(
 
                     AttachSheetTab.LOCATION -> {
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            // Stylized dark map preview card matching Telegram's Location tab
+                            val gridLineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f)
+                            val roadColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
                             Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                                modifier = Modifier.size(68.dp)
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
+                                border = BorderStroke(0.65.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .clickable {
+                                        onDismiss()
+                                        onPickLocation()
+                                    }
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = FluxIcons.Location,
-                                        contentDescription = strings.sendLocation,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(32.dp)
-                                    )
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    Canvas(modifier = Modifier.fillMaxSize()) {
+                                        val stepX = size.width / 6f
+                                        val stepY = size.height / 5f
+                                        for (i in 1..5) {
+                                            drawLine(
+                                                color = gridLineColor,
+                                                start = androidx.compose.ui.geometry.Offset(stepX * i, 0f),
+                                                end = androidx.compose.ui.geometry.Offset(stepX * i, size.height),
+                                                strokeWidth = 2f
+                                            )
+                                        }
+                                        for (j in 1..4) {
+                                            drawLine(
+                                                color = gridLineColor,
+                                                start = androidx.compose.ui.geometry.Offset(0f, stepY * j),
+                                                end = androidx.compose.ui.geometry.Offset(size.width, stepY * j),
+                                                strokeWidth = 2f
+                                            )
+                                        }
+                                        drawLine(
+                                            color = roadColor,
+                                            start = androidx.compose.ui.geometry.Offset(0f, size.height * 0.72f),
+                                            end = androidx.compose.ui.geometry.Offset(size.width, size.height * 0.28f),
+                                            strokeWidth = 10f
+                                        )
+                                        drawLine(
+                                            color = roadColor,
+                                            start = androidx.compose.ui.geometry.Offset(size.width * 0.22f, 0f),
+                                            end = androidx.compose.ui.geometry.Offset(size.width * 0.68f, size.height),
+                                            strokeWidth = 8f
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier.align(Alignment.Center),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(56.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFFFF3B30).copy(alpha = 0.18f))
+                                        )
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = Color(0xFFFF3B30),
+                                            shadowElevation = 4.dp,
+                                            modifier = Modifier.size(38.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = FluxIcons.Location,
+                                                    contentDescription = strings.sendLocation,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                            Text(
-                                text = "Поделиться геопозицией",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "Отправьте текущее местоположение или выберите любую точку на интерактивной карте.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(horizontal = 12.dp)
-                            )
-                            Button(
+
+                            TelegramAttachActionRow(
+                                icon = FluxIcons.Location,
+                                badgeColor = MaterialTheme.colorScheme.primary,
+                                title = "Отправить выбранную геопозицию",
+                                subtitle = "Открыть интерактивную карту и выбрать точку",
+                                testTag = "attach_tile_location",
                                 onClick = {
                                     onDismiss()
                                     onPickLocation()
-                                },
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("attach_tile_location")
-                            ) {
-                                Icon(FluxIcons.Location, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Выбрать точку на карте", fontWeight = FontWeight.SemiBold)
-                            }
+                                }
+                            )
                         }
                     }
 
                     AttachSheetTab.POLL -> {
                         LazyColumn(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             item(key = "poll_question") {
@@ -958,23 +1041,23 @@ fun ChatAttachmentModalSheet(
 
                     AttachSheetTab.CONTACT -> {
                         Column(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             OutlinedTextField(
                                 value = contactSearch,
                                 onValueChange = { contactSearch = it },
-                                placeholder = { Text("Поиск контакта...") },
+                                placeholder = { Text("Поиск контактов") },
                                 leadingIcon = {
                                     Icon(FluxIcons.Search, contentDescription = null, modifier = Modifier.size(18.dp))
                                 },
                                 singleLine = true,
-                                shape = RoundedCornerShape(22.dp),
+                                shape = RoundedCornerShape(24.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
                             if (contactsLoading) {
                                 Box(
-                                    modifier = Modifier.fillMaxWidth().height(160.dp),
+                                    modifier = Modifier.weight(1f).fillMaxWidth(),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     CircularProgressIndicator(modifier = Modifier.size(26.dp))
@@ -990,29 +1073,33 @@ fun ChatAttachmentModalSheet(
                                     }
                                 }
                                 if (filtered.isEmpty()) {
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    Box(
+                                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                                        contentAlignment = Alignment.Center
                                     ) {
-                                        Text(
-                                            text = "Контакты не найдены",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        TextButton(
-                                            onClick = {
-                                                onDismiss()
-                                                onPickContact()
-                                            }
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
-                                            Text("Открыть полный список")
+                                            Text(
+                                                text = "Контакты не найдены",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            TextButton(
+                                                onClick = {
+                                                    onDismiss()
+                                                    onPickContact()
+                                                }
+                                            ) {
+                                                Text("Открыть полный список")
+                                            }
                                         }
                                     }
                                 } else {
                                     LazyColumn(
-                                        modifier = Modifier.heightIn(max = 260.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
                                         items(filtered, key = { it.id }) { contact ->
                                             Row(
@@ -1034,10 +1121,10 @@ fun ChatAttachmentModalSheet(
                                                 com.example.ui.components.FluxAvatar(
                                                     title = contact.fullName,
                                                     localPath = contact.avatarLocalPath,
-                                                    size = 40.dp
+                                                    size = 42.dp
                                                 )
                                                 Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
+                                                    com.example.ui.components.AppleEmojiText(
                                                         text = contact.fullName,
                                                         style = MaterialTheme.typography.bodyLarge,
                                                         fontWeight = FontWeight.Medium,
@@ -1064,18 +1151,18 @@ fun ChatAttachmentModalSheet(
                 }
             }
 
-            // Komet-style floating liquid-glass capsule tab bar (active tab expands into pill with label)
+            // Pinned Telegram-style floating bottom tab bar
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.92f),
                 border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
-                shadowElevation = 6.dp,
+                shadowElevation = 4.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                        .padding(horizontal = 6.dp, vertical = 5.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1099,11 +1186,11 @@ fun ChatAttachmentModalSheet(
                         ) {
                             Row(
                                 modifier = Modifier.padding(
-                                    horizontal = if (active) 16.dp else 13.dp,
+                                    horizontal = if (active) 14.dp else 12.dp,
                                     vertical = 10.dp
                                 ),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Icon(
                                     imageVector = icon,
@@ -1127,6 +1214,59 @@ fun ChatAttachmentModalSheet(
                 }
             }
             Spacer(modifier = Modifier.height(4.dp))
+        }
+    }
+}
+
+@Composable
+private fun TelegramAttachActionRow(
+    icon: ImageVector,
+    badgeColor: Color,
+    title: String,
+    subtitle: String,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 9.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = badgeColor,
+            modifier = Modifier.size(42.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

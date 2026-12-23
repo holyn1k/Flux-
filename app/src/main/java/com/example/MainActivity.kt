@@ -777,17 +777,6 @@ fun FluxRootApp(
                                     inAppNotifier.show("Цифровой ID сейчас недоступен")
                                 }
                             }
-                        },
-                        onOpenSavedMessages = {
-                            scope.launch {
-                                val cid = viewModel.openSavedMessages()
-                                if (cid != null) {
-                                    navController.navigate("chat/$cid")
-                                }
-                            }
-                        },
-                        onOpenSferum = {
-                            openLinkInFlux("https://max.ru/sferum")
                         }
                     )
                 }
@@ -1012,17 +1001,6 @@ fun FluxRootApp(
                                     inAppNotifier.show("Цифровой ID сейчас недоступен")
                                 }
                             }
-                        },
-                        onOpenSavedMessages = {
-                            scope.launch {
-                                val cid = viewModel.openSavedMessages()
-                                if (cid != null) {
-                                    navController.navigate("chat/$cid")
-                                }
-                            }
-                        },
-                        onOpenSferum = {
-                            openLinkInFlux("https://max.ru/sferum")
                         }
                     )
                 }
@@ -1175,6 +1153,7 @@ fun FluxRootApp(
                         onDeleteMessage = { cid, mid, forAll -> viewModel.deleteMessage(cid, mid, forAll) },
                         onForwardMessage = { to, from, mid -> viewModel.forwardMessage(to, from, mid) },
                         onPinMessage = { cid, mid -> viewModel.pinMessage(cid, mid) },
+                        onUnpinAllMessages = { cid -> viewModel.unpinAllMessages(cid) },
                         onToggleReaction = { cid, mid, emoji, chosen -> viewModel.toggleReaction(cid, mid, emoji, chosen) },
                         onRequestFileDownload = { fid -> viewModel.requestFileDownload(fid) },
                         onToggleMute = { cid, mute -> viewModel.toggleChatMute(cid, mute) },

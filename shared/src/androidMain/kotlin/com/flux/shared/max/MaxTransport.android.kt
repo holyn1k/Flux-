@@ -1280,12 +1280,17 @@ actual suspend fun platformHttpUpload(
                 }
                 if (bestFallback == null) bestFallback = raw ?: rawNoRange ?: rawMime
             } else if (isAudioEndpoint && urlLower.contains("uploadaudio")) {
-                // au.oneme.ru/uploadAudio natively accepts raw binary with Content-Range (like vu./fu.),
+                // au.oneme.ru/uploadAudio accepts raw binary (with or without Content-Range),
                 // with multipart ("file"/"data") fallback for shards expecting form-data.
                 val raw = tryRawBinary(client, contentTypeOverride = "application/octet-stream", includeContentRange = true)
                 if (isUploadBodyValid(raw, expectPhotoToken = false)) {
                     if (boundNet != null) MaxNetworkRouter.markWorkingDirectNetwork(boundNet)
                     return@runCatching raw
+                }
+                val rawNoRange = tryRawBinary(client, contentTypeOverride = "application/octet-stream", includeContentRange = false)
+                if (isUploadBodyValid(rawNoRange, expectPhotoToken = false)) {
+                    if (boundNet != null) MaxNetworkRouter.markWorkingDirectNetwork(boundNet)
+                    return@runCatching rawNoRange
                 }
                 val rawMime = tryRawBinary(client, contentTypeOverride = mimeType, includeContentRange = true)
                 if (isUploadBodyValid(rawMime, expectPhotoToken = false)) {
@@ -1302,7 +1307,7 @@ actual suspend fun platformHttpUpload(
                     if (boundNet != null) MaxNetworkRouter.markWorkingDirectNetwork(boundNet)
                     return@runCatching mp2
                 }
-                if (bestFallback == null) bestFallback = raw ?: rawMime ?: mp1 ?: mp2
+                if (bestFallback == null) bestFallback = raw ?: rawNoRange ?: rawMime ?: mp1 ?: mp2
             } else {
                 // vu.mycdn.me / vu.okcdn.ru (voice, video notes, videos):
                 // raw binary with Content-Range FIRST (matching Komet/kolibri), then raw with mimeType, then multipart

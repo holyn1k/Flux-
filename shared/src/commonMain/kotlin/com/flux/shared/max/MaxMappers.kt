@@ -312,6 +312,24 @@ object MaxMappers {
                 ?: obj.str("pinnedMsgId")?.toLongOrNull()
             )?.takeIf { it > 0L }
 
+        val pinnedMessageIds = buildList {
+            fun addUnique(id: Long?) {
+                if (id != null && id > 0L && id !in this) add(id)
+            }
+            obj.arr("pinnedMessageIds")?.forEach { el ->
+                addUnique(runCatching { el.jsonPrimitive.longOrNull ?: el.jsonPrimitive.contentOrNull?.toLongOrNull() }.getOrNull())
+            }
+            obj.arr("pinnedMessages")?.forEach { el ->
+                val o = el.asObjOrNull()
+                addUnique(
+                    o?.longOrNull("id")
+                        ?: o?.str("id")?.toLongOrNull()
+                        ?: runCatching { el.jsonPrimitive.longOrNull ?: el.jsonPrimitive.contentOrNull?.toLongOrNull() }.getOrNull()
+                )
+            }
+            addUnique(pinnedMessageId)
+        }
+
         val draftText = obj.obj("draft")?.str("text")
             ?: obj.str("draft")
             ?: ""
@@ -454,7 +472,8 @@ object MaxMappers {
             lastSeenSeconds = if (allowPresence) (peerUser?.lastSeenSeconds ?: 0L) else 0L,
             noForwards = noForwards,
             isSubscribed = isSubscribed,
-            lastMessageThumbUrl = extractPreviewThumbUrl(parsedLastMsg)
+            lastMessageThumbUrl = extractPreviewThumbUrl(parsedLastMsg),
+            pinnedMessageIds = pinnedMessageIds
         )
     }
 

@@ -72,6 +72,7 @@ class MaxClientEngine {
         private const val KEY_PMS_CONFIG_UPDATED_MS = "pms_config_updated_ms_v1"
         private const val KEY_OBSERVED_ONLINE = "observed_online_v1"
         private const val KEY_PROTECTED_CHATS = "protected_chats_v1"
+        private const val KEY_PINNED_MESSAGES_BY_CHAT = "pinned_messages_by_chat_v1"
         private const val FLUX_CALL_SIGNAL_PREFIX = "\u2063FLUX_CALL:"
         private const val CALLS_API_URL = "https://calls.okcdn.ru/fb.do"
         private const val DEFAULT_CALLS_APP_KEY = "CBAFJIICABABABABA"
@@ -197,6 +198,7 @@ class MaxClientEngine {
     private val presenceByUserId = LinkedHashMap<Long, Pair<Boolean, Long>>() // userId -> (isOnline, lastSeenSec)
     private val observedLastOnlineByUserId = LinkedHashMap<Long, Long>() // persisted locally when privacyTrackOnline = true
     private val localProtectedChatIds = LinkedHashMap<Long, Boolean>()
+    private val pinnedMessageIdsByChat = LinkedHashMap<Long, MutableList<Long>>()
     private val pollActionMutexes = LinkedHashMap<String, Mutex>()
     private val chatParticipantIds = LinkedHashMap<Long, List<Long>>()
     private val chatParticipantReadMarks = LinkedHashMap<Long, LinkedHashMap<Long, Long>>()
@@ -647,6 +649,48 @@ class MaxClientEngine {
     private fun applyLocalProtectionOverride(chat: MaxChat): MaxChat {
         val override = localProtectedChatIds[chat.id] ?: return chat
         return if (chat.noForwards == override) chat else chat.copy(noForwards = override)
+    }
+
+    private fun restorePinnedMessagesByChat() {
+        pinnedMessageIdsByChat.clear()
+        val raw = storage.getString(slotKey(KEY_PINNED_MESSAGES_BY_CHAT)) ?: return
+        raw.split(';').forEach { entry ->
+            val parts = entry.split(':')
+            if (parts.size >= 2) {
+                val cid = parts[0].toLongOrNull() ?: return@forEach
+                val ids = parts[1].split(',')
+                    .mapNotNull { it.trim().toLongOrNull()?.takeIf { id -> id > 0L } }
+                    .distinct()
+                    .toMutableList()
+                if (ids.isNotEmpty()) {
+                    pinnedMessageIdsByChat[cid] = ids
+                }
+            }
+        }
+    }
+
+    private fun savePinnedMessagesByChat() {
+        val serialized = pinnedMessageIdsByChat.entries
+            .filter { it.value.isNotEmpty() }
+            .joinToString(";") { (cid, ids) ->
+                "$cid:${ids.distinct().joinToString(",")}"
+            }
+        storage.putString(slotKey(KEY_PINNED_MESSAGES_BY_CHAT), serialized)
+    }
+
+    private fun effectivePinnedIdsForChat(
+        chatId: Long,
+        fallbackPinnedId: Long? = null,
+        fallbackPinnedIds: List<Long> = emptyList()
+    ): List<Long> {
+        val out = LinkedHashSet<Long>()
+        pinnedMessageIdsByChat[chatId]?.forEach { if (it > 0L) out.add(it) }
+        val chat = _chats.value.firstOrNull { it.id == chatId }
+        chat?.pinnedMessageIds?.forEach { if (it > 0L) out.add(it) }
+        chat?.pinnedMessageId?.takeIf { it > 0L }?.let { out.add(it) }
+        fallbackPinnedIds.forEach { if (it > 0L) out.add(it) }
+        fallbackPinnedId?.takeIf { it > 0L }?.let { out.add(it) }
+        return out.toList()
     }
 
     private fun effectiveLastSeenSec(userId: Long, serverSeenSec: Long): Long {
@@ -1142,6 +1186,7 @@ class MaxClientEngine {
         restoreKnownVideoNoteIds()
         restoreObservedOnlineTimestamps()
         restoreLocalProtectedChats()
+        restorePinnedMessagesByChat()
         restorePendingReadMarks()
         restoreCachedSnapshot()
         platformSetNetworkChangeListener { onNetworkInterfaceChanged() }
@@ -3209,8 +3254,25 @@ class MaxClientEngine {
                     prevChat
                 )
                 upsertChat(chat)
-                if (chatObj.containsKey("pinnedMessage") || chatObj.containsKey("pinnedMessageId") || chatObj.containsKey("pinnedMsgId")) {
-                    syncPinnedMessageInChat(chatId, rawChat.pinnedMessageId)
+                if (chatObj.containsKey("pinnedMessage") || chatObj.containsKey("pinnedMessageId") || chatObj.containsKey("pinnedMsgId") || chatObj.containsKey("pinnedMessageIds")) {
+                    val serverPins = buildList {
+                        rawChat.pinnedMessageIds.forEach { if (it > 0L && it !in this) add(it) }
+                        rawChat.pinnedMessageId?.takeIf { it > 0L && it !in this }?.let { add(it) }
+                    }
+                    if (serverPins.isNotEmpty()) {
+                        val bucket = pinnedMessageIdsByChat.getOrPut(chatId) { mutableListOf() }
+                        var changed = false
+                        serverPins.forEach { pid ->
+                            if (pid !in bucket) {
+                                bucket.add(pid)
+                                changed = true
+                            }
+                        }
+                        if (changed) savePinnedMessagesByChat()
+                    } else if ((pinnedMessageIdsByChat[chatId]?.size ?: 0) <= 1) {
+                        if (pinnedMessageIdsByChat.remove(chatId) != null) savePinnedMessagesByChat()
+                    }
+                    syncPinnedMessageInChat(chatId)
                 }
                 if (chatId == openChatId && !privacyGhostRead && rawChat.unreadCount > 0) {
                     markChatRead(chatId)
@@ -4428,21 +4490,38 @@ class MaxClientEngine {
 
     private fun propagatePeerReadMarkToMessages(chatId: Long, peerReadMarkMs: Long) {
         if (peerReadMarkMs <= 0L) return
-        val current = _messagesByChat.value[chatId] ?: return
-        var changed = false
-        val updated = current.map { msg ->
-            val tsMs = msg.timestampMs.takeIf { it > 0L } ?: (msg.timestampSec * 1000L)
-            if (msg.isOutgoing && !msg.isRead && tsMs > 0L && tsMs <= peerReadMarkMs) {
-                changed = true
-                msg.copy(isRead = true)
-            } else {
-                msg
+        val current = _messagesByChat.value[chatId]
+        if (current != null) {
+            var changed = false
+            val updated = current.map { msg ->
+                val tsMs = msg.timestampMs.takeIf { it > 0L } ?: (msg.timestampSec * 1000L)
+                if (msg.isOutgoing && !msg.isRead && tsMs > 0L && tsMs <= peerReadMarkMs) {
+                    changed = true
+                    msg.copy(isRead = true)
+                } else {
+                    msg
+                }
+            }
+            if (changed) {
+                val nextMap = _messagesByChat.value.toMutableMap()
+                nextMap[chatId] = updated
+                _messagesByChat.value = nextMap
             }
         }
-        if (changed) {
-            val nextMap = _messagesByChat.value.toMutableMap()
-            nextMap[chatId] = updated
-            _messagesByChat.value = nextMap
+        // Keep chat list double-checkmarks (isLastRead) in sync with peer read marks immediately
+        val currentChats = _chats.value
+        var chatChanged = false
+        val updatedChats = currentChats.map { c ->
+            if (c.id == chatId && c.isLastOutgoing && !c.isLastRead) {
+                val chatLastMs = c.lastMessageTimestampMs.takeIf { it > 0L } ?: (c.lastMessageTimestampSec * 1000L)
+                if (chatLastMs > 0L && chatLastMs <= peerReadMarkMs) {
+                    chatChanged = true
+                    c.copy(isLastRead = true)
+                } else c
+            } else c
+        }
+        if (chatChanged) {
+            _chats.value = updatedChats
         }
     }
 
@@ -5019,29 +5098,33 @@ class MaxClientEngine {
     }
 
     private fun adjustChatUnreadForLocalReadState(chat: MaxChat): MaxChat {
-        if (privacyGhostRead) return chat
-        if (chat.id == openChatId) {
-            if (chat.unreadCount > 0 && !isPostLoginQuietWindow()) {
-                val now = platformEpochMillis()
-                val lastTry = lastServerReadResyncMs[chat.id] ?: 0L
-                if (now - lastTry > 8_000L) {
-                    lastServerReadResyncMs[chat.id] = now
-                    markChatRead(chat.id)
-                }
-            }
-            return chat.copy(unreadCount = 0)
-        }
-        val localMark = localReadMarkByChat[chat.id] ?: 0L
         val lastMsgMs = chat.lastMessageTimestampMs.takeIf { it > 0L }
             ?: (chat.lastMessageTimestampSec * 1000L)
-        return if (localMark > 0L && lastMsgMs > 0L && lastMsgMs <= localMark + 999L && chat.unreadCount > 0) {
-            // Queue for staggered post-login flush instead of blasting CHAT_MARK_READ during LOGIN parsing.
-            if (!pendingServerReadMarks.containsKey(chat.id)) {
-                pendingServerReadMarks[chat.id] = maxOf(localMark, lastMsgMs) to chat.lastMessageId
+        val peerMark = chatPeerReadMarks[chat.id] ?: 0L
+        val resolvedLastRead = chat.isLastRead ||
+            (chat.isLastOutgoing && peerMark > 0L && lastMsgMs > 0L && lastMsgMs <= peerMark)
+        val withRead = if (resolvedLastRead != chat.isLastRead) chat.copy(isLastRead = resolvedLastRead) else chat
+        if (privacyGhostRead) return withRead
+        if (withRead.id == openChatId) {
+            if (withRead.unreadCount > 0 && !isPostLoginQuietWindow()) {
+                val now = platformEpochMillis()
+                val lastTry = lastServerReadResyncMs[withRead.id] ?: 0L
+                if (now - lastTry > 8_000L) {
+                    lastServerReadResyncMs[withRead.id] = now
+                    markChatRead(withRead.id)
+                }
             }
-            chat.copy(unreadCount = 0)
+            return withRead.copy(unreadCount = 0)
+        }
+        val localMark = localReadMarkByChat[withRead.id] ?: 0L
+        return if (localMark > 0L && lastMsgMs > 0L && lastMsgMs <= localMark + 999L && withRead.unreadCount > 0) {
+            // Queue for staggered post-login flush instead of blasting CHAT_MARK_READ during LOGIN parsing.
+            if (!pendingServerReadMarks.containsKey(withRead.id)) {
+                pendingServerReadMarks[withRead.id] = maxOf(localMark, lastMsgMs) to withRead.lastMessageId
+            }
+            withRead.copy(unreadCount = 0)
         } else {
-            chat
+            withRead
         }
     }
 
@@ -5298,8 +5381,8 @@ class MaxClientEngine {
                 } else msg.attachments
                 val tsMs = msg.timestampMs.takeIf { it > 0L } ?: (msg.timestampSec * 1000L)
                 val readFlag = msg.isRead || (msg.isOutgoing && peerMark > 0L && tsMs <= peerMark)
-                val chatPinnedId = _chats.value.firstOrNull { it.id == chatId }?.pinnedMessageId
-                val pinnedFlag = msg.isPinned || (chatPinnedId != null && msg.id == chatPinnedId)
+                val pinnedSet = effectivePinnedIdsForChat(chatId).toSet()
+                val pinnedFlag = msg.isPinned || (msg.id in pinnedSet)
                 val mergedEntities = if (msg.entities.isEmpty() && prev != null && prev.entities.isNotEmpty() && prev.text == msg.text) {
                     prev.entities
                 } else {
@@ -5384,10 +5467,10 @@ class MaxClientEngine {
                 }
             }
 
-            val chatPinnedId = _chats.value.firstOrNull { it.id == chatId }?.pinnedMessageId
+            val pinnedSet = effectivePinnedIdsForChat(chatId).toSet()
             val sortedMessages = byId.values
                 .map { m ->
-                    if (chatPinnedId != null) m.copy(isPinned = m.id == chatPinnedId) else m
+                    m.copy(isPinned = (m.id in pinnedSet) || (pinnedSet.isEmpty() && m.isPinned))
                 }
                 .sortedBy { it.timestampMs.takeIf { ts -> ts > 0L } ?: (it.timestampSec * 1000L) }
             if (sortedMessages != previousList) {
@@ -5400,6 +5483,17 @@ class MaxClientEngine {
                 }
             } else if (chatId == openChatId && !privacyGhostRead && isLatestPage && sortedMessages.isNotEmpty() && pendingServerReadMarks.containsKey(chatId)) {
                 markChatRead(chatId)
+            }
+            // Mirror latest outgoing message's read checkmark back to the chat list item
+            val latestLoaded = sortedMessages.lastOrNull()
+            if (latestLoaded != null && latestLoaded.isOutgoing && latestLoaded.isRead) {
+                val curChats = _chats.value
+                val idx = curChats.indexOfFirst { it.id == chatId }
+                if (idx >= 0 && curChats[idx].isLastOutgoing && !curChats[idx].isLastRead) {
+                    val mutable = curChats.toMutableList()
+                    mutable[idx] = curChats[idx].copy(isLastRead = true)
+                    _chats.value = mutable
+                }
             }
 
             val pollRefs = parsed.mapNotNull { m ->
@@ -6047,18 +6141,9 @@ class MaxClientEngine {
                             )
                         )
                     }
-                    // MAX voice/audio messages use opcode 82 (VIDEO_UPLOAD / AUDIO_UPLOAD -> au.oneme.ru/uploadAudio).
-                    // Opcode 81 is IMAGE_UPLOAD_IUSMILE on newer shards, so keep it strictly as last fallback and reject iu.*/iusmile URLs.
+                    // MAX voice/audio messages use au.oneme.ru/uploadAudio via opcode 82 (type=2 / audio=true) or opcode 81.
+                    // Never send voice notes to iu.* (image) or vu.* (video) endpoints.
                     "AUDIO" -> listOf(
-                        UploadPlan(
-                            "audio_82_flag",
-                            MaxOpcode.AUDIO_UPLOAD,
-                            buildJsonObject {
-                                put("count", JsonPrimitive(1))
-                                put("audio", JsonPrimitive(true))
-                            },
-                            "AUDIO"
-                        ),
                         UploadPlan(
                             "audio_82_komet",
                             MaxOpcode.AUDIO_UPLOAD,
@@ -6089,9 +6174,27 @@ class MaxClientEngine {
                             "AUDIO"
                         ),
                         UploadPlan(
+                            "audio_82_flag",
+                            MaxOpcode.AUDIO_UPLOAD,
+                            buildJsonObject {
+                                put("count", JsonPrimitive(1))
+                                put("audio", JsonPrimitive(true))
+                            },
+                            "AUDIO"
+                        ),
+                        UploadPlan(
                             "audio_81_legacy",
                             MaxOpcode.AUDIO_UPLOAD_ALT,
                             buildJsonObject { put("count", JsonPrimitive(1)) },
+                            "AUDIO"
+                        ),
+                        UploadPlan(
+                            "audio_81_flag",
+                            MaxOpcode.AUDIO_UPLOAD_ALT,
+                            buildJsonObject {
+                                put("count", JsonPrimitive(1))
+                                put("audio", JsonPrimitive(true))
+                            },
                             "AUDIO"
                         )
                     )
@@ -6103,26 +6206,46 @@ class MaxClientEngine {
                 var finalSendRes: Result<JsonObject>? = null
                 var lastErrorMsg: String? = null
                 var attemptCid = cid
+                var deferredAudioFallback: Triple<UploadPlan, JsonObject, String>? = null
 
-                for (plan in plans) {
+                val runPlanList = plans.map { it to false } + listOf(plans.first() to true)
+                for ((plan, isDeferredPass) in runPlanList) {
+                    if (finalSendRes != null) break
                     if (!isSocketOpen || !handshakeCompleted || connectionGeneration != startGen) {
                         lastErrorMsg = "Соединение с MAX было прервано"
                         break
                     }
-                    val initRes = sendRequest(plan.initOpcode, plan.initPayload)
-                    var initPayload = initRes.getOrNull()
-                    val uploadUrl = extractUploadUrl(initPayload)
-                    if (initPayload == null || uploadUrl.isNullOrBlank()) {
-                        lastErrorMsg = initRes.exceptionOrNull()?.message ?: lastErrorMsg
-                        if (!isSocketOpen || !handshakeCompleted || connectionGeneration != startGen) break
-                        continue
-                    }
-                    // Reject image/sticker endpoints (iu.*/iusmile.*) if an audio init fallback returned one
-                    if (plan.attachMode == "AUDIO") {
-                        val lowUrl = uploadUrl.lowercase()
-                        if (lowUrl.contains("iusmile.") || lowUrl.contains("://iu.") || lowUrl.contains("uploadimage")) {
+                    var initPayload: JsonObject
+                    var uploadUrl: String
+                    if (isDeferredPass) {
+                        val fb = deferredAudioFallback ?: break
+                        initPayload = fb.second
+                        uploadUrl = fb.third
+                    } else {
+                        val initRes = sendRequest(plan.initOpcode, plan.initPayload)
+                        val resolvedInit = initRes.getOrNull()
+                        val resolvedUrl = extractUploadUrl(resolvedInit)
+                        if (resolvedInit == null || resolvedUrl.isNullOrBlank()) {
+                            lastErrorMsg = initRes.exceptionOrNull()?.message ?: lastErrorMsg
+                            if (!isSocketOpen || !handshakeCompleted || connectionGeneration != startGen) break
                             continue
                         }
+                        // Reject image/sticker endpoints (iu.*/iusmile.*) always; defer vu.* hosts until all au.* audio plans are tried
+                        if (plan.attachMode == "AUDIO") {
+                            val lowUrl = resolvedUrl.lowercase()
+                            val isImageHost = lowUrl.contains("iusmile.") || lowUrl.contains("://iu.") || lowUrl.contains("uploadimage")
+                            val isVideoOnlyHost = (lowUrl.contains("://vu.") || lowUrl.contains("uploadvideo")) &&
+                                !lowUrl.contains("uploadaudio") && !lowUrl.contains("://au.")
+                            if (isImageHost) continue
+                            if (isVideoOnlyHost) {
+                                if (deferredAudioFallback == null) {
+                                    deferredAudioFallback = Triple(plan, resolvedInit, resolvedUrl)
+                                }
+                                continue
+                            }
+                        }
+                        initPayload = resolvedInit
+                        uploadUrl = resolvedUrl
                     }
                     var infoObj = initPayload.arr("info")?.firstOrNull()?.asObjOrNull()
                     updateUploadProgress(cid, 0.05f)
@@ -6144,10 +6267,13 @@ class MaxClientEngine {
                     ) {
                         val retryInitPayload = sendRequest(plan.initOpcode, plan.initPayload).getOrNull()
                         val retryUploadUrl = extractUploadUrl(retryInitPayload)
+                        val retryLow = retryUploadUrl?.lowercase().orEmpty()
                         val isBadAudioUrl = plan.attachMode == "AUDIO" && retryUploadUrl != null && (
-                            retryUploadUrl.lowercase().contains("iusmile.") ||
-                                retryUploadUrl.lowercase().contains("://iu.") ||
-                                retryUploadUrl.lowercase().contains("uploadimage")
+                            retryLow.contains("iusmile.") ||
+                                retryLow.contains("://iu.") ||
+                                retryLow.contains("uploadimage") ||
+                                ((retryLow.contains("://vu.") || retryLow.contains("uploadvideo")) &&
+                                    !retryLow.contains("uploadaudio") && !retryLow.contains("://au."))
                             )
                         if (retryInitPayload != null && !retryUploadUrl.isNullOrBlank() && !isBadAudioUrl) {
                             initPayload = retryInitPayload
@@ -6268,7 +6394,10 @@ class MaxClientEngine {
                         }
                         "AUDIO" -> {
                             val firstAudioEntry = parsedUpload?.obj("audios")?.entries?.firstOrNull()
-                            val firstAudioObj = firstAudioEntry?.value?.asObjOrNull()
+                            val firstAudioObj = firstAudioEntry?.value?.asObjOrNull() ?: parsedUpload?.obj("audio")
+                            val rawTokenFallback = uploadedBody.trim().takeIf { raw ->
+                                raw.length in 16..512 && !raw.startsWith("{") && !raw.startsWith("<") && !raw.any { it.isWhitespace() }
+                            }
                             val audId = infoObj?.longOrNull("audioId")
                                 ?: initPayload.longOrNull("audioId")
                                 ?: parsedUpload?.longOrNull("audioId")
@@ -6290,6 +6419,7 @@ class MaxClientEngine {
                                 ?: parsedUpload?.str("token")
                                 ?: firstAudioObj?.str("token")
                                 ?: firstAudioObj?.str("audioToken")
+                                ?: rawTokenFallback
                                 ?: ""
                             // Guard: never send an empty AUDIO attach without audioId or token!
                             if (audId > 0L || token.isNotBlank()) {
@@ -6301,20 +6431,20 @@ class MaxClientEngine {
                                         put("duration", JsonPrimitive(durMs))
                                     }
                                 )
-                                if (audId > 0L && token.isNotBlank()) {
-                                    candidateAttaches.add(
-                                        buildJsonObject {
-                                            put("_type", JsonPrimitive("AUDIO"))
-                                            put("audioId", JsonPrimitive(audId))
-                                            put("duration", JsonPrimitive(durMs))
-                                        }
-                                    )
-                                }
                                 if (token.isNotBlank()) {
                                     candidateAttaches.add(
                                         buildJsonObject {
                                             put("_type", JsonPrimitive("AUDIO"))
                                             put("audioToken", JsonPrimitive(token))
+                                            put("duration", JsonPrimitive(durMs))
+                                        }
+                                    )
+                                }
+                                if (audId > 0L && token.isNotBlank()) {
+                                    candidateAttaches.add(
+                                        buildJsonObject {
+                                            put("_type", JsonPrimitive("AUDIO"))
+                                            put("audioId", JsonPrimitive(audId))
                                             put("duration", JsonPrimitive(durMs))
                                         }
                                     )
@@ -6361,8 +6491,12 @@ class MaxClientEngine {
                         val res = sendRequestWithNotReadyRetry(
                             opcode = MaxOpcode.MSG_SEND,
                             payload = buildSendMessagePayload(attachCandidate, attemptCid),
-                            maxAttempts = if (kind == "VIDEO" || kind == "AUDIO") 60 else 15,
-                            retryDelayMs = 1_200L
+                            maxAttempts = when (kind) {
+                                "VIDEO" -> 25
+                                "AUDIO" -> 12
+                                else -> 10
+                            },
+                            retryDelayMs = if (kind == "AUDIO") 800L else 1_000L
                         )
                         if (res.isSuccess) {
                             finalSendRes = res
@@ -10075,55 +10209,72 @@ class MaxClientEngine {
             val oneofMedia = buildNestedOneofMedia(useGenericToken = false)
 
             val rawList = buildList {
-                // 1. Canonical OneMe / MAX story: owner(int) + cid + media + privacy(ALL) + ttl
+                // 0a. Canonical OneMe / MAX story: owner.id + USER + cid + media + privacy(ALL) + ttl
                 add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = false))
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "id", stringType = true))
                     put("cid", JsonPrimitive(baseCid))
                     put("media", attachClean)
                     put("privacy", privacyStrAll)
                     put("ttl", JsonPrimitive(storyTtlSec))
                     putCaptionIfPresent(includeEmptyElements = true)
                 })
-                // 2. Canonical OneMe / MAX story: owner(USER) + cid + media + privacy(ALL)
+                // 0b. Canonical OneMe / MAX story: owner.id + int(0) + cid + media + privacy(0)
                 add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj(stringType = true))
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "id", stringType = false))
                     put("cid", JsonPrimitive(baseCid + 1L))
+                    put("media", attachClean)
+                    put("privacy", privacyIntZero)
+                    putCaptionIfPresent()
+                })
+                // 1. Canonical OneMe / MAX story: owner.ownerId(int) + cid + media + privacy(ALL) + ttl
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "ownerId", stringType = false))
+                    put("cid", JsonPrimitive(baseCid + 2L))
+                    put("media", attachClean)
+                    put("privacy", privacyStrAll)
+                    put("ttl", JsonPrimitive(storyTtlSec))
+                    putCaptionIfPresent(includeEmptyElements = true)
+                })
+                // 2. Canonical OneMe / MAX story: owner.ownerId(USER) + cid + media + privacy(ALL)
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "ownerId", stringType = true))
+                    put("cid", JsonPrimitive(baseCid + 3L))
                     put("media", attachClean)
                     put("privacy", privacyStrAll)
                     putCaptionIfPresent()
                 })
-                // 3. Canonical minimal: owner + media(_type, photoToken/videoId+token)
+                // 3. Canonical minimal: owner.id + media(_type, photoToken/videoId+token)
                 add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "id", stringType = false))
                     put("media", attachClean)
                     putCaptionIfPresent()
                 })
                 // 4. Minimal media without videoType/duration extras (some shards reject extra keys on STORIES_SEND)
                 if (isVideo) {
                     add(buildJsonObject {
-                        if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                        put("cid", JsonPrimitive(baseCid + 2L))
+                        if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "id", stringType = false))
+                        put("cid", JsonPrimitive(baseCid + 4L))
                         put("media", attachMinimal)
                         putCaptionIfPresent()
                     })
                 }
                 // 5. Session-inferred (no owner) cid + media + privacy
                 add(buildJsonObject {
-                    put("cid", JsonPrimitive(baseCid + 3L))
+                    put("cid", JsonPrimitive(baseCid + 5L))
                     put("media", attachClean)
                     put("privacy", JsonPrimitive("ALL"))
                     putCaptionIfPresent()
                 })
                 // 6. Session-inferred (no owner) cid + media
                 add(buildJsonObject {
-                    put("cid", JsonPrimitive(baseCid + 4L))
+                    put("cid", JsonPrimitive(baseCid + 6L))
                     put("media", attachClean)
                     putCaptionIfPresent()
                 })
-                // 7. MSG_SEND-style attaches[] with owner
+                // 7. MSG_SEND-style attaches[] with owner.id
                 add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj())
-                    put("cid", JsonPrimitive(baseCid + 5L))
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "id", stringType = false))
+                    put("cid", JsonPrimitive(baseCid + 7L))
                     put("text", JsonPrimitive(trimmedCaption))
                     put("elements", JsonArray(emptyList()))
                     put("attaches", buildJsonArray { add(attachClean) })
@@ -10224,7 +10375,7 @@ class MaxClientEngine {
             successfulUploadCount++
 
             // Give MAX CDN time to index/transcode the uploaded media before STORIES_SEND
-            delay(if (isVideo) 1_800L else 500L)
+            delay(if (isVideo) 1_400L else 400L)
 
             if (!ensureLiveSession()) {
                 postRes = Result.failure(IllegalStateException("Нет подключения к серверу MAX"))
@@ -10232,7 +10383,7 @@ class MaxClientEngine {
             }
 
             val storyPayloads = buildStoryPayloads(planIdx.toLong()).let { all ->
-                if (successfulUploadCount <= 1) all else all.take(10)
+                if (successfulUploadCount <= 1) all else all.take(8)
             }
             var hardOffline = false
             var reconnectRecoveries = 0
@@ -10246,13 +10397,13 @@ class MaxClientEngine {
                             break
                         }
                     }
-                    delay(115L)
+                    delay(80L)
                 }
                 val attemptRes = sendRequestWithNotReadyRetry(
                     opcode = MaxOpcode.STORIES_SEND,
                     payload = payload,
-                    maxAttempts = if (isVideo) 5 else 3,
-                    retryDelayMs = if (isVideo) 1_000L else 550L
+                    maxAttempts = if (isVideo) 4 else 2,
+                    retryDelayMs = if (isVideo) 800L else 450L
                 )
                 postRes = attemptRes
                 if (attemptRes.isSuccess) break
@@ -10282,7 +10433,7 @@ class MaxClientEngine {
                 }
             }
             if (postRes.isSuccess || hardOffline) break
-            if (successfulUploadCount >= 3) break
+            if (successfulUploadCount >= 2) break
         }
 
         // Secondary fallback: if MAX server provided a dedicated `stories-endpoint` HTTP URL in PMS, try publishing there
@@ -14237,30 +14388,60 @@ class MaxClientEngine {
 
     // --- Extended MAX Protocol Features (Pin, Clear, Auto-delete, Members, Media, Phone Lookup, Contacts, Block, QR Approve, Avatar) ---
 
-    private fun syncPinnedMessageInChat(chatId: Long, pinnedMessageId: Long?) {
+    private fun syncPinnedMessageInChat(chatId: Long, pinnedMessageId: Long? = null) {
         val existing = _messagesByChat.value[chatId] ?: return
+        val pinnedSet = buildSet {
+            pinnedMessageIdsByChat[chatId]?.forEach { if (it > 0L) add(it) }
+            pinnedMessageId?.takeIf { it > 0L }?.let { add(it) }
+            _chats.value.firstOrNull { it.id == chatId }?.let { c ->
+                c.pinnedMessageIds.forEach { if (it > 0L) add(it) }
+                c.pinnedMessageId?.takeIf { it > 0L }?.let { add(it) }
+            }
+        }
         val map = _messagesByChat.value.toMutableMap()
         map[chatId] = existing.map { msg ->
-            msg.copy(isPinned = pinnedMessageId != null && msg.id == pinnedMessageId)
+            msg.copy(isPinned = msg.id in pinnedSet)
         }
         _messagesByChat.value = map
     }
 
     fun pinMessage(chatId: Long, messageId: Long, pin: Boolean = true) {
-        val prevPinnedId = _chats.value.firstOrNull { it.id == chatId }?.pinnedMessageId
-        val nextPinnedId = if (pin) messageId else null
+        val prevIds = effectivePinnedIdsForChat(chatId)
+        val prevTopId = prevIds.lastOrNull()
+        val maxPins = maxOf(_pmsConfig.value.multipinForAllLimit, 20)
+        val nextIds = prevIds.toMutableList().apply {
+            remove(messageId)
+            if (pin && messageId > 0L) {
+                add(messageId)
+                while (size > maxPins) removeAt(0)
+            }
+        }
+        val nextTopId = nextIds.lastOrNull()
+        if (nextIds.isEmpty()) {
+            pinnedMessageIdsByChat.remove(chatId)
+        } else {
+            pinnedMessageIdsByChat[chatId] = nextIds.toMutableList()
+        }
+        savePinnedMessagesByChat()
+
         // Immediate optimistic update for both chat metadata and message list
         _chats.value = _chats.value.map { c ->
-            if (c.id == chatId) c.copy(pinnedMessageId = nextPinnedId) else c
+            if (c.id == chatId) c.copy(pinnedMessageId = nextTopId, pinnedMessageIds = nextIds) else c
         }
-        syncPinnedMessageInChat(chatId, nextPinnedId)
+        syncPinnedMessageInChat(chatId)
 
         scope.launch {
             if (!waitUntilConnected(5_000L)) {
-                _chats.value = _chats.value.map { c ->
-                    if (c.id == chatId) c.copy(pinnedMessageId = prevPinnedId) else c
+                if (prevIds.isEmpty()) {
+                    pinnedMessageIdsByChat.remove(chatId)
+                } else {
+                    pinnedMessageIdsByChat[chatId] = prevIds.toMutableList()
                 }
-                syncPinnedMessageInChat(chatId, prevPinnedId)
+                savePinnedMessagesByChat()
+                _chats.value = _chats.value.map { c ->
+                    if (c.id == chatId) c.copy(pinnedMessageId = prevTopId, pinnedMessageIds = prevIds) else c
+                }
+                syncPinnedMessageInChat(chatId)
                 _errors.tryEmit("Нет подключения к серверу MAX")
                 return@launch
             }
@@ -14269,23 +14450,88 @@ class MaxClientEngine {
                 MaxOpcode.CHAT_UPDATE,
                 buildJsonObject {
                     put("chatId", JsonPrimitive(chatId))
-                    put("notifyPin", JsonPrimitive(true))
-                    put("pinMessageId", JsonPrimitive(if (pin) messageId else 0L))
+                    put("notifyPin", JsonPrimitive(pin))
+                    put("pinMessageId", JsonPrimitive(nextTopId ?: 0L))
                 }
             )
             res.onSuccess { p ->
                 val myId = _currentUser.value?.id ?: 0L
                 val serverChat = p.obj("chat")?.let { MaxMappers.parseChat(it, myId, usersById) }
                 if (serverChat != null) {
-                    upsertChat(adjustChatUnreadForLocalReadState(serverChat))
-                    syncPinnedMessageInChat(chatId, serverChat.pinnedMessageId)
+                    val syncedChat = serverChat.copy(
+                        pinnedMessageId = nextTopId ?: serverChat.pinnedMessageId,
+                        pinnedMessageIds = nextIds.ifEmpty { serverChat.pinnedMessageIds }
+                    )
+                    upsertChat(adjustChatUnreadForLocalReadState(syncedChat))
+                    syncPinnedMessageInChat(chatId)
                 }
             }.onFailure { err ->
-                _chats.value = _chats.value.map { c ->
-                    if (c.id == chatId) c.copy(pinnedMessageId = prevPinnedId) else c
+                if (prevIds.isEmpty()) {
+                    pinnedMessageIdsByChat.remove(chatId)
+                } else {
+                    pinnedMessageIdsByChat[chatId] = prevIds.toMutableList()
                 }
-                syncPinnedMessageInChat(chatId, prevPinnedId)
+                savePinnedMessagesByChat()
+                _chats.value = _chats.value.map { c ->
+                    if (c.id == chatId) c.copy(pinnedMessageId = prevTopId, pinnedMessageIds = prevIds) else c
+                }
+                syncPinnedMessageInChat(chatId)
                 _errors.tryEmit(err.message ?: "Не удалось закрепить сообщение")
+            }
+        }
+    }
+
+    fun unpinAllMessages(chatId: Long) {
+        val prevIds = effectivePinnedIdsForChat(chatId)
+        val prevTopId = prevIds.lastOrNull()
+        pinnedMessageIdsByChat.remove(chatId)
+        savePinnedMessagesByChat()
+        _chats.value = _chats.value.map { c ->
+            if (c.id == chatId) c.copy(pinnedMessageId = null, pinnedMessageIds = emptyList()) else c
+        }
+        syncPinnedMessageInChat(chatId)
+        scope.launch {
+            if (!waitUntilConnected(5_000L)) {
+                if (prevIds.isNotEmpty()) {
+                    pinnedMessageIdsByChat[chatId] = prevIds.toMutableList()
+                    savePinnedMessagesByChat()
+                }
+                _chats.value = _chats.value.map { c ->
+                    if (c.id == chatId) c.copy(pinnedMessageId = prevTopId, pinnedMessageIds = prevIds) else c
+                }
+                syncPinnedMessageInChat(chatId)
+                _errors.tryEmit("Нет подключения к серверу MAX")
+                return@launch
+            }
+            val res = sendRequest(
+                MaxOpcode.CHAT_UPDATE,
+                buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
+                    put("notifyPin", JsonPrimitive(false))
+                    put("pinMessageId", JsonPrimitive(0L))
+                }
+            )
+            res.onSuccess { p ->
+                val myId = _currentUser.value?.id ?: 0L
+                val serverChat = p.obj("chat")?.let { MaxMappers.parseChat(it, myId, usersById) }
+                if (serverChat != null) {
+                    upsertChat(
+                        adjustChatUnreadForLocalReadState(
+                            serverChat.copy(pinnedMessageId = null, pinnedMessageIds = emptyList())
+                        )
+                    )
+                }
+                syncPinnedMessageInChat(chatId)
+            }.onFailure { err ->
+                if (prevIds.isNotEmpty()) {
+                    pinnedMessageIdsByChat[chatId] = prevIds.toMutableList()
+                    savePinnedMessagesByChat()
+                }
+                _chats.value = _chats.value.map { c ->
+                    if (c.id == chatId) c.copy(pinnedMessageId = prevTopId, pinnedMessageIds = prevIds) else c
+                }
+                syncPinnedMessageInChat(chatId)
+                _errors.tryEmit(err.message ?: "Не удалось открепить сообщения")
             }
         }
     }
@@ -18548,6 +18794,12 @@ class MaxClientEngine {
         val keepExistingThumb = incoming.lastMessageThumbUrl == null &&
             incoming.lastMessageId != 0L &&
             incoming.lastMessageId == existing.lastMessageId
+        val peerReadMark = chatPeerReadMarks[incoming.id] ?: 0L
+        val incomingLastMs = incoming.lastMessageTimestampMs.takeIf { it > 0L } ?: (incoming.lastMessageTimestampSec * 1000L)
+        val sameLastMessage = incoming.lastMessageId != 0L && incoming.lastMessageId == existing.lastMessageId
+        val mergedIsLastRead = incoming.isLastRead ||
+            (incoming.isLastOutgoing && peerReadMark > 0L && incomingLastMs > 0L && incomingLastMs <= peerReadMark) ||
+            (incoming.isLastOutgoing && sameLastMessage && existing.isLastRead)
         return applyLocalProtectionOverride(
             incoming.copy(
                 title = mergedTitle,
@@ -18557,6 +18809,7 @@ class MaxClientEngine {
                 isOnline = if (allowPresence) incoming.isOnline else false,
                 lastSeenSeconds = mergedLastSeen,
                 isVerified = incoming.isVerified || existing.isVerified,
+                isLastRead = mergedIsLastRead,
                 webAppUrl = if (isDialogLike) (incoming.webAppUrl ?: existing.webAppUrl) else null,
                 description = incoming.description.ifBlank { existing.description },
                 inviteLink = incoming.inviteLink.ifBlank { existing.inviteLink },
@@ -18569,7 +18822,16 @@ class MaxClientEngine {
                 } else {
                     incoming.isSubscribed
                 },
-                lastMessageThumbUrl = incoming.lastMessageThumbUrl ?: if (keepExistingThumb) existing.lastMessageThumbUrl else null
+                lastMessageThumbUrl = incoming.lastMessageThumbUrl ?: if (keepExistingThumb) existing.lastMessageThumbUrl else null,
+                pinnedMessageIds = buildList {
+                    pinnedMessageIdsByChat[incoming.id]?.forEach { if (it > 0L && it !in this) add(it) }
+                    existing.pinnedMessageIds.forEach { if (it > 0L && it !in this) add(it) }
+                    incoming.pinnedMessageIds.forEach { if (it > 0L && it !in this) add(it) }
+                    incoming.pinnedMessageId?.takeIf { it > 0L && it !in this }?.let { add(it) }
+                },
+                pinnedMessageId = incoming.pinnedMessageId
+                    ?: pinnedMessageIdsByChat[incoming.id]?.lastOrNull()
+                    ?: existing.pinnedMessageId
             )
         )
     }

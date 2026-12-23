@@ -910,6 +910,10 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         max.pinMessage(chatId, messageId, !currentlyPinned)
     }
 
+    fun unpinAllMessages(chatId: Long) {
+        max.unpinAllMessages(chatId)
+    }
+
     fun toggleReaction(chatId: Long, messageId: Long, emoji: String, currentlyChosen: Boolean) {
         max.toggleReaction(chatId, messageId, emoji)
     }

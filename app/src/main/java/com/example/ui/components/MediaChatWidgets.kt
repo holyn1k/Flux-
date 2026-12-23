@@ -3354,8 +3354,26 @@ fun MiniAppWebViewDialog(
         }
     }
 
+    val wasSecureBeforeMiniApp = remember(context) {
+        val flags = context.findMiniAppActivity()?.window?.attributes?.flags ?: 0
+        (flags and android.view.WindowManager.LayoutParams.FLAG_SECURE) != 0
+    }
+
     DisposableEffect(Unit) {
         onDispose {
+            runCatching {
+                val win = context.findMiniAppActivity()?.window
+                if (win != null) {
+                    if (!wasSecureBeforeMiniApp) {
+                        win.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    }
+                    val lp = win.attributes
+                    if (lp.screenBrightness >= 0f) {
+                        lp.screenBrightness = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                        win.attributes = lp
+                    }
+                }
+            }
             pendingFileCallback?.onReceiveValue(null)
             pendingFileCallback = null
             webViewRef?.apply {

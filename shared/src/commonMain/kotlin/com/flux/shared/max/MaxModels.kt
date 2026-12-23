@@ -125,7 +125,8 @@ data class MaxChat(
     val lastSeenSeconds: Long = 0L,
     val noForwards: Boolean = false,
     val isSubscribed: Boolean = true,
-    val lastMessageThumbUrl: String? = null
+    val lastMessageThumbUrl: String? = null,
+    val pinnedMessageIds: List<Long> = emptyList()
 ) {
     val chatDescriptionText: String get() = description
 }

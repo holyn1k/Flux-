@@ -121,8 +121,6 @@ fun SettingsScreen(
     onBackToChats: () -> Unit,
     onOpenSection: (SettingsSection) -> Unit,
     onOpenDigitalId: () -> Unit = {},
-    onOpenSavedMessages: () -> Unit = {},
-    onOpenSferum: () -> Unit = {},
     showEdgeRail: Boolean = true
 ) {
     val context = LocalContext.current
@@ -609,28 +607,6 @@ fun SettingsScreen(
                                 moreLabel = "Документы и подтверждение",
                                 onClick = onOpenDigitalId,
                                 testTag = "settings_digital_id"
-                            )
-                        }
-                        if (matchesFilter("Облачное хранилище", "избранное", "облако", "сохранённые", "saved")) {
-                            maybeDivider()
-                            SettingsMenuRow(
-                                icon = Icons.Rounded.CloudQueue,
-                                iconBg = Color(0xFF0EA5E9),
-                                title = "Облачное хранилище",
-                                moreLabel = "Избранное",
-                                onClick = onOpenSavedMessages,
-                                testTag = "settings_cloud_storage"
-                            )
-                        }
-                        if (matchesFilter("Сферум", "войти в сферум", "sferum", "учёба", "школа")) {
-                            maybeDivider()
-                            SettingsMenuRow(
-                                icon = Icons.Rounded.School,
-                                iconBg = Color(0xFF7C3AED),
-                                title = "Войти в Сферум",
-                                moreLabel = "Учёба в MAX",
-                                onClick = onOpenSferum,
-                                testTag = "settings_sferum"
                             )
                         }
                         if (showStorage) {
