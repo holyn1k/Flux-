@@ -2004,6 +2004,8 @@ fun ChatDetailScreen(
                                         context, Manifest.permission.RECORD_AUDIO
                                     ) == PackageManager.PERMISSION_GRANTED
                                     if (camGranted && micGranted) {
+                                        videoStopSignal = 0
+                                        videoCancelSignal = 0
                                         isRecordingLocked = false
                                         isRecording = true
                                     } else {
@@ -3493,16 +3495,22 @@ fun ChatDetailScreen(
                         stopSignal = videoStopSignal,
                         cancelSignal = videoCancelSignal,
                         onCancel = {
+                            videoStopSignal = 0
+                            videoCancelSignal = 0
                             isRecording = false
                             isRecordingLocked = false
                         },
                         onFinished = { path, dur ->
+                            videoStopSignal = 0
+                            videoCancelSignal = 0
                             isRecording = false
                             isRecordingLocked = false
                             onSendVideoNoteFile(chatId, path, dur, selectedTopicId)
                             scope.launch { listState.animateScrollToItem(0) }
                         },
                         onRequestPermissionDismiss = {
+                            videoStopSignal = 0
+                            videoCancelSignal = 0
                             isRecording = false
                             isRecordingLocked = false
                         }

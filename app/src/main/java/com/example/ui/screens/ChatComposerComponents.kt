@@ -107,6 +107,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -1353,15 +1354,6 @@ fun EmojiStickersGifSheet(
         ) {
             when (tab) {
                 0 -> {
-                    val liveAnimoji = remember(animojiSets, stickerSets) {
-                        val direct = animojiSets.flatMap { set ->
-                            set.stickers.map { set.id to it }
-                        }
-                        if (direct.isNotEmpty()) direct
-                        else stickerSets.filter { it.isAnimated }.take(2).flatMap { set ->
-                            set.stickers.take(16).map { set.id to it }
-                        }
-                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1447,44 +1439,6 @@ fun EmojiStickersGifSheet(
                                         com.example.ui.components.AppleEmojiIcon(
                                             emoji = emoji,
                                             size = 34.dp
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (emojiSearchQuery.isBlank() && liveAnimoji.isNotEmpty()) {
-                                item(key = "header_max_animoji", span = { GridItemSpan(6) }) {
-                                    Text(
-                                        text = "Живые стикер-эмодзи MAX",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
-                                    )
-                                }
-                                items(liveAnimoji.take(12), key = { (setId, st) -> "animoji_${setId}_${st.stickerId}_${st.fileId}" }) { (setId, st) ->
-                                    Box(
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .clickable { onSelectSticker(st) },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        com.example.ui.components.StickerBubbleView(
-                                            sticker = com.example.data.MessageMediaUi.Sticker(
-                                                fileId = st.fileId,
-                                                localPath = st.localPath,
-                                                remoteUrl = st.remoteUrl ?: st.thumbPath,
-                                                emoji = st.emoji,
-                                                format = st.format,
-                                                stickerId = st.stickerId,
-                                                setId = setId,
-                                                lottieUrl = st.lottieUrl,
-                                                isAnimated = true
-                                            ),
-                                            size = 40.dp,
-                                            onDownloadFile = {},
-                                            onClick = { onSelectSticker(st) }
                                         )
                                     }
                                 }
@@ -2136,6 +2090,8 @@ fun InlineVideoNoteRecorderOverlay(
         }
     }
 
+    val initialStopSignal = remember { stopSignal }
+    val initialCancelSignal = remember { cancelSignal }
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_FRONT) }
     var elapsedSec by remember { mutableIntStateOf(0) }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
@@ -2143,12 +2099,11 @@ fun InlineVideoNoteRecorderOverlay(
     var dropResult by remember { mutableStateOf(false) }
     var pendingEarlyStop by remember { mutableStateOf(false) }
     var isSwitchingCamera by remember { mutableStateOf(false) }
+    var recordStartedAtMs by remember { mutableLongStateOf(0L) }
 
     com.example.ui.components.KeepScreenOnEffect(enabled = true)
 
     val previewView = remember { PreviewView(context) }
-    // Keep a SINGLE Preview + Recorder + VideoCapture across front/back lens flips so
-    // CameraX PersistentRecording seamlessly continues writing into the same .mp4 file.
     val previewUseCase = remember {
         Preview.Builder().build().apply {
             surfaceProvider = previewView.surfaceProvider
@@ -2160,9 +2115,7 @@ fun InlineVideoNoteRecorderOverlay(
             .build()
     }
     val videoCaptureUseCase = remember {
-        VideoCapture.Builder(recorder)
-            .setMirrorMode(androidx.camera.core.MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
-            .build()
+        VideoCapture.withOutput(recorder)
     }
 
     LaunchedEffect(hasPermissions, lensFacing) {
@@ -2197,19 +2150,23 @@ fun InlineVideoNoteRecorderOverlay(
                 }
                 if (!recordingStarted && activeRecording == null && !pendingEarlyStop && !dropResult) {
                     recordingStarted = true
+                    recordStartedAtMs = System.currentTimeMillis()
                     val outDir = File(context.cacheDir, "flux_vnotes").apply { mkdirs() }
                     val outFile = File(outDir, "vnote_inline_${System.currentTimeMillis()}.mp4")
                     val outputOptions = FileOutputOptions.Builder(outFile).build()
                     val rec = videoCaptureUseCase.output
                         .prepareRecording(context, outputOptions)
-                        .asPersistentRecording()
                         .withAudioEnabled()
                         .start(ContextCompat.getMainExecutor(context)) { event ->
                             if (event is VideoRecordEvent.Finalize) {
                                 activeRecording = null
                                 val usableFile = outFile.exists() && outFile.length() > 1024L
+                                val durFinal = maxOf(
+                                    elapsedSec,
+                                    (((System.currentTimeMillis() - recordStartedAtMs) + 499L) / 1000L).toInt()
+                                ).coerceAtLeast(1)
                                 if (!dropResult && usableFile && (!event.hasError() || event.error == VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED || event.error == VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED)) {
-                                    onFinished(outFile.absolutePath, elapsedSec.coerceAtLeast(1))
+                                    onFinished(outFile.absolutePath, durFinal)
                                 } else {
                                     runCatching { outFile.delete() }
                                     if (!dropResult) onCancel()
@@ -2236,7 +2193,7 @@ fun InlineVideoNoteRecorderOverlay(
     }
 
     LaunchedEffect(stopSignal) {
-        if (stopSignal > 0) {
+        if (stopSignal > initialStopSignal) {
             val rec = activeRecording
             if (rec != null) {
                 dropResult = false
@@ -2250,7 +2207,7 @@ fun InlineVideoNoteRecorderOverlay(
     }
 
     LaunchedEffect(cancelSignal) {
-        if (cancelSignal > 0) {
+        if (cancelSignal > initialCancelSignal) {
             dropResult = true
             pendingEarlyStop = true
             runCatching { activeRecording?.stop() }
