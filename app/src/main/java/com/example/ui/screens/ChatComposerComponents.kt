@@ -146,8 +146,10 @@ import com.example.localization.FluxStrings
 import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.provider.MediaStore
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.ui.graphics.luminance
 import com.example.ui.components.FluxIcons
 import com.example.ui.theme.LocalFluxVisualConfig
 import com.flux.shared.gif.FluxGifService
@@ -209,6 +211,13 @@ object FluxRecentGalleryStore {
         val items = mutableListOf<AttachGalleryItem>()
         val seenIds = HashSet<String>()
 
+        // 0. Zero-permission SAF connected phone folders (e.g. DCIM / Camera / Pictures)
+        FluxSafGalleryStore.loadItemsFromConnectedFolders(context, maxItems = 240).forEach { safItem ->
+            if (seenIds.add(safItem.id)) {
+                items.add(safItem)
+            }
+        }
+
         // 1. Zero-permission MediaStore query (returns all accessible media owned/shared on device)
         fun queryMediaStore(collection: Uri, isVideo: Boolean) {
             runCatching {
@@ -235,7 +244,7 @@ object FluxRecentGalleryStore {
                     val dateCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
                     val durCol = if (isVideo) cursor.getColumnIndex(MediaStore.Video.VideoColumns.DURATION) else -1
                     var count = 0
-                    while (cursor.moveToNext() && count < 40) {
+                    while (cursor.moveToNext() && count < 200) {
                         if (idCol < 0) break
                         val rowId = cursor.getLong(idCol)
                         val contentUri = ContentUris.withAppendedId(collection, rowId)
@@ -348,7 +357,7 @@ object FluxRecentGalleryStore {
             }
         }
 
-        return items.sortedByDescending { it.modifiedMs }.take(48)
+        return items.sortedByDescending { it.modifiedMs }.take(240)
     }
 }
 
@@ -376,13 +385,50 @@ fun ChatAttachmentModalSheet(
     onSelectContactDirect: ((com.example.data.UserProfileUi) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
     var activeTab by remember { mutableStateOf(AttachSheetTab.GALLERY) }
     var selectedGalleryItems by remember { mutableStateOf<List<AttachGalleryItem>>(emptyList()) }
     var photoCaption by remember { mutableStateOf("") }
     var galleryItems by remember { mutableStateOf<List<AttachGalleryItem>>(emptyList()) }
     var galleryLoaded by remember { mutableStateOf(false) }
 
-    LaunchedEffect(context) {
+    val embeddedSupported = remember { isEmbeddedPhotoPickerAvailable() }
+    var embeddedFailed by remember { mutableStateOf(false) }
+    val useEmbeddedPicker = embeddedSupported && !embeddedFailed && onSendGalleryItems != null
+    var selectedEmbeddedUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var safConnected by remember { mutableStateOf(FluxSafGalleryStore.hasConnectedFolder(context)) }
+    var galleryReloadTick by remember { mutableIntStateOf(0) }
+
+    val safFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            FluxSafGalleryStore.saveConnectedTreeUri(context, treeUri)
+            safConnected = true
+            galleryReloadTick++
+        }
+    }
+
+    fun sendEmbeddedSelected(uris: List<Uri>, cap: String) {
+        if (uris.isEmpty()) return
+        val itemsToSend = uris.map { uri ->
+            val isVid = runCatching {
+                context.contentResolver.getType(uri)?.startsWith("video/") == true
+            }.getOrDefault(false)
+            FluxRecentGalleryStore.recordUri(context, uri, isVideo = isVid)
+            AttachGalleryItem(
+                id = uri.toString(),
+                model = uri,
+                contentUri = uri,
+                isVideo = isVid,
+                modifiedMs = System.currentTimeMillis()
+            )
+        }
+        onDismiss()
+        onSendGalleryItems?.invoke(itemsToSend, cap)
+    }
+
+    LaunchedEffect(context, galleryReloadTick) {
         galleryItems = withContext(Dispatchers.IO) {
             FluxRecentGalleryStore.loadGalleryItems(context)
         }
@@ -433,7 +479,7 @@ fun ChatAttachmentModalSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(492.dp)
+                .height(540.dp)
                 .navigationBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 2.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -442,7 +488,7 @@ fun ChatAttachmentModalSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(40.dp)
+                    .heightIn(min = 48.dp)
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -454,14 +500,32 @@ fun ChatAttachmentModalSheet(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 if (activeTab == AttachSheetTab.GALLERY) {
-                    TextButton(
-                        onClick = {
-                            onDismiss()
-                            onPickMedia()
-                        },
-                        modifier = Modifier.testTag("attach_open_system_gallery")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Text("Все фото и видео", fontWeight = FontWeight.SemiBold)
+                        if (!useEmbeddedPicker) {
+                            TextButton(
+                                onClick = {
+                                    safFolderLauncher.launch(FluxSafGalleryStore.defaultDcimInitialUri())
+                                },
+                                modifier = Modifier.testTag("attach_connect_folder_header")
+                            ) {
+                                Text(
+                                    text = if (safConnected) "+ Папка" else "Папка фото",
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                        TextButton(
+                            onClick = {
+                                onDismiss()
+                                onPickMedia()
+                            },
+                            modifier = Modifier.testTag("attach_open_system_gallery")
+                        ) {
+                            Text("Все фото", fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }
@@ -478,243 +542,316 @@ fun ChatAttachmentModalSheet(
                             modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(3),
-                                verticalArrangement = Arrangement.spacedBy(3.dp),
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                            ) {
-                                // Tile 1: Telegram-style compact photo picker tile (zero storage permissions)
-                                item(key = "tile_picker") {
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.92f),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .aspectRatio(1f)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable {
-                                                onDismiss()
-                                                onPickMedia()
+                            if (useEmbeddedPicker && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                                EmbeddedDevicePhotoPickerPane(
+                                    isDarkTheme = isDarkTheme,
+                                    maxSelectionLimit = 10,
+                                    onUrisGranted = { granted ->
+                                        val existing = selectedEmbeddedUris.toMutableList()
+                                        granted.forEach { uri ->
+                                            if (existing.none { it == uri }) {
+                                                existing.add(uri)
                                             }
-                                            .testTag("attach_tile_photo")
+                                        }
+                                        selectedEmbeddedUris = existing.take(10)
+                                    },
+                                    onUrisRevoked = { revoked ->
+                                        val revokedSet = revoked.toSet()
+                                        selectedEmbeddedUris = selectedEmbeddedUris.filterNot { it in revokedSet }
+                                    },
+                                    onSelectionComplete = {
+                                        if (selectedEmbeddedUris.isNotEmpty()) {
+                                            sendEmbeddedSelected(selectedEmbeddedUris, photoCaption.trim())
+                                        }
+                                    },
+                                    onFallbackToGrid = {
+                                        embeddedFailed = true
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                )
+
+                                if (selectedEmbeddedUris.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Column(
-                                            modifier = Modifier.fillMaxSize().padding(8.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.Center
-                                        ) {
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                                                modifier = Modifier.size(40.dp)
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Icon(
-                                                        imageVector = FluxIcons.Gallery,
-                                                        contentDescription = strings.sendPhoto,
-                                                        tint = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.size(22.dp)
-                                                    )
+                                        OutlinedTextField(
+                                            value = photoCaption,
+                                            onValueChange = { photoCaption = it },
+                                            placeholder = { Text("Добавить подпись...") },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(24.dp),
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    sendEmbeddedSelected(selectedEmbeddedUris, photoCaption.trim())
                                                 }
+                                                .testTag("attach_send_embedded_photos")
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                                    contentDescription = "Отправить (${selectedEmbeddedUris.size})",
+                                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
                                             }
-                                            Spacer(modifier = Modifier.height(6.dp))
-                                            Text(
-                                                text = "Галерея",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1
-                                            )
                                         }
                                     }
                                 }
-
-                                // Tight 3-column Telegram-style square media grid with numbered badges & video duration
-                                items(galleryItems, key = { it.id }) { item ->
-                                    val selIndex = selectedGalleryItems.indexOfFirst { it.id == item.id }
-                                    val isSelected = selIndex >= 0
-                                    val canSendDirectly = onSendGalleryItems != null || (onSendLocalFiles != null && item.file != null)
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .aspectRatio(1f)
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                                            .clickable {
-                                                if (canSendDirectly) {
-                                                    selectedGalleryItems = if (isSelected) {
-                                                        selectedGalleryItems.filterNot { it.id == item.id }
-                                                    } else if (selectedGalleryItems.size < 10) {
-                                                        selectedGalleryItems + item
-                                                    } else {
-                                                        selectedGalleryItems
-                                                    }
-                                                } else {
-                                                    onDismiss()
-                                                    onPickMedia()
-                                                }
-                                            }
-                                    ) {
-                                        AsyncImage(
-                                            model = item.model,
-                                            contentDescription = if (item.isVideo) "Видео из галереи" else "Фото из галереи",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .scale(if (isSelected) 0.90f else 1f)
-                                        )
-                                        if (item.isVideo) {
-                                            val totalSec = (item.durationMs / 1000L).toInt().coerceAtLeast(0)
-                                            val durLabel = if (totalSec > 0) {
-                                                String.format("%d:%02d", totalSec / 60, totalSec % 60)
-                                            } else {
-                                                "Видео"
-                                            }
+                            } else {
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(3),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                ) {
+                                    if (!safConnected && galleryLoaded && galleryItems.size < 12) {
+                                        item(key = "tile_connect_device_folder", span = { GridItemSpan(3) }) {
                                             Surface(
-                                                shape = RoundedCornerShape(6.dp),
-                                                color = Color.Black.copy(alpha = 0.65f),
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
                                                 modifier = Modifier
-                                                    .align(Alignment.BottomStart)
-                                                    .padding(5.dp)
+                                                    .fillMaxWidth()
+                                                    .padding(bottom = 4.dp)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .clickable {
+                                                        safFolderLauncher.launch(FluxSafGalleryStore.defaultDcimInitialUri())
+                                                    }
+                                                    .testTag("attach_connect_saf_folder")
                                             ) {
                                                 Row(
-                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 14.dp, vertical = 12.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                                 ) {
                                                     Icon(
-                                                        imageVector = Icons.Rounded.PlayArrow,
+                                                        imageVector = Icons.Rounded.Folder,
                                                         contentDescription = null,
-                                                        tint = Color.White,
-                                                        modifier = Modifier.size(11.dp)
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(24.dp)
                                                     )
-                                                    Text(
-                                                        text = durLabel,
-                                                        color = Color.White,
-                                                        fontSize = 10.sp,
-                                                        fontWeight = FontWeight.SemiBold
-                                                    )
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = "Показать все фото телефона здесь",
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                                        )
+                                                        Text(
+                                                            text = "Выберите папку DCIM один раз — все снимки появятся прямо в скрепке",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(5.dp)
-                                                .size(23.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (isSelected) MaterialTheme.colorScheme.primary
-                                                    else Color.Black.copy(alpha = 0.34f)
-                                                ),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (isSelected) {
-                                                Text(
-                                                    text = "${selIndex + 1}",
-                                                    color = MaterialTheme.colorScheme.onPrimary,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            } else {
-                                                Surface(
-                                                    shape = CircleShape,
-                                                    color = Color.Transparent,
-                                                    border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.88f)),
-                                                    modifier = Modifier.size(19.dp)
-                                                ) {}
-                                            }
-                                        }
                                     }
-                                }
 
-                                if (galleryLoaded && galleryItems.size < 5) {
-                                    item(key = "tile_more_device_gallery", span = { GridItemSpan(3) }) {
+                                    // Tile 1: Telegram-style compact photo picker tile (zero storage permissions)
+                                    item(key = "tile_picker") {
                                         Surface(
-                                            shape = RoundedCornerShape(14.dp),
-                                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f),
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.92f),
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(top = 6.dp)
-                                                .clip(RoundedCornerShape(14.dp))
+                                                .aspectRatio(1f)
+                                                .clip(RoundedCornerShape(8.dp))
                                                 .clickable {
                                                     onDismiss()
                                                     onPickMedia()
                                                 }
-                                                .testTag("attach_pick_device_gallery_banner")
+                                                .testTag("attach_tile_photo")
                                         ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            Column(
+                                                modifier = Modifier.fillMaxSize().padding(8.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.Center
                                             ) {
-                                                Icon(
-                                                    imageVector = FluxIcons.Gallery,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                                    modifier = Modifier.size(40.dp)
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Icon(
+                                                            imageVector = FluxIcons.Gallery,
+                                                            contentDescription = strings.sendPhoto,
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(22.dp)
+                                                        )
+                                                    }
+                                                }
+                                                Spacer(modifier = Modifier.height(6.dp))
                                                 Text(
-                                                    text = "Открыть фото и видео устройства",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    fontWeight = FontWeight.Medium,
+                                                    text = "Галерея",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
                                                     color = MaterialTheme.colorScheme.onSurface,
-                                                    modifier = Modifier.weight(1f)
+                                                    maxLines = 1
                                                 )
                                             }
                                         }
                                     }
-                                }
-                            }
 
-                            if (selectedGalleryItems.isNotEmpty() && (onSendGalleryItems != null || onSendLocalFiles != null)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedTextField(
-                                        value = photoCaption,
-                                        onValueChange = { photoCaption = it },
-                                        placeholder = { Text("Добавить подпись...") },
-                                        singleLine = true,
-                                        shape = RoundedCornerShape(24.dp),
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .clip(CircleShape)
-                                            .clickable {
-                                                val chosen = selectedGalleryItems
-                                                val cap = photoCaption.trim()
-                                                onDismiss()
-                                                if (onSendGalleryItems != null) {
-                                                    onSendGalleryItems(chosen, cap)
+                                    // Tight 3-column Telegram-style square media grid with numbered badges & video duration
+                                    items(galleryItems, key = { it.id }) { item ->
+                                        val selIndex = selectedGalleryItems.indexOfFirst { it.id == item.id }
+                                        val isSelected = selIndex >= 0
+                                        val canSendDirectly = onSendGalleryItems != null || (onSendLocalFiles != null && item.file != null)
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .aspectRatio(1f)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                .clickable {
+                                                    if (canSendDirectly) {
+                                                        selectedGalleryItems = if (isSelected) {
+                                                            selectedGalleryItems.filterNot { it.id == item.id }
+                                                        } else if (selectedGalleryItems.size < 10) {
+                                                            selectedGalleryItems + item
+                                                        } else {
+                                                            selectedGalleryItems
+                                                        }
+                                                    } else {
+                                                        onDismiss()
+                                                        onPickMedia()
+                                                    }
+                                                }
+                                        ) {
+                                            AsyncImage(
+                                                model = item.model,
+                                                contentDescription = if (item.isVideo) "Видео из галереи" else "Фото из галереи",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .scale(if (isSelected) 0.90f else 1f)
+                                            )
+                                            if (item.isVideo) {
+                                                val totalSec = (item.durationMs / 1000L).toInt().coerceAtLeast(0)
+                                                val durLabel = if (totalSec > 0) {
+                                                    String.format("%d:%02d", totalSec / 60, totalSec % 60)
                                                 } else {
-                                                    val files = chosen.mapNotNull { it.file }
-                                                    if (files.isNotEmpty()) {
-                                                        onSendLocalFiles?.invoke(files, cap)
+                                                    "Видео"
+                                                }
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = Color.Black.copy(alpha = 0.65f),
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomStart)
+                                                        .padding(5.dp)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.PlayArrow,
+                                                            contentDescription = null,
+                                                            tint = Color.White,
+                                                            modifier = Modifier.size(11.dp)
+                                                        )
+                                                        Text(
+                                                            text = durLabel,
+                                                            color = Color.White,
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        )
                                                     }
                                                 }
                                             }
-                                            .testTag("attach_send_selected_photos")
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(5.dp)
+                                                    .size(23.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (isSelected) MaterialTheme.colorScheme.primary
+                                                        else Color.Black.copy(alpha = 0.34f)
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (isSelected) {
+                                                    Text(
+                                                        text = "${selIndex + 1}",
+                                                        color = MaterialTheme.colorScheme.onPrimary,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                } else {
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = Color.Transparent,
+                                                        border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.88f)),
+                                                        modifier = Modifier.size(19.dp)
+                                                    ) {}
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (selectedGalleryItems.isNotEmpty() && (onSendGalleryItems != null || onSendLocalFiles != null)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                                contentDescription = "Отправить (${selectedGalleryItems.size})",
-                                                tint = MaterialTheme.colorScheme.onPrimary,
-                                                modifier = Modifier.size(20.dp)
-                                            )
+                                        OutlinedTextField(
+                                            value = photoCaption,
+                                            onValueChange = { photoCaption = it },
+                                            placeholder = { Text("Добавить подпись...") },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(24.dp),
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    val chosen = selectedGalleryItems
+                                                    val cap = photoCaption.trim()
+                                                    onDismiss()
+                                                    if (onSendGalleryItems != null) {
+                                                        onSendGalleryItems(chosen, cap)
+                                                    } else {
+                                                        val files = chosen.mapNotNull { it.file }
+                                                        if (files.isNotEmpty()) {
+                                                            onSendLocalFiles?.invoke(files, cap)
+                                                        }
+                                                    }
+                                                }
+                                                .testTag("attach_send_selected_photos")
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                                    contentDescription = "Отправить (${selectedGalleryItems.size})",
+                                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }

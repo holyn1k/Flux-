@@ -1278,7 +1278,14 @@ actual suspend fun platformHttpUpload(
                     if (boundNet != null) MaxNetworkRouter.markWorkingDirectNetwork(boundNet)
                     return@runCatching rawMime
                 }
-                if (bestFallback == null) bestFallback = raw ?: rawNoRange ?: rawMime
+                val mpFallback = if (raw == null && rawNoRange == null && rawMime == null) {
+                    tryMultipart(client, fieldName)
+                } else null
+                if (isUploadBodyValid(mpFallback, expectPhotoToken = false)) {
+                    if (boundNet != null) MaxNetworkRouter.markWorkingDirectNetwork(boundNet)
+                    return@runCatching mpFallback
+                }
+                if (bestFallback == null) bestFallback = raw ?: rawNoRange ?: rawMime ?: mpFallback
             } else if (isAudioEndpoint && urlLower.contains("uploadaudio")) {
                 // au.oneme.ru/uploadAudio accepts raw binary (with or without Content-Range),
                 // with multipart ("file"/"data") fallback for shards expecting form-data.

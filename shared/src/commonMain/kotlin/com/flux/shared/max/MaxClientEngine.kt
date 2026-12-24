@@ -349,6 +349,7 @@ class MaxClientEngine {
     private var lastChatsSyncedAtMs: Long = 0L
     private var lastChatListBgSyncMs: Long = 0L
     private var lastOpenChatPushMs: Long = 0L
+    private var lastOpenChatHistoryPollMs: Long = 0L
     private var lastDeltaSyncMs: Long = 0L
     private var lastConfigSyncMs: Long = 0L
     private var lastPresencePollMs: Long = 0L
@@ -2066,7 +2067,8 @@ class MaxClientEngine {
             if (transient) "Соединение с MAX переподключается"
             else "Соединение разорвано: $reason"
         )
-        failActiveUploadsOnDisconnect()
+        // Do NOT cancel in-flight media/file uploads on transient socket drops!
+        // Upload coroutines wait for reconnect automatically and retry until delivered.
 
         val droppedDuringLogin = wasHandshaked && !sessionAuthenticated && hasSavedAuthToken()
         val isRapidDrop = (wasAuthenticated && aliveMs in 0L..15_000L) || droppedDuringLogin
@@ -2402,8 +2404,8 @@ class MaxClientEngine {
                 } else if (isSocketOpen) {
                     failedPings++
                     val idleMs = platformEpochMillis() - lastFrameReceivedMs
-                    val maxFails = if (isLegacy) 3 else 2
-                    val maxIdleMs = if (isLegacy) 90_000L else 60_000L
+                    val maxFails = 3
+                    val maxIdleMs = 90_000L
                     if (failedPings >= maxFails && idleMs > maxIdleMs) {
                         closeActiveSockets()
                         handleDisconnect("ping timeout")
@@ -2622,7 +2624,7 @@ class MaxClientEngine {
             val myGen = connectionGeneration
             var tick = 0
             while (started && isSocketOpen && handshakeCompleted && sessionAuthenticated && myGen == connectionGeneration) {
-                delay(1_000L)
+                delay(3_000L)
                 if (!started || !isSocketOpen || !handshakeCompleted || !sessionAuthenticated || myGen != connectionGeneration) break
                 if (!isAppInForeground || _authStage.value != MaxAuthStage.Ready) continue
                 if (isRealtimeSyncInFlight && _pmsConfig.value.syncLoopFix) continue
@@ -2636,40 +2638,39 @@ class MaxClientEngine {
                         if (subscribedChatId != activeCid) {
                             subscribeToChatRealtime(activeCid, true)
                         }
-                        // Instant push arrives via CHAT_SUBSCRIBE + NOTIF_MESSAGE (<100ms).
-                        // Safety-net catch-up respects PmsKey("chat-history-warm-ttl") for channels/groups.
-                        val warmTtlMs = pms.chatHistoryWarmTtlMs
+                        // Instant messages arrive via CHAT_SUBSCRIBE + NOTIF_MESSAGE (<100ms).
+                        // Only run quiet safety-net CHAT_HISTORY poll if neither push nor poll happened for >= 30s
+                        // (prevents 1Hz CHAT_HISTORY flooding that triggered MAX anti-flood disconnects).
                         val sincePushMs = nowMs - lastOpenChatPushMs
-                        if (sincePushMs >= warmTtlMs) {
+                        val sincePollMs = nowMs - lastOpenChatHistoryPollMs
+                        if (sincePushMs >= 25_000L && sincePollMs >= 30_000L) {
+                            lastOpenChatHistoryPollMs = nowMs
                             runCatching { refreshChatHistory(activeCid, backward = 20) }
                         }
-                        if (tick % 18 == 0) {
+                        if (tick % 15 == 0) {
                             runCatching { refreshSingleChatReadMarks(activeCid) }
                         }
-                        // Real-time pushes arrive instantaneously via NOTIF_MESSAGE / CHAT_SUBSCRIBE;
-                        // keep background delta SYNC gentle (20s) so the MAX socket is never saturated or throttled.
-                        if (nowMs - lastChatListBgSyncMs >= 20_000L) {
+                        if (nowMs - lastChatListBgSyncMs >= 45_000L) {
                             lastChatListBgSyncMs = nowMs
                             runCatching { performRealtimeDeltaSync(reason = "open_chat_bg") }
                         }
                     } else {
-                        // On chat list: pushes deliver new messages immediately; delta SYNC runs every 12s as a light safety net.
-                        if (nowMs - lastChatListBgSyncMs >= 12_000L) {
+                        // On chat list: pushes deliver new messages immediately; gentle delta SYNC every 35s.
+                        if (nowMs - lastChatListBgSyncMs >= 35_000L) {
                             lastChatListBgSyncMs = nowMs
                             runCatching { performRealtimeDeltaSync(reason = "chat_list") }
                         }
                     }
 
-                    // Refresh live online/last-seen presence for open chat & top dialogs every 24s
-                    if (tick % 24 == 0) {
+                    // Refresh live online/last-seen presence gently every ~45s
+                    if (tick % 15 == 0) {
                         runCatching { refreshVisiblePeersPresence(force = false) }
                     }
 
-                    // Keep MAX PmsKeys & server config synced per config-cmd-token-ttl (or hydrate once after login)
+                    // Renew server config only after TTL actually expires (LOGIN already delivers initial config)
                     val configTtlMs = pms.configCmdTokenTtlSec * 1000L
-                    val needsInitialConfig = pms.totalServerKeys == 0 && tick == 4
                     val configExpired = lastConfigSyncMs > 0L && (nowMs - lastConfigSyncMs) >= configTtlMs
-                    if (needsInitialConfig || configExpired) {
+                    if (configExpired) {
                         runCatching { refreshServerConfigNow(force = false) }
                     }
                 } finally {
@@ -2777,7 +2778,7 @@ class MaxClientEngine {
             !zombieProbeInFlight
         ) {
             val silentMs = platformEpochMillis() - lastFrameReceivedMs
-            if (silentMs >= 20_000L) {
+            if (silentMs >= 45_000L) {
                 zombieProbeInFlight = true
                 scope.launch {
                     try {
@@ -2785,7 +2786,7 @@ class MaxClientEngine {
                             MaxOpcode.PING,
                             buildJsonObject { put("interactive", JsonPrimitive(isAppInForeground)) }
                         )
-                        if (probe.isFailure && isSocketOpen && (platformEpochMillis() - lastFrameReceivedMs) >= 20_000L) {
+                        if (probe.isFailure && isSocketOpen && (platformEpochMillis() - lastFrameReceivedMs) >= 45_000L) {
                             closeActiveSockets()
                             handleDisconnect("zombie socket probe timeout")
                         }
@@ -5180,6 +5181,7 @@ class MaxClientEngine {
         }
         openChatId = chatId
         lastOpenChatPushMs = 0L
+        lastOpenChatHistoryPollMs = platformEpochMillis()
         if (chatId != null) {
             sessionOpenedChatIds.add(chatId)
             subscribedChatId = chatId
@@ -5411,6 +5413,9 @@ class MaxClientEngine {
         backward: Int = 50
     ) {
         val nowMs = platformEpochMillis()
+        if (chatId == openChatId) {
+            lastOpenChatHistoryPollMs = nowMs
+        }
         val isLatestPage = fromMillis >= nowMs - 60_000L
         val res = sendRequest(
             MaxOpcode.CHAT_HISTORY,
@@ -6050,7 +6055,11 @@ class MaxClientEngine {
         retryDelayMs: Long = 1_000L
     ): Result<JsonObject> {
         var lastResult: Result<JsonObject> = Result.failure(IllegalStateException("Запрос не выполнен"))
+        var transientReconnects = 0
         for (attempt in 0 until maxAttempts) {
+            if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
+                waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 15_000L)
+            }
             val res = sendRequest(opcode, payload)
             lastResult = res
             if (res.isSuccess) return res
@@ -6060,12 +6069,30 @@ class MaxClientEngine {
             val combined = "$code $msg"
             val isNotReady = combined.contains("not.ready") ||
                 combined.contains("not_ready") ||
+                combined.contains("not ready") ||
+                combined.contains("file.not.ready") ||
                 combined.contains("processing") ||
+                combined.contains("upload.in.progress") ||
                 combined.contains("attach.processing") ||
                 combined.contains("attach.not.ready") ||
                 combined.contains("обрабатыва") ||
                 combined.contains("не готов") ||
-                combined.contains("попробуйте позже")
+                combined.contains("попробуйте позже") ||
+                combined.contains("try.again") ||
+                combined.contains("temporarily")
+            val isTransientDrop = ex !is MaxProtocolException && (
+                combined.contains("переподключается") ||
+                    combined.contains("разорвано") ||
+                    combined.contains("нет подключения") ||
+                    combined.contains("не ответил вовремя") ||
+                    combined.contains("ошибка отправки пакета")
+                )
+            if (isTransientDrop && transientReconnects < 4 && attempt < maxAttempts - 1) {
+                transientReconnects++
+                delay(900L)
+                waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 15_000L)
+                continue
+            }
             if (!isNotReady || attempt == maxAttempts - 1) {
                 return res
             }
@@ -6152,21 +6179,11 @@ class MaxClientEngine {
 
         val job = scope.launch {
             try {
-                if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
-                    waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 4_500L)
-                }
-                if (!isSocketOpen || !handshakeCompleted) {
-                    clearUploadProgress(cid)
-                    markOptimisticFailed(chatId, cid)
-                    _errors.tryEmit("Нет соединения с MAX — нажмите на значок ошибки для повтора")
-                    return@launch
-                }
-                val startGen = connectionGeneration
-
                 fun extractUploadUrl(p: JsonObject?): String? {
                     if (p == null) return null
                     return p.str("url")
                         ?: p.arr("info")?.firstOrNull()?.asObjOrNull()?.str("url")
+                        ?: p.obj("info")?.str("url")
                 }
 
                 fun buildSendMessagePayload(attach: JsonObject, msgCid: Long): JsonObject = buildJsonObject {
@@ -6188,7 +6205,18 @@ class MaxClientEngine {
                     put("notify", JsonPrimitive(true))
                 }
 
-                // Ordered upload pipeline candidates per media kind so voice & video notes succeed across all MAX servers
+                fun isPermanentNonRetryableError(err: Throwable?): Boolean {
+                    val code = (err as? MaxProtocolException)?.errorCode?.lowercase().orEmpty()
+                    val msg = err?.message.orEmpty().lowercase()
+                    val combined = "$code $msg"
+                    return combined.contains("file.too.large") ||
+                        combined.contains("too.large") ||
+                        combined.contains("forbidden") ||
+                        combined.contains("chat.denied") ||
+                        combined.contains("access.denied") ||
+                        combined.contains("user.blocked")
+                }
+
                 data class UploadPlan(
                     val label: String,
                     val initOpcode: Int,
@@ -6248,7 +6276,6 @@ class MaxClientEngine {
                             )
                         )
                     }
-                    // Classic v1.3 voice/audio upload plans: accept both au.* and vu.* MAX uploaders (only reject iu.* image hosts).
                     "AUDIO" -> listOf(
                         UploadPlan(
                             "audio_82_flag",
@@ -6288,287 +6315,436 @@ class MaxClientEngine {
 
                 var finalSendRes: Result<JsonObject>? = null
                 var lastErrorMsg: String? = null
+                var permanentFailure = false
                 var attemptCid = cid
+                var cachedAttaches: List<JsonObject>? = null
 
-                for (plan in plans) {
-                    if (finalSendRes != null) break
-                    if (!isSocketOpen || !handshakeCompleted || connectionGeneration != startGen) {
-                        lastErrorMsg = "Соединение с MAX было прервано"
-                        break
-                    }
-                    val initRes = sendRequest(plan.initOpcode, plan.initPayload)
-                    val resolvedInit = initRes.getOrNull()
-                    val resolvedUrl = extractUploadUrl(resolvedInit)
-                    if (resolvedInit == null || resolvedUrl.isNullOrBlank()) {
-                        lastErrorMsg = initRes.exceptionOrNull()?.message ?: lastErrorMsg
-                        if (!isSocketOpen || !handshakeCompleted || connectionGeneration != startGen) break
-                        continue
-                    }
-                    // Never send audio/voice bytes to image/sticker hosts (iu.*/iusmile.*), but allow both au.* and vu.* hosts!
-                    if (plan.attachMode == "AUDIO") {
-                        val lowUrl = resolvedUrl.lowercase()
-                        val isImageHost = lowUrl.contains("iusmile.") || lowUrl.contains("://iu.") || lowUrl.contains("uploadimage")
-                        if (isImageHost) continue
-                    }
-                    var initPayload = resolvedInit
-                    val uploadUrl = resolvedUrl
-                    var infoObj = initPayload.arr("info")?.firstOrNull()?.asObjOrNull()
-                    updateUploadProgress(cid, 0.05f)
-                    var uploadedBody = platformHttpUpload(
-                        uploadUrl = uploadUrl,
-                        fieldName = "file",
-                        fileName = fileName,
-                        mimeType = mimeType,
-                        bytes = bytes,
-                        onProgress = { frac ->
-                            val mapped = (0.05f + frac * 0.88f).coerceIn(0.05f, 0.93f)
-                            updateUploadProgress(cid, mapped)
+                // Resilient automatic retry loop: keep trying across transient drops / CDN glitches
+                // and only show the red error indicator after all automatic rounds are exhausted.
+                val maxUploadRounds = 5
+                for (round in 0 until maxUploadRounds) {
+                    if (finalSendRes != null || permanentFailure) break
+                    if (round > 0) {
+                        val backoffMs = when (round) {
+                            1 -> 1_200L
+                            2 -> 2_000L
+                            3 -> 3_000L
+                            else -> 4_000L
                         }
-                    )
-                    // PMS `upload-retry-with-new-url`: on HTTP upload failure, request a fresh upload URL once and retry.
-                    if (uploadedBody == null &&
-                        _pmsConfig.value.uploadRetryWithNewUrl &&
-                        isSocketOpen && handshakeCompleted && connectionGeneration == startGen
-                    ) {
-                        val retryInitPayload = sendRequest(plan.initOpcode, plan.initPayload).getOrNull()
-                        val retryUploadUrl = extractUploadUrl(retryInitPayload)
-                        val retryLow = retryUploadUrl?.lowercase().orEmpty()
-                        val isBadAudioUrl = plan.attachMode == "AUDIO" && retryUploadUrl != null && (
-                            retryLow.contains("iusmile.") ||
-                                retryLow.contains("://iu.") ||
-                                retryLow.contains("uploadimage")
-                            )
-                        if (retryInitPayload != null && !retryUploadUrl.isNullOrBlank() && !isBadAudioUrl) {
-                            initPayload = retryInitPayload
-                            infoObj = retryInitPayload.arr("info")?.firstOrNull()?.asObjOrNull()
-                            updateUploadProgress(cid, 0.08f)
-                            uploadedBody = platformHttpUpload(
-                                uploadUrl = retryUploadUrl,
-                                fieldName = "file",
-                                fileName = fileName,
-                                mimeType = mimeType,
-                                bytes = bytes,
-                                onProgress = { frac ->
-                                    val mapped = (0.08f + frac * 0.85f).coerceIn(0.08f, 0.93f)
-                                    updateUploadProgress(cid, mapped)
-                                }
-                            )
+                        delay(backoffMs)
+                    }
+                    if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
+                        val ready = waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 15_000L)
+                        if (!ready) {
+                            lastErrorMsg = "Нет соединения с MAX — повторная попытка..."
+                            continue
                         }
                     }
-                    if (uploadedBody == null) {
-                        lastErrorMsg = "Не удалось загрузить файл на сервер MAX"
-                        if (!isSocketOpen || !handshakeCompleted || connectionGeneration != startGen) break
-                        continue
-                    }
-                    if (!isSocketOpen || !handshakeCompleted || connectionGeneration != startGen) {
-                        lastErrorMsg = "Соединение с MAX было прервано"
-                        break
-                    }
-                    updateUploadProgress(cid, 0.95f)
-                    val parsedUpload = runCatching {
-                        val trimmed = uploadedBody.trim()
-                        if (trimmed.startsWith("{")) {
-                            MaxPacketCodec.json.decodeFromString(JsonObject.serializer(), trimmed)
-                        } else null
-                    }.getOrNull()
 
-                    val durMs = (if (durationSec > 0) durationSec else 1) * 1000L
-                    val candidateAttaches = mutableListOf<JsonObject>()
-                    when (plan.attachMode) {
-                        "PHOTO" -> {
-                            val token = parsedUpload?.obj("photos")?.values?.firstOrNull()?.asObjOrNull()?.str("token")
-                                ?: parsedUpload?.str("photoToken")
-                                ?: parsedUpload?.str("token")
-                                ?: infoObj?.str("token")
-                                ?: initPayload.str("token").orEmpty()
-                            if (token.isNotBlank()) {
-                                candidateAttaches.add(
-                                    buildJsonObject {
-                                        put("_type", JsonPrimitive("PHOTO"))
-                                        put("photoToken", JsonPrimitive(token))
-                                    }
-                                )
+                    // If bytes were ALREADY uploaded to MAX CDN in a previous round and only MSG_SEND
+                    // hit a transient disconnect, resend directly without wasting bandwidth re-uploading!
+                    val readyCached = cachedAttaches
+                    if (!readyCached.isNullOrEmpty()) {
+                        var allProtoPayload = true
+                        for (attachCandidate in readyCached) {
+                            if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
+                                waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 15_000L)
                             }
-                        }
-                        "VIDEO_NOTE", "VIDEO" -> {
-                            val vidId = infoObj?.longOrNull("videoId")
-                                ?: initPayload.longOrNull("videoId")
-                                ?: parsedUpload?.longOrNull("videoId")
-                                ?: infoObj?.longOrNull("id")
-                                ?: initPayload.longOrNull("id")
-                                ?: parsedUpload?.longOrNull("id")
-                                ?: 0L
-                            val token = infoObj?.str("token")
-                                ?: initPayload.str("token")
-                                ?: parsedUpload?.str("videoToken")
-                                ?: parsedUpload?.str("token")
-                                ?: parsedUpload?.obj("videos")?.values?.firstOrNull()?.asObjOrNull()?.str("token")
-                                ?: ""
-                            if (plan.attachMode == "VIDEO_NOTE") {
-                                if (vidId > 0L) rememberKnownVideoNoteId(vidId)
-                                candidateAttaches.add(
-                                    buildJsonObject {
-                                        put("_type", JsonPrimitive("VIDEO"))
-                                        put("videoType", JsonPrimitive(1))
-                                        if (vidId > 0L) put("videoId", JsonPrimitive(vidId))
-                                        if (token.isNotBlank()) put("token", JsonPrimitive(token))
-                                        if (durationSec > 0) put("duration", JsonPrimitive(durMs))
-                                    }
-                                )
-                                candidateAttaches.add(
-                                    buildJsonObject {
-                                        put("_type", JsonPrimitive("VIDEO"))
-                                        put("videoType", JsonPrimitive(1))
-                                        if (vidId > 0L) put("videoId", JsonPrimitive(vidId))
-                                        if (token.isNotBlank()) put("token", JsonPrimitive(token))
-                                    }
-                                )
-                                candidateAttaches.add(
-                                    buildJsonObject {
-                                        put("_type", JsonPrimitive("VIDEO"))
-                                        put("videoMessage", JsonPrimitive(true))
-                                        if (vidId > 0L) put("videoId", JsonPrimitive(vidId))
-                                        if (token.isNotBlank()) put("token", JsonPrimitive(token))
-                                        if (durationSec > 0) put("duration", JsonPrimitive(durMs))
-                                    }
-                                )
-                                candidateAttaches.add(
-                                    buildJsonObject {
-                                        put("_type", JsonPrimitive("VIDEO"))
-                                        put("videoType", JsonPrimitive(0))
-                                        if (vidId > 0L) put("videoId", JsonPrimitive(vidId))
-                                        if (token.isNotBlank()) put("token", JsonPrimitive(token))
-                                        if (durationSec > 0) put("duration", JsonPrimitive(durMs))
-                                    }
-                                )
+                            updateUploadProgress(cid, 0.96f)
+                            val res = sendRequestWithNotReadyRetry(
+                                opcode = MaxOpcode.MSG_SEND,
+                                payload = buildSendMessagePayload(attachCandidate, attemptCid),
+                                maxAttempts = when (kind) {
+                                    "VIDEO" -> 25
+                                    "FILE" -> 20
+                                    "AUDIO" -> 15
+                                    else -> 12
+                                },
+                                retryDelayMs = if (kind == "AUDIO") 800L else 1_000L
+                            )
+                            if (res.isSuccess) {
+                                finalSendRes = res
+                                break
                             } else {
-                                candidateAttaches.add(
-                                    buildJsonObject {
-                                        put("_type", JsonPrimitive("VIDEO"))
-                                        put("videoType", JsonPrimitive(0))
-                                        if (vidId > 0L) put("videoId", JsonPrimitive(vidId))
-                                        if (token.isNotBlank()) put("token", JsonPrimitive(token))
-                                        if (durationSec > 0) put("duration", JsonPrimitive(durMs))
+                                val ex = res.exceptionOrNull()
+                                lastErrorMsg = ex?.message ?: lastErrorMsg
+                                if (isPermanentNonRetryableError(ex)) {
+                                    permanentFailure = true
+                                    break
+                                }
+                                val code = (ex as? MaxProtocolException)?.errorCode?.lowercase().orEmpty()
+                                if (!code.contains("proto.payload")) allProtoPayload = false
+                                attemptCid--
+                            }
+                        }
+                        if (finalSendRes != null || permanentFailure) break
+                        if (allProtoPayload) {
+                            // Cached token may have expired or been bound to a rejected plan; request fresh upload
+                            cachedAttaches = null
+                        } else {
+                            continue
+                        }
+                    }
+
+                    for (plan in plans) {
+                        if (finalSendRes != null || permanentFailure) break
+                        if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
+                            if (!waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 15_000L)) {
+                                lastErrorMsg = "Соединение с MAX переподключается"
+                                break
+                            }
+                        }
+                        val initRes = sendRequest(plan.initOpcode, plan.initPayload)
+                        val resolvedInit = initRes.getOrNull()
+                        val resolvedUrl = extractUploadUrl(resolvedInit)
+                        if (resolvedInit == null || resolvedUrl.isNullOrBlank()) {
+                            val ex = initRes.exceptionOrNull()
+                            lastErrorMsg = ex?.message ?: lastErrorMsg
+                            if (isPermanentNonRetryableError(ex)) {
+                                permanentFailure = true
+                                break
+                            }
+                            continue
+                        }
+                        // Never send audio/voice bytes to image/sticker hosts (iu.*/iusmile.*), but allow both au.* and vu.* hosts!
+                        if (plan.attachMode == "AUDIO") {
+                            val lowUrl = resolvedUrl.lowercase()
+                            val isImageHost = lowUrl.contains("iusmile.") || lowUrl.contains("://iu.") || lowUrl.contains("uploadimage")
+                            if (isImageHost) continue
+                        }
+                        var initPayload = resolvedInit
+                        val uploadUrl = resolvedUrl
+                        var infoObj = initPayload.arr("info")?.firstOrNull()?.asObjOrNull()
+                            ?: initPayload.obj("info")
+                        updateUploadProgress(cid, 0.05f)
+                        var uploadedBody = platformHttpUpload(
+                            uploadUrl = uploadUrl,
+                            fieldName = "file",
+                            fileName = fileName,
+                            mimeType = mimeType,
+                            bytes = bytes,
+                            onProgress = { frac ->
+                                val mapped = (0.05f + frac * 0.88f).coerceIn(0.05f, 0.93f)
+                                updateUploadProgress(cid, mapped)
+                            }
+                        )
+                        // On HTTP upload failure, request a fresh upload URL once and retry immediately.
+                        if (uploadedBody == null && _pmsConfig.value.uploadRetryWithNewUrl) {
+                            if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
+                                waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 10_000L)
+                            }
+                            val retryInitPayload = sendRequest(plan.initOpcode, plan.initPayload).getOrNull()
+                            val retryUploadUrl = extractUploadUrl(retryInitPayload)
+                            val retryLow = retryUploadUrl?.lowercase().orEmpty()
+                            val isBadAudioUrl = plan.attachMode == "AUDIO" && retryUploadUrl != null && (
+                                retryLow.contains("iusmile.") ||
+                                    retryLow.contains("://iu.") ||
+                                    retryLow.contains("uploadimage")
+                                )
+                            if (retryInitPayload != null && !retryUploadUrl.isNullOrBlank() && !isBadAudioUrl) {
+                                initPayload = retryInitPayload
+                                infoObj = retryInitPayload.arr("info")?.firstOrNull()?.asObjOrNull()
+                                    ?: retryInitPayload.obj("info")
+                                updateUploadProgress(cid, 0.08f)
+                                uploadedBody = platformHttpUpload(
+                                    uploadUrl = retryUploadUrl,
+                                    fieldName = "file",
+                                    fileName = fileName,
+                                    mimeType = mimeType,
+                                    bytes = bytes,
+                                    onProgress = { frac ->
+                                        val mapped = (0.08f + frac * 0.85f).coerceIn(0.08f, 0.93f)
+                                        updateUploadProgress(cid, mapped)
                                     }
                                 )
                             }
                         }
-                        "AUDIO" -> {
-                            val firstAudioEntry = parsedUpload?.obj("audios")?.entries?.firstOrNull()
-                            val firstAudioObj = firstAudioEntry?.value?.asObjOrNull() ?: parsedUpload?.obj("audio")
-                            val rawTokenFallback = uploadedBody.trim().takeIf { raw ->
-                                raw.length in 16..512 && !raw.startsWith("{") && !raw.startsWith("<") && !raw.any { it.isWhitespace() }
-                            }
-                            val audId = infoObj?.longOrNull("audioId")
-                                ?: initPayload.longOrNull("audioId")
-                                ?: parsedUpload?.longOrNull("audioId")
-                                ?: firstAudioObj?.longOrNull("audioId")
-                                ?: firstAudioObj?.longOrNull("id")
-                                ?: firstAudioEntry?.key?.toLongOrNull()
-                                ?: infoObj?.longOrNull("videoId")
-                                ?: initPayload.longOrNull("videoId")
-                                ?: infoObj?.longOrNull("fileId")
-                                ?: initPayload.longOrNull("fileId")
-                                ?: parsedUpload?.longOrNull("fileId")
-                                ?: infoObj?.longOrNull("id")
-                                ?: initPayload.longOrNull("id")
-                                ?: parsedUpload?.longOrNull("id")
-                                ?: 0L
-                            val token = infoObj?.str("token")
-                                ?: initPayload.str("token")
-                                ?: parsedUpload?.str("audioToken")
-                                ?: parsedUpload?.str("token")
-                                ?: firstAudioObj?.str("token")
-                                ?: firstAudioObj?.str("audioToken")
-                                ?: rawTokenFallback
-                                ?: ""
-                            // Guard: never send an empty AUDIO attach without audioId or token!
-                            if (audId > 0L || token.isNotBlank()) {
-                                candidateAttaches.add(
-                                    buildJsonObject {
-                                        put("_type", JsonPrimitive("AUDIO"))
-                                        if (audId > 0L) put("audioId", JsonPrimitive(audId))
-                                        if (token.isNotBlank()) put("token", JsonPrimitive(token))
-                                        put("duration", JsonPrimitive(durMs))
-                                    }
-                                )
+                        if (uploadedBody == null) {
+                            lastErrorMsg = "Не удалось загрузить файл на сервер MAX"
+                            continue
+                        }
+                        updateUploadProgress(cid, 0.95f)
+                        val parsedUpload = runCatching {
+                            val trimmed = uploadedBody.trim()
+                            if (trimmed.startsWith("{")) {
+                                MaxPacketCodec.json.decodeFromString(JsonObject.serializer(), trimmed)
+                            } else null
+                        }.getOrNull()
+
+                        val durMs = (if (durationSec > 0) durationSec else 1) * 1000L
+                        val candidateAttaches = mutableListOf<JsonObject>()
+                        when (plan.attachMode) {
+                            "PHOTO" -> {
+                                val token = parsedUpload?.obj("photos")?.values?.firstOrNull()?.asObjOrNull()?.str("token")
+                                    ?: parsedUpload?.str("photoToken")
+                                    ?: parsedUpload?.str("token")
+                                    ?: infoObj?.str("token")
+                                    ?: initPayload.str("token").orEmpty()
                                 if (token.isNotBlank()) {
                                     candidateAttaches.add(
                                         buildJsonObject {
-                                            put("_type", JsonPrimitive("AUDIO"))
-                                            put("audioToken", JsonPrimitive(token))
-                                            put("duration", JsonPrimitive(durMs))
+                                            put("_type", JsonPrimitive("PHOTO"))
+                                            put("photoToken", JsonPrimitive(token))
                                         }
                                     )
                                 }
-                                if (audId > 0L && token.isNotBlank()) {
+                            }
+                            "VIDEO_NOTE", "VIDEO" -> {
+                                val vidId = infoObj?.longOrNull("videoId")
+                                    ?: initPayload.longOrNull("videoId")
+                                    ?: parsedUpload?.longOrNull("videoId")
+                                    ?: infoObj?.longOrNull("id")
+                                    ?: initPayload.longOrNull("id")
+                                    ?: parsedUpload?.longOrNull("id")
+                                    ?: 0L
+                                val token = infoObj?.str("token")
+                                    ?: initPayload.str("token")
+                                    ?: parsedUpload?.str("videoToken")
+                                    ?: parsedUpload?.str("token")
+                                    ?: parsedUpload?.obj("videos")?.values?.firstOrNull()?.asObjOrNull()?.str("token")
+                                    ?: ""
+                                if (vidId > 0L || token.isNotBlank()) {
+                                    if (plan.attachMode == "VIDEO_NOTE") {
+                                        if (vidId > 0L) rememberKnownVideoNoteId(vidId)
+                                        // 1. Clean canonical MAX circle video attach (no extra fields)
+                                        candidateAttaches.add(
+                                            buildJsonObject {
+                                                put("_type", JsonPrimitive("VIDEO"))
+                                                put("videoType", JsonPrimitive(1))
+                                                if (vidId > 0L) put("videoId", JsonPrimitive(vidId))
+                                                if (token.isNotBlank()) put("token", JsonPrimitive(token))
+                                            }
+                                        )
+                                        // 2. Circle video attach with duration
+                                        if (durationSec > 0) {
+                                            candidateAttaches.add(
+                                                buildJsonObject {
+                                                    put("_type", JsonPrimitive("VIDEO"))
+                                                    put("videoType", JsonPrimitive(1))
+                                                    if (vidId > 0L) put("videoId", JsonPrimitive(vidId))
+                                                    if (token.isNotBlank()) put("token", JsonPrimitive(token))
+                                                    put("duration", JsonPrimitive(durMs))
+                                                }
+                                            )
+                                        }
+                                        // 3. videoMessage flag variant
+                                        candidateAttaches.add(
+                                            buildJsonObject {
+                                                put("_type", JsonPrimitive("VIDEO"))
+                                                put("videoMessage", JsonPrimitive(true))
+                                                if (vidId > 0L) put("videoId", JsonPrimitive(vidId))
+                                                if (token.isNotBlank()) put("token", JsonPrimitive(token))
+                                            }
+                                        )
+                                        // 4. Clean standard VIDEO fallback so circle never fails to deliver
+                                        candidateAttaches.add(
+                                            buildJsonObject {
+                                                put("_type", JsonPrimitive("VIDEO"))
+                                                put("videoType", JsonPrimitive(0))
+                                                if (vidId > 0L) put("videoId", JsonPrimitive(vidId))
+                                                if (token.isNotBlank()) put("token", JsonPrimitive(token))
+                                            }
+                                        )
+                                    } else {
+                                        candidateAttaches.add(
+                                            buildJsonObject {
+                                                put("_type", JsonPrimitive("VIDEO"))
+                                                put("videoType", JsonPrimitive(0))
+                                                if (vidId > 0L) put("videoId", JsonPrimitive(vidId))
+                                                if (token.isNotBlank()) put("token", JsonPrimitive(token))
+                                            }
+                                        )
+                                        if (durationSec > 0) {
+                                            candidateAttaches.add(
+                                                buildJsonObject {
+                                                    put("_type", JsonPrimitive("VIDEO"))
+                                                    put("videoType", JsonPrimitive(0))
+                                                    if (vidId > 0L) put("videoId", JsonPrimitive(vidId))
+                                                    if (token.isNotBlank()) put("token", JsonPrimitive(token))
+                                                    put("duration", JsonPrimitive(durMs))
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            "AUDIO" -> {
+                                val firstAudioEntry = parsedUpload?.obj("audios")?.entries?.firstOrNull()
+                                val firstAudioObj = firstAudioEntry?.value?.asObjOrNull() ?: parsedUpload?.obj("audio")
+                                val rawTokenFallback = uploadedBody.trim().takeIf { raw ->
+                                    raw.length in 16..512 && !raw.startsWith("{") && !raw.startsWith("<") && !raw.any { it.isWhitespace() }
+                                }
+                                val audId = infoObj?.longOrNull("audioId")
+                                    ?: initPayload.longOrNull("audioId")
+                                    ?: parsedUpload?.longOrNull("audioId")
+                                    ?: firstAudioObj?.longOrNull("audioId")
+                                    ?: firstAudioObj?.longOrNull("id")
+                                    ?: firstAudioEntry?.key?.toLongOrNull()
+                                    ?: infoObj?.longOrNull("videoId")
+                                    ?: initPayload.longOrNull("videoId")
+                                    ?: infoObj?.longOrNull("fileId")
+                                    ?: initPayload.longOrNull("fileId")
+                                    ?: parsedUpload?.longOrNull("fileId")
+                                    ?: infoObj?.longOrNull("id")
+                                    ?: initPayload.longOrNull("id")
+                                    ?: parsedUpload?.longOrNull("id")
+                                    ?: 0L
+                                val token = infoObj?.str("token")
+                                    ?: initPayload.str("token")
+                                    ?: parsedUpload?.str("audioToken")
+                                    ?: parsedUpload?.str("token")
+                                    ?: firstAudioObj?.str("token")
+                                    ?: firstAudioObj?.str("audioToken")
+                                    ?: rawTokenFallback
+                                    ?: ""
+                                if (audId > 0L || token.isNotBlank()) {
+                                    // 1. Clean canonical MAX AUDIO attach (no spurious extra fields)
                                     candidateAttaches.add(
                                         buildJsonObject {
                                             put("_type", JsonPrimitive("AUDIO"))
-                                            put("audioId", JsonPrimitive(audId))
+                                            if (audId > 0L) put("audioId", JsonPrimitive(audId))
+                                            if (token.isNotBlank()) put("token", JsonPrimitive(token))
+                                        }
+                                    )
+                                    // 2. With duration
+                                    candidateAttaches.add(
+                                        buildJsonObject {
+                                            put("_type", JsonPrimitive("AUDIO"))
+                                            if (audId > 0L) put("audioId", JsonPrimitive(audId))
+                                            if (token.isNotBlank()) put("token", JsonPrimitive(token))
                                             put("duration", JsonPrimitive(durMs))
                                         }
                                     )
-                                }
-                                candidateAttaches.add(
-                                    buildJsonObject {
-                                        put("_type", JsonPrimitive("AUDIO"))
-                                        if (audId > 0L) put("audioId", JsonPrimitive(audId))
-                                        if (token.isNotBlank()) put("token", JsonPrimitive(token))
+                                    // 3. audioId-only canonical form
+                                    if (audId > 0L && token.isNotBlank()) {
+                                        candidateAttaches.add(
+                                            buildJsonObject {
+                                                put("_type", JsonPrimitive("AUDIO"))
+                                                put("audioId", JsonPrimitive(audId))
+                                            }
+                                        )
                                     }
-                                )
-                            } else {
-                                lastErrorMsg = "Сервер MAX не вернул идентификатор голосового сообщения"
+                                    // 4. audioToken fallback
+                                    if (token.isNotBlank()) {
+                                        candidateAttaches.add(
+                                            buildJsonObject {
+                                                put("_type", JsonPrimitive("AUDIO"))
+                                                put("audioToken", JsonPrimitive(token))
+                                            }
+                                        )
+                                    }
+                                } else {
+                                    lastErrorMsg = "Сервер MAX не вернул идентификатор голосового сообщения"
+                                }
+                            }
+                            else -> {
+                                val firstFileEntry = parsedUpload?.obj("files")?.entries?.firstOrNull()
+                                val firstFileObj = firstFileEntry?.value?.asObjOrNull() ?: parsedUpload?.obj("file")
+                                val fileId = infoObj?.longOrNull("fileId")
+                                    ?: initPayload.longOrNull("fileId")
+                                    ?: parsedUpload?.longOrNull("fileId")
+                                    ?: firstFileObj?.longOrNull("fileId")
+                                    ?: firstFileObj?.longOrNull("id")
+                                    ?: firstFileEntry?.key?.toLongOrNull()
+                                    ?: infoObj?.longOrNull("id")
+                                    ?: initPayload.longOrNull("id")
+                                    ?: parsedUpload?.longOrNull("id")
+                                    ?: 0L
+                                val token = infoObj?.str("token")
+                                    ?: initPayload.str("token")
+                                    ?: parsedUpload?.str("token")
+                                    ?: firstFileObj?.str("token")
+                                    ?: ""
+                                // 1. Exact canonical MAX / PyMax FILE attach: ONLY _type + fileId (no extra size/name!)
+                                if (fileId > 0L) {
+                                    candidateAttaches.add(
+                                        buildJsonObject {
+                                            put("_type", JsonPrimitive("FILE"))
+                                            put("fileId", JsonPrimitive(fileId))
+                                        }
+                                    )
+                                }
+                                // 2. fileId + token
+                                if (fileId > 0L && token.isNotBlank()) {
+                                    candidateAttaches.add(
+                                        buildJsonObject {
+                                            put("_type", JsonPrimitive("FILE"))
+                                            put("fileId", JsonPrimitive(fileId))
+                                            put("token", JsonPrimitive(token))
+                                        }
+                                    )
+                                }
+                                // 3. fileId + name (without size)
+                                if (fileId > 0L) {
+                                    candidateAttaches.add(
+                                        buildJsonObject {
+                                            put("_type", JsonPrimitive("FILE"))
+                                            put("fileId", JsonPrimitive(fileId))
+                                            put("name", JsonPrimitive(fileName))
+                                        }
+                                    )
+                                }
+                                // 4. token-only or full legacy fallback
+                                if (token.isNotBlank()) {
+                                    candidateAttaches.add(
+                                        buildJsonObject {
+                                            put("_type", JsonPrimitive("FILE"))
+                                            if (fileId > 0L) put("fileId", JsonPrimitive(fileId))
+                                            put("token", JsonPrimitive(token))
+                                            put("name", JsonPrimitive(fileName))
+                                        }
+                                    )
+                                }
                             }
                         }
-                        else -> {
-                            val fileId = infoObj?.longOrNull("fileId")
-                                ?: initPayload.longOrNull("fileId")
-                                ?: parsedUpload?.longOrNull("fileId")
-                                ?: infoObj?.longOrNull("id")
-                                ?: initPayload.longOrNull("id")
-                                ?: 0L
-                            val token = infoObj?.str("token")
-                                ?: initPayload.str("token")
-                                ?: parsedUpload?.str("token").orEmpty()
-                            candidateAttaches.add(
-                                buildJsonObject {
-                                    put("_type", JsonPrimitive("FILE"))
-                                    if (fileId > 0L) put("fileId", JsonPrimitive(fileId))
-                                    if (token.isNotBlank()) put("token", JsonPrimitive(token))
-                                    put("name", JsonPrimitive(fileName))
-                                    put("size", JsonPrimitive(bytes.size.toLong()))
-                                }
-                            )
-                        }
-                    }
 
-                    for (attachCandidate in candidateAttaches) {
-                        if (!isSocketOpen || !handshakeCompleted || connectionGeneration != startGen) {
-                            lastErrorMsg = "Соединение с MAX было прервано"
-                            break
+                        if (candidateAttaches.isEmpty()) {
+                            lastErrorMsg = lastErrorMsg ?: "Сервер MAX не вернул данные загруженного файла"
+                            continue
                         }
-                        updateUploadProgress(cid, 0.97f)
-                        val res = sendRequestWithNotReadyRetry(
-                            opcode = MaxOpcode.MSG_SEND,
-                            payload = buildSendMessagePayload(attachCandidate, attemptCid),
-                            maxAttempts = when (kind) {
-                                "VIDEO" -> 25
-                                "AUDIO" -> 12
-                                else -> 10
-                            },
-                            retryDelayMs = if (kind == "AUDIO") 800L else 1_000L
-                        )
-                        if (res.isSuccess) {
-                            finalSendRes = res
-                            break
-                        } else {
-                            lastErrorMsg = res.exceptionOrNull()?.message ?: lastErrorMsg
-                            attemptCid--
-                            if (!isSocketOpen || !handshakeCompleted || connectionGeneration != startGen) break
+
+                        // Cache uploaded candidates so a transient reconnect during MSG_SEND never wastes upload bytes
+                        cachedAttaches = candidateAttaches.toList()
+
+                        // Give MAX CDN a brief moment to commit uploaded file/voice/circle before first MSG_SEND
+                        if (kind == "FILE" || kind == "AUDIO" || isVideoNote) {
+                            delay(350L)
                         }
+
+                        for (attachCandidate in candidateAttaches) {
+                            if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
+                                if (!waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 15_000L)) {
+                                    lastErrorMsg = "Соединение с MAX переподключается"
+                                    break
+                                }
+                            }
+                            updateUploadProgress(cid, 0.97f)
+                            val res = sendRequestWithNotReadyRetry(
+                                opcode = MaxOpcode.MSG_SEND,
+                                payload = buildSendMessagePayload(attachCandidate, attemptCid),
+                                maxAttempts = when (kind) {
+                                    "VIDEO" -> 25
+                                    "FILE" -> 20
+                                    "AUDIO" -> 15
+                                    else -> 12
+                                },
+                                retryDelayMs = if (kind == "AUDIO") 800L else 1_000L
+                            )
+                            if (res.isSuccess) {
+                                finalSendRes = res
+                                break
+                            } else {
+                                val ex = res.exceptionOrNull()
+                                lastErrorMsg = ex?.message ?: lastErrorMsg
+                                attemptCid--
+                                if (isPermanentNonRetryableError(ex)) {
+                                    permanentFailure = true
+                                    break
+                                }
+                            }
+                        }
+                        if (finalSendRes != null || permanentFailure) break
                     }
-                    if (finalSendRes != null) break
                 }
 
                 val sendRes = finalSendRes ?: Result.failure(IllegalStateException(lastErrorMsg ?: "Ошибка отправки медиа"))
@@ -6737,7 +6913,7 @@ class MaxClientEngine {
         val job = scope.launch {
             try {
                 if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
-                    waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 4_500L)
+                    waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 15_000L)
                 }
                 if (!isSocketOpen || !handshakeCompleted) {
                     clearUploadProgress(cid)
@@ -6745,7 +6921,6 @@ class MaxClientEngine {
                     _errors.tryEmit("Нет соединения с MAX — нажмите на значок ошибки для повтора")
                     return@launch
                 }
-                val startGen = connectionGeneration
 
                 val uploadedAttaches = mutableListOf<JsonObject>()
                 val uploadedLocals = mutableListOf<String?>()
@@ -6753,23 +6928,17 @@ class MaxClientEngine {
                 val uploadedDurations = mutableListOf<Int>()
 
                 for ((itemIdx, item) in batch.withIndex()) {
-                    if (!isSocketOpen || !handshakeCompleted || connectionGeneration != startGen) {
-                        clearUploadProgress(cid)
-                        markOptimisticFailed(chatId, cid)
-                        _errors.tryEmit("Соединение с MAX было прервано")
-                        return@launch
-                    }
                     val isVideo = item.kind == "VIDEO"
                     var itemAttach: JsonObject? = null
-                    for (uploadAttempt in 0 until 2) {
-                        if (!isSocketOpen || !handshakeCompleted || connectionGeneration != startGen) break
-                        if (uploadAttempt > 0) delay(350L)
+                    for (uploadAttempt in 0 until 4) {
+                        if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
+                            waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 15_000L)
+                        }
+                        if (uploadAttempt > 0) delay(900L * uploadAttempt)
                         val initRes = if (isVideo) {
                             sendRequest(
                                 MaxOpcode.VIDEO_UPLOAD,
                                 buildJsonObject {
-                                    put("uploaderType", JsonPrimitive(0))
-                                    put("type", JsonPrimitive(0))
                                     put("count", JsonPrimitive(1))
                                 }
                             )
@@ -6814,7 +6983,6 @@ class MaxClientEngine {
                                     put("videoType", JsonPrimitive(0))
                                     if (vidId > 0L) put("videoId", JsonPrimitive(vidId))
                                     if (token.isNotBlank()) put("token", JsonPrimitive(token))
-                                    if (item.durationSec > 0) put("duration", JsonPrimitive(item.durationSec * 1000L))
                                 }
                                 break
                             }
@@ -6840,19 +7008,17 @@ class MaxClientEngine {
                         uploadedLocals.add(item.localPath)
                         uploadedKinds.add(item.kind)
                         uploadedDurations.add(item.durationSec)
-                    } else if (!isSocketOpen || !handshakeCompleted || connectionGeneration != startGen) {
-                        clearUploadProgress(cid)
-                        markOptimisticFailed(chatId, cid)
-                        _errors.tryEmit("Соединение с MAX было прервано")
-                        return@launch
                     }
                 }
 
-                if (uploadedAttaches.isEmpty() || !isSocketOpen || !handshakeCompleted || connectionGeneration != startGen) {
+                if (uploadedAttaches.isEmpty()) {
                     clearUploadProgress(cid)
                     markOptimisticFailed(chatId, cid)
                     _errors.tryEmit("Не удалось загрузить медиа на сервер MAX")
                     return@launch
+                }
+                if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
+                    waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 15_000L)
                 }
 
                 suspend fun sendSingleUploadedAttach(
@@ -6996,7 +7162,7 @@ class MaxClientEngine {
                     }
                 } else {
                     val sendErr = sendRes.exceptionOrNull()
-                    if (!isSocketOpen || !handshakeCompleted || connectionGeneration != startGen || isRetryableSendError(sendErr)) {
+                    if (!isSocketOpen || !handshakeCompleted || isRetryableSendError(sendErr)) {
                         // Connection dropped during send: keep the album bubble intact in failed state so user can retry or cancel!
                         markOptimisticFailed(chatId, cid)
                         _errors.tryEmit(sendErr?.message ?: "Ошибка отправки альбома")
@@ -10263,93 +10429,94 @@ class MaxClientEngine {
         fun buildStoryPayloads(planOffset: Long): List<JsonObject> {
             val baseCid = cid + planOffset * 100L
             val attachClean = buildAttachObj(useUnderscoreType = true, includeDims = isVideo)
-            val attachCleanToken = buildAttachObj(useUnderscoreType = true, useGenericTokenKey = true, includeDims = isVideo)
-            val oneofMedia = buildNestedOneofMedia(useGenericToken = false)
+            val nowMs = platformEpochMillis()
+            val storyTtlMs = storyTtlSec * 1000L
+            val expiresAtMs = nowMs + storyTtlMs
 
-            // MAX STORIES_SEND (op=215) strictly requires top-level "stories": [ ... ] array!
+            // MAX STORIES_SEND (op=215) strictly validates `stories` AND `expiration`!
+            // Cover both top-level & per-story `expiration` across seconds, epoch ms, duration ms, hours, and enum string.
             val rawList = buildList {
-                // 1. Canonical MAX batch stories[] with top-level owner(ownerId, type=0) + media + privacy(0) + ttl
+                // 1. expiration in seconds (86400) + owner(ownerId, type=0) + stories[{ cid, media, privacy(0), expiration }]
                 add(buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "ownerId", stringType = false))
+                    put("expiration", JsonPrimitive(storyTtlSec))
                     put("stories", buildJsonArray {
                         add(buildJsonObject {
                             put("cid", JsonPrimitive(baseCid))
                             put("media", attachClean)
                             put("privacy", privacyIntZero)
-                            put("ttl", JsonPrimitive(storyTtlSec))
+                            put("expiration", JsonPrimitive(storyTtlSec))
                             putCaptionIfPresent()
                         })
                     })
                 })
-                // 2. Canonical MAX stories[] where each story item carries owner(ownerId, type=0) + cid + media + privacy(0) + ttl
+                // 2. expiration as absolute epoch ms (now + 24h) — matches MAX wire ms timestamps
                 add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "ownerId", stringType = false))
+                    put("expiration", JsonPrimitive(expiresAtMs))
                     put("stories", buildJsonArray {
                         add(buildJsonObject {
-                            if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "ownerId", stringType = false))
                             put("cid", JsonPrimitive(baseCid + 1L))
                             put("media", attachClean)
                             put("privacy", privacyIntZero)
-                            put("ttl", JsonPrimitive(storyTtlSec))
+                            put("expiration", JsonPrimitive(expiresAtMs))
                             putCaptionIfPresent()
                         })
                     })
                 })
-                // 3. Canonical MAX stories[] with string privacy("ALL") and top-level owner(ownerId, type=0)
+                // 3. expiration as duration ms (86400000)
                 add(buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "ownerId", stringType = false))
+                    put("expiration", JsonPrimitive(storyTtlMs))
                     put("stories", buildJsonArray {
                         add(buildJsonObject {
                             put("cid", JsonPrimitive(baseCid + 2L))
                             put("media", attachClean)
-                            put("privacy", privacyStrAll)
+                            put("privacy", privacyIntZero)
+                            put("expiration", JsonPrimitive(storyTtlMs))
                             putCaptionIfPresent()
                         })
                     })
                 })
-                // 4. Minimal session-inferred stories[] with cid + media
+                // 4. expiration in hours (24) — matches PMS `stories-default-ttl-options` [6, 12, 24, 48]
                 add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "ownerId", stringType = false))
+                    put("expiration", JsonPrimitive(storyTtlHours))
                     put("stories", buildJsonArray {
                         add(buildJsonObject {
                             put("cid", JsonPrimitive(baseCid + 3L))
                             put("media", attachClean)
+                            put("privacy", privacyIntZero)
+                            put("expiration", JsonPrimitive(storyTtlHours))
                             putCaptionIfPresent()
                         })
                     })
                 })
-                // 5. MSG_SEND-style attaches[] inside stories[]
+                // 5. expiration as enum string ("HOURS_24") + string privacy("ALL")
                 add(buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "ownerId", stringType = false))
+                    put("expiration", JsonPrimitive("HOURS_24"))
                     put("stories", buildJsonArray {
                         add(buildJsonObject {
                             put("cid", JsonPrimitive(baseCid + 4L))
+                            put("media", attachClean)
+                            put("privacy", privacyStrAll)
+                            put("expiration", JsonPrimitive("HOURS_24"))
+                            putCaptionIfPresent()
+                        })
+                    })
+                })
+                // 6. attaches[] inside stories[] + expiration in seconds
+                add(buildJsonObject {
+                    if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "ownerId", stringType = false))
+                    put("expiration", JsonPrimitive(storyTtlSec))
+                    put("stories", buildJsonArray {
+                        add(buildJsonObject {
+                            put("cid", JsonPrimitive(baseCid + 5L))
                             put("text", JsonPrimitive(trimmedCaption))
                             put("elements", JsonArray(emptyList()))
                             put("attaches", buildJsonArray { add(attachClean) })
-                        })
-                    })
-                })
-                // 6. attach + generic token inside stories[]
-                add(buildJsonObject {
-                    put("stories", buildJsonArray {
-                        add(buildJsonObject {
-                            if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "ownerId", stringType = false))
-                            put("cid", JsonPrimitive(baseCid + 5L))
-                            put("attach", attachCleanToken)
-                            put("privacy", privacyIntZero)
-                            put("ttl", JsonPrimitive(storyTtlHours))
-                            putCaptionIfPresent()
-                        })
-                    })
-                })
-                // 7. content oneof inside stories[]
-                add(buildJsonObject {
-                    put("stories", buildJsonArray {
-                        add(buildJsonObject {
-                            if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "ownerId", stringType = false))
-                            put("cid", JsonPrimitive(baseCid + 6L))
-                            put("content", oneofMedia)
-                            put("privacy", privacyIntZero)
-                            putCaptionIfPresent()
+                            put("expiration", JsonPrimitive(storyTtlSec))
                         })
                     })
                 })
@@ -10418,8 +10585,9 @@ class MaxClientEngine {
                 val errCode = protoEx?.errorCode?.lowercase().orEmpty()
                 val errLow = "$errCode ${ex?.message.orEmpty().lowercase()}"
                 val innerKeys = payload.arr("stories")?.firstOrNull()?.asObjOrNull()?.keys?.joinToString(",").orEmpty()
+                val expDiag = payload["expiration"]?.toString().orEmpty()
                 attemptDiagnostics.add(
-                    "Variant #${idx + 1} (op=${MaxOpcode.STORIES_SEND}): code=${protoEx?.errorCode ?: "-"} | serverMsg=${protoEx?.serverMessage ?: ex?.message ?: "-"} | keys=${payload.keys.joinToString(",")} | storyKeys=$innerKeys"
+                    "Variant #${idx + 1} (op=${MaxOpcode.STORIES_SEND}): code=${protoEx?.errorCode ?: "-"} | serverMsg=${protoEx?.serverMessage ?: ex?.message ?: "-"} | exp=$expDiag | keys=${payload.keys.joinToString(",")} | storyKeys=$innerKeys"
                 )
                 if (ex is MaxProtocolException) {
                     lastRealProtocolError = ex
