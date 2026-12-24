@@ -22,10 +22,15 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -274,6 +279,7 @@ fun FluxRootApp(
 
     var showGroupCallSheet by remember { mutableStateOf(false) }
     var globalMiniAppState by remember { mutableStateOf<MiniAppLaunchTarget?>(null) }
+    var storyFullErrorText by remember { mutableStateOf<String?>(null) }
     var bannedSupportChatId by remember { mutableStateOf<Long?>(null) }
     var checkingBanStatus by remember { mutableStateOf(false) }
     val connectionProtocolMode by viewModel.connectionProtocolMode.collectAsStateWithLifecycle()
@@ -291,6 +297,12 @@ fun FluxRootApp(
     LaunchedEffect(Unit) {
         viewModel.toastMessage.collect { msg ->
             inAppNotifier.show(msg)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.storyFullErrorDialog.collect { fullErr ->
+            storyFullErrorText = fullErr
         }
     }
 
@@ -662,22 +674,24 @@ fun FluxRootApp(
                         onLeaveGroupCall = { id -> viewModel.leaveGroupCall(id) },
                         onSwitchAccount = { accId -> viewModel.switchAccount(accId) },
                         onSearchQueryChange = { viewModel.updateSearchQuery(it) },
-                        onOpenChat = { chatId -> navController.navigate("chat/$chatId") },
+                        onOpenChat = { chatId ->
+                            navController.navigate("chat/$chatId") { launchSingleTop = true }
+                        },
                         onOpenSearchResult = { resultChat ->
                             scope.launch {
                                 val openedId = viewModel.openGlobalSearchResult(resultChat)
                                 if (openedId != null && openedId != 0L) {
-                                    navController.navigate("chat/$openedId")
+                                    navController.navigate("chat/$openedId") { launchSingleTop = true }
                                 } else {
                                     val peerUid = resultChat.peerUserId
                                     if (peerUid != null && peerUid > 0L) {
-                                        navController.navigate("user_profile/$peerUid")
+                                        navController.navigate("user_profile/$peerUid") { launchSingleTop = true }
                                     }
                                 }
                             }
                         },
                         onOpenChatAtMessage = { cid, mid ->
-                            navController.navigate("chat/$cid?jumpMsgId=$mid")
+                            navController.navigate("chat/$cid?jumpMsgId=$mid") { launchSingleTop = true }
                         },
                         onOpenContacts = {
                             if (useBottomBar) {
@@ -800,9 +814,9 @@ fun FluxRootApp(
                                     onOpenUserChat = { uid ->
                                         val cid = viewModel.openPrivateChat(uid)
                                         if (cid != null) {
-                                            navController.navigate("chat/$cid")
+                                            navController.navigate("chat/$cid") { launchSingleTop = true }
                                         } else {
-                                            navController.navigate("user_profile/$uid")
+                                            navController.navigate("user_profile/$uid") { launchSingleTop = true }
                                         }
                                     },
                                     onOpenUserProfile = { uid ->
@@ -1054,6 +1068,7 @@ fun FluxRootApp(
                     val activeLiveLocations by viewModel.activeLiveLocations.collectAsStateWithLifecycle()
                     val botCommandsByChat by viewModel.botCommandsByChat.collectAsStateWithLifecycle()
                     val animojiSets by viewModel.animojiSets.collectAsStateWithLifecycle()
+                    val pinnedMessagesByChat by viewModel.pinnedMessagesByChat.collectAsStateWithLifecycle()
                     var lastKnownChat by remember(chatId) { mutableStateOf<com.example.data.ChatItemUi?>(null) }
                     val liveChat = remember(chats, chatId) {
                         chats.firstOrNull { it.id == chatId } ?: viewModel.getChatById(chatId)
@@ -1071,6 +1086,7 @@ fun FluxRootApp(
                         chat = chat,
                         allChats = chats,
                         messages = msgs,
+                        extraPinnedMessages = pinnedMessagesByChat[chatId].orEmpty(),
                         quickReplies = prefs.quickReplies,
                         textSizeSp = prefs.chatTextSizeSp,
                         strings = strings,
@@ -1124,6 +1140,7 @@ fun FluxRootApp(
                         onLeaveGroupCall = { id -> viewModel.leaveGroupCall(id) },
                         onTriggerCallback = { cid, mid, data -> viewModel.triggerInlineCallback(cid, mid, data) },
                         onOpenMiniApp = { cid, bid, url -> viewModel.openMiniApp(cid, bid, url) },
+                        onOpenMiniAppWithStartParam = { cid, bid, url, sp -> viewModel.openMiniApp(cid, bid, url, sp) },
                         onBuildMiniAppBridgeConfig = { bid, cid, url, dark, prim, bg, secBg, txt ->
                             viewModel.buildMiniAppBridgeConfig(bid, cid, url, dark, prim, bg, secBg, txt)
                         },
@@ -1300,7 +1317,13 @@ fun FluxRootApp(
                         onSavePhoto = { url -> viewModel.saveUrlToGalleryOrDownloads(url, isVideo = false) },
                         onShowToast = { msg -> inAppNotifier.show(msg) },
                         onSubscribeChannel = { cid, link -> viewModel.subscribeToChannel(cid, link) },
-                        onUnsubscribeChannel = { cid -> viewModel.unsubscribeFromChannel(cid) }
+                        onUnsubscribeChannel = { cid -> viewModel.unsubscribeFromChannel(cid) },
+                        onFetchChatMedia = { cid, type -> viewModel.fetchChatMedia(cid, type) },
+                        onOpenMediaMessage = { cid, mid ->
+                            navController.navigate("chat/$cid?jumpMsgId=$mid") {
+                                launchSingleTop = true
+                            }
+                        }
                     )
                 }
 
@@ -1321,8 +1344,11 @@ fun FluxRootApp(
                     }
                 ) { backStackEntry ->
                     val targetUserId = backStackEntry.arguments?.getLong("userId") ?: 0L
+                    val directChatId = remember(targetUserId) {
+                        viewModel.findDirectChatIdForUser(targetUserId)
+                    }
                     ProfileDetailScreen(
-                        chatId = 0L,
+                        chatId = directChatId,
                         initialUserId = targetUserId,
                         strings = strings,
                         onBack = { navController.popBackStack() },
@@ -1359,7 +1385,13 @@ fun FluxRootApp(
                         onSavePhoto = { url -> viewModel.saveUrlToGalleryOrDownloads(url, isVideo = false) },
                         onShowToast = { msg -> inAppNotifier.show(msg) },
                         onSubscribeChannel = { cid, link -> viewModel.subscribeToChannel(cid, link) },
-                        onUnsubscribeChannel = { cid -> viewModel.unsubscribeFromChannel(cid) }
+                        onUnsubscribeChannel = { cid -> viewModel.unsubscribeFromChannel(cid) },
+                        onFetchChatMedia = { cid, type -> viewModel.fetchChatMedia(cid, type) },
+                        onOpenMediaMessage = { cid, mid ->
+                            navController.navigate("chat/$cid?jumpMsgId=$mid") {
+                                launchSingleTop = true
+                            }
+                        }
                     )
                 }
 
@@ -1592,7 +1624,7 @@ fun FluxRootApp(
                                     scope.launch {
                                         val cid = viewModel.openSavedMessages()
                                         if (cid != null) {
-                                            navController.navigate("chat/$cid")
+                                            navController.navigate("chat/$cid") { launchSingleTop = true }
                                         }
                                     }
                                 }
@@ -1637,9 +1669,9 @@ fun FluxRootApp(
                         onOpenUserChat = { uid ->
                             val cid = viewModel.openPrivateChat(uid)
                             if (cid != null) {
-                                navController.navigate("chat/$cid")
+                                navController.navigate("chat/$cid") { launchSingleTop = true }
                             } else {
-                                navController.navigate("user_profile/$uid")
+                                navController.navigate("user_profile/$uid") { launchSingleTop = true }
                             }
                         },
                         onOpenUserProfile = { uid ->
@@ -1683,7 +1715,7 @@ fun FluxRootApp(
                         onSearchQueryChange = { viewModel.updateSearchQuery(it) },
                         onFindByPhone = { phone -> viewModel.findUserByPhone(phone) },
                         onOpenUserChat = { uid -> viewModel.openPrivateChat(uid) },
-                        onOpenChat = { cid -> navController.navigate("chat/$cid") },
+                        onOpenChat = { cid -> navController.navigate("chat/$cid") { launchSingleTop = true } },
                         onStartCall = { uid, isVideo -> viewModel.startCall(uid, isVideo) },
                         onApproveQrLogin = { link -> viewModel.approveQrLogin(link) }
                     )
@@ -1745,6 +1777,56 @@ fun FluxRootApp(
                     ),
                     onOpenInAppLink = openLinkInFlux,
                     onDismiss = { globalMiniAppState = null }
+                )
+            }
+
+            storyFullErrorText?.let { fullError ->
+                val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { storyFullErrorText = null },
+                    title = {
+                        androidx.compose.material3.Text(
+                            text = "Ошибка публикации истории",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    },
+                    text = {
+                        androidx.compose.foundation.text.selection.SelectionContainer {
+                            androidx.compose.foundation.layout.Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 380.dp)
+                                    .verticalScroll(rememberScrollState())
+                            ) {
+                                androidx.compose.material3.Text(
+                                    text = fullError,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(
+                            onClick = {
+                                clipboardManager.setText(
+                                    androidx.compose.ui.text.AnnotatedString(fullError)
+                                )
+                                inAppNotifier.show("Текст ошибки скопирован")
+                            }
+                        ) {
+                            androidx.compose.material3.Text("Скопировать")
+                        }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(
+                            onClick = { storyFullErrorText = null }
+                        ) {
+                            androidx.compose.material3.Text("Закрыть")
+                        }
+                    }
                 )
             }
 

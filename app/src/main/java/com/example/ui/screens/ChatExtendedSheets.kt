@@ -11,13 +11,18 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -27,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import android.content.Intent
 import com.example.ui.components.LocalFluxInAppNotifier
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Comment
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
@@ -377,6 +383,7 @@ fun ThreadCommentsSheet(
     var sending by remember { mutableStateOf(false) }
     var commentText by remember { mutableStateOf("") }
     var sendError by remember { mutableStateOf<String?>(null) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
 
     suspend fun reload() {
         loading = true
@@ -390,176 +397,374 @@ fun ThreadCommentsSheet(
 
     LaunchedEffect(postMessage.id) { reload() }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, contentWindowInsets = { WindowInsets(0) }) {
-        Column(
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        val cs = MaterialTheme.colorScheme
+        val isDark = (cs.background.red + cs.background.green + cs.background.blue) < 1.5f
+        val glassSurface = if (isDark) cs.surfaceContainerHigh.copy(alpha = 0.88f) else cs.surface.copy(alpha = 0.94f)
+        val glassBorder = cs.outlineVariant.copy(alpha = if (isDark) 0.30f else 0.24f)
+
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .fillMaxSize()
+                .background(cs.background)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "${strings.commentsLabel} (${comments.size})",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
-                )
-                IconButton(
-                    onClick = { scope.launch { reload() } },
-                    enabled = !loading
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Обновить комментарии"
-                    )
-                }
-            }
-            if (postMessage.text.isNotBlank()) {
-                Spacer(modifier = Modifier.height(6.dp))
+            com.example.ui.components.FluxWallpaperBackground()
+
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Full-screen frosted top bar (Back + Title/Count + Refresh)
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    color = glassSurface,
+                    tonalElevation = 2.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = postMessage.text,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(10.dp)
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(10.dp))
-
-            if (loading) {
-                Box(modifier = Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 140.dp, max = 320.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (comments.isEmpty()) {
-                        item {
-                            Text(
-                                text = "Комментариев пока нет",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodyMedium
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("comments_back_button")
+                        ) {
+                            Icon(
+                                imageVector = com.example.ui.components.FluxIcons.Back,
+                                contentDescription = "Назад",
+                                tint = cs.onSurface
                             )
                         }
-                    } else {
-                        items(comments, key = { it.id }) { item ->
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 4.dp)
+                        ) {
+                            Text(
+                                text = strings.commentsLabel,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = cs.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (loading) "Загрузка..." else "${comments.size} коммент.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = { scope.launch { reload() } },
+                            enabled = !loading,
+                            modifier = Modifier.testTag("comments_refresh_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Обновить комментарии",
+                                tint = cs.onSurface
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = glassBorder, thickness = 0.6.dp)
+
+                // Comments list + original post header card
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                            horizontal = 12.dp,
+                            vertical = 12.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        // Original post card
+                        item(key = "post_header_${postMessage.id}") {
+                            val postThumb = when (val m = postMessage.media) {
+                                is com.example.data.MessageMediaUi.Photo -> m.localPath ?: m.remoteUrl
+                                is com.example.data.MessageMediaUi.Video -> m.thumbnailPath ?: m.localPath
+                                else -> null
+                            }
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                                shape = RoundedCornerShape(18.dp),
+                                color = glassSurface,
+                                border = BorderStroke(0.8.dp, glassBorder),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(modifier = Modifier.padding(10.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    if (!postThumb.isNullOrBlank()) {
+                                        coil.compose.AsyncImage(
+                                            model = postThumb,
+                                            contentDescription = "Медиа поста",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(54.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = postMessage.senderName.ifBlank { "Пост канала" },
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = cs.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = MaxUiHelpers.formatMessageTime(postMessage.timestamp),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = cs.onSurfaceVariant
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        com.example.ui.components.AppleEmojiText(
+                                            text = postMessage.text.ifBlank { "Медиапост" },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = cs.onSurface,
+                                            maxLines = 6,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (loading) {
+                            item(key = "comments_loading") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 48.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator()
+                                }
+                            }
+                        } else if (comments.isEmpty()) {
+                            item(key = "comments_empty") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 56.dp, horizontal = 24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Comment,
+                                        contentDescription = null,
+                                        tint = cs.onSurfaceVariant.copy(alpha = 0.55f),
+                                        modifier = Modifier.size(44.dp)
+                                    )
+                                    Text(
+                                        text = "Комментариев пока нет",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = cs.onSurface
+                                    )
+                                    Text(
+                                        text = "Напишите первый комментарий ниже",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        } else {
+                            items(comments, key = { it.id }) { item ->
+                                val isMine = item.isOutgoing
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start,
+                                    verticalAlignment = Alignment.Bottom
+                                ) {
+                                    if (!isMine) {
+                                        com.example.ui.components.FluxAvatar(
+                                            title = item.senderName.ifBlank { "Участник" },
+                                            localPath = item.senderAvatarPath,
+                                            size = 34.dp
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(
+                                            topStart = 18.dp,
+                                            topEnd = 18.dp,
+                                            bottomStart = if (isMine) 18.dp else 5.dp,
+                                            bottomEnd = if (isMine) 5.dp else 18.dp
+                                        ),
+                                        color = if (isMine) cs.primaryContainer else glassSurface,
+                                        border = if (isMine) null else BorderStroke(0.6.dp, glassBorder),
+                                        modifier = Modifier.widthIn(min = 96.dp, max = 304.dp)
                                     ) {
-                                        Text(
-                                            text = item.senderName.ifBlank { "Пользователь" },
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                        Text(
-                                            text = MaxUiHelpers.formatMessageTime(item.timestamp),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    if (item.text.isNotBlank()) {
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        RichFormattedMessageText(
-                                            text = item.text,
-                                            entities = item.entities,
-                                            baseStyle = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            linkColor = MaterialTheme.colorScheme.primary,
-                                            strings = strings
-                                        )
+                                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                            if (!isMine) {
+                                                Text(
+                                                    text = item.senderName.ifBlank { "Пользователь" },
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = cs.primary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Spacer(modifier = Modifier.height(2.dp))
+                                            }
+                                            val itemPhoto = when (val cm = item.media) {
+                                                is com.example.data.MessageMediaUi.Photo -> cm.localPath ?: cm.remoteUrl
+                                                is com.example.data.MessageMediaUi.Video -> cm.thumbnailPath ?: cm.localPath
+                                                is com.example.data.MessageMediaUi.Sticker -> cm.localPath ?: cm.remoteUrl
+                                                else -> null
+                                            }
+                                            if (!itemPhoto.isNullOrBlank()) {
+                                                coil.compose.AsyncImage(
+                                                    model = itemPhoto,
+                                                    contentDescription = "Вложение",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = 100.dp, max = 200.dp)
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                )
+                                                if (item.text.isNotBlank()) Spacer(modifier = Modifier.height(6.dp))
+                                            }
+                                            if (item.text.isNotBlank()) {
+                                                RichFormattedMessageText(
+                                                    text = item.text,
+                                                    entities = item.entities,
+                                                    baseStyle = MaterialTheme.typography.bodyMedium,
+                                                    color = if (isMine) cs.onPrimaryContainer else cs.onSurface,
+                                                    linkColor = cs.primary,
+                                                    strings = strings
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.height(3.dp))
+                                            Text(
+                                                text = MaxUiHelpers.formatMessageTime(item.timestamp),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = (if (isMine) cs.onPrimaryContainer else cs.onSurfaceVariant).copy(alpha = 0.72f),
+                                                modifier = Modifier.align(Alignment.End)
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            if (sendError != null) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = sendError.orEmpty(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = commentText,
-                    onValueChange = {
-                        commentText = it
-                        if (sendError != null) sendError = null
-                    },
-                    placeholder = { Text(strings.messagePlaceholder) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(22.dp),
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(
-                    onClick = {
-                        val txt = commentText.trim()
-                        val targetCid = threadChatId ?: chatId
-                        if (txt.isNotBlank() && !sending) {
-                            sending = true
-                            sendError = null
-                            commentText = ""
-                            scope.launch {
-                                val ok = runCatching { onSendComment(targetCid, postMessage.id, txt) }.getOrDefault(false)
-                                sending = false
-                                if (!ok) {
-                                    commentText = txt
-                                    sendError = "Не удалось отправить комментарий. Проверьте, открыто ли обсуждение в канале."
-                                } else {
-                                    reload()
-                                }
-                            }
-                        }
-                    },
-                    enabled = commentText.isNotBlank() && !sending,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
-                ) {
-                    if (sending) {
-                        CircularProgressIndicator(
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(20.dp)
+                if (sendError != null) {
+                    Surface(
+                        color = cs.errorContainer.copy(alpha = 0.92f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = sendError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                         )
-                    } else {
-                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send", tint = MaterialTheme.colorScheme.onPrimary)
+                    }
+                }
+
+                // Bottom dark-glass capsule composer
+                Surface(
+                    color = glassSurface,
+                    tonalElevation = 2.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .imePadding()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = commentText,
+                            onValueChange = {
+                                commentText = it
+                                if (sendError != null) sendError = null
+                            },
+                            placeholder = { Text("Написать комментарий...") },
+                            maxLines = 4,
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("comments_input")
+                        )
+                        IconButton(
+                            onClick = {
+                                val txt = commentText.trim()
+                                val targetCid = threadChatId ?: chatId
+                                if (txt.isNotBlank() && !sending) {
+                                    sending = true
+                                    sendError = null
+                                    commentText = ""
+                                    scope.launch {
+                                        val ok = runCatching { onSendComment(targetCid, postMessage.id, txt) }.getOrDefault(false)
+                                        sending = false
+                                        if (!ok) {
+                                            commentText = txt
+                                            sendError = "Не удалось отправить комментарий. Проверьте, открыто ли обсуждение в канале."
+                                        } else {
+                                            reload()
+                                            if (comments.isNotEmpty()) {
+                                                runCatching { listState.animateScrollToItem(comments.size) }
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            enabled = commentText.isNotBlank() && !sending,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (commentText.isNotBlank() && !sending) cs.primary
+                                    else cs.surfaceVariant
+                                )
+                                .testTag("comments_send_button")
+                        ) {
+                            if (sending) {
+                                CircularProgressIndicator(
+                                    color = cs.onPrimary,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            } else {
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = "Отправить",
+                                    tint = if (commentText.isNotBlank()) cs.onPrimary else cs.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(10.dp))
         }
     }
 }

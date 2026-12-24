@@ -31,9 +31,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
@@ -495,6 +497,81 @@ fun SettingsScreen(
                 }
             }
 
+            // Prominent quick-access Цифровой ID card (distinct Badge + QR icon, zero wrapping)
+            if (matchesFilter("Цифровой ID", "цифровой", "id", "госуслуги", "документ", "qr", "возраст")) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = glassCard,
+                    border = BorderStroke(1.dp, Color(0xFF3B82F6).copy(alpha = 0.34f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .clickable(onClick = onOpenDigitalId)
+                        .testTag("settings_digital_id")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    androidx.compose.ui.graphics.Brush.linearGradient(
+                                        colors = listOf(Color(0xFF2563EB), Color(0xFF4F46E5))
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Badge,
+                                contentDescription = "Цифровой ID",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Цифровой ID",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Документы, возраст 18+ и QR-код MAX",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFF2563EB).copy(alpha = 0.14f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.QrCode2,
+                                contentDescription = "Открыть QR Цифрового ID",
+                                tint = Color(0xFF3B82F6),
+                                modifier = Modifier
+                                    .padding(7.dp)
+                                    .size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             // Primary settings group
             val showAccounts = matchesFilter(strings.accountsLabel, "аккаунты", "accounts", "профиль")
             val showSecurity = matchesFilter(strings.security, "безопасность", "пароль", "сессии", "2fa")
@@ -596,17 +673,6 @@ fun SettingsScreen(
                                 moreLabel = "Камера, микр., гео",
                                 onClick = { onOpenSection(SettingsSection.PERMISSIONS) },
                                 testTag = "settings_permissions"
-                            )
-                        }
-                        if (matchesFilter("Цифровой ID", "цифровой", "id", "госуслуги", "документ")) {
-                            maybeDivider()
-                            SettingsMenuRow(
-                                icon = Icons.Rounded.VerifiedUser,
-                                iconBg = Color(0xFF2563EB),
-                                title = "Цифровой ID",
-                                moreLabel = "Документы и подтверждение",
-                                onClick = onOpenDigitalId,
-                                testTag = "settings_digital_id"
                             )
                         }
                         if (showStorage) {

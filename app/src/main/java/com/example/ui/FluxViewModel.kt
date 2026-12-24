@@ -70,6 +70,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -284,6 +285,13 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _toastMessage = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val toastMessage = _toastMessage.asSharedFlow()
+
+    val storyFullErrorDialog: SharedFlow<String> = max.storyFullErrorDialog
+
+    val pinnedMessagesByChat: StateFlow<Map<Long, List<MessageItemUi>>> = max.pinnedMessagesByChat
+        .map { map -> map.mapValues { (_, list) -> list.map { it.toUi() } } }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     val serverPrivacy: StateFlow<com.flux.shared.max.MaxServerPrivacy> = max.serverPrivacy
 
@@ -2555,7 +2563,11 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         max.revokeChatInviteLink(chatId)
     }
 
-    suspend fun fetchCommonGroups(userId: Long): List<ChatItemUi> = emptyList()
+    suspend fun fetchCommonGroups(userId: Long): List<ChatItemUi> =
+        max.fetchCommonGroups(userId).map { it.toUi() }
+
+    fun findDirectChatIdForUser(userId: Long): Long =
+        max.chats.value.firstOrNull { it.peerUserId == userId }?.id ?: 0L
 
     suspend fun fetchChatMembers(chatId: Long): List<ChatMemberUi> =
         max.fetchChatMembers(chatId).map { it.toUi() }

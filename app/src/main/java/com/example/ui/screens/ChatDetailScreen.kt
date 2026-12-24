@@ -89,6 +89,7 @@ import androidx.compose.material.icons.automirrored.rounded.Forward
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
@@ -362,6 +363,7 @@ fun ChatDetailScreen(
     onLeaveGroupCall: (Int) -> Unit = {},
     onTriggerCallback: (Long, Long, ByteArray) -> Unit = { _, _, _ -> },
     onOpenMiniApp: suspend (Long, Long, String) -> String? = { _, _, _ -> null },
+    onOpenMiniAppWithStartParam: (suspend (Long, Long, String, String) -> String?)? = null,
     onBuildMiniAppBridgeConfig: (Long, Long, String, Boolean, String, String, String, String) -> String = { _, _, _, _, _, _, _, _ -> "{}" },
     onTranslateMessage: (Long, Long) -> Unit = { _, _ -> },
     onOpenUserChat: suspend (Long) -> Unit = {},
@@ -438,7 +440,8 @@ fun ChatDetailScreen(
     onSubscribeChannel: ((Long) -> Unit)? = null,
     onUnsubscribeChannel: ((Long) -> Unit)? = null,
     onRetryFailedMessage: (Long, Long) -> Unit = { _, _ -> },
-    onCancelFailedMessage: (Long, Long) -> Unit = { _, _ -> }
+    onCancelFailedMessage: (Long, Long) -> Unit = { _, _ -> },
+    extraPinnedMessages: List<MessageItemUi> = emptyList()
 ) {
     val context = LocalContext.current
     val inAppNotifier = LocalFluxInAppNotifier.current
@@ -512,20 +515,6 @@ fun ChatDetailScreen(
             onBack()
         }
     }
-    BackHandler(enabled = !isSupportOnlyBannedMode) {
-        when {
-            showPinnedMessagesSheet -> showPinnedMessagesSheet = false
-            selectedMessageIds.isNotEmpty() -> selectedMessageIds = emptySet()
-            forwardSourceMessages.isNotEmpty() -> forwardSourceMessages = emptyList()
-            showAttachMenu -> showAttachMenu = false
-            showEmojiSheet -> showEmojiSheet = false
-            showStickersSheet -> showStickersSheet = false
-            showGifSheet -> showGifSheet = false
-            showPollDialog -> showPollDialog = false
-            showTopMenu -> showTopMenu = false
-            else -> triggerBackOnce()
-        }
-    }
     var showVideoNoteRecorder by remember { mutableStateOf(false) }
     var showScheduleDialog by remember { mutableStateOf(false) }
     var showContactPicker by remember { mutableStateOf(false) }
@@ -536,6 +525,30 @@ fun ChatDetailScreen(
     var videoStopSignal by remember { mutableIntStateOf(0) }
     var videoCancelSignal by remember { mutableIntStateOf(0) }
     var activeCommentsPost by remember { mutableStateOf<MessageItemUi?>(null) }
+    val hasLocalOverlayOpen = showPinnedMessagesSheet ||
+        selectedMessageIds.isNotEmpty() ||
+        forwardSourceMessages.isNotEmpty() ||
+        showAttachMenu ||
+        showEmojiSheet ||
+        showStickersSheet ||
+        showGifSheet ||
+        showPollDialog ||
+        showTopMenu ||
+        activeCommentsPost != null
+    BackHandler(enabled = !isSupportOnlyBannedMode && hasLocalOverlayOpen) {
+        when {
+            activeCommentsPost != null -> activeCommentsPost = null
+            showPinnedMessagesSheet -> showPinnedMessagesSheet = false
+            selectedMessageIds.isNotEmpty() -> selectedMessageIds = emptySet()
+            forwardSourceMessages.isNotEmpty() -> forwardSourceMessages = emptyList()
+            showAttachMenu -> showAttachMenu = false
+            showEmojiSheet -> showEmojiSheet = false
+            showStickersSheet -> showStickersSheet = false
+            showGifSheet -> showGifSheet = false
+            showPollDialog -> showPollDialog = false
+            showTopMenu -> showTopMenu = false
+        }
+    }
     var previewStickerForPack by remember { mutableStateOf<MessageMediaUi.Sticker?>(null) }
     var pendingSaveFileMessage by remember { mutableStateOf<MessageItemUi?>(null) }
     val saveFileAsLauncher = rememberLauncherForActivityResult(
@@ -570,7 +583,7 @@ fun ChatDetailScreen(
         }
         return raw.replace(Regex("""[/\\:*?"<>|\r\n]"""), "_").trim().ifBlank { "file_${msg.id}.bin" }
     }
-    var miniAppState by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var miniAppState by remember { mutableStateOf<Triple<String, String, Long>?>(null) }
     var showInChatSearch by remember { mutableStateOf(false) }
     var inChatQuery by remember { mutableStateOf("") }
     var inChatSearchResults by remember { mutableStateOf<List<MessageItemUi>>(emptyList()) }
@@ -899,7 +912,12 @@ fun ChatDetailScreen(
     val reversedMessages = remember(effectiveMessages) {
         effectiveMessages.distinctBy { it.id }.asReversed()
     }
-    val pinnedMessages = remember(effectiveMessages) { effectiveMessages.filter { it.isPinned } }
+    val pinnedMessages = remember(effectiveMessages, extraPinnedMessages) {
+        val byId = LinkedHashMap<Long, MessageItemUi>()
+        extraPinnedMessages.forEach { pm -> byId[pm.id] = pm.copy(isPinned = true) }
+        effectiveMessages.filter { it.isPinned }.forEach { pm -> byId[pm.id] = pm }
+        byId.values.sortedBy { it.timestampMs.takeIf { ts -> ts > 0L } ?: (it.timestamp * 1000L) }
+    }
     var activePinnedIndex by remember(chatId, pinnedMessages.size) {
         mutableStateOf((pinnedMessages.size - 1).coerceAtLeast(0))
     }
@@ -1013,8 +1031,11 @@ fun ChatDetailScreen(
                             targetValue = swipeBackMaxPx,
                             animationSpec = tween(140, easing = FastOutSlowInEasing)
                         )
+                    } else {
+                        exitSwipeOffset.snapTo(swipeBackMaxPx)
                     }
-                    exitSwipeOffset.snapTo(0f)
+                    // Keep offset off-screen while NavHost pops this route so the chat never flashes back
+                    // onto the screen and slides out a second time.
                     triggerBackOnce()
                 }
             } else {
@@ -1029,7 +1050,9 @@ fun ChatDetailScreen(
         }
         val handleSwipeBackCancel: () -> Unit = {
             exitSwipeHapticFired = false
-            scope.launch { exitSwipeOffset.snapTo(0f) }
+            if (!backDispatched) {
+                scope.launch { exitSwipeOffset.snapTo(0f) }
+            }
         }
 
         Box(
@@ -1694,13 +1717,14 @@ fun ChatDetailScreen(
                                         IconButton(
                                             onClick = {
                                                 scope.launch {
+                                                    val botUid = chat?.peerUserId ?: 0L
                                                     val resolvedUrl = onOpenMiniApp(
                                                         chatId,
-                                                        chat?.peerUserId ?: 0L,
+                                                        botUid,
                                                         chat?.webAppUrl.orEmpty()
                                                     )
                                                     if (!resolvedUrl.isNullOrBlank()) {
-                                                        miniAppState = (chat?.title ?: strings.openMiniApp) to resolvedUrl
+                                                        miniAppState = Triple(chat?.title ?: strings.openMiniApp, resolvedUrl, botUid)
                                                     }
                                                 }
                                             },
@@ -2492,22 +2516,47 @@ fun ChatDetailScreen(
                         onWebAppClick = { btn ->
                             scope.launch {
                                 val targetBotId = btn.botId.takeIf { it > 0L } ?: (chat?.peerUserId ?: 0L)
+                                val effectiveStartParam = btn.startParam.ifBlank {
+                                    if (btn.url.isNotBlank()) {
+                                        (
+                                            btn.url.substringAfter("?", "").substringBefore("#").split("&") +
+                                                btn.url.substringAfter("#", "").split("&")
+                                            )
+                                            .firstOrNull { p ->
+                                                p.startsWith("startapp=", ignoreCase = true) ||
+                                                    p.startsWith("start_param=", ignoreCase = true) ||
+                                                    p.startsWith("start=", ignoreCase = true)
+                                            }
+                                            ?.substringAfter("=")
+                                            .orEmpty()
+                                    } else {
+                                        ""
+                                    }
+                                }
                                 val effectiveUrl = if (
-                                    btn.startParam.isNotBlank() &&
+                                    effectiveStartParam.isNotBlank() &&
                                     btn.url.isNotBlank() &&
-                                    !btn.url.contains("startapp", ignoreCase = true)
+                                    !btn.url.contains("startapp", ignoreCase = true) &&
+                                    !btn.url.contains("start_param", ignoreCase = true)
                                 ) {
                                     val sep = if ('?' in btn.url) '&' else '?'
-                                    "${btn.url}${sep}startapp=${btn.startParam}"
+                                    "${btn.url}${sep}startapp=$effectiveStartParam"
                                 } else {
                                     btn.url
                                 }
-                                val resolvedUrl = onOpenMiniApp(chatId, targetBotId, effectiveUrl).orEmpty()
+                                val resolvedUrl = (
+                                    onOpenMiniAppWithStartParam?.invoke(chatId, targetBotId, effectiveUrl, effectiveStartParam)
+                                        ?: onOpenMiniApp(chatId, targetBotId, effectiveUrl)
+                                    ).orEmpty()
                                 val finalUrl = resolvedUrl.ifBlank {
-                                    btn.url.takeUnless { it.contains("max.ru/", ignoreCase = true) }.orEmpty()
+                                    effectiveUrl.takeUnless { it.contains("max.ru/", ignoreCase = true) }.orEmpty()
                                 }
                                 if (finalUrl.isNotBlank()) {
-                                    miniAppState = btn.text.ifBlank { chat?.title ?: strings.openMiniApp } to finalUrl
+                                    miniAppState = Triple(
+                                        btn.text.ifBlank { chat?.title ?: strings.openMiniApp },
+                                        finalUrl,
+                                        targetBotId
+                                    )
                                 } else if (btn.url.isNotBlank()) {
                                     onOpenInAppLink(btn.url)
                                 }
@@ -3022,13 +3071,14 @@ fun ChatDetailScreen(
                                         IconButton(
                                             onClick = {
                                                 scope.launch {
+                                                    val botUid = chat?.peerUserId ?: 0L
                                                     val resolvedUrl = onOpenMiniApp(
                                                         chatId,
-                                                        chat?.peerUserId ?: 0L,
+                                                        botUid,
                                                         chat?.webAppUrl.orEmpty()
                                                     )
                                                     if (!resolvedUrl.isNullOrBlank()) {
-                                                        miniAppState = (chat?.title ?: strings.openMiniApp) to resolvedUrl
+                                                        miniAppState = Triple(chat?.title ?: strings.openMiniApp, resolvedUrl, botUid)
                                                     }
                                                 }
                                             },
@@ -3716,7 +3766,7 @@ fun ChatDetailScreen(
         )
     }
 
-    miniAppState?.let { (title, url) ->
+    miniAppState?.let { (title, url, miniAppBotId) ->
         val cs = MaterialTheme.colorScheme
         val isDarkScheme = (cs.background.red + cs.background.green + cs.background.blue) < 1.5f
         fun colorToHex(c: Color): String {
@@ -3725,9 +3775,10 @@ fun ChatDetailScreen(
             val b = (c.blue * 255f).toInt().coerceIn(0, 255)
             return "#%02X%02X%02X".format(r, g, b)
         }
-        val bridgeConfig = remember(url, chatId, chat?.peerUserId, isDarkScheme) {
+        val effectiveBotId = miniAppBotId.takeIf { it > 0L } ?: (chat?.peerUserId ?: 0L)
+        val bridgeConfig = remember(url, chatId, effectiveBotId, isDarkScheme) {
             onBuildMiniAppBridgeConfig(
-                chat?.peerUserId ?: 0L,
+                effectiveBotId,
                 chatId,
                 url,
                 isDarkScheme,
@@ -6257,23 +6308,57 @@ private fun MessageBubbleRow(
                 shape = RoundedCornerShape(20.dp),
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
                 modifier = Modifier
-                    .widthIn(min = 212.dp, max = 264.dp)
-                    .heightIn(max = 420.dp)
+                    .widthIn(min = 212.dp, max = 260.dp)
+                    .heightIn(max = 640.dp)
             ) {
                 var reactionsExpanded by remember(showMenu) { mutableStateOf(false) }
                 val reactionCtx = LocalContext.current
+                @Composable
+                fun CompactMenuAction(
+                    icon: ImageVector,
+                    label: String,
+                    tint: Color = MaterialTheme.colorScheme.onSurface,
+                    iconTint: Color = tint,
+                    bold: Boolean = false,
+                    enabled: Boolean = true,
+                    onClick: () -> Unit
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = enabled, onClick = onClick)
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = iconTint,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal,
+                            color = tint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
                 // Compact floating Apple-emoji reaction strip constrained to menu width
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.78f),
                     border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.26f)),
                     modifier = Modifier
-                        .width(248.dp)
+                        .width(244.dp)
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -6292,7 +6377,7 @@ private fun MessageBubbleRow(
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .size(34.dp)
+                                            .size(32.dp)
                                             .clip(CircleShape)
                                             .background(
                                                 if (chosen) MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
@@ -6306,7 +6391,7 @@ private fun MessageBubbleRow(
                                     ) {
                                         com.example.ui.components.AppleEmojiIcon(
                                             emoji = emoji,
-                                            size = 22.dp
+                                            size = 21.dp
                                         )
                                     }
                                 }
@@ -6314,7 +6399,7 @@ private fun MessageBubbleRow(
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(30.dp)
+                                    .size(28.dp)
                                     .clip(CircleShape)
                                     .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f))
                                     .clickable { reactionsExpanded = !reactionsExpanded }
@@ -6337,7 +6422,7 @@ private fun MessageBubbleRow(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(max = 184.dp)
+                                    .heightIn(max = 176.dp)
                                     .verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
@@ -6353,7 +6438,7 @@ private fun MessageBubbleRow(
                                             Box(
                                                 contentAlignment = Alignment.Center,
                                                 modifier = Modifier
-                                                    .size(34.dp)
+                                                    .size(32.dp)
                                                     .clip(CircleShape)
                                                     .background(
                                                         if (chosen) MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
@@ -6367,12 +6452,12 @@ private fun MessageBubbleRow(
                                             ) {
                                                 com.example.ui.components.AppleEmojiIcon(
                                                     emoji = emoji,
-                                                    size = 22.dp
+                                                    size = 21.dp
                                                 )
                                             }
                                         }
                                         repeat(6 - rowEmojis.size) {
-                                            Spacer(modifier = Modifier.size(34.dp))
+                                            Spacer(modifier = Modifier.size(32.dp))
                                         }
                                     }
                                 }
@@ -6381,144 +6466,129 @@ private fun MessageBubbleRow(
                     }
                 }
                 HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 3.dp),
+                    modifier = Modifier.padding(vertical = 2.dp),
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f)
                 )
                 if (message.isOutgoing && message.sendingStateFailed) {
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp)) },
-                        text = { Text("Повторить отправку") },
+                    CompactMenuAction(
+                        icon = Icons.Rounded.Refresh,
+                        label = "Повторить отправку",
+                        iconTint = MaterialTheme.colorScheme.primary,
                         onClick = { showMenu = false; onRetryFailed() }
                     )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(FluxIcons.Close, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
-                        text = { Text("Отменить отправку", color = MaterialTheme.colorScheme.error) },
+                    CompactMenuAction(
+                        icon = FluxIcons.Close,
+                        label = "Отменить отправку",
+                        tint = MaterialTheme.colorScheme.error,
                         onClick = { showMenu = false; onCancelFailed() }
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f))
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 2.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f)
+                    )
                 }
-                DropdownMenuItem(
-                    leadingIcon = { Icon(FluxIcons.Reply, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                    text = { Text(strings.reply) },
+                CompactMenuAction(
+                    icon = FluxIcons.Reply,
+                    label = strings.reply,
                     onClick = { showMenu = false; onReply() }
                 )
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Rounded.CheckCircleOutline, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                    text = { Text("Выделить") },
+                CompactMenuAction(
+                    icon = Icons.Rounded.CheckCircleOutline,
+                    label = "Выделить",
                     onClick = { showMenu = false; onStartSelection() }
                 )
                 if (message.media is MessageMediaUi.Poll && message.media.options.any { it.isChosen }) {
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.Undo, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                        text = { Text("Отменить голос") },
+                    CompactMenuAction(
+                        icon = Icons.Rounded.Undo,
+                        label = "Отменить голос",
                         onClick = { showMenu = false; onCancelPollVote() }
                     )
                 }
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Rounded.Visibility, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                    text = { Text("Кто прочитал") },
+                CompactMenuAction(
+                    icon = Icons.Rounded.Visibility,
+                    label = "Кто прочитал",
                     onClick = { showMenu = false; onShowReadStatus() }
                 )
                 if (message.isEdited || message.editHistory.isNotEmpty()) {
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                        text = { Text("История изменений") },
+                    CompactMenuAction(
+                        icon = Icons.Rounded.History,
+                        label = "История изменений",
                         onClick = { showMenu = false; onShowEditHistory() }
                     )
                 }
                 if (message.text.isNotBlank() && !isCopyProtected) {
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(FluxIcons.Copy, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                        text = { Text(strings.copy) },
+                    CompactMenuAction(
+                        icon = FluxIcons.Copy,
+                        label = strings.copy,
                         onClick = { showMenu = false; onCopy() }
                     )
                 }
                 if (message.isOutgoing && message.text.isNotBlank()) {
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(FluxIcons.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                        text = { Text(strings.edit) },
+                    CompactMenuAction(
+                        icon = FluxIcons.Edit,
+                        label = strings.edit,
                         onClick = { showMenu = false; onEdit() }
                     )
                 }
                 if (onSaveToDownloads != null && !isCopyProtected) {
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(FluxIcons.SaveGallery, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                        text = {
-                            Text(
-                                when (message.media) {
-                                    is MessageMediaUi.Photo,
-                                    is MessageMediaUi.Video,
-                                    is MessageMediaUi.VideoNote -> "Сохранить в Галерею"
-                                    else -> "Сохранить в Загрузки"
-                                }
-                            )
+                    CompactMenuAction(
+                        icon = FluxIcons.SaveGallery,
+                        label = when (message.media) {
+                            is MessageMediaUi.Photo,
+                            is MessageMediaUi.Video,
+                            is MessageMediaUi.VideoNote -> "Сохранить в Галерею"
+                            else -> "Сохранить в Загрузки"
                         },
                         onClick = { showMenu = false; onSaveToDownloads() }
                     )
                 }
                 if (onSaveFileAs != null && !isCopyProtected) {
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(FluxIcons.FileDoc, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                        text = { Text("Сохранить как…") },
+                    CompactMenuAction(
+                        icon = FluxIcons.FileDoc,
+                        label = "Сохранить как…",
                         onClick = { showMenu = false; onSaveFileAs() }
                     )
                 }
                 if (!isCopyProtected) {
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(FluxIcons.Forward, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                        text = { Text(strings.forward) },
+                    CompactMenuAction(
+                        icon = FluxIcons.Forward,
+                        label = strings.forward,
                         onClick = { showMenu = false; onForward() }
                     )
                 } else {
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(FluxIcons.Lock, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                        text = { Text("Копирование запрещено", color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                    CompactMenuAction(
+                        icon = FluxIcons.Lock,
+                        label = "Копирование запрещено",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         enabled = false,
                         onClick = {}
                     )
                 }
-                DropdownMenuItem(
-                    leadingIcon = { Icon(FluxIcons.Pin, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                    text = { Text(if (message.isPinned) strings.unpin else strings.pin) },
+                CompactMenuAction(
+                    icon = FluxIcons.Pin,
+                    label = if (message.isPinned) strings.unpin else strings.pin,
                     onClick = { showMenu = false; onPin() }
                 )
                 if (message.isOutgoing || isCurrentUserOwner) {
                     HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 4.dp),
+                        modifier = Modifier.padding(vertical = 2.dp),
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f)
                     )
                 }
                 if (message.isOutgoing) {
-                    DropdownMenuItem(
-                        leadingIcon = {
-                            Icon(
-                                FluxIcons.Delete,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        },
-                        text = { Text(strings.deleteForAll, color = MaterialTheme.colorScheme.error) },
+                    CompactMenuAction(
+                        icon = FluxIcons.Delete,
+                        label = strings.deleteForAll,
+                        tint = MaterialTheme.colorScheme.error,
                         onClick = { showMenu = false; onDelete(true) }
                     )
                 }
                 if (isCurrentUserOwner) {
-                    DropdownMenuItem(
-                        leadingIcon = {
-                            Icon(
-                                FluxIcons.Delete,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        },
-                        text = {
-                            Text(
-                                "Удалить для Флакса",
-                                color = MaterialTheme.colorScheme.error,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        },
+                    CompactMenuAction(
+                        icon = FluxIcons.Delete,
+                        label = "Удалить для Флакса",
+                        tint = MaterialTheme.colorScheme.error,
+                        bold = true,
                         onClick = { showMenu = false; onDeleteForFlux() }
                     )
                 }

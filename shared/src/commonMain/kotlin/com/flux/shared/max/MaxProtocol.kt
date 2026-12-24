@@ -411,6 +411,7 @@ object MaxOpcode {
     const val MSG_TYPING = 65
     const val MSG_DELETE = 66
     const val MSG_EDIT = 67
+    const val MSG_GET = 71
     const val MSG_SEARCH = 73
     const val CHAT_SUBSCRIBE = 75
     const val CHAT_MEMBERS_UPDATE = 77

@@ -439,30 +439,35 @@ fun FluxEdgeRail(
                     )
                     val step = 26.dp.toPx()
                     val strokeW = step * 0.42f
+                    val slope = 0.85f
                     val pad = strokeW * 1.5f
                     val primaryStripeColor = stripePrimary.copy(alpha = if (dark) 0.34f else 0.36f)
                     val secondaryStripeColor = stripeSecondary.copy(alpha = if (dark) 0.22f else 0.26f)
-                    val lineX = if (isLeftEdge) w - 1.dp.toPx() else 1.dp.toPx()
+                    val innerBorderX = if (isLeftEdge) w - 1.dp.toPx() else 1.dp.toPx()
                     val borderStroke = 1.6.dp.toPx()
+                    // Phase-align stripes across the seam where Page 0's right rail (x = w) meets Page 1's left rail (x = 0).
+                    // Line equation: Y(x) = y0 + slope * (phaseX + x) -> at seam, left side has phaseX=0, x=w => y0 + slope*w;
+                    // right side has phaseX=w, x=0 => y0 + slope*w. Exact 0px continuity & identical stripe parity!
+                    val phaseX = if (isLeftEdge) w else 0f
+                    val kMin = kotlin.math.floor((-(slope * (w * 2f + pad)) - pad) / step).toInt() - 1
+                    val kMax = kotlin.math.ceil((h + slope * (w + pad) + pad) / step).toInt() + 1
                     onDrawBehind {
                         drawRect(brush = bgBrush)
-                        var y = -w - pad
-                        var idx = 0
-                        while (y < h + w + pad) {
+                        for (k in kMin..kMax) {
+                            val y0 = k * step
+                            val isPrimary = (k and 1) == 0
                             drawLine(
-                                color = if (idx % 2 == 0) primaryStripeColor else secondaryStripeColor,
-                                start = Offset(-pad, y - pad * 0.5f),
-                                end = Offset(w + pad, y + w * 0.85f + pad * 0.5f),
+                                color = if (isPrimary) primaryStripeColor else secondaryStripeColor,
+                                start = Offset(-pad, y0 + slope * (phaseX - pad)),
+                                end = Offset(w + pad, y0 + slope * (phaseX + w + pad)),
                                 strokeWidth = strokeW,
                                 cap = StrokeCap.Butt
                             )
-                            y += step
-                            idx++
                         }
                         drawLine(
                             color = accentBorder,
-                            start = Offset(lineX, 0f),
-                            end = Offset(lineX, h),
+                            start = Offset(innerBorderX, 0f),
+                            end = Offset(innerBorderX, h),
                             strokeWidth = borderStroke
                         )
                     }

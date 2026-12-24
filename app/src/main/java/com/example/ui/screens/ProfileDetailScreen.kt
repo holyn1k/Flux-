@@ -161,6 +161,8 @@ fun ProfileDetailScreen(
     onShowToast: (String) -> Unit,
     onSubscribeChannel: ((Long, String) -> Unit)? = null,
     onUnsubscribeChannel: ((Long) -> Unit)? = null,
+    onFetchChatMedia: (suspend (Long, String) -> List<com.example.data.SharedMediaItemUi>)? = null,
+    onOpenMediaMessage: ((Long, Long) -> Unit)? = null,
     initialUserId: Long = 0L
 ) {
     val badgesSnap by FluxBadgesService.snapshot.collectAsState()
@@ -186,6 +188,11 @@ fun ProfileDetailScreen(
     var showProfileMoreMenu by remember { mutableStateOf(false) }
     var availableContacts by remember { mutableStateOf<List<com.example.data.UserProfileUi>>(emptyList()) }
     var pendingCallArgs by remember { mutableStateOf<Pair<Long, Boolean>?>(null) }
+    var selectedProfileTab by remember(chatId, initialUserId) { mutableStateOf("MEDIA") }
+    var sharedMediaItems by remember(chatId, initialUserId) { mutableStateOf<List<com.example.data.SharedMediaItemUi>>(emptyList()) }
+    var sharedMediaLoading by remember(chatId, initialUserId) { mutableStateOf(false) }
+    var mediaTabLoadedKey by remember(chatId, initialUserId) { mutableStateOf("") }
+    var fullscreenMediaUrl by remember { mutableStateOf<String?>(null) }
     val profileListState = rememberLazyListState()
 
     // Auto-collapse expanded hero photo smoothly when scrolling down into details
@@ -249,6 +256,32 @@ fun ProfileDetailScreen(
 
     LaunchedEffect(chatId, initialUserId) {
         reload()
+    }
+
+    val effectiveMediaChatId = chatProfile?.chatId?.takeIf { it != 0L } ?: chatId
+    LaunchedEffect(effectiveMediaChatId, selectedProfileTab, onFetchChatMedia != null) {
+        val fetcher = onFetchChatMedia ?: return@LaunchedEffect
+        if (effectiveMediaChatId == 0L) return@LaunchedEffect
+        if (selectedProfileTab !in setOf("MEDIA", "FILES", "VOICE", "LINKS")) return@LaunchedEffect
+        val key = "${effectiveMediaChatId}_$selectedProfileTab"
+        if (mediaTabLoadedKey == key) return@LaunchedEffect
+        sharedMediaLoading = true
+        val fetched = runCatching {
+            when (selectedProfileTab) {
+                "MEDIA" -> {
+                    val photos = fetcher(effectiveMediaChatId, "PHOTO")
+                    val videos = fetcher(effectiveMediaChatId, "VIDEO")
+                    (photos + videos).distinctBy { it.messageId }.sortedByDescending { it.timestamp }
+                }
+                "FILES" -> fetcher(effectiveMediaChatId, "FILE")
+                "VOICE" -> fetcher(effectiveMediaChatId, "AUDIO")
+                "LINKS" -> fetcher(effectiveMediaChatId, "SHARE")
+                else -> emptyList()
+            }
+        }.getOrDefault(emptyList())
+        sharedMediaItems = fetched
+        mediaTabLoadedKey = key
+        sharedMediaLoading = false
     }
 
     Scaffold(
@@ -928,221 +961,499 @@ fun ProfileDetailScreen(
                 }
             }
 
-            // Common Groups for users, Members for groups
-            if (up != null) {
-                item {
-                    Text(
-                        text = "${strings.commonGroups} (${commonGroups.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    )
+            // Unified Telegram-style Profile Tabs: Media, Files, Voice, Links, Common Groups / Members
+            val showMembersTab = cp != null && (
+                cp.kind == ChatKind.GROUP ||
+                    cp.kind == ChatKind.SUPERGROUP ||
+                    (cp.kind == ChatKind.CHANNEL && (cp.canEditInfo || members.isNotEmpty())) ||
+                    members.isNotEmpty()
+                )
+            val profileTabs = buildList {
+                if (showMembersTab) add("MEMBERS" to "${strings.members} (${members.size})")
+                if (onFetchChatMedia != null && effectiveMediaChatId != 0L) {
+                    add("MEDIA" to "Медиа")
+                    add("FILES" to "Файлы")
+                    add("VOICE" to "Голосовые")
+                    add("LINKS" to "Ссылки")
                 }
-                if (commonGroups.isEmpty()) {
-                    item {
-                        Text(
-                            text = "Нет общих групп",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                        )
-                    }
-                } else {
-                    items(commonGroups, key = { it.id }) { grp ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onOpenChat(grp.id) }
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FluxAvatar(title = grp.title, localPath = grp.avatarLocalPath, size = 44.dp)
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Text(grp.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-            } else if (cp != null && (cp.kind == ChatKind.GROUP || cp.kind == ChatKind.SUPERGROUP || (cp.kind == ChatKind.CHANNEL && (cp.canEditInfo || members.isNotEmpty())) || members.isNotEmpty())) {
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                if (up != null) add("GROUPS" to "${strings.commonGroups} (${commonGroups.size})")
+            }
+            val activeTabKey = if (profileTabs.any { it.first == selectedProfileTab }) {
+                selectedProfileTab
+            } else {
+                profileTabs.firstOrNull()?.first ?: "MEDIA"
+            }
+
+            if (profileTabs.isNotEmpty()) {
+                item(key = "profile_tabs_bar") {
+                    androidx.compose.foundation.lazy.LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "${strings.members} (${members.size})",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (cp.canEditInfo || cp.kind != ChatKind.CHANNEL) {
-                                TextButton(
-                                    onClick = {
-                                        showAddMemberDialog = true
-                                        scope.launch { availableContacts = onFetchContacts() }
-                                    },
-                                    modifier = Modifier.testTag("profile_add_member_button")
-                                ) {
-                                    Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Добавить")
-                                }
-                            }
-                            TextButton(
-                                onClick = { scope.launch { reload() } },
-                                modifier = Modifier.testTag("profile_refresh_members_button")
+                        items(profileTabs, key = { it.first }) { (tabKey, tabTitle) ->
+                            val isSel = activeTabKey == tabKey
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isSel) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+                                },
+                                border = if (isSel) null else BorderStroke(0.75.dp, glassBorder),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { selectedProfileTab = tabKey }
+                                    .testTag("profile_tab_${tabKey.lowercase()}")
                             ) {
-                                Text("Обновить")
+                                Text(
+                                    text = tabTitle,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (isSel) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                                )
                             }
                         }
                     }
                 }
-                if (loading && members.isEmpty()) {
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 16.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(28.dp))
+            }
+
+            when (activeTabKey) {
+                "MEDIA" -> {
+                    if (sharedMediaLoading) {
+                        item(key = "profile_media_loading") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 28.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                            }
+                        }
+                    } else if (sharedMediaItems.isEmpty()) {
+                        item(key = "profile_media_empty") {
+                            Text(
+                                text = "Общих фото и видео пока нет",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                            )
+                        }
+                    } else {
+                        val rows = sharedMediaItems.chunked(3)
+                        items(rows, key = { row -> row.first().messageId }) { rowItems ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                rowItems.forEach { mediaItem ->
+                                    val src = mediaItem.localPath?.takeIf { it.isNotBlank() } ?: mediaItem.remoteUrl
+                                    val isVid = mediaItem.type.equals("VIDEO", ignoreCase = true)
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(116.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                            .clickable {
+                                                if (!isVid && !src.isNullOrBlank()) {
+                                                    fullscreenMediaUrl = src
+                                                } else if (effectiveMediaChatId != 0L && mediaItem.messageId > 0L) {
+                                                    onOpenMediaMessage?.invoke(effectiveMediaChatId, mediaItem.messageId)
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (!src.isNullOrBlank()) {
+                                            coil.compose.AsyncImage(
+                                                model = src,
+                                                contentDescription = mediaItem.title.ifBlank { "Медиа" },
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = if (isVid) Icons.Rounded.Videocam else FluxIcons.Gallery,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(28.dp)
+                                            )
+                                        }
+                                        if (isVid) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = Color.Black.copy(alpha = 0.56f),
+                                                modifier = Modifier.align(Alignment.Center)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Videocam,
+                                                    contentDescription = "Видео",
+                                                    tint = Color.White,
+                                                    modifier = Modifier
+                                                        .padding(6.dp)
+                                                        .size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                repeat(3 - rowItems.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
                         }
                     }
-                } else if (members.isEmpty()) {
-                    item {
-                        Text(
-                            text = "Список участников пока не загружен. Нажмите «Обновить».",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                        )
-                    }
-                } else {
-                    items(members, key = { it.userId }) { m ->
-                        var memberMenuExpanded by remember(m.userId) { mutableStateOf(false) }
-                        val isOwnerRole = m.roleLabel.equals("OWNER", ignoreCase = true) || m.roleLabel.contains("Владелец", ignoreCase = true)
-                        val isAdminRole = m.roleLabel.isNotBlank()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    scope.launch {
-                                        val cid = onCreatePrivateChat(m.userId)
-                                        if (cid != null) onOpenChat(cid)
+                }
+
+                "FILES", "VOICE", "LINKS" -> {
+                    if (sharedMediaLoading) {
+                        item(key = "profile_list_media_loading") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 28.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                            }
+                        }
+                    } else if (sharedMediaItems.isEmpty()) {
+                        item(key = "profile_list_media_empty") {
+                            val emptyTxt = when (activeTabKey) {
+                                "FILES" -> "Общих файлов пока нет"
+                                "VOICE" -> "Голосовых и аудио пока нет"
+                                else -> "Общих ссылок пока нет"
+                            }
+                            Text(
+                                text = emptyTxt,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                            )
+                        }
+                    } else {
+                        items(sharedMediaItems, key = { it.messageId }) { item ->
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.62f),
+                                border = BorderStroke(0.6.dp, glassBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable {
+                                        if (effectiveMediaChatId != 0L && item.messageId > 0L) {
+                                            onOpenMediaMessage?.invoke(effectiveMediaChatId, item.messageId)
+                                        }
                                     }
-                                }
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FluxAvatar(title = m.displayName, localPath = m.avatarPath, size = 42.dp, isOnline = m.isOnline)
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
+                            ) {
                                 Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Text(m.displayName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                                    FluxBadge(
-                                        userId = m.userId,
-                                        displayName = m.displayName,
-                                        size = 16.dp
-                                    )
-                                }
-                            }
-                            if (m.roleLabel.isNotBlank()) {
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer
-                                ) {
-                                    Text(
-                                        text = m.roleLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
-                            if (cp.canEditInfo && !isOwnerRole) {
-                                Box {
-                                    IconButton(
-                                        onClick = { memberMenuExpanded = true }
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        modifier = Modifier.size(40.dp)
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.MoreVert,
-                                            contentDescription = "Управление участником",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(20.dp)
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = when (activeTabKey) {
+                                                    "FILES" -> FluxIcons.FileDoc
+                                                    "VOICE" -> Icons.Rounded.GraphicEq
+                                                    else -> Icons.Rounded.Link
+                                                },
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.title.ifBlank {
+                                                when (activeTabKey) {
+                                                    "FILES" -> "Документ"
+                                                    "VOICE" -> "Голосовое сообщение"
+                                                    else -> "Ссылка"
+                                                }
+                                            },
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (item.subtitle.isNotBlank()) {
+                                            Text(
+                                                text = item.subtitle,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    if (item.timestamp > 0) {
+                                        Text(
+                                            text = MaxUiHelpers.formatMessageTime(item.timestamp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    DropdownMenu(
-                                        expanded = memberMenuExpanded,
-                                        onDismissRequest = { memberMenuExpanded = false }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                "GROUPS" -> {
+                    if (loading && commonGroups.isEmpty()) {
+                        item(key = "common_groups_loading") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                            }
+                        }
+                    } else if (commonGroups.isEmpty()) {
+                        item(key = "common_groups_empty") {
+                            Text(
+                                text = "Нет общих групп",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                            )
+                        }
+                    } else {
+                        items(commonGroups, key = { it.id }) { grp ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenChat(grp.id) }
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FluxAvatar(title = grp.title, localPath = grp.avatarLocalPath, size = 44.dp)
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = grp.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (grp.memberCount > 0) {
+                                        Text(
+                                            text = "${grp.memberCount} участн.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                "MEMBERS" -> {
+                    if (cp != null) {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "${strings.members} (${members.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (cp.canEditInfo || cp.kind != ChatKind.CHANNEL) {
+                                        TextButton(
+                                            onClick = {
+                                                showAddMemberDialog = true
+                                                scope.launch { availableContacts = onFetchContacts() }
+                                            },
+                                            modifier = Modifier.testTag("profile_add_member_button")
+                                        ) {
+                                            Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Добавить")
+                                        }
+                                    }
+                                    TextButton(
+                                        onClick = { scope.launch { reload() } },
+                                        modifier = Modifier.testTag("profile_refresh_members_button")
                                     ) {
-                                        DropdownMenuItem(
-                                            text = { Text("Настроить права админа") },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.AdminPanelSettings,
-                                                    contentDescription = null
-                                                )
-                                            },
-                                            onClick = {
-                                                memberMenuExpanded = false
-                                                editingAdminMember = m
+                                        Text("Обновить")
+                                    }
+                                }
+                            }
+                        }
+                        if (loading && members.isEmpty()) {
+                            item {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 16.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                                }
+                            }
+                        } else if (members.isEmpty()) {
+                            item {
+                                Text(
+                                    text = "Список участников пока не загружен. Нажмите «Обновить».",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                )
+                            }
+                        } else {
+                            items(members, key = { it.userId }) { m ->
+                                var memberMenuExpanded by remember(m.userId) { mutableStateOf(false) }
+                                val isOwnerRole = m.roleLabel.equals("OWNER", ignoreCase = true) || m.roleLabel.contains("Владелец", ignoreCase = true)
+                                val isAdminRole = m.roleLabel.isNotBlank()
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            scope.launch {
+                                                val cid = onCreatePrivateChat(m.userId)
+                                                if (cid != null) onOpenChat(cid)
                                             }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text(if (isAdminRole) "Снять права админа" else "Быстро назначить админом") },
-                                            leadingIcon = {
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    FluxAvatar(title = m.displayName, localPath = m.avatarPath, size = 42.dp, isOnline = m.isOnline)
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Text(m.displayName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                            FluxBadge(
+                                                userId = m.userId,
+                                                displayName = m.displayName,
+                                                size = 16.dp
+                                            )
+                                        }
+                                    }
+                                    if (m.roleLabel.isNotBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer
+                                        ) {
+                                            Text(
+                                                text = m.roleLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                    if (cp.canEditInfo && !isOwnerRole) {
+                                        Box {
+                                            IconButton(
+                                                onClick = { memberMenuExpanded = true }
+                                            ) {
                                                 Icon(
-                                                    imageVector = if (isAdminRole) Icons.Rounded.RemoveModerator else Icons.Rounded.AdminPanelSettings,
-                                                    contentDescription = null
+                                                    imageVector = Icons.Rounded.MoreVert,
+                                                    contentDescription = "Управление участником",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(20.dp)
                                                 )
-                                            },
-                                            onClick = {
-                                                memberMenuExpanded = false
-                                                val promote = !isAdminRole
-                                                onSetChatMemberAdmin(chatId, m.userId, promote)
-                                                members = members.map {
-                                                    if (it.userId == m.userId) it.copy(roleLabel = if (promote) "Админ" else "") else it
-                                                }
-                                                onShowToast(if (promote) "Назначен администратором" else "Права администратора сняты")
                                             }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Заблокировать в чате", color = MaterialTheme.colorScheme.error) },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Block,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.error
+                                            DropdownMenu(
+                                                expanded = memberMenuExpanded,
+                                                onDismissRequest = { memberMenuExpanded = false }
+                                            ) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Настроить права админа") },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.AdminPanelSettings,
+                                                            contentDescription = null
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        memberMenuExpanded = false
+                                                        editingAdminMember = m
+                                                    }
                                                 )
-                                            },
-                                            onClick = {
-                                                memberMenuExpanded = false
-                                                scope.launch {
-                                                    onBanChatMember(chatId, m.userId, true)
-                                                    members = members.filterNot { it.userId == m.userId }
-                                                }
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Удалить участника", color = MaterialTheme.colorScheme.error) },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.PersonRemove,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.error
+                                                DropdownMenuItem(
+                                                    text = { Text(if (isAdminRole) "Снять права админа" else "Быстро назначить админом") },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = if (isAdminRole) Icons.Rounded.RemoveModerator else Icons.Rounded.AdminPanelSettings,
+                                                            contentDescription = null
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        memberMenuExpanded = false
+                                                        val promote = !isAdminRole
+                                                        onSetChatMemberAdmin(chatId, m.userId, promote)
+                                                        members = members.map {
+                                                            if (it.userId == m.userId) it.copy(roleLabel = if (promote) "Админ" else "") else it
+                                                        }
+                                                        onShowToast(if (promote) "Назначен администратором" else "Права администратора сняты")
+                                                    }
                                                 )
-                                            },
-                                            onClick = {
-                                                memberMenuExpanded = false
-                                                onRemoveChatMember(chatId, m.userId)
-                                                members = members.filterNot { it.userId == m.userId }
-                                                onShowToast("Участник удалён")
+                                                DropdownMenuItem(
+                                                    text = { Text("Заблокировать в чате", color = MaterialTheme.colorScheme.error) },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Block,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.error
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        memberMenuExpanded = false
+                                                        scope.launch {
+                                                            onBanChatMember(chatId, m.userId, true)
+                                                            members = members.filterNot { it.userId == m.userId }
+                                                        }
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Удалить участника", color = MaterialTheme.colorScheme.error) },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.PersonRemove,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.error
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        memberMenuExpanded = false
+                                                        onRemoveChatMember(chatId, m.userId)
+                                                        members = members.filterNot { it.userId == m.userId }
+                                                        onShowToast("Участник удалён")
+                                                    }
+                                                )
                                             }
-                                        )
+                                        }
                                     }
                                 }
                             }
@@ -1152,6 +1463,49 @@ fun ProfileDetailScreen(
             }
         }
         }
+
+            // Fullscreen preview dialog for tapped shared photo directly inside Profile
+            fullscreenMediaUrl?.let { photoSrc ->
+                Dialog(
+                    onDismissRequest = { fullscreenMediaUrl = null },
+                    properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        coil.compose.AsyncImage(
+                            model = photoSrc,
+                            contentDescription = "Фото",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .statusBarsPadding()
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    scope.launch {
+                                        val ok = onSavePhoto(photoSrc)
+                                        onShowToast(if (ok) "Сохранено в галерею" else "Не удалось сохранить")
+                                    }
+                                }
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = "Сохранить", tint = Color.White)
+                            }
+                            IconButton(onClick = { fullscreenMediaUrl = null }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Закрыть", tint = Color.White)
+                            }
+                        }
+                    }
+                }
+            }
 
             // Floating Liquid-Glass Top Header (Back + More with frosted menu — Screenshots 2, 3, 6)
             Row(

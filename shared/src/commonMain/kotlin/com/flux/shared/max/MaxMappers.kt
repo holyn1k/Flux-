@@ -302,10 +302,17 @@ object MaxMappers {
                 ?: peerUser?.webAppUrl
         )
 
+        val parsedPinnedMessage = obj.obj("pinnedMessage")?.let { pm ->
+            parseMessage(pm, id, myUserId, usersById)?.copy(isPinned = true)
+        } ?: obj.arr("pinnedMessages")
+            ?.mapNotNull { it.asObjOrNull()?.let { pm -> parseMessage(pm, id, myUserId, usersById)?.copy(isPinned = true) } }
+            ?.lastOrNull()
+
         val pinnedMessageId = (
-            obj.obj("pinnedMessage")?.let { pm ->
-                pm.longOrNull("id") ?: pm.str("id")?.toLongOrNull()
-            }
+            parsedPinnedMessage?.id
+                ?: obj.obj("pinnedMessage")?.let { pm ->
+                    pm.longOrNull("id") ?: pm.str("id")?.toLongOrNull()
+                }
                 ?: obj.longOrNull("pinnedMessageId")
                 ?: obj.str("pinnedMessageId")?.toLongOrNull()
                 ?: obj.longOrNull("pinnedMsgId")
@@ -473,7 +480,8 @@ object MaxMappers {
             noForwards = noForwards,
             isSubscribed = isSubscribed,
             lastMessageThumbUrl = extractPreviewThumbUrl(parsedLastMsg),
-            pinnedMessageIds = pinnedMessageIds
+            pinnedMessageIds = pinnedMessageIds,
+            pinnedMessage = parsedPinnedMessage
         )
     }
 
@@ -1299,26 +1307,30 @@ object MaxMappers {
                                     ?: bObj.longOrNull("webAppId")
                                     ?: bObj.longOrNull("contactId")
                                     ?: bObj.longOrNull("appId")
+                                    ?: bObj.longOrNull("userId")
                                     ?: webAppObj?.longOrNull("botId")
                                     ?: webAppObj?.longOrNull("id")
                                     ?: webAppObj?.longOrNull("contactId")
                                     ?: 0L
-                                val urlStartApp = resolvedUrl
-                                    .substringAfter("?", "")
-                                    .substringBefore("#")
-                                    .split("&")
+                                val urlStartApp = (
+                                    resolvedUrl.substringAfter("?", "").substringBefore("#").split("&") +
+                                        resolvedUrl.substringAfter("#", "").split("&")
+                                    )
                                     .firstOrNull { p ->
                                         p.startsWith("startapp=", ignoreCase = true) ||
-                                            p.startsWith("startApp=", ignoreCase = true)
+                                            p.startsWith("startApp=", ignoreCase = true) ||
+                                            p.startsWith("start_param=", ignoreCase = true) ||
+                                            p.startsWith("startParam=", ignoreCase = true) ||
+                                            p.startsWith("start=", ignoreCase = true) ||
+                                            p.startsWith("tgWebAppStartParam=", ignoreCase = true) ||
+                                            p.startsWith("webAppStartParam=", ignoreCase = true)
                                     }
                                     ?.substringAfter("=")
                                     .orEmpty()
-                                val resolvedStartParam = bObj.str("startParam")
-                                    ?: bObj.str("startapp")
-                                    ?: webAppObj?.str("startParam")
-                                    ?: urlStartApp
                                 val isMaxStartAppLink = resolvedUrl.contains("max.ru/", ignoreCase = true) &&
-                                    (resolvedUrl.contains("startapp", ignoreCase = true) || resolvedUrl.contains("/app", ignoreCase = true))
+                                    (resolvedUrl.contains("startapp", ignoreCase = true) ||
+                                        resolvedUrl.contains("start=", ignoreCase = true) ||
+                                        resolvedUrl.contains("/app", ignoreCase = true))
                                 val normalizedType = when {
                                     rawType in setOf("WEB_APP", "WEBAPP", "OPEN_APP", "MINI_APP", "APP", "QUICK_APP") -> "WEB_APP"
                                     rawType == "CALLBACK" && webAppObj == null && bObj.str("webAppUrl") == null && !isMaxStartAppLink -> "CALLBACK"
@@ -1327,6 +1339,21 @@ object MaxMappers {
                                     rawType in setOf("URL", "LINK") -> "URL"
                                     resolvedUrl.isNotBlank() && resolvedPayload.isBlank() -> "URL"
                                     else -> rawType
+                                }
+                                val explicitStartParam = bObj.str("startParam")
+                                    ?: bObj.str("startApp")
+                                    ?: bObj.str("startapp")
+                                    ?: bObj.str("start_param")
+                                    ?: bObj.str("appParam")
+                                    ?: bObj.str("webAppStartParam")
+                                    ?: bObj.str("start")
+                                    ?: webAppObj?.str("startParam")
+                                    ?: webAppObj?.str("startApp")
+                                    ?: webAppObj?.str("startapp")
+                                    ?: webAppObj?.str("payload")
+                                    ?: urlStartApp
+                                val resolvedStartParam = explicitStartParam.ifBlank {
+                                    if (normalizedType == "WEB_APP" && resolvedPayload.isNotBlank()) resolvedPayload else ""
                                 }
                                 MaxInlineButton(
                                     text = text,
