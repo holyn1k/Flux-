@@ -334,6 +334,7 @@ fun ChatDetailScreen(
     onWatchChat: (Long) -> Unit,
     onCloseChatWatch: (Long) -> Unit,
     onLoadOlder: (Long, Long) -> Unit,
+    onLoadMessagesAround: suspend (Long, Long, Long) -> Boolean = { _, _, _ -> false },
     onMarkVisible: (Long, List<Long>) -> Unit,
     onTyping: (Long) -> Unit,
     onTypingAction: (Long, String) -> Unit = { cid, _ -> onTyping(cid) },
@@ -940,9 +941,17 @@ fun ChatDetailScreen(
             }
         } else {
             pendingJumpMessageId = targetId
-            val oldestId = reversedMessages.lastOrNull()?.id
-            if (oldestId != null) {
-                onLoadOlder(chatId, oldestId)
+            val targetTsMs = pinnedMessages.firstOrNull { it.id == targetId }?.let {
+                it.timestampMs.takeIf { ts -> ts > 0L } ?: (it.timestamp * 1000L)
+            } ?: 0L
+            scope.launch {
+                val loadedAround = runCatching { onLoadMessagesAround(chatId, targetId, targetTsMs) }.getOrDefault(false)
+                if (!loadedAround) {
+                    val oldestId = reversedMessages.lastOrNull()?.id
+                    if (oldestId != null) {
+                        onLoadOlder(chatId, oldestId)
+                    }
+                }
             }
         }
     }

@@ -386,47 +386,46 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             max.incomingMessageAlerts.collect { msg ->
                 val curPrefs = prefsRepo.preferencesFlow.first()
                 if (!curPrefs.notificationsMasterEnabled) return@collect
-                // When foreground service banner is active, MaxBackgroundService posts notifications
-                if (app.isUiInForeground || (curPrefs.backgroundSyncEnabled && curPrefs.showBackgroundNotification)) return@collect
+                // Only skip posting here if UI is in foreground OR MaxBackgroundService is actually running
+                if (app.isUiInForeground || com.example.notifications.MaxBackgroundService.isRunning.value) return@collect
                 val chat = max.chats.value.firstOrNull { it.id == msg.chatId }
-                if (chat != null && !chat.isMuted) {
-                    val isGroupOrChannel = chat.kind == MaxChatKind.GROUP || chat.kind == MaxChatKind.CHANNEL
-                    val scopeEnabled = when (chat.kind) {
-                        MaxChatKind.CHANNEL -> !curPrefs.notifChannelMuted
-                        MaxChatKind.GROUP -> !curPrefs.notifGroupMuted
-                        else -> !curPrefs.notifPrivateMuted
-                    }
-                    if (!scopeEnabled) return@collect
-                    val showPreview = when (chat.kind) {
-                        MaxChatKind.CHANNEL -> curPrefs.notifChannelPreview
-                        MaxChatKind.GROUP -> curPrefs.notifGroupPreview
-                        else -> curPrefs.notifPrivatePreview
-                    }
-                    val playSound = when (chat.kind) {
-                        MaxChatKind.CHANNEL -> curPrefs.notifChannelSound
-                        MaxChatKind.GROUP -> curPrefs.notifGroupSound
-                        else -> curPrefs.notifPrivateSound
-                    }
-                    val vibrate = when (chat.kind) {
-                        MaxChatKind.CHANNEL -> curPrefs.notifChannelVibrate
-                        MaxChatKind.GROUP -> curPrefs.notifGroupVibrate
-                        else -> curPrefs.notifPrivateVibrate
-                    }
-                    val rawNotificationText = com.flux.shared.max.MaxMappers.formatMessagePreview(msg)
-                        .ifBlank { "Новое сообщение" }
-                    FluxNotificationHelper.showIncomingMessage(
-                        context = app,
-                        chatId = msg.chatId,
-                        chatTitle = chat.title,
-                        senderName = msg.senderName,
-                        messageText = if (showPreview) rawNotificationText else "Новое сообщение",
-                        isGroupOrChannel = isGroupOrChannel,
-                        hideLockScreenPreview = curPrefs.privacyLockScreenHidePreview,
-                        playSound = playSound,
-                        vibrate = vibrate,
-                        showBadge = curPrefs.notifBadgeCount
-                    )
+                if (chat?.isMuted == true) return@collect
+                val isGroupOrChannel = chat?.kind == MaxChatKind.GROUP || chat?.kind == MaxChatKind.CHANNEL
+                val scopeEnabled = when (chat?.kind) {
+                    MaxChatKind.CHANNEL -> !curPrefs.notifChannelMuted
+                    MaxChatKind.GROUP -> !curPrefs.notifGroupMuted
+                    else -> !curPrefs.notifPrivateMuted
                 }
+                if (!scopeEnabled) return@collect
+                val showPreview = when (chat?.kind) {
+                    MaxChatKind.CHANNEL -> curPrefs.notifChannelPreview
+                    MaxChatKind.GROUP -> curPrefs.notifGroupPreview
+                    else -> curPrefs.notifPrivatePreview
+                }
+                val playSound = when (chat?.kind) {
+                    MaxChatKind.CHANNEL -> curPrefs.notifChannelSound
+                    MaxChatKind.GROUP -> curPrefs.notifGroupSound
+                    else -> curPrefs.notifPrivateSound
+                }
+                val vibrate = when (chat?.kind) {
+                    MaxChatKind.CHANNEL -> curPrefs.notifChannelVibrate
+                    MaxChatKind.GROUP -> curPrefs.notifGroupVibrate
+                    else -> curPrefs.notifPrivateVibrate
+                }
+                val rawNotificationText = com.flux.shared.max.MaxMappers.formatMessagePreview(msg)
+                    .ifBlank { "Новое сообщение" }
+                FluxNotificationHelper.showIncomingMessage(
+                    context = app,
+                    chatId = msg.chatId,
+                    chatTitle = chat?.title ?: msg.senderName,
+                    senderName = msg.senderName,
+                    messageText = if (showPreview) rawNotificationText else "Новое сообщение",
+                    isGroupOrChannel = isGroupOrChannel,
+                    hideLockScreenPreview = curPrefs.privacyLockScreenHidePreview,
+                    playSound = playSound,
+                    vibrate = vibrate,
+                    showBadge = curPrefs.notifBadgeCount
+                )
             }
         }
         viewModelScope.launch {
@@ -551,7 +550,8 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         val kind = when (resultChat.kind) {
             ChatKind.CHANNEL -> com.flux.shared.max.MaxChatKind.CHANNEL
             ChatKind.GROUP, ChatKind.SUPERGROUP -> com.flux.shared.max.MaxChatKind.GROUP
-            ChatKind.PRIVATE, ChatKind.SAVED_MESSAGES -> if (resultChat.isBot) com.flux.shared.max.MaxChatKind.BOT else com.flux.shared.max.MaxChatKind.DIALOG
+            ChatKind.SAVED_MESSAGES -> com.flux.shared.max.MaxChatKind.SAVED
+            ChatKind.PRIVATE -> if (resultChat.isBot) com.flux.shared.max.MaxChatKind.BOT else com.flux.shared.max.MaxChatKind.DIALOG
         }
         return max.openGlobalSearchChat(
             chatId = resultChat.id,
@@ -640,6 +640,9 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         val oldestMs = list.minOfOrNull { it.timestampSec }?.times(1000L) ?: System.currentTimeMillis()
         viewModelScope.launch { max.refreshChatHistory(chatId, oldestMs) }
     }
+
+    suspend fun loadMessagesAround(chatId: Long, targetMessageId: Long, targetTimestampMs: Long = 0L): Boolean =
+        max.loadMessagesAround(chatId, targetMessageId, targetTimestampMs)
 
     fun markMessagesVisible(chatId: Long, messageIds: List<Long>) {
         if (messageIds.isNotEmpty()) {
@@ -914,7 +917,9 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun pinMessage(chatId: Long, messageId: Long) {
-        val currentlyPinned = activeChatMessages.value[chatId]?.firstOrNull { it.id == messageId }?.isPinned == true
+        val currentlyPinned = max.isMessagePinned(chatId, messageId) ||
+            activeChatMessages.value[chatId]?.firstOrNull { it.id == messageId }?.isPinned == true ||
+            pinnedMessagesByChat.value[chatId]?.any { it.id == messageId } == true
         max.pinMessage(chatId, messageId, !currentlyPinned)
     }
 
@@ -1556,11 +1561,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun openPrivateChat(userId: Long): Long? =
         max.openOrCreateDialog(userId)
 
-    suspend fun openSavedMessages(): Long? {
-        val myId = max.currentUser.value?.id ?: return null
-        return max.chats.value.firstOrNull { it.kind == MaxChatKind.SAVED || it.peerUserId == myId }?.id
-            ?: max.openOrCreateDialog(myId)
-    }
+    suspend fun openSavedMessages(): Long = max.openSavedMessages()
 
     suspend fun createGroup(title: String, userIds: List<Long>): Long? {
         max.createGroupOrChannel(title, isChannel = false, memberIds = userIds)
@@ -3030,8 +3031,14 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         return Result.success(Unit)
     }
 
-    fun triggerInlineCallback(chatId: Long, messageId: Long, data: ByteArray, intent: String = "DEFAULT") {
-        max.sendBotCallbackWithIntent(chatId, messageId, data.decodeToString(), intent)
+    fun triggerInlineCallback(
+        chatId: Long,
+        messageId: Long,
+        data: ByteArray,
+        intent: String = "DEFAULT",
+        callbackId: String = ""
+    ) {
+        max.sendBotCallbackWithIntent(chatId, messageId, data.decodeToString(), intent, callbackId)
     }
 
     suspend fun openMiniApp(chatId: Long, botUserId: Long, url: String, startParam: String = ""): String? {

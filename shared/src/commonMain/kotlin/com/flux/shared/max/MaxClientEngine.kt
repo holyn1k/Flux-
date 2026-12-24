@@ -703,10 +703,23 @@ class MaxClientEngine {
     }
 
     private fun cachePinnedMessageForChat(chatId: Long, msg: MaxMessage) {
-        if (chatId == 0L || msg.id <= 0L) return
+        if (msg.id <= 0L) return
         val bucket = pinnedMessagesCacheByChat.getOrPut(chatId) { LinkedHashMap() }
         bucket[msg.id] = msg.copy(isPinned = true)
         rebuildPinnedMessagesFlowForChat(chatId)
+    }
+
+    private fun recordDiscoveredServerPinIds(chatId: Long, ids: List<Long>) {
+        if (ids.isEmpty()) return
+        val bucket = pinnedMessageIdsByChat.getOrPut(chatId) { mutableListOf() }
+        var changed = false
+        ids.forEach { pid ->
+            if (pid > 0L && pid !in bucket) {
+                bucket.add(pid)
+                changed = true
+            }
+        }
+        if (changed) savePinnedMessagesByChat()
     }
 
     private fun rebuildPinnedMessagesFlowForChat(chatId: Long) {
@@ -750,9 +763,9 @@ class MaxClientEngine {
         }
         hydratedPinnedChats.add(chatId)
 
-        val isChannelOrGroup = chat?.kind == MaxChatKind.CHANNEL || chat?.kind == MaxChatKind.GROUP
-        // Only query CHAT_INFO when pinned IDs are actually missing, or ONCE on first open of a channel/group
-        if (hasMissingPinnedId || (!alreadyHydrated && isChannelOrGroup && pinnedIds.isEmpty())) {
+        // Query CHAT_INFO once per session for EVERY opened chat (including Saved Messages, dialogs, groups & channels)
+        // so server-side pinnedMessages / pinnedMessageIds / pinnedMessage are always discovered.
+        if (!alreadyHydrated || hasMissingPinnedId) {
             val infoRes = runCatching {
                 sendRequest(
                     MaxOpcode.CHAT_INFO,
@@ -761,19 +774,17 @@ class MaxClientEngine {
             }.getOrNull()
             val cObj = infoRes?.arr("chats")?.firstOrNull()?.asObjOrNull() ?: infoRes?.obj("chat")
             if (cObj != null) {
+                val embeddedPins = MaxMappers.extractPinnedMessagesFromChatObject(cObj, chatId, myId, usersById)
+                embeddedPins.forEach { pm -> cachePinnedMessageForChat(chatId, pm) }
                 val parsedChat = MaxMappers.parseChat(cObj, myId, usersById)
                 if (parsedChat != null) {
-                    parsedChat.pinnedMessage?.let { pm ->
-                        cachePinnedMessageForChat(chatId, pm)
+                    val discoveredIds = buildList {
+                        parsedChat.pinnedMessageIds.forEach { if (it > 0L && it !in this) add(it) }
+                        embeddedPins.forEach { if (it.id > 0L && it.id !in this) add(it.id) }
+                        parsedChat.pinnedMessageId?.takeIf { it > 0L && it !in this }?.let { add(it) }
                     }
-                    cObj.arr("pinnedMessages")?.forEach { el ->
-                        el.asObjOrNull()?.let { pmObj ->
-                            MaxMappers.parseMessage(pmObj, chatId, myId, usersById)?.let { pm ->
-                                cachePinnedMessageForChat(chatId, pm)
-                            }
-                        }
-                    }
-                    if (parsedChat.pinnedMessageId != null || parsedChat.pinnedMessageIds.isNotEmpty()) {
+                    if (discoveredIds.isNotEmpty()) {
+                        recordDiscoveredServerPinIds(chatId, discoveredIds)
                         upsertChat(adjustChatUnreadForLocalReadState(parsedChat))
                     }
                 }
@@ -785,7 +796,8 @@ class MaxClientEngine {
         val cachedIds = pinnedMessagesCacheByChat[chatId]?.keys.orEmpty()
         val stillMissing = pinnedIds.filter { it > 0L && it !in liveIds && it !in cachedIds }
         if (stillMissing.isNotEmpty()) {
-            val res = runCatching {
+            var fetched = 0
+            val resLong = runCatching {
                 sendRequest(
                     MaxOpcode.MSG_GET,
                     buildJsonObject {
@@ -794,15 +806,111 @@ class MaxClientEngine {
                     }
                 ).getOrNull()
             }.getOrNull()
-            res?.arr("messages")?.forEach { el ->
+            resLong?.arr("messages")?.forEach { el ->
                 el.asObjOrNull()?.let { mObj ->
                     MaxMappers.parseMessage(mObj, chatId, myId, usersById)?.let { pm ->
                         cachePinnedMessageForChat(chatId, pm)
+                        fetched++
+                    }
+                }
+            }
+            // Retry with stringified messageIds if MAX server expected string IDs
+            if (fetched == 0) {
+                val resStr = runCatching {
+                    sendRequest(
+                        MaxOpcode.MSG_GET,
+                        buildJsonObject {
+                            put("chatId", JsonPrimitive(chatId))
+                            put("messageIds", buildJsonArray { stillMissing.forEach { add(JsonPrimitive(it.toString())) } })
+                        }
+                    ).getOrNull()
+                }.getOrNull()
+                resStr?.arr("messages")?.forEach { el ->
+                    el.asObjOrNull()?.let { mObj ->
+                        MaxMappers.parseMessage(mObj, chatId, myId, usersById)?.let { pm ->
+                            cachePinnedMessageForChat(chatId, pm)
+                        }
                     }
                 }
             }
         }
         rebuildPinnedMessagesFlowForChat(chatId)
+    }
+
+    suspend fun loadMessagesAround(chatId: Long, targetMessageId: Long, targetTimestampMs: Long = 0L): Boolean {
+        if (targetMessageId <= 0L) return false
+        val currentList = _messagesByChat.value[chatId].orEmpty()
+        if (currentList.any { it.id == targetMessageId }) return true
+        if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) return false
+
+        val myId = _currentUser.value?.id ?: 0L
+        var anchorMs = targetTimestampMs.takeIf { it > 0L }
+            ?: pinnedMessagesCacheByChat[chatId]?.get(targetMessageId)?.let {
+                it.timestampMs.takeIf { ts -> ts > 0L } ?: (it.timestampSec * 1000L)
+            }
+            ?: 0L
+
+        var directMsg: MaxMessage? = pinnedMessagesCacheByChat[chatId]?.get(targetMessageId)
+        if (anchorMs <= 0L) {
+            val msgRes = runCatching {
+                sendRequest(
+                    MaxOpcode.MSG_GET,
+                    buildJsonObject {
+                        put("chatId", JsonPrimitive(chatId))
+                        put("messageIds", buildJsonArray { add(JsonPrimitive(targetMessageId)) })
+                    }
+                ).getOrNull()
+            }.getOrNull()
+            val parsedDirect = msgRes?.arr("messages")?.firstOrNull()?.asObjOrNull()?.let {
+                MaxMappers.parseMessage(it, chatId, myId, usersById)
+            }
+            if (parsedDirect != null) {
+                directMsg = parsedDirect
+                anchorMs = parsedDirect.timestampMs.takeIf { ts -> ts > 0L } ?: (parsedDirect.timestampSec * 1000L)
+            }
+        }
+
+        if (anchorMs > 0L) {
+            val histRes = runCatching {
+                sendRequest(
+                    MaxOpcode.CHAT_HISTORY,
+                    buildJsonObject {
+                        put("chatId", JsonPrimitive(chatId))
+                        put("from", JsonPrimitive(anchorMs))
+                        put("forward", JsonPrimitive(25))
+                        put("backward", JsonPrimitive(25))
+                        put("getMessages", JsonPrimitive(true))
+                    }
+                ).getOrNull()
+            }.getOrNull()
+            val fetchedMsgs = histRes?.arr("messages")?.mapNotNull { el ->
+                val mObj = el.asObjOrNull() ?: return@mapNotNull null
+                if (MaxMappers.isMessageRemovedStatus(mObj)) return@mapNotNull null
+                MaxMappers.parseMessage(mObj, chatId, myId, usersById)
+            }.orEmpty()
+            val byId = LinkedHashMap<Long, MaxMessage>()
+            _messagesByChat.value[chatId].orEmpty().forEach { byId[it.id] = it }
+            fetchedMsgs.forEach { byId[it.id] = it }
+            if (directMsg != null && !byId.containsKey(directMsg.id)) {
+                byId[directMsg.id] = directMsg
+            }
+            val pinnedSet = effectivePinnedIdsForChat(chatId).toSet()
+            val merged = byId.values
+                .map { m ->
+                    val isP = m.isPinned || (m.id in pinnedSet)
+                    if (isP) {
+                        pinnedMessagesCacheByChat.getOrPut(chatId) { LinkedHashMap() }[m.id] = m.copy(isPinned = true)
+                    }
+                    m.copy(isPinned = isP)
+                }
+                .sortedBy { it.timestampMs.takeIf { ts -> ts > 0L } ?: (it.timestampSec * 1000L) }
+            val map = _messagesByChat.value.toMutableMap()
+            map[chatId] = merged
+            _messagesByChat.value = map
+            rebuildPinnedMessagesFlowForChat(chatId)
+            return merged.any { it.id == targetMessageId }
+        }
+        return false
     }
 
     private fun effectiveLastSeenSec(userId: Long, serverSeenSec: Long): Long {
@@ -930,24 +1038,29 @@ class MaxClientEngine {
         // Foreground heartbeat & sync loops already maintain the connection; avoid duplicate pings
         if (isAppInForeground && isSocketOpen && handshakeCompleted) return
         scope.launch {
+            val nowMs = platformEpochMillis()
             if (!isSocketOpen && !isConnecting) {
                 reconnectAttempt = 0
                 connectSocket()
             } else if (isSocketOpen && handshakeCompleted) {
-                val idleMs = if (lastFrameReceivedMs > 0L) platformEpochMillis() - lastFrameReceivedMs else 0L
-                if (idleMs < 35_000L) return@launch
-                val res = sendRequest(
-                    MaxOpcode.PING,
-                    buildJsonObject { put("interactive", JsonPrimitive(false)) }
-                )
-                if (res.isFailure) {
-                    val afterIdleMs = if (lastFrameReceivedMs > 0L) platformEpochMillis() - lastFrameReceivedMs else 100_000L
-                    if (afterIdleMs > 100_000L && isSocketOpen) {
-                        closeActiveSockets()
-                        handleDisconnect("background watchdog ping failed")
+                val idleMs = if (lastFrameReceivedMs > 0L) nowMs - lastFrameReceivedMs else 0L
+                if (idleMs >= 30_000L) {
+                    val res = sendRequest(
+                        MaxOpcode.PING,
+                        buildJsonObject { put("interactive", JsonPrimitive(false)) }
+                    )
+                    if (res.isFailure) {
+                        val afterIdleMs = if (lastFrameReceivedMs > 0L) platformEpochMillis() - lastFrameReceivedMs else 100_000L
+                        if (afterIdleMs > 100_000L && isSocketOpen) {
+                            closeActiveSockets()
+                            handleDisconnect("background watchdog ping failed")
+                        }
+                        return@launch
                     }
-                } else if (!isAppInForeground && _authStage.value == MaxAuthStage.Ready) {
-                    runCatching { refreshChats() }
+                }
+                if (!isAppInForeground && _authStage.value == MaxAuthStage.Ready && (nowMs - lastChatListBgSyncMs) >= 55_000L) {
+                    lastChatListBgSyncMs = nowMs
+                    runCatching { performRealtimeDeltaSync(reason = "bg_keepalive") }
                 }
             }
         }
@@ -1811,7 +1924,7 @@ class MaxClientEngine {
     private fun saveCachedSnapshot() {
         val snap = MaxCachedSnapshot(
             me = _currentUser.value,
-            chats = _chats.value.filter { it.isSubscribed }.take(60),
+            chats = _chats.value.filter { it.isSubscribed || it.kind == MaxChatKind.SAVED }.take(400),
             folders = _folders.value
         )
         runCatching {
@@ -2417,7 +2530,7 @@ class MaxClientEngine {
     }
 
     private suspend fun refreshSingleChatReadMarks(chatId: Long) {
-        if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated || chatId == 0L) return
+        if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) return
         val res = sendRequest(
             MaxOpcode.CHAT_INFO,
             buildJsonObject {
@@ -3351,11 +3464,28 @@ class MaxClientEngine {
                             if (newerThanLast.isNotEmpty()) {
                                 retainOrRemoveDeletedMessages(chatId, newerThanLast.map { it.id }.toSet())
                             }
+                            val prevSeenId = lastSeenChatMsgId[chatId] ?: _chats.value.firstOrNull { it.id == chatId }?.lastMessageId ?: 0L
                             if (prevMsgs.none { it.id == parsedLast.id }) {
                                 upsertMessage(chatId, parsedLast)
                                 scheduleSaveRecentMessages()
                                 if (chatId == openChatId) {
                                     lastOpenChatPushMs = nowMs
+                                }
+                            }
+                            if (!parsedLast.isOutgoing && parsedLast.id > prevSeenId) {
+                                lastSeenChatMsgId[chatId] = parsedLast.id
+                                val chatMuted = rawChat.isMuted ||
+                                    _chats.value.firstOrNull { it.id == chatId }?.isMuted == true ||
+                                    localMutedOverrideByChat[chatId] == true
+                                if (!(isAppInForeground && openChatId == chatId) &&
+                                    !chatMuted &&
+                                    notifiedIncomingMsgIds.add(parsedLast.id)
+                                ) {
+                                    if (notifiedIncomingMsgIds.size > 400) {
+                                        val iter = notifiedIncomingMsgIds.iterator()
+                                        if (iter.hasNext()) { iter.next(); iter.remove() }
+                                    }
+                                    _incomingMessageAlerts.tryEmit(parsedLast)
                                 }
                             }
                         }
@@ -3367,21 +3497,16 @@ class MaxClientEngine {
                     prevChat
                 )
                 upsertChat(chat)
-                if (chatObj.containsKey("pinnedMessage") || chatObj.containsKey("pinnedMessageId") || chatObj.containsKey("pinnedMsgId") || chatObj.containsKey("pinnedMessageIds")) {
+                if (chatObj.containsKey("pinnedMessage") || chatObj.containsKey("pinnedMessageId") || chatObj.containsKey("pinnedMsgId") || chatObj.containsKey("pinnedMessageIds") || chatObj.containsKey("pinnedMessages") || chatObj.containsKey("pins")) {
+                    val embeddedPins = MaxMappers.extractPinnedMessagesFromChatObject(chatObj, chatId, myId, usersById)
+                    embeddedPins.forEach { pm -> cachePinnedMessageForChat(chatId, pm) }
                     val serverPins = buildList {
                         rawChat.pinnedMessageIds.forEach { if (it > 0L && it !in this) add(it) }
+                        embeddedPins.forEach { if (it.id > 0L && it.id !in this) add(it.id) }
                         rawChat.pinnedMessageId?.takeIf { it > 0L && it !in this }?.let { add(it) }
                     }
                     if (serverPins.isNotEmpty()) {
-                        val bucket = pinnedMessageIdsByChat.getOrPut(chatId) { mutableListOf() }
-                        var changed = false
-                        serverPins.forEach { pid ->
-                            if (pid !in bucket) {
-                                bucket.add(pid)
-                                changed = true
-                            }
-                        }
-                        if (changed) savePinnedMessagesByChat()
+                        recordDiscoveredServerPinIds(chatId, serverPins)
                     } else if ((pinnedMessageIdsByChat[chatId]?.size ?: 0) <= 1) {
                         if (pinnedMessageIdsByChat.remove(chatId) != null) savePinnedMessagesByChat()
                     }
@@ -4447,6 +4572,16 @@ class MaxClientEngine {
             refreshConnectionDiagnostics(connected = true)
             startRealtimeSyncLoop()
 
+            // Auto-paginate remaining historical chats beyond the initial LOGIN page (~40 chats)
+            // so the user always sees their entire chat history and Saved Messages.
+            val paginateGen = connectionGeneration
+            scope.launch {
+                delay(650L)
+                if (paginateGen == connectionGeneration && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
+                    runCatching { loadRemainingChatsPagesAfterLogin(paginateGen) }
+                }
+            }
+
             // Auto-sync stories after initial chat sync settles so startup connection stays fast
             scope.launch {
                 delay(2_000L)
@@ -4856,6 +4991,12 @@ class MaxClientEngine {
             el.asObjOrNull()?.let { cObj ->
                 recordChatParticipants(cObj)
                 val parsedChat = MaxMappers.parseChat(cObj, myId, usersById) ?: return@let null
+                MaxMappers.extractPinnedMessagesFromChatObject(cObj, parsedChat.id, myId, usersById).forEach { pm ->
+                    cachePinnedMessageForChat(parsedChat.id, pm)
+                }
+                if (parsedChat.pinnedMessageIds.isNotEmpty()) {
+                    recordDiscoveredServerPinIds(parsedChat.id, parsedChat.pinnedMessageIds)
+                }
                 if (parsedChat.isSubscribed) subscribedServerChatIds.add(parsedChat.id)
                 val lastObj = cObj.obj("lastMessage")
                 val parsedLast = if (lastObj != null && !MaxMappers.isMessageRemovedStatus(lastObj)) {
@@ -4897,6 +5038,11 @@ class MaxClientEngine {
             }
         }.orEmpty()
 
+        val loginChatMarker = payload.longOrNull("chatMarker")
+            ?: payload.longOrNull("marker")
+            ?: payload.longOrNull("nextMarker")
+            ?: 0L
+
         if (parsedChats.isNotEmpty()) {
             if (incremental && prevChatsById.isNotEmpty()) {
                 val mergedMap = LinkedHashMap<Long, MaxChat>(prevChatsById)
@@ -4906,11 +5052,25 @@ class MaxClientEngine {
                     _chats.value = sorted
                 }
             } else {
+                // Keep previously paginated/cached older chats on LOGIN instead of discarding everything
+                // beyond the first ~40 chats returned by LOGIN.
                 val parsedIds = parsedChats.map { it.id }.toHashSet()
                 val retained = prevChatsById.values.filter { prev ->
-                    prev.id !in parsedIds && (prev.id == openChatId || prev.id in sessionOpenedChatIds)
+                    prev.id !in parsedIds && (prev.isSubscribed || prev.kind == MaxChatKind.SAVED || prev.id == openChatId || prev.id in sessionOpenedChatIds)
                 }
                 _chats.value = sortChats(parsedChats + retained)
+                val oldestParsedMs = parsedChats
+                    .filter { !it.isPinned }
+                    .minOfOrNull { it.lastMessageTimestampMs.takeIf { ts -> ts > 0L } ?: (it.lastMessageTimestampSec * 1000L) }
+                    ?.takeIf { it > 0L }
+                    ?: 0L
+                if (loginChatMarker > 0L) {
+                    nextChatsMarker = loginChatMarker
+                    hasMoreChatsOnServer = true
+                } else if (parsedChats.size >= 15 && oldestParsedMs > 0L) {
+                    nextChatsMarker = oldestParsedMs
+                    hasMoreChatsOnServer = true
+                }
             }
         }
         if (myId > 0L) {
@@ -5259,6 +5419,12 @@ class MaxClientEngine {
             el.asObjOrNull()?.let { cObj ->
                 recordChatParticipants(cObj)
                 val parsedChat = MaxMappers.parseChat(cObj, myId, usersById) ?: return@let null
+                MaxMappers.extractPinnedMessagesFromChatObject(cObj, parsedChat.id, myId, usersById).forEach { pm ->
+                    cachePinnedMessageForChat(parsedChat.id, pm)
+                }
+                if (parsedChat.pinnedMessageIds.isNotEmpty()) {
+                    recordDiscoveredServerPinIds(parsedChat.id, parsedChat.pinnedMessageIds)
+                }
                 if (parsedChat.isSubscribed) subscribedServerChatIds.add(parsedChat.id)
                 val lastObj = cObj.obj("lastMessage")
                 val parsedLast = if (lastObj != null && !MaxMappers.isMessageRemovedStatus(lastObj)) {
@@ -5305,8 +5471,81 @@ class MaxClientEngine {
                 finalChat
             }
         }.orEmpty()
-        val serverMarker = p.longOrNull("marker") ?: 0L
+        val serverMarker = p.longOrNull("marker")
+            ?: p.longOrNull("chatMarker")
+            ?: p.longOrNull("nextMarker")
+            ?: 0L
         return parsed to serverMarker
+    }
+
+    private fun computeNextChatsCursor(
+        returnedMarker: Long,
+        currentCursor: Long,
+        pageChats: List<MaxChat>
+    ): Long {
+        if (returnedMarker > 0L && returnedMarker != currentCursor) return returnedMarker
+        if (pageChats.size < 10) return 0L
+        val oldestMs = pageChats
+            .mapNotNull { c ->
+                val ts = c.lastMessageTimestampMs.takeIf { it > 0L } ?: (c.lastMessageTimestampSec * 1000L)
+                ts.takeIf { it > 0L }
+            }
+            .minOrNull() ?: return 0L
+        return if (currentCursor <= 0L || oldestMs < currentCursor) oldestMs else (oldestMs - 1L).takeIf { it > 0L && it != currentCursor } ?: 0L
+    }
+
+    private suspend fun loadRemainingChatsPagesAfterLogin(expectedGen: Int) {
+        if (loadingMoreChats) return
+        loadingMoreChats = true
+        try {
+            val myId = _currentUser.value?.id ?: 0L
+            var cursorMarker = nextChatsMarker
+            val seenCursors = HashSet<Long>()
+            val merged = LinkedHashMap<Long, MaxChat>()
+            _chats.value.forEach { merged[it.id] = it }
+            var totalNewlyAdded = 0
+
+            for (page in 0 until 25) {
+                if (expectedGen != connectionGeneration || !isSocketOpen || !handshakeCompleted || !sessionAuthenticated) break
+                if (cursorMarker > 0L && !seenCursors.add(cursorMarker)) break
+                val p = runCatching {
+                    sendRequest(
+                        MaxOpcode.GET_CHATS,
+                        buildJsonObject {
+                            put("marker", JsonPrimitive(cursorMarker))
+                            put("count", JsonPrimitive(40))
+                        }
+                    ).getOrNull()
+                }.getOrNull() ?: break
+                val prevChatsById = merged.toMap()
+                val (pageChats, returnedMarker) = ingestChatsPagePayload(p, myId, hadBaseline = true, prevChatsById = prevChatsById)
+                var newlyAdded = 0
+                for (c in pageChats) {
+                    val prev = merged[c.id]
+                    merged[c.id] = mergePreservingChatMetadata(c, prev)
+                    if (prev == null) newlyAdded++
+                }
+                if (pageChats.isNotEmpty()) {
+                    totalNewlyAdded += newlyAdded
+                    _chats.value = sortChats(merged.values.toList())
+                }
+                val nextCursor = computeNextChatsCursor(returnedMarker, cursorMarker, pageChats)
+                nextChatsMarker = nextCursor
+                if (pageChats.isEmpty() || nextCursor <= 0L || nextCursor == cursorMarker || (page > 0 && newlyAdded == 0)) {
+                    hasMoreChatsOnServer = nextCursor > 0L && nextCursor != cursorMarker && newlyAdded > 0
+                    break
+                }
+                cursorMarker = nextCursor
+                hasMoreChatsOnServer = true
+                delay(120L)
+            }
+            if (totalNewlyAdded > 0) {
+                saveCachedSnapshot()
+                scope.launch { hydrateMissingChatPeers() }
+            }
+        } finally {
+            loadingMoreChats = false
+        }
     }
 
     suspend fun refreshChats(force: Boolean = false) {
@@ -5321,15 +5560,17 @@ class MaxClientEngine {
         val prevChatsById = _chats.value.associateBy { it.id }
         val accumulated = LinkedHashMap<Long, MaxChat>()
         var cursorMarker = 0L
+        val seenCursors = HashSet<Long>()
         var anyPageSucceeded = false
 
-        // Paginate through GET_CHATS using the server marker cursor so ALL historical chats load!
-        for (page in 0 until 10) {
+        // Paginate through GET_CHATS (count=40) using the server marker cursor so ALL historical chats load!
+        for (page in 0 until 25) {
+            if (cursorMarker > 0L && !seenCursors.add(cursorMarker)) break
             val res = sendRequest(
                 MaxOpcode.GET_CHATS,
                 buildJsonObject {
                     put("marker", JsonPrimitive(cursorMarker))
-                    put("count", JsonPrimitive(60))
+                    put("count", JsonPrimitive(40))
                 }
             )
             val p = res.getOrNull() ?: break
@@ -5339,12 +5580,13 @@ class MaxClientEngine {
             for (c in pageChats) {
                 if (accumulated.put(c.id, c) == null) newlyAdded++
             }
-            nextChatsMarker = returnedMarker
-            if (returnedMarker <= 0L || returnedMarker == cursorMarker || pageChats.size < 15 || newlyAdded == 0) {
-                hasMoreChatsOnServer = returnedMarker > 0L && returnedMarker != cursorMarker && newlyAdded > 0
+            val nextCursor = computeNextChatsCursor(returnedMarker, cursorMarker, pageChats)
+            nextChatsMarker = nextCursor
+            if (pageChats.isEmpty() || nextCursor <= 0L || nextCursor == cursorMarker || (page > 0 && newlyAdded == 0)) {
+                hasMoreChatsOnServer = nextCursor > 0L && nextCursor != cursorMarker && newlyAdded > 0
                 break
             }
-            cursorMarker = returnedMarker
+            cursorMarker = nextCursor
             hasMoreChatsOnServer = true
         }
 
@@ -5355,7 +5597,8 @@ class MaxClientEngine {
                 val parsedIds = accumulated.keys
                 val retained = prevChatsById.values.filter { prev ->
                     prev.id !in parsedIds && (
-                        prev.id == openChatId ||
+                        prev.kind == MaxChatKind.SAVED ||
+                            prev.id == openChatId ||
                             prev.id in sessionOpenedChatIds
                         )
                 }
@@ -5371,32 +5614,44 @@ class MaxClientEngine {
     }
 
     fun loadMoreChats() {
-        if (loadingMoreChats || !hasMoreChatsOnServer || nextChatsMarker <= 0L) return
+        if (loadingMoreChats || !hasMoreChatsOnServer) return
         if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) return
+        val fallbackCursor = _chats.value
+            .filter { !it.isPinned }
+            .mapNotNull { c ->
+                val ts = c.lastMessageTimestampMs.takeIf { it > 0L } ?: (c.lastMessageTimestampSec * 1000L)
+                ts.takeIf { it > 0L }
+            }
+            .minOrNull() ?: 0L
+        val cursor = nextChatsMarker.takeIf { it > 0L } ?: fallbackCursor
+        if (cursor <= 0L) return
         loadingMoreChats = true
         scope.launch {
             try {
                 val myId = _currentUser.value?.id ?: 0L
                 val prevChatsById = _chats.value.associateBy { it.id }
-                val cursor = nextChatsMarker
                 val p = sendRequest(
                     MaxOpcode.GET_CHATS,
                     buildJsonObject {
                         put("marker", JsonPrimitive(cursor))
-                        put("count", JsonPrimitive(60))
+                        put("count", JsonPrimitive(40))
                     }
                 ).getOrNull() ?: return@launch
                 val (pageChats, returnedMarker) = ingestChatsPagePayload(p, myId, hadBaseline = true, prevChatsById = prevChatsById)
-                nextChatsMarker = returnedMarker
-                if (returnedMarker <= 0L || returnedMarker == cursor || pageChats.isEmpty()) {
+                val merged = LinkedHashMap<Long, MaxChat>()
+                _chats.value.forEach { merged[it.id] = it }
+                var newlyAdded = 0
+                pageChats.forEach { c ->
+                    val prev = merged[c.id]
+                    merged[c.id] = mergePreservingChatMetadata(c, prev)
+                    if (prev == null) newlyAdded++
+                }
+                val nextCursor = computeNextChatsCursor(returnedMarker, cursor, pageChats)
+                nextChatsMarker = nextCursor
+                if (pageChats.isEmpty() || nextCursor <= 0L || nextCursor == cursor || newlyAdded == 0) {
                     hasMoreChatsOnServer = false
                 }
                 if (pageChats.isNotEmpty()) {
-                    val merged = LinkedHashMap<Long, MaxChat>()
-                    _chats.value.forEach { merged[it.id] = it }
-                    pageChats.forEach { c ->
-                        merged[c.id] = mergePreservingChatMetadata(c, merged[c.id])
-                    }
                     _chats.value = sortChats(merged.values.toList())
                     saveCachedSnapshot()
                     hydrateMissingChatPeers()
@@ -5585,10 +5840,40 @@ class MaxClientEngine {
                 }
             }
 
+            val discoveredPinEvents = mutableListOf<Triple<Long, Long, Boolean>>()
+            p.arr("messages")?.forEach { el ->
+                val obj = el.asObjOrNull() ?: return@forEach
+                val pinEv = MaxMappers.extractPinEventFromMessageObject(obj)
+                if (pinEv != null) {
+                    val evTs = obj.longOrNull("time") ?: 0L
+                    discoveredPinEvents.add(Triple(evTs, pinEv.first, pinEv.second))
+                }
+            }
+            if (discoveredPinEvents.isNotEmpty()) {
+                val bucket = pinnedMessageIdsByChat.getOrPut(chatId) { mutableListOf() }
+                var pinChanged = false
+                discoveredPinEvents.sortedBy { it.first }.forEach { (_, targetId, isPinEv) ->
+                    if (isPinEv) {
+                        if (targetId !in bucket) {
+                            bucket.add(targetId)
+                            pinChanged = true
+                        }
+                    } else {
+                        if (bucket.remove(targetId)) pinChanged = true
+                    }
+                }
+                if (pinChanged) savePinnedMessagesByChat()
+            }
+
+            val discoveredDirectPinnedIds = byId.values.filter { it.isPinned && it.id > 0L }.map { it.id }
+            if (discoveredDirectPinnedIds.isNotEmpty()) {
+                recordDiscoveredServerPinIds(chatId, discoveredDirectPinnedIds)
+            }
+
             val pinnedSet = effectivePinnedIdsForChat(chatId).toSet()
             val sortedMessages = byId.values
                 .map { m ->
-                    val isP = (m.id in pinnedSet) || (pinnedSet.isEmpty() && m.isPinned)
+                    val isP = m.isPinned || (m.id in pinnedSet)
                     if (isP) {
                         pinnedMessagesCacheByChat.getOrPut(chatId) { LinkedHashMap() }[m.id] = m.copy(isPinned = true)
                     }
@@ -9178,8 +9463,8 @@ class MaxClientEngine {
                 looksLikeAsciiHandle
             )
 
-        // 2. Run PUBLIC_SEARCH (ALL + CHANNELS + BOTS + CONTACTS + CHATS + GLOBAL in parallel),
-        //    ID lookup, Phone lookup, and LINK_INFO in parallel for fast, complete MAX results.
+        // 2. Run lean, non-flooding PUBLIC_SEARCH (both "search" and "query" keys),
+        //    ID lookup, Phone lookup, and focused LINK_INFO so MAX never rate-limits search.
         if (isSocketOpen && handshakeCompleted && sessionAuthenticated) {
             val normalizedPhonePrimary = if (looksLikePhoneQuery) {
                 MaxMappers.normalizePhoneLookupCandidates(q).firstOrNull() ?: q
@@ -9187,57 +9472,56 @@ class MaxClientEngine {
             val primaryTerm = normalizedPhonePrimary ?: cleanHandle.ifBlank { q }
             val startGen = connectionGeneration
             val searchCount = _pmsConfig.value.let { pms ->
-                if (pms.searchLimitsResultsEnabled) pms.globalExpandedLimit.coerceIn(25, 50) else 40
+                if (pms.searchLimitsResultsEnabled) pms.globalExpandedLimit.coerceIn(15, 30) else 25
             }
 
             coroutineScope {
                 val publicJob = if (q.length >= 2) async {
-                    val primaryPayloads = buildList {
+                    // Wave 1: 2 clean unfiltered requests using both MAX parameter names ("search" and "query")
+                    val firstWavePayloads = buildList {
+                        add(buildJsonObject {
+                            put("search", JsonPrimitive(primaryTerm))
+                            put("count", JsonPrimitive(searchCount))
+                        })
                         add(buildJsonObject {
                             put("query", JsonPrimitive(primaryTerm))
                             put("count", JsonPrimitive(searchCount))
                         })
-                        for (scopeType in listOf("ALL", "CHANNELS", "BOTS", "CONTACTS", "CHATS", "GLOBAL")) {
-                            add(buildJsonObject {
-                                put("query", JsonPrimitive(primaryTerm))
-                                put("count", JsonPrimitive(searchCount))
-                                put("type", JsonPrimitive(scopeType))
-                            })
-                        }
-                        if (!primaryTerm.equals(q, ignoreCase = true) && q.length >= 2) {
-                            add(buildJsonObject {
-                                put("query", JsonPrimitive(q))
-                                put("count", JsonPrimitive(searchCount))
-                            })
-                        }
                     }
-                    val firstWave = primaryPayloads.map { body ->
+                    val firstWave = firstWavePayloads.map { body ->
                         async {
-                            withTimeoutOrNull(4_200L) {
+                            withTimeoutOrNull(4_000L) {
                                 runCatching { sendRequest(MaxOpcode.PUBLIC_SEARCH, body) }.getOrNull()
                             }?.getOrNull()
                         }
                     }.awaitAll()
                     firstWave.forEach { parseRemoteSearchPayload(it) }
 
-                    // Fallback with "search" key or PUBLIC/DIALOGS scope if Wave 1 returned very few hits
-                    if (remoteMutex.withLock { remoteResults.size } < 3 && isSocketOpen && connectionGeneration == startGen) {
-                        val altPayloads = listOf(
-                            buildJsonObject {
+                    // Wave 2: focused scope queries only if Wave 1 returned fewer than 5 results
+                    if (remoteMutex.withLock { remoteResults.size } < 5 && isSocketOpen && connectionGeneration == startGen) {
+                        val altPayloads = buildList {
+                            add(buildJsonObject {
                                 put("search", JsonPrimitive(primaryTerm))
                                 put("count", JsonPrimitive(searchCount))
-                            },
-                            buildJsonObject {
+                                put("type", JsonPrimitive("ALL"))
+                            })
+                            add(buildJsonObject {
                                 put("query", JsonPrimitive(primaryTerm))
                                 put("count", JsonPrimitive(searchCount))
-                                put("type", JsonPrimitive("PUBLIC"))
-                            },
-                            buildJsonObject {
+                                put("type", JsonPrimitive("CHANNELS"))
+                            })
+                            add(buildJsonObject {
                                 put("query", JsonPrimitive(primaryTerm))
                                 put("count", JsonPrimitive(searchCount))
-                                put("type", JsonPrimitive("DIALOGS"))
+                                put("type", JsonPrimitive("CONTACTS"))
+                            })
+                            if (!primaryTerm.equals(q, ignoreCase = true)) {
+                                add(buildJsonObject {
+                                    put("search", JsonPrimitive(q))
+                                    put("count", JsonPrimitive(searchCount))
+                                })
                             }
-                        )
+                        }
                         altPayloads.map { body ->
                             async {
                                 withTimeoutOrNull(3_200L) {
@@ -9299,21 +9583,18 @@ class MaxClientEngine {
                 } else null
 
                 val linkJob = if (shouldLookupLink && cleanHandle.isNotBlank()) async {
+                    // Send at most 2 exact LINK_INFO candidates instead of flooding 7 parallel variants
                     val linkCandidates = buildList {
                         if (q.startsWith("http://", ignoreCase = true) || q.startsWith("https://", ignoreCase = true)) {
                             add(q)
+                        } else {
+                            add("https://max.ru/$cleanHandle")
+                            add(cleanHandle)
                         }
-                        add("https://max.ru/$cleanHandle")
-                        add("max.ru/$cleanHandle")
-                        add("https://max.ru/c/$cleanHandle")
-                        add("https://max.ru/channel/$cleanHandle")
-                        add("https://max.ru/@$cleanHandle")
-                        add("@$cleanHandle")
-                        add(cleanHandle)
                     }.distinct()
                     val linkResponses = linkCandidates.map { linkCandidate ->
                         async {
-                            withTimeoutOrNull(3_200L) {
+                            withTimeoutOrNull(3_000L) {
                                 runCatching {
                                     sendRequest(
                                         MaxOpcode.LINK_INFO,
@@ -9434,27 +9715,72 @@ class MaxClientEngine {
         )
     }
 
-    suspend fun openGlobalSearchChat(chat: MaxChat): Long? {
+    suspend fun openSavedMessages(): Long {
         val myId = _currentUser.value?.id ?: 0L
-        if (chat.kind == MaxChatKind.SAVED) {
-            val existingSaved = _chats.value.firstOrNull {
-                it.kind == MaxChatKind.SAVED || it.id == 0L || (myId > 0L && it.peerUserId == myId)
-            }
-            if (existingSaved != null) {
-                sessionOpenedChatIds.add(existingSaved.id)
-                return existingSaved.id
+        val existingSaved = _chats.value.firstOrNull {
+            it.kind == MaxChatKind.SAVED || it.id == 0L || (myId > 0L && it.peerUserId == myId)
+        }
+        if (existingSaved != null) {
+            sessionOpenedChatIds.add(existingSaved.id)
+            return existingSaved.id
+        }
+        // On MAX/OneMe, Saved Messages ("Избранное") is chat ID 0L. Hydrate it via CHAT_INFO([0]) first.
+        if (isSocketOpen && handshakeCompleted && sessionAuthenticated) {
+            val infoRes = runCatching {
+                sendRequest(
+                    MaxOpcode.CHAT_INFO,
+                    buildJsonObject { put("chatIds", buildJsonArray { add(JsonPrimitive(0L)) }) }
+                ).getOrNull()
+            }.getOrNull()
+            val cObj = infoRes?.arr("chats")?.firstOrNull()?.asObjOrNull() ?: infoRes?.obj("chat")
+            if (cObj != null) {
+                val parsed = MaxMappers.parseChat(cObj, myId, usersById)?.copy(
+                    title = "Избранное",
+                    kind = MaxChatKind.SAVED,
+                    isSubscribed = true
+                )
+                if (parsed != null) {
+                    MaxMappers.extractPinnedMessagesFromChatObject(cObj, parsed.id, myId, usersById).forEach { pm ->
+                        cachePinnedMessageForChat(parsed.id, pm)
+                    }
+                    if (parsed.pinnedMessageIds.isNotEmpty()) {
+                        recordDiscoveredServerPinIds(parsed.id, parsed.pinnedMessageIds)
+                    }
+                    sessionOpenedChatIds.add(parsed.id)
+                    upsertChat(parsed)
+                    return parsed.id
+                }
             }
             if (myId > 0L) {
-                val opened = openOrCreateDialog(myId)
+                val opened = runCatching { openOrCreateDialog(myId) }.getOrNull()
                 if (opened != null) {
                     sessionOpenedChatIds.add(opened)
                     return opened
                 }
             }
-            val syntheticSaved = chat.copy(id = 0L, title = "Избранное", kind = MaxChatKind.SAVED)
-            upsertChat(syntheticSaved)
-            sessionOpenedChatIds.add(syntheticSaved.id)
-            return syntheticSaved.id
+        }
+        val syntheticSaved = MaxChat(
+            id = 0L,
+            title = "Избранное",
+            kind = MaxChatKind.SAVED,
+            peerUserId = myId.takeIf { it > 0L },
+            isSubscribed = true
+        )
+        upsertChat(syntheticSaved)
+        sessionOpenedChatIds.add(0L)
+        if (isSocketOpen && handshakeCompleted && sessionAuthenticated) {
+            scope.launch {
+                runCatching { refreshChatHistory(0L) }
+                runCatching { hydrateMissingPinnedMessages(0L) }
+            }
+        }
+        return 0L
+    }
+
+    suspend fun openGlobalSearchChat(chat: MaxChat): Long? {
+        val myId = _currentUser.value?.id ?: 0L
+        if (chat.kind == MaxChatKind.SAVED || chat.id == 0L || (myId > 0L && chat.peerUserId == myId)) {
+            return openSavedMessages()
         }
 
         val existing = _chats.value.firstOrNull {
@@ -9484,10 +9810,10 @@ class MaxClientEngine {
                         MaxOpcode.CHAT_INFO,
                         buildJsonObject { put("chatIds", buildJsonArray { add(JsonPrimitive(chat.id)) }) }
                     ).getOrNull()
-                    val myId = _currentUser.value?.id ?: 0L
+                    val curMyId = _currentUser.value?.id ?: 0L
                     infoRes?.arr("chats")?.firstOrNull()?.asObjOrNull()?.let { cObj ->
                         recordChatParticipants(cObj)
-                        MaxMappers.parseChat(cObj, myId, usersById)?.let { upsertChat(it) }
+                        MaxMappers.parseChat(cObj, curMyId, usersById)?.let { upsertChat(it) }
                     }
                 }
                 scope.launch { refreshChatHistory(chat.id) }
@@ -9503,7 +9829,7 @@ class MaxClientEngine {
         val myId = _currentUser.value?.id ?: 0L
         val deletedIds = com.flux.shared.badges.FluxBadgesService.deletedMessageIds()
 
-        // 1. Local cached messages across all chats
+        // 1. Local cached messages across all chats (including Saved Messages chatId=0L)
         val local = buildList {
             _messagesByChat.value.forEach { (_, list) ->
                 list.forEach { m ->
@@ -9517,21 +9843,12 @@ class MaxClientEngine {
             }
         }
 
-        // 2. Remote global message search via MSG_SEARCH (73) without chatId
+        // 2. Remote global message search via MSG_SEARCH (73) without chatId (try "query", fallback "search")
         val remote = mutableListOf<MaxMessage>()
         val pms = _pmsConfig.value
-        val searchCount = if (pms.searchLimitsResultsEnabled) pms.globalExpandedLimit else 40
-        val res = runCatching {
-            sendRequest(
-                MaxOpcode.MSG_SEARCH,
-                buildJsonObject {
-                    put("query", JsonPrimitive(q))
-                    put("count", JsonPrimitive(searchCount))
-                }
-            )
-        }.getOrNull()
-        val p = res?.getOrNull()
-        if (p != null) {
+        val searchCount = if (pms.searchLimitsResultsEnabled) pms.globalExpandedLimit.coerceIn(15, 30) else 25
+        fun parseMsgSearchPayload(p: JsonObject?) {
+            if (p == null) return
             p.arr("contacts")?.forEach { el ->
                 el.asObjOrNull()?.let { uObj ->
                     MaxMappers.parseUser(uObj, usersById[uObj.longOrNull("id") ?: -1L])?.let { usersById[it.id] = it }
@@ -9542,16 +9859,42 @@ class MaxClientEngine {
                 arr.forEach { el ->
                     val obj = el.asObjOrNull() ?: return@forEach
                     val msgObj = obj.obj("message") ?: obj
-                    val cid = obj.longOrNull("chatId") ?: msgObj.longOrNull("chatId") ?: 0L
-                    if (cid != 0L) {
-                        MaxMappers.parseMessage(msgObj, cid, myId, usersById)?.let { m ->
-                            if (m.id.toString() !in deletedIds && !m.text.startsWith(FLUX_CALL_SIGNAL_PREFIX)) {
-                                remote.add(m)
-                            }
+                    val cid = obj.longOrNull("chatId") ?: msgObj.longOrNull("chatId") ?: return@forEach
+                    MaxMappers.parseMessage(msgObj, cid, myId, usersById)?.let { m ->
+                        if (m.id.toString() !in deletedIds && !m.text.startsWith(FLUX_CALL_SIGNAL_PREFIX)) {
+                            remote.add(m)
                         }
                     }
                 }
             }
+        }
+
+        val resQuery = runCatching {
+            withTimeoutOrNull(4_000L) {
+                sendRequest(
+                    MaxOpcode.MSG_SEARCH,
+                    buildJsonObject {
+                        put("query", JsonPrimitive(q))
+                        put("count", JsonPrimitive(searchCount))
+                    }
+                )
+            }
+        }.getOrNull()
+        parseMsgSearchPayload(resQuery?.getOrNull())
+
+        if (remote.isEmpty()) {
+            val resSearch = runCatching {
+                withTimeoutOrNull(3_500L) {
+                    sendRequest(
+                        MaxOpcode.MSG_SEARCH,
+                        buildJsonObject {
+                            put("search", JsonPrimitive(q))
+                            put("count", JsonPrimitive(searchCount))
+                        }
+                    )
+                }
+            }.getOrNull()
+            parseMsgSearchPayload(resSearch?.getOrNull())
         }
         return (remote + local).distinctBy { it.id }.sortedByDescending { it.timestampSec }
     }
@@ -12026,15 +12369,18 @@ class MaxClientEngine {
 
     // --- Bot Inline Callbacks & Bot-Only WebApps ---
 
+    private var preferredBotCallbackVariantIdx: Int = -1
+
     fun sendBotCallback(chatId: Long, messageId: Long, callbackPayload: String) {
-        sendBotCallbackWithIntent(chatId, messageId, callbackPayload, "DEFAULT")
+        sendBotCallbackWithIntent(chatId, messageId, callbackPayload, "DEFAULT", "")
     }
 
     fun sendBotCallbackWithIntent(
         chatId: Long,
         messageId: Long,
         callbackPayload: String,
-        intent: String = "DEFAULT"
+        intent: String = "DEFAULT",
+        callbackId: String = ""
     ) {
         scope.launch {
             if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
@@ -12043,39 +12389,121 @@ class MaxClientEngine {
             val startGen = connectionGeneration
             val cbTs = platformEpochMillis()
             val normalizedIntent = intent.trim().uppercase().ifBlank { "DEFAULT" }
-            val callbackIdStr = "$cbTs"
-            // Official MAX MSG_SEND_CALLBACK (opcode 118) requires `timestamp` (epoch ms)
-            // alongside chatId, messageId, callbackId, payload, and intent.
-            val variants = listOf(
-                buildJsonObject {
+            val targetMsg = _messagesByChat.value[chatId]?.firstOrNull { it.id == messageId }
+            val msgCallbackId = targetMsg?.inlineButtons
+                ?.flatten()
+                ?.firstOrNull { it.payload == callbackPayload && it.callbackId.isNotBlank() }
+                ?.callbackId
+                ?: targetMsg?.inlineButtons?.flatten()?.firstOrNull { it.callbackId.isNotBlank() }?.callbackId
+                ?: ""
+            val effectiveCallbackId = callbackId.trim()
+                .ifBlank { msgCallbackId.trim() }
+                .ifBlank { "$cbTs" }
+            val effectiveCallbackIdLong = effectiveCallbackId.toLongOrNull()
+
+            // Official MAX / OneMe MSG_SEND_CALLBACK (opcode 118) uses the server-assigned `callbackId`
+            // from the INLINE_KEYBOARD attachment along with chatId, messageId, payload, timestamp, and type.
+            val allVariants = buildList<JsonObject> {
+                add(buildJsonObject {
                     put("chatId", JsonPrimitive(chatId))
                     put("messageId", JsonPrimitive(messageId.toString()))
-                    put("callbackId", JsonPrimitive(callbackIdStr))
+                    put("callbackId", JsonPrimitive(effectiveCallbackId))
                     put("payload", JsonPrimitive(callbackPayload))
                     put("timestamp", JsonPrimitive(cbTs))
+                    put("type", JsonPrimitive("CALLBACK"))
+                })
+                add(buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
+                    put("messageId", JsonPrimitive(messageId.toString()))
+                    put("callbackId", JsonPrimitive(effectiveCallbackId))
+                    put("payload", JsonPrimitive(callbackPayload))
+                    put("timestamp", JsonPrimitive(cbTs))
+                    put("type", JsonPrimitive("CALLBACK"))
+                    put("source", JsonPrimitive("INLINE_KEYBOARD"))
+                })
+                add(buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
+                    put("messageId", JsonPrimitive(messageId.toString()))
+                    put("callbackId", JsonPrimitive(effectiveCallbackId))
+                    put("payload", JsonPrimitive(callbackPayload))
+                    put("timestamp", JsonPrimitive(cbTs))
+                })
+                add(buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
+                    put("messageId", JsonPrimitive(messageId.toString()))
+                    put("callbackId", JsonPrimitive(effectiveCallbackId))
+                    put("payload", JsonPrimitive(callbackPayload))
+                    put("timestamp", JsonPrimitive(cbTs))
+                    put("type", JsonPrimitive("CALLBACK"))
                     put("intent", JsonPrimitive(normalizedIntent))
-                },
-                buildJsonObject {
+                })
+                add(buildJsonObject {
                     put("chatId", JsonPrimitive(chatId))
                     put("messageId", JsonPrimitive(messageId))
-                    put("callbackId", JsonPrimitive(callbackIdStr))
+                    put("callbackId", JsonPrimitive(effectiveCallbackId))
+                    put("payload", JsonPrimitive(callbackPayload))
+                    put("timestamp", JsonPrimitive(cbTs))
+                    put("type", JsonPrimitive("CALLBACK"))
+                })
+                add(buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
+                    put("messageId", JsonPrimitive(messageId))
+                    put("callbackId", JsonPrimitive(effectiveCallbackId))
+                    put("payload", JsonPrimitive(callbackPayload))
+                    put("timestamp", JsonPrimitive(cbTs))
+                })
+                add(buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
+                    put("messageId", JsonPrimitive(messageId.toString()))
+                    put("callbackId", JsonPrimitive(effectiveCallbackId))
                     put("payload", JsonPrimitive(callbackPayload))
                     put("timestamp", JsonPrimitive(cbTs))
                     put("intent", JsonPrimitive(normalizedIntent))
-                },
-                buildJsonObject {
-                    put("chatId", JsonPrimitive(chatId))
-                    put("messageId", JsonPrimitive(messageId.toString()))
-                    put("callbackId", JsonPrimitive(cbTs))
-                    put("payload", JsonPrimitive(callbackPayload))
-                    put("timestamp", JsonPrimitive(cbTs))
+                })
+                if (effectiveCallbackIdLong != null) {
+                    add(buildJsonObject {
+                        put("chatId", JsonPrimitive(chatId))
+                        put("messageId", JsonPrimitive(messageId.toString()))
+                        put("callbackId", JsonPrimitive(effectiveCallbackIdLong))
+                        put("payload", JsonPrimitive(callbackPayload))
+                        put("timestamp", JsonPrimitive(cbTs))
+                        put("type", JsonPrimitive("CALLBACK"))
+                    })
+                    add(buildJsonObject {
+                        put("chatId", JsonPrimitive(chatId))
+                        put("messageId", JsonPrimitive(messageId))
+                        put("callbackId", JsonPrimitive(effectiveCallbackIdLong))
+                        put("payload", JsonPrimitive(callbackPayload))
+                        put("timestamp", JsonPrimitive(cbTs))
+                    })
                 }
-            )
+            }
+            val orderedIndices = buildList {
+                if (preferredBotCallbackVariantIdx in allVariants.indices) {
+                    add(preferredBotCallbackVariantIdx)
+                }
+                for (i in allVariants.indices) {
+                    if (i != preferredBotCallbackVariantIdx) add(i)
+                }
+            }
+
             var res: Result<JsonObject> = Result.failure(IllegalStateException("Бот не ответил на действие"))
-            for ((idx, req) in variants.withIndex()) {
-                if (idx > 0 && (!isSocketOpen || connectionGeneration != startGen)) break
-                res = sendRequest(MaxOpcode.BOT_CALLBACK, req)
-                if (res.isSuccess) break
+            var lastProtoErr: MaxProtocolException? = null
+            for ((step, idx) in orderedIndices.withIndex()) {
+                if (step > 0 && (!isSocketOpen || connectionGeneration != startGen)) break
+                res = sendRequest(MaxOpcode.BOT_CALLBACK, allVariants[idx])
+                if (res.isSuccess) {
+                    preferredBotCallbackVariantIdx = idx
+                    break
+                }
+                val protoEx = res.exceptionOrNull() as? MaxProtocolException
+                if (protoEx != null) {
+                    lastProtoErr = protoEx
+                    val codeLow = protoEx.errorCode.lowercase()
+                    if (!codeLow.contains("proto.payload") && !codeLow.contains("invalid")) {
+                        break
+                    }
+                }
             }
             res.onSuccess { p ->
                 val alertText = p.str("text") ?: p.str("message") ?: p.str("notification") ?: p.str("toast")
@@ -12094,7 +12522,15 @@ class MaxClientEngine {
                 }
                 refreshChatHistory(chatId)
             }.onFailure { err ->
-                _errors.tryEmit(err.message ?: "Бот не ответил на действие")
+                val protoEx = (err as? MaxProtocolException) ?: lastProtoErr
+                val serverDetail = protoEx?.serverMessage?.trim().orEmpty()
+                val baseMsg = err.message ?: "Бот не ответил на действие"
+                val finalMsg = if (serverDetail.isNotBlank() && !baseMsg.contains(serverDetail, ignoreCase = true)) {
+                    "$baseMsg ($serverDetail)"
+                } else {
+                    baseMsg
+                }
+                _errors.tryEmit(finalMsg)
             }
         }
     }
@@ -14670,6 +15106,35 @@ class MaxClientEngine {
         rebuildPinnedMessagesFlowForChat(chatId)
     }
 
+    fun isMessagePinned(chatId: Long, messageId: Long): Boolean {
+        if (messageId <= 0L) return false
+        if (messageId in effectivePinnedIdsForChat(chatId)) return true
+        if (_pinnedMessagesByChat.value[chatId].orEmpty().any { it.id == messageId }) return true
+        return _messagesByChat.value[chatId].orEmpty().firstOrNull { it.id == messageId }?.isPinned == true
+    }
+
+    private suspend fun sendChatPinUpdate(chatId: Long, pinMessageId: Long?, notifyPin: Boolean): Result<JsonObject> {
+        val first = sendRequest(
+            MaxOpcode.CHAT_UPDATE,
+            buildJsonObject {
+                put("chatId", JsonPrimitive(chatId))
+                put("notifyPin", JsonPrimitive(notifyPin))
+                put("pinMessageId", JsonPrimitive(pinMessageId ?: 0L))
+            }
+        )
+        if (first.isSuccess || pinMessageId != null) return first
+        // When unpinning all messages, some MAX server builds require JsonNull or omitting pinMessageId
+        val fallbackNull = sendRequest(
+            MaxOpcode.CHAT_UPDATE,
+            buildJsonObject {
+                put("chatId", JsonPrimitive(chatId))
+                put("notifyPin", JsonPrimitive(false))
+                put("pinMessageId", kotlinx.serialization.json.JsonNull)
+            }
+        )
+        return if (fallbackNull.isSuccess) fallbackNull else first
+    }
+
     fun pinMessage(chatId: Long, messageId: Long, pin: Boolean = true) {
         val prevIds = effectivePinnedIdsForChat(chatId)
         val prevTopId = prevIds.lastOrNull()
@@ -14690,8 +15155,21 @@ class MaxClientEngine {
         savePinnedMessagesByChat()
 
         // Immediate optimistic update for both chat metadata and message list
+        val pinnedTargetObj = if (pin) {
+            _messagesByChat.value[chatId]?.firstOrNull { it.id == messageId }
+                ?: pinnedMessagesCacheByChat[chatId]?.get(messageId)
+        } else null
+        if (pinnedTargetObj != null) {
+            pinnedMessagesCacheByChat.getOrPut(chatId) { LinkedHashMap() }[messageId] = pinnedTargetObj.copy(isPinned = true)
+        } else if (!pin) {
+            pinnedMessagesCacheByChat[chatId]?.remove(messageId)
+        }
         _chats.value = _chats.value.map { c ->
-            if (c.id == chatId) c.copy(pinnedMessageId = nextTopId, pinnedMessageIds = nextIds) else c
+            if (c.id == chatId) c.copy(
+                pinnedMessageId = nextTopId,
+                pinnedMessageIds = nextIds,
+                pinnedMessage = if (nextTopId == null) null else (pinnedTargetObj ?: c.pinnedMessage)
+            ) else c
         }
         syncPinnedMessageInChat(chatId)
 
@@ -14710,27 +15188,40 @@ class MaxClientEngine {
                 _errors.tryEmit("Нет подключения к серверу MAX")
                 return@launch
             }
-            // MAX pins/unpins via CHAT_UPDATE (opcode 55) with pinMessageId (0 to unpin)
-            val res = sendRequest(
-                MaxOpcode.CHAT_UPDATE,
-                buildJsonObject {
-                    put("chatId", JsonPrimitive(chatId))
-                    put("notifyPin", JsonPrimitive(pin))
-                    put("pinMessageId", JsonPrimitive(nextTopId ?: 0L))
-                }
-            )
+            val serverPinTarget = if (pin) messageId else nextTopId
+            val res = sendChatPinUpdate(chatId, serverPinTarget, notifyPin = pin)
             res.onSuccess { p ->
                 val myId = _currentUser.value?.id ?: 0L
                 val serverChat = p.obj("chat")?.let { MaxMappers.parseChat(it, myId, usersById) }
                 if (serverChat != null) {
+                    val mergedPinIds = buildList {
+                        nextIds.forEach { if (it > 0L && it !in this) add(it) }
+                        if (pin) {
+                            serverChat.pinnedMessageIds.forEach { if (it > 0L && it !in this) add(it) }
+                        }
+                    }
+                    if (mergedPinIds.isEmpty()) {
+                        pinnedMessageIdsByChat.remove(chatId)
+                    } else {
+                        pinnedMessageIdsByChat[chatId] = mergedPinIds.toMutableList()
+                    }
+                    savePinnedMessagesByChat()
                     val syncedChat = serverChat.copy(
                         pinnedMessageId = nextTopId ?: serverChat.pinnedMessageId,
-                        pinnedMessageIds = nextIds.ifEmpty { serverChat.pinnedMessageIds }
+                        pinnedMessageIds = mergedPinIds
                     )
                     upsertChat(adjustChatUnreadForLocalReadState(syncedChat))
                     syncPinnedMessageInChat(chatId)
                 }
             }.onFailure { err ->
+                val errMsg = err.message.orEmpty().lowercase()
+                val isPermissionError = errMsg.contains("denied") || errMsg.contains("forbidden") || errMsg.contains("not.admin")
+                val isSavedChat = chatId == 0L || _chats.value.firstOrNull { it.id == chatId }?.kind == MaxChatKind.SAVED
+                if (isSavedChat && !isPermissionError) {
+                    // Saved Messages on some MAX builds rejects CHAT_UPDATE(pinMessageId); keep local pin cleanly
+                    syncPinnedMessageInChat(chatId)
+                    return@onFailure
+                }
                 if (prevIds.isEmpty()) {
                     pinnedMessageIdsByChat.remove(chatId)
                 } else {
@@ -14750,9 +15241,10 @@ class MaxClientEngine {
         val prevIds = effectivePinnedIdsForChat(chatId)
         val prevTopId = prevIds.lastOrNull()
         pinnedMessageIdsByChat.remove(chatId)
+        pinnedMessagesCacheByChat.remove(chatId)
         savePinnedMessagesByChat()
         _chats.value = _chats.value.map { c ->
-            if (c.id == chatId) c.copy(pinnedMessageId = null, pinnedMessageIds = emptyList()) else c
+            if (c.id == chatId) c.copy(pinnedMessageId = null, pinnedMessageIds = emptyList(), pinnedMessage = null) else c
         }
         syncPinnedMessageInChat(chatId)
         scope.launch {
@@ -14768,26 +15260,26 @@ class MaxClientEngine {
                 _errors.tryEmit("Нет подключения к серверу MAX")
                 return@launch
             }
-            val res = sendRequest(
-                MaxOpcode.CHAT_UPDATE,
-                buildJsonObject {
-                    put("chatId", JsonPrimitive(chatId))
-                    put("notifyPin", JsonPrimitive(false))
-                    put("pinMessageId", JsonPrimitive(0L))
-                }
-            )
+            val res = sendChatPinUpdate(chatId, null, notifyPin = false)
             res.onSuccess { p ->
                 val myId = _currentUser.value?.id ?: 0L
                 val serverChat = p.obj("chat")?.let { MaxMappers.parseChat(it, myId, usersById) }
                 if (serverChat != null) {
                     upsertChat(
                         adjustChatUnreadForLocalReadState(
-                            serverChat.copy(pinnedMessageId = null, pinnedMessageIds = emptyList())
+                            serverChat.copy(pinnedMessageId = null, pinnedMessageIds = emptyList(), pinnedMessage = null)
                         )
                     )
                 }
                 syncPinnedMessageInChat(chatId)
             }.onFailure { err ->
+                val errMsg = err.message.orEmpty().lowercase()
+                val isPermissionError = errMsg.contains("denied") || errMsg.contains("forbidden") || errMsg.contains("not.admin")
+                val isSavedChat = chatId == 0L || _chats.value.firstOrNull { it.id == chatId }?.kind == MaxChatKind.SAVED
+                if (isSavedChat && !isPermissionError) {
+                    syncPinnedMessageInChat(chatId)
+                    return@onFailure
+                }
                 if (prevIds.isNotEmpty()) {
                     pinnedMessageIdsByChat[chatId] = prevIds.toMutableList()
                     savePinnedMessagesByChat()
@@ -15084,18 +15576,38 @@ class MaxClientEngine {
         val local = _messagesByChat.value[chatId].orEmpty().filter {
             it.text.contains(q, ignoreCase = true)
         }
-        val res = sendRequest(
-            MaxOpcode.MSG_SEARCH,
-            buildJsonObject {
-                put("chatId", JsonPrimitive(chatId))
-                put("query", JsonPrimitive(q))
-                put("count", JsonPrimitive(30))
-            }
-        )
         val myId = _currentUser.value?.id ?: 0L
-        val remote = res.getOrNull()?.arr("messages")?.mapNotNull { el ->
-            el.asObjOrNull()?.let { MaxMappers.parseMessage(it, chatId, myId, usersById) }
-        }.orEmpty()
+        fun parseList(p: JsonObject?): List<MaxMessage> {
+            val arr = p?.arr("messages") ?: p?.arr("result") ?: p?.arr("items") ?: return emptyList()
+            return arr.mapNotNull { el ->
+                val o = el.asObjOrNull() ?: return@mapNotNull null
+                MaxMappers.parseMessage(o.obj("message") ?: o, chatId, myId, usersById)
+            }
+        }
+        val resQuery = runCatching {
+            sendRequest(
+                MaxOpcode.MSG_SEARCH,
+                buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
+                    put("query", JsonPrimitive(q))
+                    put("count", JsonPrimitive(30))
+                }
+            ).getOrNull()
+        }.getOrNull()
+        var remote = parseList(resQuery)
+        if (remote.isEmpty()) {
+            val resSearch = runCatching {
+                sendRequest(
+                    MaxOpcode.MSG_SEARCH,
+                    buildJsonObject {
+                        put("chatId", JsonPrimitive(chatId))
+                        put("search", JsonPrimitive(q))
+                        put("count", JsonPrimitive(30))
+                    }
+                ).getOrNull()
+            }.getOrNull()
+            remote = parseList(resSearch)
+        }
         return (remote + local).distinctBy { it.id }.sortedByDescending { it.timestampSec }
     }
 

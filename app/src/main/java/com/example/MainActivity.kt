@@ -680,7 +680,7 @@ fun FluxRootApp(
                         onOpenSearchResult = { resultChat ->
                             scope.launch {
                                 val openedId = viewModel.openGlobalSearchResult(resultChat)
-                                if (openedId != null && openedId != 0L) {
+                                if (openedId != null && (openedId != 0L || resultChat.kind == com.example.data.ChatKind.SAVED_MESSAGES)) {
                                     navController.navigate("chat/$openedId") { launchSingleTop = true }
                                 } else {
                                     val peerUid = resultChat.peerUserId
@@ -1096,6 +1096,7 @@ fun FluxRootApp(
                         onWatchChat = { viewModel.watchChat(it) },
                         onCloseChatWatch = { viewModel.closeChatWatch(it) },
                         onLoadOlder = { cid, oldest -> viewModel.loadOlderMessages(cid, oldest) },
+                        onLoadMessagesAround = { cid, mid, ts -> viewModel.loadMessagesAround(cid, mid, ts) },
                         onMarkVisible = { cid, ids -> viewModel.markMessagesVisible(cid, ids) },
                         onTyping = { viewModel.sendTyping(it) },
                         onTypingAction = { cid, action -> viewModel.sendTyping(cid, action) },

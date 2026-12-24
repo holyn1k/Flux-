@@ -302,38 +302,60 @@ object MaxMappers {
                 ?: peerUser?.webAppUrl
         )
 
-        val parsedPinnedMessage = obj.obj("pinnedMessage")?.let { pm ->
-            parseMessage(pm, id, myUserId, usersById)?.copy(isPinned = true)
-        } ?: obj.arr("pinnedMessages")
-            ?.mapNotNull { it.asObjOrNull()?.let { pm -> parseMessage(pm, id, myUserId, usersById)?.copy(isPinned = true) } }
-            ?.lastOrNull()
+        val parsedPinnedMessagesList = extractPinnedMessagesFromChatObject(obj, id, myUserId, usersById)
+        val parsedPinnedMessage = parsedPinnedMessagesList.lastOrNull()
 
         val pinnedMessageId = (
             parsedPinnedMessage?.id
                 ?: obj.obj("pinnedMessage")?.let { pm ->
                     pm.longOrNull("id") ?: pm.str("id")?.toLongOrNull()
                 }
+                ?: obj.obj("lastPinnedMessage")?.let { pm ->
+                    pm.longOrNull("id") ?: pm.str("id")?.toLongOrNull()
+                }
                 ?: obj.longOrNull("pinnedMessageId")
                 ?: obj.str("pinnedMessageId")?.toLongOrNull()
                 ?: obj.longOrNull("pinnedMsgId")
                 ?: obj.str("pinnedMsgId")?.toLongOrNull()
+                ?: obj.longOrNull("pinMessageId")
+                ?: obj.str("pinMessageId")?.toLongOrNull()
             )?.takeIf { it > 0L }
 
         val pinnedMessageIds = buildList {
-            fun addUnique(id: Long?) {
-                if (id != null && id > 0L && id !in this) add(id)
+            fun addUnique(mid: Long?) {
+                if (mid != null && mid > 0L && mid !in this) add(mid)
             }
-            obj.arr("pinnedMessageIds")?.forEach { el ->
-                addUnique(runCatching { el.jsonPrimitive.longOrNull ?: el.jsonPrimitive.contentOrNull?.toLongOrNull() }.getOrNull())
+            fun collectFromArray(arr: JsonArray?) {
+                arr?.forEach { el ->
+                    val o = el.asObjOrNull()
+                    if (o != null) {
+                        val inner = o.obj("message") ?: o
+                        addUnique(
+                            inner.longOrNull("id")
+                                ?: inner.str("id")?.toLongOrNull()
+                                ?: o.longOrNull("messageId")
+                                ?: o.str("messageId")?.toLongOrNull()
+                        )
+                    } else {
+                        addUnique(runCatching { el.jsonPrimitive.longOrNull ?: el.jsonPrimitive.contentOrNull?.toLongOrNull() }.getOrNull())
+                    }
+                }
             }
-            obj.arr("pinnedMessages")?.forEach { el ->
-                val o = el.asObjOrNull()
+            collectFromArray(obj.arr("pinnedMessageIds"))
+            collectFromArray(obj.arr("pinMessageIds"))
+            collectFromArray(obj.arr("pinnedIds"))
+            collectFromArray(obj.arr("pinnedMessages"))
+            collectFromArray(obj.arr("pins"))
+            collectFromArray(obj.arr("pinned"))
+            obj.obj("pinnedMessages")?.forEach { (k, v) ->
+                val o = v.asObjOrNull()
                 addUnique(
                     o?.longOrNull("id")
                         ?: o?.str("id")?.toLongOrNull()
-                        ?: runCatching { el.jsonPrimitive.longOrNull ?: el.jsonPrimitive.contentOrNull?.toLongOrNull() }.getOrNull()
+                        ?: k.toLongOrNull()
                 )
             }
+            parsedPinnedMessagesList.forEach { addUnique(it.id) }
             addUnique(pinnedMessageId)
         }
 
@@ -794,7 +816,10 @@ object MaxMappers {
             timestampSec = timeSec,
             isEdited = isEdited,
             isRead = obj.boolOrNull("read") ?: false,
-            isPinned = obj.boolOrNull("pinned") ?: false,
+            isPinned = (obj.boolOrNull("pinned")
+                ?: obj.boolOrNull("isPinned")
+                ?: obj.boolOrNull("pin")
+                ?: false) || ((obj.longOrNull("pinnedTime") ?: 0L) > 0L),
             views = views.coerceAtLeast(0),
             forwardedFrom = forwardedFrom,
             forwardedFromUserId = forwardedFromUserId,
@@ -813,6 +838,62 @@ object MaxMappers {
             timestampMs = timeMs,
             isSystem = isSystemMessage
         )
+    }
+
+    fun extractPinnedMessagesFromChatObject(
+        obj: JsonObject,
+        chatId: Long,
+        myUserId: Long,
+        usersById: Map<Long, MaxUser>
+    ): List<MaxMessage> {
+        val byId = LinkedHashMap<Long, MaxMessage>()
+        fun addMsgObj(pmObj: JsonObject?) {
+            if (pmObj == null) return
+            val inner = pmObj.obj("message") ?: pmObj
+            parseMessage(inner, chatId, myUserId, usersById)?.let { parsed ->
+                if (parsed.id > 0L) byId[parsed.id] = parsed.copy(isPinned = true)
+            }
+        }
+        listOfNotNull(
+            obj.arr("pinnedMessages"),
+            obj.arr("pins"),
+            obj.arr("pinned")
+        ).forEach { arr ->
+            arr.forEach { el -> addMsgObj(el.asObjOrNull()) }
+        }
+        obj.obj("pinnedMessages")?.values?.forEach { el ->
+            addMsgObj(el.asObjOrNull())
+        }
+        addMsgObj(obj.obj("pinnedMessage"))
+        addMsgObj(obj.obj("lastPinnedMessage"))
+        return byId.values.toList()
+    }
+
+    fun extractPinEventFromMessageObject(obj: JsonObject): Pair<Long, Boolean>? {
+        val attaches = obj.arr("attaches") ?: return null
+        for (el in attaches) {
+            val att = el.asObjOrNull() ?: continue
+            val type = (att.str("_type") ?: att.str("type") ?: "").uppercase()
+            if (type != "CONTROL") continue
+            val event = (att.str("event") ?: att.str("controlType") ?: "").uppercase()
+            val isPinEvent = event == "PIN_MESSAGE" || event == "PIN"
+            val isUnpinEvent = event == "UNPIN_MESSAGE" || event == "UNPIN"
+            if (!isPinEvent && !isUnpinEvent) continue
+            val linkObj = obj.obj("link")
+            val targetId = att.longOrNull("messageId")
+                ?: att.str("messageId")?.toLongOrNull()
+                ?: att.longOrNull("pinnedMessageId")
+                ?: att.str("pinnedMessageId")?.toLongOrNull()
+                ?: att.obj("message")?.let { it.longOrNull("id") ?: it.str("id")?.toLongOrNull() }
+                ?: linkObj?.obj("message")?.let { it.longOrNull("id") ?: it.str("id")?.toLongOrNull() }
+                ?: linkObj?.longOrNull("messageId")
+                ?: linkObj?.str("messageId")?.toLongOrNull()
+                ?: 0L
+            if (targetId > 0L) {
+                return targetId to isPinEvent
+            }
+        }
+        return null
     }
 
     private fun parseEntities(arr: JsonArray?): List<MaxTextEntity> {
@@ -1276,6 +1357,11 @@ object MaxMappers {
                     attaches.add(if (stateObj != null) applyPollState(basePoll, stateObj) else basePoll)
                 }
                 "INLINE_KEYBOARD", "KEYBOARD", "BUTTONS" -> {
+                    val attachCallbackId = obj.str("callbackId")
+                        ?: obj.longOrNull("callbackId")?.toString()
+                        ?: obj.obj("keyboard")?.str("callbackId")
+                        ?: obj.obj("keyboard")?.longOrNull("callbackId")?.toString()
+                        ?: ""
                     val keyboard = obj.obj("keyboard")?.arr("buttons")
                         ?: obj.arr("buttons")
                         ?: obj.arr("inline_keyboard")
@@ -1286,6 +1372,9 @@ object MaxMappers {
                                 val bObj = btnEl.asObjOrNull() ?: return@mapNotNull null
                                 val text = bObj.str("text") ?: bObj.str("title") ?: return@mapNotNull null
                                 val rawType = bObj.str("type")?.uppercase() ?: "CALLBACK"
+                                val resolvedButtonCallbackId = bObj.str("callbackId")
+                                    ?: bObj.longOrNull("callbackId")?.toString()
+                                    ?: attachCallbackId
                                 val webAppObj = bObj.obj("webApp") ?: bObj.obj("quickApp") ?: bObj.obj("app")
                                 val resolvedUrl = bObj.str("url")
                                     ?: bObj.str("link")
@@ -1362,7 +1451,8 @@ object MaxMappers {
                                     url = resolvedUrl,
                                     botId = resolvedBotId,
                                     startParam = resolvedStartParam,
-                                    intent = resolvedIntent
+                                    intent = resolvedIntent,
+                                    callbackId = resolvedButtonCallbackId
                                 )
                             }
                             if (row.isNotEmpty()) buttonRows.add(row)
@@ -1384,6 +1474,11 @@ object MaxMappers {
                     }
                 }
                 "REPLY_KEYBOARD" -> {
+                    val replyCallbackId = obj.str("callbackId")
+                        ?: obj.longOrNull("callbackId")?.toString()
+                        ?: obj.obj("keyboard")?.str("callbackId")
+                        ?: obj.obj("keyboard")?.longOrNull("callbackId")?.toString()
+                        ?: ""
                     val rows = obj.arr("buttons") ?: obj.obj("keyboard")?.arr("buttons")
                     if (rows != null) {
                         for (rowEl in rows) {
@@ -1395,7 +1490,10 @@ object MaxMappers {
                                     text = text,
                                     type = bObj.str("type")?.uppercase() ?: "CALLBACK",
                                     payload = bObj.str("payload") ?: text,
-                                    url = bObj.str("url").orEmpty()
+                                    url = bObj.str("url").orEmpty(),
+                                    callbackId = bObj.str("callbackId")
+                                        ?: bObj.longOrNull("callbackId")?.toString()
+                                        ?: replyCallbackId
                                 )
                             }
                             if (row.isNotEmpty()) buttonRows.add(row)

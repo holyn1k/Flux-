@@ -185,6 +185,8 @@ object FluxSafGalleryStore {
 @Composable
 fun EmbeddedDevicePhotoPickerPane(
     isDarkTheme: Boolean,
+    accentColorRgb: Long? = null,
+    expanded: Boolean = false,
     maxSelectionLimit: Int = 10,
     onUrisGranted: (List<Uri>) -> Unit,
     onUrisRevoked: (List<Uri>) -> Unit,
@@ -197,9 +199,16 @@ fun EmbeddedDevicePhotoPickerPane(
     val latestRevoked by rememberUpdatedState(onUrisRevoked)
     val latestComplete by rememberUpdatedState(onSelectionComplete)
     val latestFallback by rememberUpdatedState(onFallbackToGrid)
+    val latestExpanded by rememberUpdatedState(expanded)
 
     var sessionReady by remember { mutableStateOf(false) }
     var activeSession by remember { mutableStateOf<EmbeddedPhotoPickerSession?>(null) }
+
+    LaunchedEffect(expanded, activeSession) {
+        activeSession?.let { s ->
+            runCatching { s.notifyPhotoPickerExpanded(expanded) }
+        }
+    }
 
     // If the device ROM does not ship or respond to the Embedded Photo Picker service within 2.5s,
     // seamlessly fall back to the built-in gallery grid + SAF folder connector.
@@ -262,21 +271,24 @@ fun EmbeddedDevicePhotoPickerPane(
                             sessionRequested = true
                             runCatching {
                                 val provider = EmbeddedPhotoPickerProviderFactory.create(ctx)
-                                val featureInfo = EmbeddedPhotoPickerFeatureInfo.Builder()
+                                val featureBuilder = EmbeddedPhotoPickerFeatureInfo.Builder()
                                     .setMaxSelectionLimit(maxSelectionLimit.coerceIn(1, 10))
                                     .setOrderedSelection(true)
                                     .setThemeNightMode(
                                         if (isDarkTheme) Configuration.UI_MODE_NIGHT_YES
                                         else Configuration.UI_MODE_NIGHT_NO
                                     )
-                                    .build()
+                                if (accentColorRgb != null) {
+                                    runCatching { featureBuilder.setAccentColor(accentColorRgb) }
+                                }
+                                val featureInfo = featureBuilder.build()
                                 val client = object : EmbeddedPhotoPickerClient {
                                     override fun onSessionOpened(session: EmbeddedPhotoPickerSession) {
                                         activeSession = session
                                         sessionReady = true
                                         runCatching {
                                             sv.setChildSurfacePackage(session.surfacePackage)
-                                            session.notifyPhotoPickerExpanded(true)
+                                            session.notifyPhotoPickerExpanded(latestExpanded)
                                         }.onFailure {
                                             latestFallback()
                                         }

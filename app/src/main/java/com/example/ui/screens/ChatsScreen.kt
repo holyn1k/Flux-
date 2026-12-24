@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -313,11 +314,11 @@ fun ChatsScreen(
             val qLow = q.lowercase()
             val cleanQ = q.removePrefix("@").trim()
             val qDigits = com.flux.shared.max.MaxMappers.normalizePhoneDigits(q)
-            val savedAliases = listOf("избранное", "избр", "изб", "saved", "saved messages", "заметки", "favorites", "сохраненные", "себе")
+            val savedAliases = listOf("избранное", "избр", "изб", "saved", "saved messages", "заметки", "favorites", "сохраненные", "сохранённые", "себе")
             val matchesSavedAlias = savedAliases.any { alias ->
                 alias.startsWith(qLow) || qLow.startsWith(alias) || alias.contains(qLow)
             }
-            subscribedOrActiveChats.filter { c ->
+            val matched = subscribedOrActiveChats.filter { c ->
                 (c.kind == ChatKind.SAVED_MESSAGES && matchesSavedAlias) ||
                     c.title.contains(q, ignoreCase = true) ||
                     (cleanQ.isNotBlank() && c.title.contains(cleanQ, ignoreCase = true)) ||
@@ -326,6 +327,25 @@ fun ChatsScreen(
                         com.flux.shared.max.MaxMappers.phoneMatchesQuery(c.title, q) ||
                         com.flux.shared.max.MaxMappers.phoneMatchesQuery(c.lastMessagePreview, q)
                     ))
+            }
+            if (matchesSavedAlias && matched.none { it.kind == ChatKind.SAVED_MESSAGES || it.id == 0L }) {
+                val existingSaved = subscribedOrActiveChats.firstOrNull { it.kind == ChatKind.SAVED_MESSAGES || it.id == 0L }
+                    ?: ChatItemUi(
+                        id = 0L,
+                        title = "Избранное",
+                        kind = ChatKind.SAVED_MESSAGES,
+                        lastMessagePreview = "Личные заметки и сохранённые сообщения",
+                        lastMessageTimestamp = 0,
+                        unreadCount = 0,
+                        isPinned = false,
+                        isMuted = false,
+                        avatarLocalPath = null,
+                        isOnline = false,
+                        peerUserId = currentUserId.takeIf { it > 0L }
+                    )
+                listOf(existingSaved) + matched
+            } else {
+                matched
             }
         } else {
             subscribedOrActiveChats.filter { !it.isArchived }
@@ -375,6 +395,12 @@ fun ChatsScreen(
     val chatsListState = rememberLazyListState()
     LaunchedEffect(archivedChats.isEmpty()) {
         if (archivedChats.isEmpty()) archiveRevealed = false
+    }
+    val isSearchActive = searchQuery.isNotBlank()
+    LaunchedEffect(isSearchActive) {
+        if (isSearchActive) {
+            chatsListState.scrollToItem(0)
+        }
     }
     LaunchedEffect(chatsListState, chats.size) {
         androidx.compose.runtime.snapshotFlow {
@@ -504,6 +530,7 @@ fun ChatsScreen(
                         }
                     }
 
+                    if (searchQuery.isBlank()) {
                     item(key = "statuses_header") {
                         Column(modifier = Modifier.fillMaxWidth()) {
 
@@ -786,6 +813,7 @@ fun ChatsScreen(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                         }
+                    }
                     }
 
                     if (searchQuery.isBlank() && displayedChats.isEmpty()) {
@@ -1112,6 +1140,7 @@ fun ChatsScreen(
                 }
 
                 // Bottom global search bar
+                val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1119,7 +1148,13 @@ fun ChatsScreen(
                             if (visual.isGlassActive) Color.Transparent
                             else MaterialTheme.colorScheme.background.copy(alpha = 0.94f)
                         )
-                        .then(if (showEdgeRail) Modifier.navigationBarsPadding() else Modifier.padding(bottom = 84.dp).navigationBarsPadding())
+                        .then(
+                            when {
+                                imeVisible -> Modifier
+                                showEdgeRail -> Modifier.navigationBarsPadding()
+                                else -> Modifier.padding(bottom = 84.dp).navigationBarsPadding()
+                            }
+                        )
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     FluxSearchBar(

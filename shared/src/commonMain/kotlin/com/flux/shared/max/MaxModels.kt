@@ -174,7 +174,8 @@ data class MaxInlineButton(
     val url: String = "",
     val botId: Long = 0L,
     val startParam: String = "",
-    val intent: String = "DEFAULT"
+    val intent: String = "DEFAULT",
+    val callbackId: String = ""
 )
 
 @Serializable

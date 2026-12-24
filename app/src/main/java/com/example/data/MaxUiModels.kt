@@ -101,13 +101,14 @@ data class InlineButtonUi(
     val url: String = "",
     val botId: Long = 0L,
     val startParam: String = "",
-    val intent: String = "DEFAULT"
+    val intent: String = "DEFAULT",
+    val callbackId: String = ""
 ) {
     override fun equals(other: Any?): Boolean =
-        this === other || (other is InlineButtonUi && text == other.text && kind == other.kind && url == other.url && botId == other.botId && startParam == other.startParam && intent == other.intent)
+        this === other || (other is InlineButtonUi && text == other.text && kind == other.kind && url == other.url && botId == other.botId && startParam == other.startParam && intent == other.intent && callbackId == other.callbackId)
 
     override fun hashCode(): Int =
-        (((text.hashCode() * 31 + url.hashCode()) * 31 + botId.hashCode()) * 31 + startParam.hashCode()) * 31 + intent.hashCode()
+        ((((text.hashCode() * 31 + url.hashCode()) * 31 + botId.hashCode()) * 31 + startParam.hashCode()) * 31 + intent.hashCode()) * 31 + callbackId.hashCode()
 }
 
 enum class StickerFormatKind {
@@ -1053,7 +1054,8 @@ fun MaxMessage.toUi(): MessageItemUi = MessageItemUi(
                 url = btn.url,
                 botId = btn.botId,
                 startParam = btn.startParam,
-                intent = btn.intent
+                intent = btn.intent,
+                callbackId = btn.callbackId
             )
         }
     },

@@ -49,6 +49,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -150,6 +151,7 @@ import android.os.Build
 import android.provider.MediaStore
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import com.example.ui.components.FluxIcons
 import com.example.ui.theme.LocalFluxVisualConfig
 import com.flux.shared.gif.FluxGifService
@@ -386,6 +388,11 @@ fun ChatAttachmentModalSheet(
 ) {
     val context = LocalContext.current
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val pickerAccentRgb = remember(primaryColor) {
+        val lum = primaryColor.luminance()
+        if (lum in 0.06f..0.88f) (primaryColor.toArgb().toLong() and 0xFFFFFFL) else 0x3B82F6L
+    }
     var activeTab by remember { mutableStateOf(AttachSheetTab.GALLERY) }
     var selectedGalleryItems by remember { mutableStateOf<List<AttachGalleryItem>>(emptyList()) }
     var photoCaption by remember { mutableStateOf("") }
@@ -395,6 +402,7 @@ fun ChatAttachmentModalSheet(
     val embeddedSupported = remember { isEmbeddedPhotoPickerAvailable() }
     var embeddedFailed by remember { mutableStateOf(false) }
     val useEmbeddedPicker = embeddedSupported && !embeddedFailed && onSendGalleryItems != null
+    var embeddedExpanded by remember { mutableStateOf(false) }
     var selectedEmbeddedUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var safConnected by remember { mutableStateOf(FluxSafGalleryStore.hasConnectedFolder(context)) }
     var galleryReloadTick by remember { mutableIntStateOf(0) }
@@ -476,10 +484,17 @@ fun ChatAttachmentModalSheet(
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.98f),
         contentWindowInsets = { WindowInsets(0) }
     ) {
-        Column(
-            modifier = Modifier
+        val sheetContentModifier = if (activeTab == AttachSheetTab.GALLERY && useEmbeddedPicker) {
+            Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(if (embeddedExpanded) 0.84f else 0.72f)
+        } else {
+            Modifier
                 .fillMaxWidth()
                 .height(540.dp)
+        }
+        Column(
+            modifier = sheetContentModifier
                 .navigationBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 2.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -504,7 +519,17 @@ fun ChatAttachmentModalSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        if (!useEmbeddedPicker) {
+                        if (useEmbeddedPicker) {
+                            TextButton(
+                                onClick = { embeddedExpanded = !embeddedExpanded },
+                                modifier = Modifier.testTag("attach_toggle_picker_expand")
+                            ) {
+                                Text(
+                                    text = if (embeddedExpanded) "Сетка" else "Альбомы",
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        } else {
                             TextButton(
                                 onClick = {
                                     safFolderLauncher.launch(FluxSafGalleryStore.defaultDcimInitialUri())
@@ -545,6 +570,8 @@ fun ChatAttachmentModalSheet(
                             if (useEmbeddedPicker && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                                 EmbeddedDevicePhotoPickerPane(
                                     isDarkTheme = isDarkTheme,
+                                    accentColorRgb = pickerAccentRgb,
+                                    expanded = embeddedExpanded,
                                     maxSelectionLimit = 10,
                                     onUrisGranted = { granted ->
                                         val existing = selectedEmbeddedUris.toMutableList()
