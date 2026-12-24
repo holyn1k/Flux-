@@ -1,16 +1,20 @@
 package com.example.ui.components
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.drawable.Animatable
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.DrawableWrapper
+import android.location.Location
+import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -21,7 +25,10 @@ import android.view.HapticFeedbackConstants
 import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
 import android.webkit.JsResult
 import android.webkit.PermissionRequest
@@ -92,21 +99,25 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.GifBox
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Widgets
@@ -3268,15 +3279,124 @@ private fun buildCleanFallbackMiniAppJs(bridgeConfigJson: String): String {
       openMaxLink: function(u) { post('WebAppOpenMaxLink', { url: String(u || '') }); },
       shareContent: function(d) { post('WebAppShare', d || {}); },
       sendData: function(d) { post('WebAppSendData', { data: String(d || '') }); },
+      requestPhone: function(cb) {
+        return new Promise(function(resolve) {
+          var rid = 'ph_' + Date.now() + '_' + Math.floor(Math.random() * 10000);
+          var handler = function(d) {
+            if (d && d.req_id && d.req_id !== rid) return;
+            listeners.phone_requested = (listeners.phone_requested || []).filter(function(f){ return f !== handler; });
+            var ok = !!(d && d.status === 'sent');
+            if (typeof cb === 'function') { try { cb(ok, d); } catch(e) {} }
+            resolve(d || { status: 'cancelled' });
+          };
+          listeners.phone_requested = listeners.phone_requested || [];
+          listeners.phone_requested.push(handler);
+          post('WebAppRequestPhone', { req_id: rid });
+        });
+      },
+      requestContact: function(cb) {
+        return new Promise(function(resolve) {
+          var rid = 'ct_' + Date.now() + '_' + Math.floor(Math.random() * 10000);
+          var handler = function(d) {
+            if (d && d.req_id && d.req_id !== rid) return;
+            listeners.contact_requested = (listeners.contact_requested || []).filter(function(f){ return f !== handler; });
+            var ok = !!(d && d.status === 'sent');
+            if (typeof cb === 'function') { try { cb(ok, d); } catch(e) {} }
+            resolve(d || { status: 'cancelled' });
+          };
+          listeners.contact_requested = listeners.contact_requested || [];
+          listeners.contact_requested.push(handler);
+          post('WebAppRequestContact', { req_id: rid });
+        });
+      },
+      requestWriteAccess: function(cb) {
+        return new Promise(function(resolve) {
+          var rid = 'wa_' + Date.now() + '_' + Math.floor(Math.random() * 10000);
+          var handler = function(d) {
+            if (d && d.req_id && d.req_id !== rid) return;
+            listeners.write_access_requested = (listeners.write_access_requested || []).filter(function(f){ return f !== handler; });
+            var ok = !!(d && d.status === 'allowed');
+            if (typeof cb === 'function') { try { cb(ok); } catch(e) {} }
+            resolve(ok);
+          };
+          listeners.write_access_requested = listeners.write_access_requested || [];
+          listeners.write_access_requested.push(handler);
+          post('WebAppRequestWriteAccess', { req_id: rid });
+        });
+      },
+      LocationManager: {
+        isInited: false,
+        isLocationAvailable: true,
+        isAccessRequested: false,
+        isAccessGranted: false,
+        init: function(cb) {
+          var self = this;
+          var handler = function(d) {
+            listeners.location_info_received = (listeners.location_info_received || []).filter(function(f){ return f !== handler; });
+            self.isInited = true;
+            if (d) {
+              self.isLocationAvailable = d.available !== false;
+              self.isAccessRequested = !!d.access_requested;
+              self.isAccessGranted = !!d.access_granted;
+            }
+            if (typeof cb === 'function') { try { cb(); } catch(e) {} }
+          };
+          listeners.location_info_received = listeners.location_info_received || [];
+          listeners.location_info_received.push(handler);
+          post('WebAppLocationInit', {});
+          return this;
+        },
+        getLocation: function(cb) {
+          return new Promise(function(resolve) {
+            var rid = 'loc_' + Date.now() + '_' + Math.floor(Math.random() * 10000);
+            var handler = function(d) {
+              if (d && d.req_id && d.req_id !== rid) return;
+              listeners.location_received = (listeners.location_received || []).filter(function(f){ return f !== handler; });
+              var res = (d && d.access_granted && typeof d.latitude === 'number') ? d : null;
+              if (typeof cb === 'function') { try { cb(res); } catch(e) {} }
+              resolve(res);
+            };
+            listeners.location_received = listeners.location_received || [];
+            listeners.location_received.push(handler);
+            post('WebAppRequestLocation', { req_id: rid });
+          });
+        },
+        openSettings: function() { post('WebAppLocationOpenSettings', {}); }
+      },
       onEvent: function(ev, cb) { listeners[ev] = listeners[ev] || []; listeners[ev].push(cb); },
       offEvent: function(ev, cb) { listeners[ev] = (listeners[ev] || []).filter(function(f){ return f !== cb; }); }
     };
     window.WebApp = api;
+    if (!window.Telegram) {
+      window.Telegram = { WebApp: api };
+    }
   } catch (e) {}
 })();
 """.trimIndent()
 }
 
+private data class PendingMiniAppPhoneRequest(
+    val eventName: String,
+    val parsedData: org.json.JSONObject?,
+    val isContactRequest: Boolean
+)
+
+private data class PendingMiniAppJsLocationRequest(
+    val eventName: String,
+    val parsedData: org.json.JSONObject?
+)
+
+private data class PendingMiniAppWriteAccessRequest(
+    val parsedData: org.json.JSONObject?
+)
+
+private data class PendingMiniAppMediaBridgeRequest(
+    val eventName: String,
+    val parsedData: org.json.JSONObject?,
+    val androidPermission: String,
+    val resultEvent: String,
+    val labelRu: String
+)
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -3295,6 +3415,9 @@ fun MiniAppWebViewDialog(
     val miniAppPrefs = remember(context) {
         context.getSharedPreferences("flux_miniapp_storage", Context.MODE_PRIVATE)
     }
+    val parsedBridgeConfig = remember(bridgeConfigJson) {
+        runCatching { org.json.JSONObject(bridgeConfigJson) }.getOrNull()
+    }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var currentUrl by remember(url) { mutableStateOf(safeInitialUrl.orEmpty()) }
@@ -3308,16 +3431,38 @@ fun MiniAppWebViewDialog(
     var pendingJsAlert by remember { mutableStateOf<Pair<String, JsResult>?>(null) }
     var pendingJsConfirm by remember { mutableStateOf<Pair<String, JsResult>?>(null) }
     var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    var pendingCameraCaptureUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraFallbackMimes by remember { mutableStateOf<Array<String>?>(null) }
+    var pendingWebPermissionRequest by remember { mutableStateOf<PermissionRequest?>(null) }
+    var pendingWebPermissionAwaitingOs by remember { mutableStateOf<PermissionRequest?>(null) }
+    var pendingGeoPrompt by remember { mutableStateOf<Pair<String, GeolocationPermissions.Callback>?>(null) }
+    var pendingGeoAwaitingOs by remember { mutableStateOf<Pair<String, GeolocationPermissions.Callback>?>(null) }
+    var pendingJsLocationPrompt by remember { mutableStateOf<PendingMiniAppJsLocationRequest?>(null) }
+    var pendingJsLocationAwaitingOs by remember { mutableStateOf<PendingMiniAppJsLocationRequest?>(null) }
+    var pendingPhoneRequest by remember { mutableStateOf<PendingMiniAppPhoneRequest?>(null) }
+    var editableSharePhone by remember(bridgeConfigJson) {
+        mutableStateOf(parsedBridgeConfig?.optJSONObject("user")?.optString("phone").orEmpty())
+    }
+    var pendingWriteAccessRequest by remember { mutableStateOf<PendingMiniAppWriteAccessRequest?>(null) }
+    var pendingMediaBridgePrompt by remember { mutableStateOf<PendingMiniAppMediaBridgeRequest?>(null) }
+    var pendingMediaBridgeAwaitingOs by remember { mutableStateOf<PendingMiniAppMediaBridgeRequest?>(null) }
     var mainFrameError by remember(url) { mutableStateOf<String?>(null) }
     val openedAtElapsedMs = remember(url) { SystemClock.elapsedRealtime() }
     var hasLoadedMainPage by remember(url) { mutableStateOf(false) }
     var hasUserInteracted by remember(url) { mutableStateOf(false) }
 
-    val filePickerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        pendingFileCallback?.onReceiveValue(uris.toTypedArray())
-        pendingFileCallback = null
+    fun hasRuntimePerm(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
+    fun echoBridgeRequestId(source: org.json.JSONObject?, target: org.json.JSONObject) {
+        val reqId = source?.optString("req_id").orEmpty()
+            .ifBlank { source?.optString("requestId").orEmpty() }
+            .ifBlank { source?.optString("request_id").orEmpty() }
+        if (reqId.isNotBlank()) {
+            target.put("req_id", reqId)
+            target.put("requestId", reqId)
+            target.put("request_id", reqId)
+        }
     }
 
     fun dispatchWebViewEvent(wv: WebView?, eventName: String, payload: org.json.JSONObject = org.json.JSONObject()) {
@@ -3338,6 +3483,156 @@ fun MiniAppWebViewDialog(
             "try{window.dispatchEvent(new CustomEvent($evQuoted,{detail:d}));}catch(_e2){}" +
             "}catch(e){}})();"
         wv.evaluateJavascript(js, null)
+    }
+
+    @SuppressLint("MissingPermission")
+    fun readBestLastKnownLocation(): Location? {
+        if (!hasRuntimePerm(Manifest.permission.ACCESS_FINE_LOCATION) &&
+            !hasRuntimePerm(Manifest.permission.ACCESS_COARSE_LOCATION)
+        ) {
+            return null
+        }
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+        val providers = listOf(
+            LocationManager.GPS_PROVIDER,
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.PASSIVE_PROVIDER
+        )
+        var best: Location? = null
+        for (p in providers) {
+            val loc = runCatching { lm.getLastKnownLocation(p) }.getOrNull() ?: continue
+            if (best == null || loc.time > best.time || (loc.accuracy > 0f && loc.accuracy < best.accuracy)) {
+                best = loc
+            }
+        }
+        return best
+    }
+
+    fun dispatchJsLocationResponse(req: PendingMiniAppJsLocationRequest, granted: Boolean) {
+        val loc = if (granted) readBestLastKnownLocation() else null
+        val out = org.json.JSONObject()
+            .put("available", true)
+            .put("isLocationAvailable", true)
+            .put("access_requested", true)
+            .put("isAccessRequested", true)
+            .put("access_granted", granted)
+            .put("isAccessGranted", granted)
+            .put("status", if (granted) "granted" else "denied")
+        if (loc != null) {
+            out.put("latitude", loc.latitude)
+                .put("longitude", loc.longitude)
+                .put("altitude", if (loc.hasAltitude()) loc.altitude else 0.0)
+                .put("accuracy", loc.accuracy.toDouble())
+                .put("horizontal_accuracy", loc.accuracy.toDouble())
+                .put("course", if (loc.hasBearing()) loc.bearing.toDouble() else 0.0)
+                .put("speed", if (loc.hasSpeed()) loc.speed.toDouble() else 0.0)
+        }
+        echoBridgeRequestId(req.parsedData, out)
+        dispatchWebViewEvent(webViewRef, "location_received", out)
+        dispatchWebViewEvent(webViewRef, "location_data_received", out)
+    }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        pendingFileCallback?.onReceiveValue(uris.toTypedArray())
+        pendingFileCallback = null
+    }
+
+    val cameraCaptureLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = pendingCameraCaptureUri
+        pendingCameraCaptureUri = null
+        pendingCameraFallbackMimes = null
+        if (success && uri != null) {
+            pendingFileCallback?.onReceiveValue(arrayOf(uri))
+        } else {
+            pendingFileCallback?.onReceiveValue(null)
+        }
+        pendingFileCallback = null
+    }
+
+    fun launchMiniAppCameraCapture(): Boolean {
+        val tempFile = runCatching {
+            File.createTempFile("miniapp_cam_", ".jpg", context.cacheDir)
+        }.getOrNull() ?: return false
+        val uri = runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", tempFile)
+        }.getOrNull() ?: return false
+        pendingCameraCaptureUri = uri
+        return runCatching {
+            cameraCaptureLauncher.launch(uri)
+            true
+        }.getOrElse {
+            pendingCameraCaptureUri = null
+            false
+        }
+    }
+
+    val cameraCapturePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val fallbackMimes = pendingCameraFallbackMimes ?: arrayOf("image/*")
+        if (granted && launchMiniAppCameraCapture()) {
+            return@rememberLauncherForActivityResult
+        }
+        pendingCameraFallbackMimes = null
+        val openedPicker = runCatching {
+            filePickerLauncher.launch(fallbackMimes)
+            true
+        }.getOrDefault(false)
+        if (!openedPicker) {
+            pendingFileCallback?.onReceiveValue(null)
+            pendingFileCallback = null
+        }
+    }
+
+    val webPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        pendingWebPermissionAwaitingOs?.let { req ->
+            pendingWebPermissionAwaitingOs = null
+            val approvedResources = req.resources.filter { res ->
+                when (res) {
+                    PermissionRequest.RESOURCE_VIDEO_CAPTURE -> hasRuntimePerm(Manifest.permission.CAMERA)
+                    PermissionRequest.RESOURCE_AUDIO_CAPTURE -> hasRuntimePerm(Manifest.permission.RECORD_AUDIO)
+                    else -> true
+                }
+            }
+            runCatching {
+                if (approvedResources.isNotEmpty()) {
+                    req.grant(approvedResources.toTypedArray())
+                } else {
+                    req.deny()
+                }
+            }
+        }
+        pendingMediaBridgeAwaitingOs?.let { req ->
+            pendingMediaBridgeAwaitingOs = null
+            val granted = hasRuntimePerm(req.androidPermission)
+            val out = org.json.JSONObject()
+                .put("status", if (granted) "granted" else "denied")
+                .put("granted", granted)
+                .put("access_granted", granted)
+            echoBridgeRequestId(req.parsedData, out)
+            dispatchWebViewEvent(webViewRef, req.resultEvent, out)
+        }
+    }
+
+    val geoPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        val granted = hasRuntimePerm(Manifest.permission.ACCESS_FINE_LOCATION) ||
+            hasRuntimePerm(Manifest.permission.ACCESS_COARSE_LOCATION)
+        pendingGeoAwaitingOs?.let { (origin, cb) ->
+            pendingGeoAwaitingOs = null
+            runCatching { cb.invoke(origin, granted, false) }
+        }
+        pendingJsLocationAwaitingOs?.let { jsReq ->
+            pendingJsLocationAwaitingOs = null
+            dispatchJsLocationResponse(jsReq, granted)
+        }
     }
 
     val handleBackNavigation: () -> Unit = {
@@ -3374,6 +3669,14 @@ fun MiniAppWebViewDialog(
                     }
                 }
             }
+            pendingWebPermissionRequest?.let { runCatching { it.deny() } }
+            pendingWebPermissionRequest = null
+            pendingWebPermissionAwaitingOs?.let { runCatching { it.deny() } }
+            pendingWebPermissionAwaitingOs = null
+            pendingGeoPrompt?.let { (origin, cb) -> runCatching { cb.invoke(origin, false, false) } }
+            pendingGeoPrompt = null
+            pendingGeoAwaitingOs?.let { (origin, cb) -> runCatching { cb.invoke(origin, false, false) } }
+            pendingGeoAwaitingOs = null
             pendingFileCallback?.onReceiveValue(null)
             pendingFileCallback = null
             webViewRef?.apply {
@@ -3594,6 +3897,7 @@ fun MiniAppWebViewDialog(
                                     javaScriptEnabled = true
                                     domStorageEnabled = true
                                     databaseEnabled = true
+                                    setGeolocationEnabled(true)
                                     allowFileAccess = false
                                     allowContentAccess = false
                                     @Suppress("DEPRECATION")
@@ -4096,20 +4400,81 @@ fun MiniAppWebViewDialog(
                                                     echoRequestId(parsed, out)
                                                     dispatchWebViewEvent(wvInstance, "theme_changed", org.json.JSONObject().put("theme_params", themeParamsObj))
                                                 }
-                                                "WebAppRequestPhone", "web_app_request_phone" -> {
-                                                    val userPhone = parsedConfig?.optJSONObject("user")?.optString("phone").orEmpty()
-                                                    val out = if (userPhone.isNotBlank()) {
-                                                        org.json.JSONObject().put("status", "sent").put("phone", userPhone)
-                                                    } else {
-                                                        org.json.JSONObject().put("status", "cancelled")
+                                                "WebAppRequestPhone", "web_app_request_phone", "requestPhone" -> {
+                                                    val knownPhone = parsedConfig?.optJSONObject("user")?.optString("phone").orEmpty()
+                                                    if (editableSharePhone.isBlank() && knownPhone.isNotBlank()) {
+                                                        editableSharePhone = knownPhone
                                                     }
-                                                    echoRequestId(parsed, out)
-                                                    dispatchWebViewEvent(wvInstance, "phone_requested", out)
+                                                    pendingPhoneRequest = PendingMiniAppPhoneRequest(
+                                                        eventName = ev,
+                                                        parsedData = parsed,
+                                                        isContactRequest = false
+                                                    )
                                                 }
-                                                "WebAppRequestContact", "web_app_request_contact" -> {
-                                                    val out = org.json.JSONObject().put("status", "cancelled")
+                                                "WebAppRequestContact", "web_app_request_contact", "requestContact" -> {
+                                                    val knownPhone = parsedConfig?.optJSONObject("user")?.optString("phone").orEmpty()
+                                                    if (editableSharePhone.isBlank() && knownPhone.isNotBlank()) {
+                                                        editableSharePhone = knownPhone
+                                                    }
+                                                    pendingPhoneRequest = PendingMiniAppPhoneRequest(
+                                                        eventName = ev,
+                                                        parsedData = parsed,
+                                                        isContactRequest = true
+                                                    )
+                                                }
+                                                "WebAppRequestWriteAccess", "web_app_request_write_access" -> {
+                                                    pendingWriteAccessRequest = PendingMiniAppWriteAccessRequest(parsed)
+                                                }
+                                                "WebAppLocationInit", "web_app_location_init",
+                                                "WebAppLocationGetInfo", "web_app_location_get_info" -> {
+                                                    val origin = storageOriginKey()
+                                                    val granted = hasRuntimePerm(Manifest.permission.ACCESS_FINE_LOCATION) ||
+                                                        hasRuntimePerm(Manifest.permission.ACCESS_COARSE_LOCATION)
+                                                    val requested = miniAppPrefs.getBoolean("loc_req_$origin", granted)
+                                                    val out = org.json.JSONObject()
+                                                        .put("isInited", true)
+                                                        .put("available", true)
+                                                        .put("isLocationAvailable", true)
+                                                        .put("access_requested", requested)
+                                                        .put("isAccessRequested", requested)
+                                                        .put("access_granted", granted)
+                                                        .put("isAccessGranted", granted)
                                                     echoRequestId(parsed, out)
-                                                    dispatchWebViewEvent(wvInstance, "contact_requested", out)
+                                                    dispatchWebViewEvent(wvInstance, "location_info_received", out)
+                                                }
+                                                "WebAppRequestLocation", "web_app_request_location",
+                                                "WebAppGetLocation", "web_app_get_location",
+                                                "WebAppLocationGetData", "web_app_location_get_data" -> {
+                                                    pendingJsLocationPrompt = PendingMiniAppJsLocationRequest(
+                                                        eventName = ev,
+                                                        parsedData = parsed
+                                                    )
+                                                }
+                                                "WebAppLocationOpenSettings", "web_app_location_open_settings" -> {
+                                                    runCatching {
+                                                        context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                                                    }
+                                                    val out = org.json.JSONObject().put("status", "ok")
+                                                    echoRequestId(parsed, out)
+                                                    dispatchWebViewEvent(wvInstance, "location_settings_opened", out)
+                                                }
+                                                "WebAppRequestCamera", "web_app_request_camera" -> {
+                                                    pendingMediaBridgePrompt = PendingMiniAppMediaBridgeRequest(
+                                                        eventName = ev,
+                                                        parsedData = parsed,
+                                                        androidPermission = Manifest.permission.CAMERA,
+                                                        resultEvent = "camera_permission_result",
+                                                        labelRu = "камере"
+                                                    )
+                                                }
+                                                "WebAppRequestMicrophone", "web_app_request_microphone" -> {
+                                                    pendingMediaBridgePrompt = PendingMiniAppMediaBridgeRequest(
+                                                        eventName = ev,
+                                                        parsedData = parsed,
+                                                        androidPermission = Manifest.permission.RECORD_AUDIO,
+                                                        resultEvent = "microphone_permission_result",
+                                                        labelRu = "микрофону"
+                                                    )
                                                 }
                                                 "WebAppOpenMaxLink", "web_app_open_max_link" -> {
                                                     val rawLink = parsed?.optString("url").orEmpty()
@@ -4341,8 +4706,52 @@ fun MiniAppWebViewDialog(
                                     }
 
                                     override fun onPermissionRequest(request: PermissionRequest?) {
-                                        if (request != null) {
-                                            runCatching { request.grant(request.resources) }
+                                        if (request == null) return
+                                        mainHandler.post {
+                                            val resources = request.resources ?: emptyArray()
+                                            val needsCameraOrMic = resources.any {
+                                                it == PermissionRequest.RESOURCE_VIDEO_CAPTURE ||
+                                                    it == PermissionRequest.RESOURCE_AUDIO_CAPTURE
+                                            }
+                                            if (!needsCameraOrMic) {
+                                                runCatching { request.grant(resources) }
+                                            } else {
+                                                pendingWebPermissionRequest?.let { old ->
+                                                    if (old != request) runCatching { old.deny() }
+                                                }
+                                                pendingWebPermissionRequest = request
+                                            }
+                                        }
+                                    }
+
+                                    override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                                        if (request == null) return
+                                        mainHandler.post {
+                                            if (pendingWebPermissionRequest == request) {
+                                                pendingWebPermissionRequest = null
+                                            }
+                                            if (pendingWebPermissionAwaitingOs == request) {
+                                                pendingWebPermissionAwaitingOs = null
+                                            }
+                                        }
+                                    }
+
+                                    override fun onGeolocationPermissionsShowPrompt(
+                                        origin: String?,
+                                        callback: GeolocationPermissions.Callback?
+                                    ) {
+                                        if (callback == null) return
+                                        mainHandler.post {
+                                            pendingGeoPrompt?.let { (oldOrigin, oldCb) ->
+                                                runCatching { oldCb.invoke(oldOrigin, false, false) }
+                                            }
+                                            pendingGeoPrompt = origin.orEmpty() to callback
+                                        }
+                                    }
+
+                                    override fun onGeolocationPermissionsHidePrompt() {
+                                        mainHandler.post {
+                                            pendingGeoPrompt = null
                                         }
                                     }
 
@@ -4394,6 +4803,19 @@ fun MiniAppWebViewDialog(
                                             ?.ifEmpty { listOf("*/*") }
                                             ?.toTypedArray()
                                             ?: arrayOf("*/*")
+                                        val wantsCameraCapture = fileChooserParams?.isCaptureEnabled == true &&
+                                            mimeTypes.any { it.startsWith("image/", ignoreCase = true) || it == "*/*" }
+                                        if (wantsCameraCapture) {
+                                            if (hasRuntimePerm(Manifest.permission.CAMERA)) {
+                                                if (launchMiniAppCameraCapture()) return true
+                                            } else {
+                                                pendingCameraFallbackMimes = mimeTypes
+                                                return runCatching {
+                                                    cameraCapturePermissionLauncher.launch(Manifest.permission.CAMERA)
+                                                    true
+                                                }.getOrDefault(false)
+                                            }
+                                        }
                                         return runCatching {
                                             filePickerLauncher.launch(mimeTypes)
                                             true
@@ -4530,6 +4952,475 @@ fun MiniAppWebViewDialog(
                     res.cancel()
                     pendingJsConfirm = null
                 }) { Text(strings.cancel) }
+            }
+        )
+    }
+
+    val dialogHostLabel = remember(currentUrl) {
+        runCatching { Uri.parse(currentUrl).host.orEmpty() }.getOrDefault("")
+    }
+
+    // Native consent + Android runtime permission dialog for WebView Camera / Microphone (getUserMedia)
+    pendingWebPermissionRequest?.let { req ->
+        val wantsVideo = req.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
+        val wantsAudio = req.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
+        val permTitle = when {
+            wantsVideo && wantsAudio -> "Доступ к камере и микрофону"
+            wantsVideo -> "Доступ к камере"
+            else -> "Доступ к микрофону"
+        }
+        val permBody = buildString {
+            append("Мини-приложение «")
+            append(pageTitle.ifBlank { strings.openMiniApp })
+            append("»")
+            if (dialogHostLabel.isNotBlank()) append(" ($dialogHostLabel)")
+            append(" запрашивает доступ к ")
+            append(
+                when {
+                    wantsVideo && wantsAudio -> "камере и микрофону."
+                    wantsVideo -> "камере."
+                    else -> "микрофону."
+                }
+            )
+        }
+        AlertDialog(
+            onDismissRequest = {
+                runCatching { req.deny() }
+                pendingWebPermissionRequest = null
+            },
+            icon = {
+                Icon(
+                    imageVector = if (wantsVideo) Icons.Rounded.CameraAlt else Icons.Rounded.Mic,
+                    contentDescription = permTitle,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text(permTitle) },
+            text = { Text(permBody) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingWebPermissionRequest = null
+                        val missingPerms = buildList {
+                            if (wantsVideo && !hasRuntimePerm(Manifest.permission.CAMERA)) {
+                                add(Manifest.permission.CAMERA)
+                            }
+                            if (wantsAudio && !hasRuntimePerm(Manifest.permission.RECORD_AUDIO)) {
+                                add(Manifest.permission.RECORD_AUDIO)
+                            }
+                        }
+                        if (missingPerms.isEmpty()) {
+                            runCatching { req.grant(req.resources) }
+                        } else {
+                            pendingWebPermissionAwaitingOs = req
+                            webPermissionLauncher.launch(missingPerms.toTypedArray())
+                        }
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("miniapp_perm_allow_button")
+                ) {
+                    Text("Разрешить")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        runCatching { req.deny() }
+                        pendingWebPermissionRequest = null
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("miniapp_perm_deny_button")
+                ) {
+                    Text("Запретить")
+                }
+            }
+        )
+    }
+
+    // Native consent + Android runtime permission dialog for WebView Geolocation
+    pendingGeoPrompt?.let { (origin, callback) ->
+        val originLabel = runCatching { Uri.parse(origin).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: dialogHostLabel
+        AlertDialog(
+            onDismissRequest = {
+                runCatching { callback.invoke(origin, false, false) }
+                pendingGeoPrompt = null
+            },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.LocationOn,
+                    contentDescription = "Доступ к геолокации",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text("Доступ к геолокации") },
+            text = {
+                Text(
+                    buildString {
+                        append("Мини-приложение «")
+                        append(pageTitle.ifBlank { strings.openMiniApp })
+                        append("»")
+                        if (originLabel.isNotBlank()) append(" ($originLabel)")
+                        append(" запрашивает доступ к вашему местоположению.")
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingGeoPrompt = null
+                        val hasLoc = hasRuntimePerm(Manifest.permission.ACCESS_FINE_LOCATION) ||
+                            hasRuntimePerm(Manifest.permission.ACCESS_COARSE_LOCATION)
+                        if (hasLoc) {
+                            runCatching { callback.invoke(origin, true, false) }
+                        } else {
+                            pendingGeoAwaitingOs = origin to callback
+                            geoPermissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                )
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("miniapp_geo_allow_button")
+                ) {
+                    Text("Разрешить")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        runCatching { callback.invoke(origin, false, false) }
+                        pendingGeoPrompt = null
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("miniapp_geo_deny_button")
+                ) {
+                    Text("Запретить")
+                }
+            }
+        )
+    }
+
+    // Native consent + Android runtime permission dialog for JS Bridge LocationManager
+    pendingJsLocationPrompt?.let { jsLocReq ->
+        AlertDialog(
+            onDismissRequest = {
+                pendingJsLocationPrompt = null
+                dispatchJsLocationResponse(jsLocReq, granted = false)
+            },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.LocationOn,
+                    contentDescription = "Доступ к геолокации",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text("Поделиться геолокацией?") },
+            text = {
+                Text(
+                    buildString {
+                        append("Мини-приложение «")
+                        append(pageTitle.ifBlank { strings.openMiniApp })
+                        append("»")
+                        if (dialogHostLabel.isNotBlank()) append(" ($dialogHostLabel)")
+                        append(" запрашивает ваши текущие координаты.")
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingJsLocationPrompt = null
+                        val origin = dialogHostLabel.ifBlank { "default" }
+                        miniAppPrefs.edit().putBoolean("loc_req_$origin", true).apply()
+                        val hasLoc = hasRuntimePerm(Manifest.permission.ACCESS_FINE_LOCATION) ||
+                            hasRuntimePerm(Manifest.permission.ACCESS_COARSE_LOCATION)
+                        if (hasLoc) {
+                            dispatchJsLocationResponse(jsLocReq, granted = true)
+                        } else {
+                            pendingJsLocationAwaitingOs = jsLocReq
+                            geoPermissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                )
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("miniapp_js_geo_allow_button")
+                ) {
+                    Text("Разрешить")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        pendingJsLocationPrompt = null
+                        dispatchJsLocationResponse(jsLocReq, granted = false)
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("miniapp_js_geo_deny_button")
+                ) {
+                    Text("Запретить")
+                }
+            }
+        )
+    }
+
+    // Native consent dialog for JS Bridge Camera / Microphone pre-check
+    pendingMediaBridgePrompt?.let { mediaReq ->
+        AlertDialog(
+            onDismissRequest = {
+                pendingMediaBridgePrompt = null
+                val out = org.json.JSONObject().put("status", "denied").put("granted", false).put("access_granted", false)
+                echoBridgeRequestId(mediaReq.parsedData, out)
+                dispatchWebViewEvent(webViewRef, mediaReq.resultEvent, out)
+            },
+            icon = {
+                Icon(
+                    imageVector = if (mediaReq.androidPermission == Manifest.permission.CAMERA) Icons.Rounded.CameraAlt else Icons.Rounded.Mic,
+                    contentDescription = "Запрос доступа к ${mediaReq.labelRu}",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text("Запрос доступа") },
+            text = {
+                Text(
+                    buildString {
+                        append("Мини-приложение «")
+                        append(pageTitle.ifBlank { strings.openMiniApp })
+                        append("»")
+                        if (dialogHostLabel.isNotBlank()) append(" ($dialogHostLabel)")
+                        append(" запрашивает доступ к ${mediaReq.labelRu}.")
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingMediaBridgePrompt = null
+                        if (hasRuntimePerm(mediaReq.androidPermission)) {
+                            val out = org.json.JSONObject().put("status", "granted").put("granted", true).put("access_granted", true)
+                            echoBridgeRequestId(mediaReq.parsedData, out)
+                            dispatchWebViewEvent(webViewRef, mediaReq.resultEvent, out)
+                        } else {
+                            pendingMediaBridgeAwaitingOs = mediaReq
+                            webPermissionLauncher.launch(arrayOf(mediaReq.androidPermission))
+                        }
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("miniapp_bridge_media_allow_button")
+                ) {
+                    Text("Разрешить")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        pendingMediaBridgePrompt = null
+                        val out = org.json.JSONObject().put("status", "denied").put("granted", false).put("access_granted", false)
+                        echoBridgeRequestId(mediaReq.parsedData, out)
+                        dispatchWebViewEvent(webViewRef, mediaReq.resultEvent, out)
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("miniapp_bridge_media_deny_button")
+                ) {
+                    Text("Запретить")
+                }
+            }
+        )
+    }
+
+    // Native consent dialog for sharing user Phone Number / Contact with Mini App
+    pendingPhoneRequest?.let { phoneReq ->
+        val userObj = parsedBridgeConfig?.optJSONObject("user")
+        val knownAccountPhone = userObj?.optString("phone").orEmpty().trim()
+        val effectivePhone = editableSharePhone.trim()
+        fun cancelPhoneShare() {
+            pendingPhoneRequest = null
+            val out = org.json.JSONObject().put("status", "cancelled")
+            echoBridgeRequestId(phoneReq.parsedData, out)
+            if (phoneReq.isContactRequest) {
+                dispatchWebViewEvent(webViewRef, "contact_requested", out)
+                dispatchWebViewEvent(webViewRef, "phone_requested", out)
+            } else {
+                dispatchWebViewEvent(webViewRef, "phone_requested", out)
+                dispatchWebViewEvent(webViewRef, "contact_requested", out)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { cancelPhoneShare() },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.Phone,
+                    contentDescription = "Поделиться номером телефона",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text("Поделиться номером телефона?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        buildString {
+                            append("Мини-приложение «")
+                            append(pageTitle.ifBlank { strings.openMiniApp })
+                            append("»")
+                            if (dialogHostLabel.isNotBlank()) append(" ($dialogHostLabel)")
+                            append(" запрашивает ваш номер телефона.")
+                        }
+                    )
+                    if (knownAccountPhone.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Phone,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = knownAccountPhone,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = editableSharePhone,
+                            onValueChange = { editableSharePhone = it },
+                            label = { Text("Номер телефона") },
+                            placeholder = { Text("+7 900 000-00-00") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("miniapp_phone_input")
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                val phoneToSend = knownAccountPhone.ifBlank { effectivePhone }
+                Button(
+                    onClick = {
+                        pendingPhoneRequest = null
+                        val contactObj = org.json.JSONObject()
+                            .put("phone", phoneToSend)
+                            .put("phone_number", phoneToSend)
+                            .put("first_name", userObj?.optString("first_name").orEmpty())
+                            .put("last_name", userObj?.optString("last_name").orEmpty())
+                            .put("user_id", userObj?.optLong("id", 0L) ?: 0L)
+                        val out = org.json.JSONObject()
+                            .put("status", "sent")
+                            .put("phone", phoneToSend)
+                            .put("phone_number", phoneToSend)
+                            .put("contact", contactObj)
+                        echoBridgeRequestId(phoneReq.parsedData, out)
+                        if (phoneReq.isContactRequest) {
+                            dispatchWebViewEvent(webViewRef, "contact_requested", out)
+                            dispatchWebViewEvent(webViewRef, "phone_requested", out)
+                        } else {
+                            dispatchWebViewEvent(webViewRef, "phone_requested", out)
+                            dispatchWebViewEvent(webViewRef, "contact_requested", out)
+                        }
+                    },
+                    enabled = phoneToSend.isNotBlank(),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("miniapp_phone_allow_button")
+                ) {
+                    Text("Поделиться")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { cancelPhoneShare() },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("miniapp_phone_deny_button")
+                ) {
+                    Text(strings.cancel)
+                }
+            }
+        )
+    }
+
+    // Native consent dialog for Mini App bot write access
+    pendingWriteAccessRequest?.let { writeReq ->
+        AlertDialog(
+            onDismissRequest = {
+                pendingWriteAccessRequest = null
+                val out = org.json.JSONObject().put("status", "cancelled")
+                echoBridgeRequestId(writeReq.parsedData, out)
+                dispatchWebViewEvent(webViewRef, "write_access_requested", out)
+            },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.VerifiedUser,
+                    contentDescription = "Разрешить отправку сообщений",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text("Отправка сообщений") },
+            text = {
+                Text(
+                    buildString {
+                        append("Разрешить мини-приложению «")
+                        append(pageTitle.ifBlank { strings.openMiniApp })
+                        append("» отправлять вам сообщения от имени бота?")
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingWriteAccessRequest = null
+                        val out = org.json.JSONObject().put("status", "allowed")
+                        echoBridgeRequestId(writeReq.parsedData, out)
+                        dispatchWebViewEvent(webViewRef, "write_access_requested", out)
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("miniapp_write_allow_button")
+                ) {
+                    Text("Разрешить")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        pendingWriteAccessRequest = null
+                        val out = org.json.JSONObject().put("status", "cancelled")
+                        echoBridgeRequestId(writeReq.parsedData, out)
+                        dispatchWebViewEvent(webViewRef, "write_access_requested", out)
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("miniapp_write_deny_button")
+                ) {
+                    Text("Запретить")
+                }
             }
         )
     }

@@ -10459,6 +10459,8 @@ class MaxClientEngine {
         var videoId = 0L
         var videoToken = ""
         var uploadErrorDetail: String? = null
+        var lastUploadUrlDiag = ""
+        var lastUploadRespKeys = ""
 
         data class StoryUploadPlan(
             val label: String,
@@ -10468,6 +10470,38 @@ class MaxClientEngine {
 
         val uploadPlans = if (isVideo) {
             listOf(
+                StoryUploadPlan(
+                    "video_story",
+                    MaxOpcode.VIDEO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
+                        put("story", JsonPrimitive(true))
+                    }
+                ),
+                StoryUploadPlan(
+                    "video_stories",
+                    MaxOpcode.VIDEO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
+                        put("stories", JsonPrimitive(true))
+                    }
+                ),
+                StoryUploadPlan(
+                    "video_type_story",
+                    MaxOpcode.VIDEO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
+                        put("type", JsonPrimitive("STORY"))
+                    }
+                ),
+                StoryUploadPlan(
+                    "video_type3",
+                    MaxOpcode.VIDEO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
+                        put("type", JsonPrimitive(3))
+                    }
+                ),
                 StoryUploadPlan(
                     "video_komet",
                     MaxOpcode.VIDEO_UPLOAD,
@@ -10483,47 +10517,24 @@ class MaxClientEngine {
                     buildJsonObject {
                         put("count", JsonPrimitive(1))
                     }
-                ),
-                StoryUploadPlan(
-                    "video_type3",
-                    MaxOpcode.VIDEO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("type", JsonPrimitive(3))
-                    }
-                ),
-                StoryUploadPlan(
-                    "video_type_story",
-                    MaxOpcode.VIDEO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("type", JsonPrimitive("STORY"))
-                    }
-                ),
-                StoryUploadPlan(
-                    "video_story",
-                    MaxOpcode.VIDEO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("story", JsonPrimitive(true))
-                    }
                 )
             )
         } else {
             listOf(
                 StoryUploadPlan(
-                    "photo_plain",
+                    "photo_story",
                     MaxOpcode.PHOTO_UPLOAD,
                     buildJsonObject {
                         put("count", JsonPrimitive(1))
+                        put("story", JsonPrimitive(true))
                     }
                 ),
                 StoryUploadPlan(
-                    "photo_type3",
+                    "photo_stories",
                     MaxOpcode.PHOTO_UPLOAD,
                     buildJsonObject {
                         put("count", JsonPrimitive(1))
-                        put("type", JsonPrimitive(3))
+                        put("stories", JsonPrimitive(true))
                     }
                 ),
                 StoryUploadPlan(
@@ -10535,19 +10546,42 @@ class MaxClientEngine {
                     }
                 ),
                 StoryUploadPlan(
-                    "photo_story",
+                    "photo_type3",
                     MaxOpcode.PHOTO_UPLOAD,
                     buildJsonObject {
                         put("count", JsonPrimitive(1))
-                        put("story", JsonPrimitive(true))
+                        put("type", JsonPrimitive(3))
                     }
                 ),
                 StoryUploadPlan(
-                    "photo_non_profile",
+                    "photo_type2",
                     MaxOpcode.PHOTO_UPLOAD,
                     buildJsonObject {
                         put("count", JsonPrimitive(1))
-                        put("profile", JsonPrimitive(false))
+                        put("type", JsonPrimitive(2))
+                    }
+                ),
+                StoryUploadPlan(
+                    "photo_type1",
+                    MaxOpcode.PHOTO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
+                        put("type", JsonPrimitive(1))
+                    }
+                ),
+                StoryUploadPlan(
+                    "photo_profile",
+                    MaxOpcode.PHOTO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
+                        put("profile", JsonPrimitive(true))
+                    }
+                ),
+                StoryUploadPlan(
+                    "photo_plain",
+                    MaxOpcode.PHOTO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
                     }
                 )
             )
@@ -10555,6 +10589,30 @@ class MaxClientEngine {
 
         val safeStoryFileName = if (isVideo) "story_video.mp4" else "story_photo.jpg"
         val safeStoryMime = if (isVideo) "video/mp4" else (mimeType.takeIf { it.startsWith("image/", ignoreCase = true) } ?: "image/jpeg")
+
+        fun summarizeUploadUrl(rawUrl: String): String {
+            val noScheme = rawUrl.substringAfter("://", rawUrl)
+            val hostAndPath = noScheme.substringBefore("?")
+            val query = noScheme.substringAfter("?", "")
+            if (query.isBlank()) return hostAndPath
+            val safeParams = query.split("&")
+                .mapNotNull { part ->
+                    val k = part.substringBefore("=").trim()
+                    if (k.isBlank()) return@mapNotNull null
+                    val v = part.substringAfter("=", "")
+                    val lowK = k.lowercase()
+                    val isSafeVal = v.length <= 16 &&
+                        !lowK.contains("sig") &&
+                        !lowK.contains("token") &&
+                        !lowK.contains("auth") &&
+                        !lowK.contains("key") &&
+                        !lowK.contains("sec")
+                    if (isSafeVal && v.isNotBlank()) "$k=$v" else k
+                }
+                .take(8)
+                .joinToString(",")
+            return "$hostAndPath[$safeParams]"
+        }
 
         suspend fun ensureLiveSession(): Boolean {
             if (isSocketOpen && handshakeCompleted && sessionAuthenticated) return true
@@ -10574,9 +10632,16 @@ class MaxClientEngine {
             photoId = 0L
             videoId = 0L
             videoToken = ""
+            lastUploadUrlDiag = ""
+            lastUploadRespKeys = ""
             val initRes = sendRequest(plan.initOpcode, plan.initPayload)
-            var initPayload = initRes.getOrElse {
-                uploadErrorDetail = it.message ?: "Ошибка инициализации загрузки"
+            var initPayload = initRes.getOrElse { ex ->
+                val pEx = ex as? MaxProtocolException
+                uploadErrorDetail = if (pEx != null) {
+                    "${pEx.errorCode}:${pEx.serverMessage.ifBlank { pEx.localizedText }}"
+                } else {
+                    ex.message ?: "Ошибка инициализации загрузки"
+                }
                 return false
             }
             var infoObj = initPayload.arr("info")?.firstOrNull()?.asObjOrNull()
@@ -10587,6 +10652,7 @@ class MaxClientEngine {
                 uploadErrorDetail = "Сервер MAX не вернул URL загрузки истории"
                 return false
             }
+            lastUploadUrlDiag = summarizeUploadUrl(uploadUrl)
             var uploadedBody = platformHttpUpload(
                 uploadUrl = uploadUrl,
                 fieldName = "file",
@@ -10603,6 +10669,7 @@ class MaxClientEngine {
                     initPayload = retryInit
                     infoObj = retryInfo
                     uploadUrl = retryUrl
+                    lastUploadUrlDiag = summarizeUploadUrl(retryUrl)
                     uploadedBody = platformHttpUpload(
                         uploadUrl = retryUrl,
                         fieldName = "file",
@@ -10622,6 +10689,7 @@ class MaxClientEngine {
                     MaxPacketCodec.json.decodeFromString(JsonObject.serializer(), t)
                 } else null
             }.getOrNull()
+            lastUploadRespKeys = parsed?.keys?.joinToString(",").orEmpty()
             if (isVideo) {
                 videoId = infoObj?.longOrNull("videoId")
                     ?: initPayload.longOrNull("videoId")
@@ -10642,6 +10710,9 @@ class MaxClientEngine {
                 val photosMap = parsed?.obj("photos")
                 val firstPhotoEntry = photosMap?.entries?.firstOrNull()
                 val photoEntry = firstPhotoEntry?.value?.asObjOrNull()
+                if (photoEntry != null) {
+                    lastUploadRespKeys = "${lastUploadRespKeys}(photoKeys=${photoEntry.keys.joinToString(",")})"
+                }
                 photoId = photoEntry?.longOrNull("photoId")
                     ?: photoEntry?.longOrNull("id")
                     ?: firstPhotoEntry?.key?.toLongOrNull()
@@ -10719,27 +10790,6 @@ class MaxClientEngine {
             }
         }
 
-        fun buildNestedOneofMedia(useGenericToken: Boolean = false): JsonObject = buildJsonObject {
-            if (isVideo) {
-                put("video", buildJsonObject {
-                    put("videoType", JsonPrimitive(0))
-                    if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
-                    if (videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
-                    put("duration", JsonPrimitive((durationSec.takeIf { it > 0 } ?: 5) * 1000L))
-                    put("width", JsonPrimitive(resolvedW))
-                    put("height", JsonPrimitive(resolvedH))
-                })
-            } else {
-                put("photo", buildJsonObject {
-                    if (photoToken.isNotBlank()) {
-                        put(if (useGenericToken) "token" else "photoToken", JsonPrimitive(photoToken))
-                    } else if (photoId > 0L) {
-                        put("photoId", JsonPrimitive(photoId))
-                    }
-                })
-            }
-        }
-
         fun buildOwnerObj(idKey: String = "ownerId", stringType: Boolean = false): JsonObject = buildJsonObject {
             put(idKey, JsonPrimitive(myOwnerId))
             if (stringType) put("type", JsonPrimitive("USER")) else put("type", JsonPrimitive(0))
@@ -10752,9 +10802,11 @@ class MaxClientEngine {
             ?: 24
         val storyTtlSec = pmsStories.getLong(MaxPmsKeys.STORIES_TTL_SEC, defaultOptionHours * 3600L)
             .takeIf { it > 0L } ?: (defaultOptionHours * 3600L)
-        val storyTtlHours = (storyTtlSec / 3600L).coerceAtLeast(1L)
+        // Proven by MAX server validation: STORIES_SEND `expiration` is a 32-bit Int duration in ms (e.g. 86400000 for 24h)
+        val storyTtlMsInt = (storyTtlSec * 1000L)
+            .coerceIn(3_600_000L, 172_800_000L)
+            .toInt()
         val privacyIntZero = buildJsonObject { put("type", JsonPrimitive(0)) }
-        val privacyStrAll = buildJsonObject { put("type", JsonPrimitive("ALL")) }
 
         val cid = platformEpochMillis()
         val trimmedCaption = caption.trim()
@@ -10772,97 +10824,64 @@ class MaxClientEngine {
         fun buildStoryPayloads(planOffset: Long): List<JsonObject> {
             val baseCid = cid + planOffset * 100L
             val attachClean = buildAttachObj(useUnderscoreType = true, includeDims = isVideo)
-            val nowMs = platformEpochMillis()
-            val storyTtlMs = storyTtlSec * 1000L
-            val expiresAtMs = nowMs + storyTtlMs
+            val attachWithDimsAndId = buildAttachObj(
+                useUnderscoreType = true,
+                includePhotoId = !isVideo && photoId > 0L,
+                includeVideoTokenKey = isVideo,
+                includeDims = true
+            )
 
-            // MAX STORIES_SEND (op=215) strictly validates `stories` AND `expiration`!
-            // Cover both top-level & per-story `expiration` across seconds, epoch ms, duration ms, hours, and enum string.
+            // MAX STORIES_SEND (op=215) proven schema:
+            // owner + stories[{ cid, media, privacy(0), expiration=86400000 (Int ms) }]
             val rawList = buildList {
-                // 1. expiration in seconds (86400) + owner(ownerId, type=0) + stories[{ cid, media, privacy(0), expiration }]
+                // 1. Canonical proven payload with per-story & top-level Int expiration (86400000)
                 add(buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "ownerId", stringType = false))
-                    put("expiration", JsonPrimitive(storyTtlSec))
+                    put("expiration", JsonPrimitive(storyTtlMsInt))
                     put("stories", buildJsonArray {
                         add(buildJsonObject {
                             put("cid", JsonPrimitive(baseCid))
                             put("media", attachClean)
                             put("privacy", privacyIntZero)
-                            put("expiration", JsonPrimitive(storyTtlSec))
+                            put("expiration", JsonPrimitive(storyTtlMsInt))
                             putCaptionIfPresent()
                         })
                     })
                 })
-                // 2. expiration as absolute epoch ms (now + 24h) — matches MAX wire ms timestamps
+                // 2. Per-story Int expiration only + dimensions / videoToken / photoId
                 add(buildJsonObject {
                     if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "ownerId", stringType = false))
-                    put("expiration", JsonPrimitive(expiresAtMs))
                     put("stories", buildJsonArray {
                         add(buildJsonObject {
                             put("cid", JsonPrimitive(baseCid + 1L))
-                            put("media", attachClean)
+                            put("media", attachWithDimsAndId)
                             put("privacy", privacyIntZero)
-                            put("expiration", JsonPrimitive(expiresAtMs))
+                            put("expiration", JsonPrimitive(storyTtlMsInt))
                             putCaptionIfPresent()
                         })
                     })
                 })
-                // 3. expiration as duration ms (86400000)
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "ownerId", stringType = false))
-                    put("expiration", JsonPrimitive(storyTtlMs))
-                    put("stories", buildJsonArray {
-                        add(buildJsonObject {
-                            put("cid", JsonPrimitive(baseCid + 2L))
-                            put("media", attachClean)
-                            put("privacy", privacyIntZero)
-                            put("expiration", JsonPrimitive(storyTtlMs))
-                            putCaptionIfPresent()
+                // 3. Fallback using generic `token` key if server expects `token` instead of `photoToken`
+                if (!isVideo && photoToken.isNotBlank()) {
+                    val attachGenericTok = buildAttachObj(
+                        useUnderscoreType = true,
+                        useGenericTokenKey = true,
+                        includeDims = true
+                    )
+                    add(buildJsonObject {
+                        if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "ownerId", stringType = false))
+                        put("expiration", JsonPrimitive(storyTtlMsInt))
+                        put("stories", buildJsonArray {
+                            add(buildJsonObject {
+                                put("cid", JsonPrimitive(baseCid + 2L))
+                                put("media", attachGenericTok)
+                                put("privacy", privacyIntZero)
+                                put("expiration", JsonPrimitive(storyTtlMsInt))
+                                putCaptionIfPresent()
+                            })
                         })
                     })
-                })
-                // 4. expiration in hours (24) — matches PMS `stories-default-ttl-options` [6, 12, 24, 48]
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "ownerId", stringType = false))
-                    put("expiration", JsonPrimitive(storyTtlHours))
-                    put("stories", buildJsonArray {
-                        add(buildJsonObject {
-                            put("cid", JsonPrimitive(baseCid + 3L))
-                            put("media", attachClean)
-                            put("privacy", privacyIntZero)
-                            put("expiration", JsonPrimitive(storyTtlHours))
-                            putCaptionIfPresent()
-                        })
-                    })
-                })
-                // 5. expiration as enum string ("HOURS_24") + string privacy("ALL")
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "ownerId", stringType = false))
-                    put("expiration", JsonPrimitive("HOURS_24"))
-                    put("stories", buildJsonArray {
-                        add(buildJsonObject {
-                            put("cid", JsonPrimitive(baseCid + 4L))
-                            put("media", attachClean)
-                            put("privacy", privacyStrAll)
-                            put("expiration", JsonPrimitive("HOURS_24"))
-                            putCaptionIfPresent()
-                        })
-                    })
-                })
-                // 6. attaches[] inside stories[] + expiration in seconds
-                add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "ownerId", stringType = false))
-                    put("expiration", JsonPrimitive(storyTtlSec))
-                    put("stories", buildJsonArray {
-                        add(buildJsonObject {
-                            put("cid", JsonPrimitive(baseCid + 5L))
-                            put("text", JsonPrimitive(trimmedCaption))
-                            put("elements", JsonArray(emptyList()))
-                            put("attaches", buildJsonArray { add(attachClean) })
-                            put("expiration", JsonPrimitive(storyTtlSec))
-                        })
-                    })
-                })
+                }
             }
             val seen = LinkedHashSet<String>()
             return rawList.filter { seen.add(it.toString()) }
@@ -10870,38 +10889,37 @@ class MaxClientEngine {
 
         var postRes: Result<JsonObject> = Result.failure(IllegalStateException("Не удалось опубликовать историю"))
         var anyMediaUploaded = false
-        var successfulUploadCount = 0
         var lastRealProtocolError: Throwable? = null
         var firstNonProtoPayloadError: Throwable? = null
         val attemptDiagnostics = mutableListOf<String>()
 
         for ((planIdx, plan) in uploadPlans.withIndex()) {
             if (!ensureLiveSession()) {
-                attemptDiagnostics.add("Plan #$planIdx: session offline before upload")
+                attemptDiagnostics.add("Plan #$planIdx (${plan.label}): session offline before upload")
                 break
             }
             val planUploaded = runCatching { uploadWithPlan(plan) }.getOrDefault(false)
             if (!planUploaded) {
-                attemptDiagnostics.add("Plan #$planIdx upload failed: ${uploadErrorDetail ?: "unknown"}")
+                attemptDiagnostics.add("Plan #$planIdx (${plan.label}) upload skipped/failed: ${uploadErrorDetail ?: "unknown"}")
                 continue
             }
             anyMediaUploaded = true
-            successfulUploadCount++
             attemptDiagnostics.add(
-                "Plan #$planIdx uploaded ok (isVideo=$isVideo, photoId=$photoId, photoTok=${photoToken.take(12)}, videoId=$videoId, videoTok=${videoToken.take(12)})"
+                "Plan #$planIdx (${plan.label}) uploaded ok | url=$lastUploadUrlDiag | keys=$lastUploadRespKeys | photoId=$photoId, photoTokLen=${photoToken.length}, photoTok=${photoToken.take(12)}, videoId=$videoId, videoTokLen=${videoToken.length}"
             )
 
-            // Give MAX CDN time to index/transcode the uploaded media before STORIES_SEND
-            delay(if (isVideo) 1_400L else 400L)
+            // Give MAX CDN brief time to index/transcode the uploaded media before STORIES_SEND
+            delay(if (isVideo) 1_200L else 350L)
 
             if (!ensureLiveSession()) {
                 postRes = Result.failure(IllegalStateException("Нет подключения к серверу MAX"))
-                attemptDiagnostics.add("Plan #$planIdx: session offline after upload")
+                attemptDiagnostics.add("Plan #$planIdx (${plan.label}): session offline after upload")
                 break
             }
 
             val storyPayloads = buildStoryPayloads(planIdx.toLong())
             var hardOffline = false
+            var permBlocked = false
             var reconnectRecoveries = 0
             for ((idx, payload) in storyPayloads.withIndex()) {
                 if (idx > 0) {
@@ -10919,18 +10937,20 @@ class MaxClientEngine {
                     opcode = MaxOpcode.STORIES_SEND,
                     payload = payload,
                     maxAttempts = if (isVideo) 4 else 2,
-                    retryDelayMs = if (isVideo) 800L else 450L
+                    retryDelayMs = if (isVideo) 800L else 400L
                 )
                 postRes = attemptRes
                 if (attemptRes.isSuccess) break
                 val ex = attemptRes.exceptionOrNull()
                 val protoEx = ex as? MaxProtocolException
                 val errCode = protoEx?.errorCode?.lowercase().orEmpty()
-                val errLow = "$errCode ${ex?.message.orEmpty().lowercase()}"
+                val serverMsg = protoEx?.serverMessage.orEmpty()
+                val errLow = "$errCode ${serverMsg.lowercase()} ${ex?.message.orEmpty().lowercase()}"
                 val innerKeys = payload.arr("stories")?.firstOrNull()?.asObjOrNull()?.keys?.joinToString(",").orEmpty()
-                val expDiag = payload["expiration"]?.toString().orEmpty()
+                val expDiag = payload["expiration"]?.toString()
+                    ?: payload.arr("stories")?.firstOrNull()?.asObjOrNull()?.get("expiration")?.toString().orEmpty()
                 attemptDiagnostics.add(
-                    "Variant #${idx + 1} (op=${MaxOpcode.STORIES_SEND}): code=${protoEx?.errorCode ?: "-"} | serverMsg=${protoEx?.serverMessage ?: ex?.message ?: "-"} | exp=$expDiag | keys=${payload.keys.joinToString(",")} | storyKeys=$innerKeys"
+                    "Plan #$planIdx/${plan.label} V${idx + 1} (op=${MaxOpcode.STORIES_SEND}): code=${protoEx?.errorCode ?: "-"} | serverMsg=${serverMsg.ifBlank { ex?.message ?: "-" }} | exp=$expDiag | keys=${payload.keys.joinToString(",")} | storyKeys=$innerKeys"
                 )
                 if (ex is MaxProtocolException) {
                     lastRealProtocolError = ex
@@ -10951,12 +10971,19 @@ class MaxClientEngine {
                     break
                 }
                 if (errLow.contains("feature.disabled") || errLow.contains("forbidden") || errLow.contains("denied")) {
+                    permBlocked = true
+                    break
+                }
+                // If MAX specifically rejected the uploaded token (e.g. "Invalid photoToken" / "Invalid videoToken"),
+                // move immediately to the NEXT upload plan so we try the next PHOTO_UPLOAD/VIDEO_UPLOAD bucket!
+                val isTokenRejected = errLow.contains("invalid phototoken") ||
+                    errLow.contains("invalid videotoken") ||
+                    errLow.contains("invalid token")
+                if (isTokenRejected && idx == 0) {
                     break
                 }
             }
-            if (postRes.isSuccess || hardOffline) break
-            // First upload already succeeded cleanly — do not waste bandwidth re-uploading the same media
-            if (successfulUploadCount >= 1) break
+            if (postRes.isSuccess || hardOffline || permBlocked) break
         }
 
         // Secondary fallback: if MAX server provided a dedicated `stories-endpoint` HTTP URL in PMS, try publishing there
@@ -10967,7 +10994,7 @@ class MaxClientEngine {
             val restBody = buildJsonObject {
                 if (myOwnerId > 0L) put("owner", buildOwnerObj())
                 put("media", buildAttachObj(useUnderscoreType = true))
-                put("ttl", JsonPrimitive(storyTtlSec))
+                put("expiration", JsonPrimitive(storyTtlMsInt))
                 if (trimmedCaption.isNotEmpty()) put("text", JsonPrimitive(trimmedCaption))
             }.toString()
             val restResp = runCatching {
@@ -10994,8 +11021,8 @@ class MaxClientEngine {
                     appendLine("Полный ответ сервера:")
                     appendLine(rawDetail.ifBlank { shortError })
                     appendLine()
-                    appendLine("Параметры: isVideo=$isVideo, size=${bytes.size} B, mime=$mimeType, ownerId=$myOwnerId")
-                    appendLine("Upload state: uploaded=$anyMediaUploaded, photoId=$photoId, photoToken=${photoToken.take(20)}, videoId=$videoId, videoToken=${videoToken.take(20)}")
+                    appendLine("Параметры: isVideo=$isVideo, size=${bytes.size} B, mime=$mimeType, ownerId=$myOwnerId, expMs=$storyTtlMsInt")
+                    appendLine("Upload state: uploaded=$anyMediaUploaded, photoId=$photoId, photoTokLen=${photoToken.length}, photoToken=${photoToken.take(20)}, videoId=$videoId, videoTokLen=${videoToken.length}")
                     if (attemptDiagnostics.isNotEmpty()) {
                         appendLine()
                         appendLine("Журнал попыток (${attemptDiagnostics.size}):")
@@ -13173,12 +13200,13 @@ class MaxClientEngine {
                 put("accent_text_color", JsonPrimitive(primaryHex))
             })
             if (me != null) {
+                val resolvedPhone = me.phone.ifBlank { usersById[me.id]?.phone.orEmpty() }
                 put("user", buildJsonObject {
                     put("id", JsonPrimitive(me.id))
                     put("first_name", JsonPrimitive(me.firstName))
                     put("last_name", JsonPrimitive(me.lastName))
                     put("username", JsonPrimitive(me.username))
-                    put("phone", JsonPrimitive(me.phone))
+                    put("phone", JsonPrimitive(resolvedPhone))
                     put("language_code", JsonPrimitive("ru"))
                     put("photo_url", JsonPrimitive(me.avatarUrl.orEmpty()))
                 })
