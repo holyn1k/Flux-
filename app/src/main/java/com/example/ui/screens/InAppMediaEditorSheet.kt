@@ -1,29 +1,26 @@
 package com.example.ui.screens
 
-import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
-import android.graphics.Matrix
-import android.graphics.Paint
-import android.graphics.RectF
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
 import android.view.TextureView
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,44 +50,55 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Crop
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.FaceRetouchingNatural
+import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.HideImage
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.RotateRight
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -106,45 +114,36 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.effect.Contrast
-import androidx.media3.effect.Crop
-import androidx.media3.effect.Presentation
-import androidx.media3.effect.RgbAdjustment
-import androidx.media3.effect.RgbFilter
-import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.transformer.Composition
-import androidx.media3.transformer.EditedMediaItem
-import androidx.media3.transformer.Effects
-import androidx.media3.transformer.ExportException
-import androidx.media3.transformer.ExportResult
-import androidx.media3.transformer.Transformer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.data.MaxUiHelpers
@@ -152,58 +151,38 @@ import com.example.localization.FluxStrings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
-import kotlin.coroutines.resume
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
-sealed interface InAppMediaInput {
-    data class PhotoGallery(
-        val paths: List<String>,
-        val initialIndex: Int = 0,
-        val startInEditor: Boolean = false
-    ) : InAppMediaInput
+private val StudioCanvasBg = Color(0xFF0A0B10)
+private val StudioGlassBg = Color(0xD9161822)
+private val StudioDockBg = Color(0xF012141D)
+private val StudioGlassBorder = Color.White.copy(alpha = 0.12f)
 
-    data class VideoSingle(
-        val path: String,
-        val startInEditor: Boolean = false
-    ) : InAppMediaInput
+private enum class PhotoStudioTab(val label: String, val icon: ImageVector) {
+    FILTER("Фильтры", Icons.Rounded.AutoFixHigh),
+    TUNE("Свет", Icons.Rounded.Tune),
+    CROP("Кадр", Icons.Rounded.Crop),
+    DRAW("Кисть", Icons.Rounded.Brush),
+    TEXT("Текст", Icons.Rounded.TextFields),
+    STICKER("Стикеры", Icons.Rounded.EmojiEmotions)
 }
 
-private enum class MediaFilterPreset(val label: String) {
-    ORIGINAL("Оригинал"),
-    VIVID("Ярко"),
-    WARM("Тёплый"),
-    COOL("Холодный"),
-    MONO("Ч/Б")
+private enum class VideoStudioTab(val label: String, val icon: ImageVector) {
+    TRIM("Обрезка", Icons.Rounded.ContentCut),
+    SPEED("Скорость", Icons.Rounded.Speed),
+    FILTER("Фильтры", Icons.Rounded.AutoFixHigh),
+    CROP("Кадр", Icons.Rounded.Crop),
+    TEXT("Текст", Icons.Rounded.TextFields),
+    STICKER("Стикеры", Icons.Rounded.EmojiEmotions),
+    QUALITY("Качество", Icons.Rounded.HighQuality)
 }
-
-private data class NormalizedCropRect(
-    val left: Float = 0f,
-    val top: Float = 0f,
-    val right: Float = 1f,
-    val bottom: Float = 1f
-) {
-    val isFullFrame: Boolean
-        get() = left <= 0.005f && top <= 0.005f && right >= 0.995f && bottom >= 0.995f
-    val widthFraction: Float get() = (right - left).coerceAtLeast(0.15f)
-    val heightFraction: Float get() = (bottom - top).coerceAtLeast(0.15f)
-}
-
-private data class NormStroke(
-    val points: List<Offset>,
-    val color: Color,
-    val widthNorm: Float
-)
-
-private data class TextOverlayItem(
-    val text: String,
-    val color: Color,
-    val normX: Float,
-    val normY: Float
-)
 
 @Composable
 fun InAppMediaViewerAndEditor(
@@ -225,14 +204,15 @@ fun InAppMediaViewerAndEditor(
     ) {
         Surface(
             modifier = Modifier.fillMaxSize(),
-            color = Color(0xFF0E0F12),
+            color = StudioCanvasBg,
             contentColor = Color.White
         ) {
             when (input) {
                 is InAppMediaInput.PhotoGallery -> InAppPhotoViewerEditor(
                     paths = input.paths,
                     initialIndex = input.initialIndex,
-                    startInEditor = input.startInEditor,
+                    startInEditor = input.startInEditor || input.isStoryMode,
+                    isStoryMode = input.isStoryMode,
                     strings = strings,
                     onDismiss = onDismiss,
                     onSendPhoto = onSendPhoto,
@@ -240,7 +220,8 @@ fun InAppMediaViewerAndEditor(
                 )
                 is InAppMediaInput.VideoSingle -> InAppVideoPlayerEditor(
                     videoPath = input.path,
-                    startInEditor = input.startInEditor,
+                    startInEditor = input.startInEditor || input.isStoryMode,
+                    isStoryMode = input.isStoryMode,
                     strings = strings,
                     onDismiss = onDismiss,
                     onSendVideo = onSendVideo,
@@ -256,6 +237,7 @@ private fun InAppPhotoViewerEditor(
     paths: List<String>,
     initialIndex: Int,
     startInEditor: Boolean,
+    isStoryMode: Boolean,
     strings: FluxStrings,
     onDismiss: () -> Unit,
     onSendPhoto: (path: String, caption: String, hasSpoiler: Boolean) -> Unit,
@@ -263,136 +245,303 @@ private fun InAppPhotoViewerEditor(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-
-    val safePaths = remember(paths) { paths.filter { File(it).exists() } }
+    val safePaths = remember(paths) { paths.filter { it.isNotBlank() } }
     if (safePaths.isEmpty()) {
         onDismiss()
         return
     }
-
     val pagerState = rememberPagerState(
         initialPage = initialIndex.coerceIn(0, safePaths.lastIndex),
         pageCount = { safePaths.size }
     )
-    var isEditing by remember(startInEditor) { mutableStateOf(startInEditor) }
-    var activeToolTab by remember { mutableIntStateOf(0) } // 0=Crop/Rotate, 1=Brush, 2=Text, 3=Filters
+    var isEditing by remember { mutableStateOf(startInEditor) }
+    var activeTab by remember { mutableStateOf(PhotoStudioTab.FILTER) }
+    var caption by remember { mutableStateOf("") }
+    var hasSpoiler by remember { mutableStateOf(false) }
+    var isExporting by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
+    var comparingOriginal by remember { mutableStateOf(false) }
 
-    // Synchronous editing state for current image
-    val currentPath = safePaths[pagerState.currentPage]
-    var rotationDegrees by remember(currentPath) { mutableIntStateOf(0) }
-    var isCropMode by remember(currentPath) { mutableStateOf(false) }
-    var draftCrop by remember(currentPath) { mutableStateOf(NormalizedCropRect()) }
-    var appliedCrop by remember(currentPath) { mutableStateOf<NormalizedCropRect?>(null) }
-    var filterPreset by remember(currentPath) { mutableStateOf(MediaFilterPreset.ORIGINAL) }
-    var brightness by remember(currentPath) { mutableFloatStateOf(0f) } // -0.4..0.4
-    var contrast by remember(currentPath) { mutableFloatStateOf(1f) } // 0.6..1.6
-    var hasSpoiler by remember(currentPath) { mutableStateOf(false) }
-    var caption by remember(currentPath) { mutableStateOf("") }
+    // Editing state
+    var rotationDegrees by remember { mutableIntStateOf(0) }
+    var flipH by remember { mutableStateOf(false) }
+    var flipV by remember { mutableStateOf(false) }
+    var selectedFilter by remember { mutableStateOf(MediaFilterPreset.ORIGINAL) }
+    var filterIntensity by remember { mutableFloatStateOf(1f) }
+    var adjustments by remember { mutableStateOf(PhotoAdjustments()) }
+    var activeAdjustChannel by remember { mutableStateOf(AdjustChannel.BRIGHTNESS) }
+    var cropRect by remember { mutableStateOf(NormalizedCropRect()) }
+    var selectedAspect by remember { mutableStateOf(CropAspectPreset.FREE) }
 
-    val strokes = remember(currentPath) { mutableStateListOf<NormStroke>() }
-    var currentStrokePoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
-    var brushColor by remember { mutableStateOf(Color(0xFFFF6B6B)) }
-    var brushWidthNorm by remember { mutableFloatStateOf(0.012f) }
+    // Drawing state with Undo/Redo
+    var brushColor by remember { mutableStateOf(EDITOR_PALETTE_COLORS[2]) }
+    var brushStyle by remember { mutableStateOf(BrushStyle.MARKER) }
+    var brushSizeNorm by remember { mutableFloatStateOf(0.014f) }
+    val strokes = remember { mutableStateListOf<NormStroke>() }
+    val redoStrokes = remember { mutableStateListOf<NormStroke>() }
+    var activeStrokePoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
 
-    val textOverlays = remember(currentPath) { mutableStateListOf<TextOverlayItem>() }
-    var showAddTextDialog by remember { mutableStateOf(false) }
-    var exporting by remember { mutableStateOf(false) }
+    // Text & Sticker overlays
+    val textOverlays = remember { mutableStateListOf<TextOverlayItem>() }
+    val stickerOverlays = remember { mutableStateListOf<StickerOverlayItem>() }
+    var selectedStickerId by remember { mutableStateOf<Long?>(null) }
+    var editingTextTarget by remember { mutableStateOf<TextOverlayItem?>(null) }
+    var showTextDialog by remember { mutableStateOf(false) }
 
-    val colorMatrixArray = remember(filterPreset, brightness, contrast) {
-        buildFilterColorMatrix(filterPreset, brightness, contrast)
+    val currentPath = safePaths.getOrElse(pagerState.currentPage) { safePaths.first() }
+    var loadedBitmap by remember(currentPath) { mutableStateOf<Bitmap?>(null) }
+    var previewThumbBitmap by remember(currentPath) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(currentPath) {
+        withContext(Dispatchers.IO) {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(currentPath, opts)
+            val maxDim = 1920
+            var sample = 1
+            while (opts.outWidth / sample > maxDim || opts.outHeight / sample > maxDim) sample *= 2
+            val bmp = runCatching {
+                BitmapFactory.decodeFile(currentPath, BitmapFactory.Options().apply { inSampleSize = sample })
+            }.getOrNull()
+            val thumb = bmp?.let {
+                runCatching {
+                    val ratio = 128f / max(it.width, it.height).coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(
+                        it,
+                        (it.width * ratio).roundToInt().coerceAtLeast(32),
+                        (it.height * ratio).roundToInt().coerceAtLeast(32),
+                        true
+                    )
+                }.getOrNull()
+            }
+            withContext(Dispatchers.Main) {
+                loadedBitmap = bmp
+                previewThumbBitmap = thumb
+            }
+        }
     }
 
-    val previewBitmap = remember(currentPath) {
-        decodeSampledBitmap(currentPath, 1600)
+    val hasAnyEdits = rotationDegrees != 0 || flipH || flipV ||
+        selectedFilter != MediaFilterPreset.ORIGINAL ||
+        !adjustments.isDefault ||
+        !cropRect.isFullFrame ||
+        strokes.isNotEmpty() ||
+        textOverlays.isNotEmpty() ||
+        stickerOverlays.isNotEmpty()
+
+    fun resetAllEdits() {
+        rotationDegrees = 0
+        flipH = false
+        flipV = false
+        selectedFilter = MediaFilterPreset.ORIGINAL
+        filterIntensity = 1f
+        adjustments = PhotoAdjustments()
+        cropRect = NormalizedCropRect()
+        selectedAspect = CropAspectPreset.FREE
+        strokes.clear()
+        redoStrokes.clear()
+        textOverlays.clear()
+        stickerOverlays.clear()
+        selectedStickerId = null
     }
 
-    // Rotated full bitmap (used while freeform cropping) and rotated+cropped preview bitmap
-    val rotatedPreviewBitmap = remember(previewBitmap, rotationDegrees) {
-        val src = previewBitmap ?: return@remember null
-        if (rotationDegrees % 360 == 0) src
-        else runCatching {
-            val m = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
-            Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
-        }.getOrDefault(src)
-    }
-
-    val displayEditBitmap = remember(rotatedPreviewBitmap, appliedCrop, isCropMode) {
-        val base = rotatedPreviewBitmap ?: return@remember null
-        val crop = if (isCropMode) null else appliedCrop
-        if (crop == null || crop.isFullFrame) base
-        else cropBitmapByNormalizedRect(base, crop)
+    fun exportAndDispatch(toStory: Boolean) {
+        if (isExporting) return
+        scope.launch {
+            isExporting = true
+            val outPath = if (hasAnyEdits) {
+                renderEditedPhoto(
+                    context = context,
+                    srcPath = currentPath,
+                    rotationDegrees = rotationDegrees,
+                    flipHorizontal = flipH,
+                    flipVertical = flipV,
+                    filter = selectedFilter,
+                    filterIntensity = filterIntensity,
+                    adjustments = adjustments,
+                    cropRect = cropRect,
+                    strokes = strokes.toList(),
+                    texts = textOverlays.toList(),
+                    stickers = stickerOverlays.toList()
+                ) ?: currentPath
+            } else {
+                currentPath
+            }
+            isExporting = false
+            if (toStory) onPostStory(outPath, caption.trim())
+            else onSendPhoto(outPath, caption.trim(), hasSpoiler)
+        }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(StudioCanvasBg)
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
-        // Top Bar: Mode Switcher (View <-> Edit) + Counter + Close
+        // Floating Glass Top Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            IconButton(onClick = onDismiss, modifier = Modifier.testTag("media_close_button")) {
-                Icon(Icons.Rounded.Close, contentDescription = strings.close, tint = Color.White)
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (safePaths.size > 1 && !isEditing) {
-                    Text(
-                        text = "${pagerState.currentPage + 1} / ${safePaths.size}",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = Color.White.copy(alpha = 0.85f)
-                    )
-                }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                StudioGlassIconButton(
+                    icon = Icons.Rounded.Close,
+                    contentDescription = strings.close,
+                    onClick = onDismiss,
+                    testTag = "media_editor_close"
+                )
                 Surface(
                     shape = RoundedCornerShape(20.dp),
-                    color = if (isEditing) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.16f),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .clickable { isEditing = !isEditing }
-                        .testTag("toggle_photo_editor_mode")
+                    color = StudioGlassBg,
+                    border = BorderStroke(1.dp, StudioGlassBorder)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(
-                            imageVector = if (isEditing) Icons.Rounded.Visibility else Icons.Rounded.Edit,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        if (isStoryMode) {
+                            Icon(
+                                Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
                         Text(
-                            text = if (isEditing) strings.viewMedia else strings.editMedia,
+                            text = when {
+                                isStoryMode -> "История"
+                                isEditing -> "Фото • Студия"
+                                safePaths.size > 1 -> "${pagerState.currentPage + 1} / ${safePaths.size}"
+                                else -> "Фото"
+                            },
                             style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
                             color = Color.White
                         )
                     }
                 }
             }
 
-            IconButton(
-                onClick = { hasSpoiler = !hasSpoiler },
-                modifier = Modifier.testTag("photo_spoiler_toggle")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.HideImage,
-                    contentDescription = strings.spoilerLabel,
-                    tint = if (hasSpoiler) Color(0xFFFFD54F) else Color.White.copy(alpha = 0.7f)
-                )
+                if (isEditing && strokes.isNotEmpty()) {
+                    StudioGlassIconButton(
+                        icon = Icons.AutoMirrored.Rounded.Undo,
+                        contentDescription = "Отменить штрих",
+                        onClick = {
+                            if (strokes.isNotEmpty()) {
+                                redoStrokes.add(strokes.removeAt(strokes.lastIndex))
+                            }
+                        },
+                        testTag = "photo_editor_undo"
+                    )
+                }
+                if (isEditing && redoStrokes.isNotEmpty()) {
+                    StudioGlassIconButton(
+                        icon = Icons.AutoMirrored.Rounded.Redo,
+                        contentDescription = "Повторить штрих",
+                        onClick = {
+                            if (redoStrokes.isNotEmpty()) {
+                                strokes.add(redoStrokes.removeAt(redoStrokes.lastIndex))
+                            }
+                        },
+                        testTag = "photo_editor_redo"
+                    )
+                }
+                if (isEditing && hasAnyEdits) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (comparingOriginal) MaterialTheme.colorScheme.primary else StudioGlassBg,
+                        border = BorderStroke(1.dp, StudioGlassBorder),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(40.dp)
+                            .pointerInput(Unit) {
+                                detectTapGestures(
+                                    onPress = {
+                                        comparingOriginal = true
+                                        try {
+                                            tryAwaitRelease()
+                                        } finally {
+                                            comparingOriginal = false
+                                        }
+                                    }
+                                )
+                            }
+                            .testTag("photo_editor_compare")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.Compare,
+                                contentDescription = "Удерживайте для сравнения",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    StudioGlassIconButton(
+                        icon = Icons.Rounded.RestartAlt,
+                        contentDescription = "Сбросить изменения",
+                        onClick = { resetAllEdits() },
+                        testTag = "photo_editor_reset"
+                    )
+                }
+                if (!isStoryMode) {
+                    StudioGlassIconButton(
+                        icon = if (isEditing) Icons.Rounded.Visibility else Icons.Rounded.Edit,
+                        contentDescription = if (isEditing) "Просмотр" else "Редактировать",
+                        highlighted = isEditing,
+                        onClick = { isEditing = !isEditing },
+                        testTag = "media_editor_toggle_edit"
+                    )
+                    Box {
+                        StudioGlassIconButton(
+                            icon = Icons.Rounded.MoreVert,
+                            contentDescription = "Ещё",
+                            onClick = { showMoreMenu = true },
+                            testTag = "photo_editor_more"
+                        )
+                        DropdownMenu(
+                            expanded = showMoreMenu,
+                            onDismissRequest = { showMoreMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Опубликовать в историю") },
+                                leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    exportAndDispatch(toStory = true)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (hasSpoiler) "Убрать спойлер" else "Скрыть под спойлером") },
+                                leadingIcon = { Icon(Icons.Rounded.HideImage, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    hasSpoiler = !hasSpoiler
+                                }
+                            )
+                        }
+                    }
+                }
             }
         }
 
-        // Canvas Area: Swipable & Zoomable in View Mode OR Interactive Editing Canvas in Edit Mode
+        // Main Interactive Canvas
         Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp),
             contentAlignment = Alignment.Center
         ) {
             if (!isEditing) {
@@ -400,502 +549,626 @@ private fun InAppPhotoViewerEditor(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize()
                 ) { page ->
-                    val pagePath = safePaths[page]
-                    val bmp = remember(pagePath) { decodeSampledBitmap(pagePath, 1600) }
-                    var scale by remember(pagePath) { mutableFloatStateOf(1f) }
-                    var pan by remember(pagePath) { mutableStateOf(Offset.Zero) }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInput(pagePath) {
-                                detectTransformGestures { _, panChange, zoom, _ ->
-                                    val nextScale = (scale * zoom).coerceIn(1f, 4.5f)
-                                    scale = nextScale
-                                    pan = if (nextScale > 1f) pan + panChange else Offset.Zero
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (bmp != null) {
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = strings.photoLabel,
-                                contentScale = ContentScale.Fit,
-                                colorFilter = if (page == pagerState.currentPage) {
-                                    ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix(colorMatrixArray))
-                                } else null,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        scaleX = scale
-                                        scaleY = scale
-                                        translationX = pan.x
-                                        translationY = pan.y
-                                        if (page == pagerState.currentPage) {
-                                            rotationZ = rotationDegrees.toFloat()
-                                        }
-                                    }
-                            )
-                        }
-                    }
+                    ZoomablePhotoPage(path = safePaths[page])
                 }
             } else {
-                // Interactive Editing Surface
-                if (displayEditBitmap != null) {
-                    val displayAspect = remember(displayEditBitmap) {
-                        (displayEditBitmap.width.toFloat() / displayEditBitmap.height.toFloat().coerceAtLeast(1f))
-                            .coerceIn(0.35f, 2.8f)
+                val bmp = loadedBitmap
+                if (bmp == null) {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                } else {
+                    val effectiveW = if (rotationDegrees % 180 == 90) bmp.height else bmp.width
+                    val effectiveH = if (rotationDegrees % 180 == 90) bmp.width else bmp.height
+                    val imgAspect = (effectiveW.toFloat() / effectiveH.coerceAtLeast(1).toFloat()).coerceIn(0.38f, 2.6f)
+                    val colorMatrixVals = remember(selectedFilter, filterIntensity, adjustments, comparingOriginal) {
+                        if (comparingOriginal) null
+                        else buildComposeColorMatrixValues(selectedFilter, filterIntensity, adjustments)
                     }
-
                     BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(12.dp),
+                            .padding(vertical = 4.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        val availW = maxWidth
-                        val availH = maxHeight
-                        val availAspect = if (availH.value > 0f) availW.value / availH.value else 1f
-                        val (fitW, fitH) = if (displayAspect > availAspect) {
-                            availW to (availW / displayAspect)
+                        val maxW = maxWidth
+                        val maxH = maxHeight
+                        val fitModifier = if (maxW / maxH > imgAspect) {
+                            Modifier.height(maxH).aspectRatio(imgAspect)
                         } else {
-                            (availH * displayAspect) to availH
+                            Modifier.width(maxW).aspectRatio(imgAspect)
                         }
-                        BoxWithConstraints(
-                            modifier = Modifier
-                                .size(width = fitW, height = fitH)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color.Black),
-                            contentAlignment = Alignment.Center
+                        Box(
+                            modifier = fitModifier
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color.Black)
                         ) {
-                        val boxW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-                        val boxH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-
-                        Image(
-                            bitmap = displayEditBitmap.asImageBitmap(),
-                            contentDescription = null,
-                            contentScale = ContentScale.FillBounds,
-                            colorFilter = ColorFilter.colorMatrix(
-                                androidx.compose.ui.graphics.ColorMatrix(colorMatrixArray)
-                            ),
-                            modifier = Modifier.fillMaxSize()
-                        )
-
-                        if (isCropMode) {
-                            FreeformCropOverlay(
-                                cropRect = draftCrop,
-                                onCropChange = { draftCrop = it },
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-
-                        // Drawing Canvas (disabled while actively adjusting crop frame)
-                        Canvas(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .then(
-                                    if (activeToolTab == 1 && !isCropMode) {
-                                        Modifier.pointerInput(brushColor, brushWidthNorm) {
-                                            detectDragGestures(
-                                                onDragStart = { pos ->
-                                                    val norm = Offset(
-                                                        (pos.x / boxW).coerceIn(0f, 1f),
-                                                        (pos.y / boxH).coerceIn(0f, 1f)
-                                                    )
-                                                    currentStrokePoints = listOf(norm)
-                                                },
-                                                onDrag = { change, _ ->
-                                                    change.consume()
-                                                    val norm = Offset(
-                                                        (change.position.x / boxW).coerceIn(0f, 1f),
-                                                        (change.position.y / boxH).coerceIn(0f, 1f)
-                                                    )
-                                                    currentStrokePoints = currentStrokePoints + norm
-                                                },
-                                                onDragEnd = {
-                                                    if (currentStrokePoints.size >= 2) {
-                                                        strokes.add(NormStroke(currentStrokePoints, brushColor, brushWidthNorm))
-                                                    }
-                                                    currentStrokePoints = emptyList()
-                                                }
-                                            )
-                                        }
-                                    } else Modifier
-                                )
-                        ) {
-                            fun drawNormStroke(pts: List<Offset>, color: Color, wNorm: Float) {
-                                if (pts.size < 2) return
-                                val path = Path()
-                                path.moveTo(pts.first().x * size.width, pts.first().y * size.height)
-                                for (i in 1 until pts.size) {
-                                    path.lineTo(pts[i].x * size.width, pts[i].y * size.height)
-                                }
-                                drawPath(
-                                    path = path,
-                                    color = color,
-                                    style = Stroke(
-                                        width = wNorm * size.minDimension,
-                                        cap = StrokeCap.Round,
-                                        join = StrokeJoin.Round
-                                    )
-                                )
-                            }
-                            strokes.forEach { s -> drawNormStroke(s.points, s.color, s.widthNorm) }
-                            if (currentStrokePoints.size >= 2) {
-                                drawNormStroke(currentStrokePoints, brushColor, brushWidthNorm)
-                            }
-                        }
-
-                        // Draggable Text Overlays
-                        textOverlays.forEachIndexed { idx, item ->
-                            Text(
-                                text = item.text,
-                                color = item.color,
-                                fontSize = 22.sp,
-                                fontWeight = FontWeight.Bold,
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Редактируемое фото",
+                                contentScale = ContentScale.Fit,
+                                colorFilter = colorMatrixVals?.let {
+                                    ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix(it))
+                                },
                                 modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .offset {
-                                        IntOffset(
-                                            (item.normX * boxW).roundToInt(),
-                                            (item.normY * boxH).roundToInt()
-                                        )
-                                    }
-                                    .background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                                    .pointerInput(idx) {
-                                        detectDragGestures { change, drag ->
-                                            change.consume()
-                                            val cur = textOverlays[idx]
-                                            textOverlays[idx] = cur.copy(
-                                                normX = (cur.normX + drag.x / boxW).coerceIn(0.02f, 0.85f),
-                                                normY = (cur.normY + drag.y / boxH).coerceIn(0.02f, 0.88f)
-                                            )
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        if (!comparingOriginal) {
+                                            rotationZ = rotationDegrees.toFloat()
+                                            scaleX = if (flipH) -1f else 1f
+                                            scaleY = if (flipV) -1f else 1f
                                         }
                                     }
                             )
-                        }
+
+                            // Live Vignette preview
+                            if (!comparingOriginal && adjustments.vignette > 0.02f) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    drawRect(
+                                        brush = Brush.radialGradient(
+                                            colors = listOf(
+                                                Color.Transparent,
+                                                Color.Transparent,
+                                                Color.Black.copy(alpha = (adjustments.vignette * 0.85f).coerceIn(0f, 0.85f))
+                                            ),
+                                            center = center,
+                                            radius = max(size.width, size.height) * 0.72f
+                                        )
+                                    )
+                                }
+                            }
+
+                            // Drawing Canvas (Marker, Neon, Highlighter, Arrow)
+                            if (!comparingOriginal) {
+                                Canvas(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .then(
+                                            if (activeTab == PhotoStudioTab.DRAW) {
+                                                Modifier.pointerInput(brushColor, brushSizeNorm, brushStyle) {
+                                                    detectDragGestures(
+                                                        onDragStart = { pos ->
+                                                            selectedStickerId = null
+                                                            val nx = (pos.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                                            val ny = (pos.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                                            activeStrokePoints = listOf(Offset(nx, ny))
+                                                        },
+                                                        onDrag = { change, _ ->
+                                                            change.consume()
+                                                            val nx = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                                            val ny = (change.position.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                                            activeStrokePoints = activeStrokePoints + Offset(nx, ny)
+                                                        },
+                                                        onDragEnd = {
+                                                            if (activeStrokePoints.size >= 2) {
+                                                                strokes.add(
+                                                                    NormStroke(
+                                                                        points = activeStrokePoints,
+                                                                        color = brushColor,
+                                                                        widthNorm = brushSizeNorm,
+                                                                        style = brushStyle
+                                                                    )
+                                                                )
+                                                                redoStrokes.clear()
+                                                            }
+                                                            activeStrokePoints = emptyList()
+                                                        },
+                                                        onDragCancel = { activeStrokePoints = emptyList() }
+                                                    )
+                                                }
+                                            } else Modifier
+                                        )
+                                ) {
+                                    val allStrokes = strokes + if (activeStrokePoints.size >= 2) {
+                                        listOf(NormStroke(activeStrokePoints, brushColor, brushSizeNorm, brushStyle))
+                                    } else emptyList()
+                                    val minSide = min(size.width, size.height)
+                                    allStrokes.forEach { st ->
+                                        if (st.points.size < 2) return@forEach
+                                        val pxWidth = (st.widthNorm * minSide).coerceAtLeast(4f)
+                                        val path = Path().apply {
+                                            moveTo(st.points.first().x * size.width, st.points.first().y * size.height)
+                                            st.points.drop(1).forEach { pt ->
+                                                lineTo(pt.x * size.width, pt.y * size.height)
+                                            }
+                                        }
+                                        when (st.style) {
+                                            BrushStyle.MARKER -> drawPath(
+                                                path = path,
+                                                color = st.color,
+                                                style = Stroke(width = pxWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                            )
+                                            BrushStyle.HIGHLIGHTER -> drawPath(
+                                                path = path,
+                                                color = st.color.copy(alpha = 0.42f),
+                                                style = Stroke(width = pxWidth * 2.1f, cap = StrokeCap.Square, join = StrokeJoin.Round)
+                                            )
+                                            BrushStyle.NEON -> {
+                                                drawPath(
+                                                    path = path,
+                                                    color = st.color.copy(alpha = 0.35f),
+                                                    style = Stroke(width = pxWidth * 2.6f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                                )
+                                                drawPath(
+                                                    path = path,
+                                                    color = st.color.copy(alpha = 0.72f),
+                                                    style = Stroke(width = pxWidth * 1.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                                )
+                                                drawPath(
+                                                    path = path,
+                                                    color = Color.White,
+                                                    style = Stroke(width = pxWidth * 0.55f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                                )
+                                            }
+                                            BrushStyle.ARROW -> {
+                                                drawPath(
+                                                    path = path,
+                                                    color = st.color,
+                                                    style = Stroke(width = pxWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                                )
+                                                val end = Offset(st.points.last().x * size.width, st.points.last().y * size.height)
+                                                val prev = Offset(st.points.first().x * size.width, st.points.first().y * size.height)
+                                                val angle = atan2((end.y - prev.y).toDouble(), (end.x - prev.x).toDouble())
+                                                val headLen = (pxWidth * 3.2f).coerceAtLeast(22f)
+                                                val spread = Math.toRadians(28.0)
+                                                val p1 = Offset(
+                                                    (end.x - headLen * cos(angle - spread)).toFloat(),
+                                                    (end.y - headLen * sin(angle - spread)).toFloat()
+                                                )
+                                                val p2 = Offset(
+                                                    (end.x - headLen * cos(angle + spread)).toFloat(),
+                                                    (end.y - headLen * sin(angle + spread)).toFloat()
+                                                )
+                                                drawLine(st.color, end, p1, strokeWidth = pxWidth, cap = StrokeCap.Round)
+                                                drawLine(st.color, end, p2, strokeWidth = pxWidth, cap = StrokeCap.Round)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Draggable Stickers & Story Badges
+                                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                                    val boxW = constraints.maxWidth.coerceAtLeast(1)
+                                    val boxH = constraints.maxHeight.coerceAtLeast(1)
+
+                                    stickerOverlays.forEachIndexed { idx, st ->
+                                        val isSelected = selectedStickerId == st.id
+                                        Box(
+                                            modifier = Modifier
+                                                .offset {
+                                                    IntOffset(
+                                                        (st.normX * boxW).roundToInt() - 48,
+                                                        (st.normY * boxH).roundToInt() - 28
+                                                    )
+                                                }
+                                                .pointerInput(st.id) {
+                                                    detectDragGestures { change, dragAmount ->
+                                                        change.consume()
+                                                        val cur = stickerOverlays.getOrNull(idx) ?: return@detectDragGestures
+                                                        stickerOverlays[idx] = cur.copy(
+                                                            normX = (cur.normX + dragAmount.x / boxW).coerceIn(0.08f, 0.92f),
+                                                            normY = (cur.normY + dragAmount.y / boxH).coerceIn(0.08f, 0.92f)
+                                                        )
+                                                    }
+                                                }
+                                                .clickable {
+                                                    selectedStickerId = if (isSelected) null else st.id
+                                                }
+                                        ) {
+                                            StickerOverlayPreviewChip(item = st, selected = isSelected)
+                                        }
+                                    }
+
+                                    // Draggable Rich Text Overlays
+                                    textOverlays.forEachIndexed { idx, item ->
+                                        Box(
+                                            modifier = Modifier
+                                                .offset {
+                                                    IntOffset(
+                                                        (item.normX * boxW).roundToInt() - 68,
+                                                        (item.normY * boxH).roundToInt() - 24
+                                                    )
+                                                }
+                                                .pointerInput(item.id) {
+                                                    detectDragGestures { change, dragAmount ->
+                                                        change.consume()
+                                                        val cur = textOverlays.getOrNull(idx) ?: return@detectDragGestures
+                                                        textOverlays[idx] = cur.copy(
+                                                            normX = (cur.normX + dragAmount.x / boxW).coerceIn(0.08f, 0.92f),
+                                                            normY = (cur.normY + dragAmount.y / boxH).coerceIn(0.08f, 0.92f)
+                                                        )
+                                                    }
+                                                }
+                                                .clickable {
+                                                    editingTextTarget = item
+                                                    showTextDialog = true
+                                                }
+                                        ) {
+                                            TextOverlayPreviewView(item = item)
+                                        }
+                                    }
+                                }
+
+                                // Interactive Crop Overlay
+                                if (activeTab == PhotoStudioTab.CROP) {
+                                    InteractiveCropOverlay(
+                                        cropRect = cropRect,
+                                        onCropChange = {
+                                            cropRect = it
+                                            selectedAspect = CropAspectPreset.FREE
+                                        }
+                                    )
+                                }
+                            }
+
+                            // "Оригинал" badge while holding compare
+                            if (comparingOriginal) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color.Black.copy(alpha = 0.72f),
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .padding(top = 12.dp)
+                                ) {
+                                    Text(
+                                        "Оригинал",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            if (exporting) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.55f)),
-                    contentAlignment = Alignment.Center
+            if (isExporting) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = StudioGlassBg,
+                    border = BorderStroke(1.dp, StudioGlassBorder)
                 ) {
-                    CircularProgressIndicator(color = Color.White)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.5.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = if (isStoryMode) "Подготовка истории..." else "Обработка фото...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White
+                        )
+                    }
                 }
             }
         }
 
-        // Synchronous Editor Tool Controls
-        AnimatedVisibility(visible = isEditing) {
+        // Bottom Studio Dock
+        Surface(
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            color = StudioDockBg,
+            border = BorderStroke(1.dp, StudioGlassBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF17191E))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(top = 10.dp, bottom = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    EditorToolTabButton(Icons.Rounded.Crop, strings.cropRotate, activeToolTab == 0) { activeToolTab = 0 }
-                    EditorToolTabButton(Icons.Rounded.Brush, strings.drawBrush, activeToolTab == 1) {
-                        isCropMode = false
-                        activeToolTab = 1
-                    }
-                    EditorToolTabButton(Icons.Rounded.TextFields, strings.addText, activeToolTab == 2) {
-                        isCropMode = false
-                        activeToolTab = 2
-                        showAddTextDialog = true
-                    }
-                    EditorToolTabButton(Icons.Rounded.AutoFixHigh, strings.filtersLabel, activeToolTab == 3) {
-                        isCropMode = false
-                        activeToolTab = 3
-                    }
-                }
-
-                when (activeToolTab) {
-                    0 -> {
-                        if (isCropMode) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                TextButton(onClick = { isCropMode = false }) {
-                                    Text("Отмена", color = Color.White.copy(alpha = 0.8f))
-                                }
-                                TextButton(onClick = { draftCrop = NormalizedCropRect() }) {
-                                    Text("Сбросить", color = Color(0xFFFFD54F))
-                                }
-                                Spacer(modifier = Modifier.weight(1f))
-                                Button(
-                                    onClick = {
-                                        appliedCrop = if (draftCrop.isFullFrame) null else draftCrop
-                                        isCropMode = false
-                                    },
-                                    modifier = Modifier.testTag("photo_crop_apply_button")
-                                ) {
-                                    Text("Применить")
-                                }
-                            }
-                        } else {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                FilterChip(
-                                    selected = appliedCrop != null,
-                                    onClick = {
-                                        draftCrop = appliedCrop ?: NormalizedCropRect()
-                                        isCropMode = true
-                                    },
-                                    label = { Text(if (appliedCrop != null) "Обрезано · Изменить" else "Обрезать") },
-                                    leadingIcon = { Icon(Icons.Rounded.Crop, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    modifier = Modifier.testTag("photo_crop_start_button")
-                                )
-                                FilterChip(
-                                    selected = rotationDegrees != 0,
-                                    onClick = {
-                                        rotationDegrees = (rotationDegrees + 90) % 360
-                                        appliedCrop = null
-                                        draftCrop = NormalizedCropRect()
-                                    },
-                                    label = { Text("90° (${rotationDegrees}°)") },
-                                    leadingIcon = { Icon(Icons.Rounded.RotateRight, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                                )
-                                if (appliedCrop != null) {
-                                    TextButton(onClick = {
-                                        appliedCrop = null
-                                        draftCrop = NormalizedCropRect()
-                                    }) {
-                                        Text("Сброс", color = Color(0xFFFF8A80))
+                AnimatedVisibility(visible = isEditing) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // Tool-specific controls
+                        AnimatedContent(
+                            targetState = activeTab,
+                            transitionSpec = { fadeIn() togetherWith fadeOut() },
+                            label = "photo_studio_tool_panel"
+                        ) { tab ->
+                            when (tab) {
+                                PhotoStudioTab.FILTER -> {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = 14.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            items(MediaFilterPreset.entries) { preset ->
+                                                FilterThumbCard(
+                                                    preset = preset,
+                                                    thumbBitmap = previewThumbBitmap,
+                                                    selected = selectedFilter == preset,
+                                                    onClick = { selectedFilter = preset }
+                                                )
+                                            }
+                                        }
+                                        if (selectedFilter != MediaFilterPreset.ORIGINAL) {
+                                            StudioPrecisionSlider(
+                                                label = "Сила фильтра",
+                                                valueText = "${(filterIntensity * 100).roundToInt()}%",
+                                                value = filterIntensity,
+                                                valueRange = 0f..1f,
+                                                onValueChange = { filterIntensity = it }
+                                            )
+                                        }
                                     }
                                 }
-                            }
-                        }
-                    }
-                    1 -> {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf(
-                                Color(0xFFFF6B6B),
-                                Color(0xFFFFD93D),
-                                Color(0xFF6BCB77),
-                                Color(0xFF4D96FF),
-                                Color.White,
-                                Color.Black
-                            ).forEach { c ->
-                                Surface(
-                                    shape = CircleShape,
-                                    color = c,
-                                    border = if (brushColor == c) BorderStroke(2.5.dp, Color.White) else null,
-                                    modifier = Modifier
-                                        .size(28.dp)
-                                        .clickable { brushColor = c }
-                                ) {}
-                            }
-                            Spacer(modifier = Modifier.weight(1f))
-                            IconButton(
-                                onClick = { if (strokes.isNotEmpty()) strokes.removeAt(strokes.lastIndex) },
-                                enabled = strokes.isNotEmpty()
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Undo", tint = Color.White)
-                            }
-                        }
-                    }
-                    2 -> {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Button(onClick = { showAddTextDialog = true }) {
-                                Text("+ ${strings.addText}")
-                            }
-                            if (textOverlays.isNotEmpty()) {
-                                TextButton(onClick = { textOverlays.removeAt(textOverlays.lastIndex) }) {
-                                    Text("Удалить текст", color = Color(0xFFFF8A80))
+
+                                PhotoStudioTab.TUNE -> {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = 14.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            item {
+                                                StudioActionPill(
+                                                    label = "Авто",
+                                                    icon = Icons.Rounded.AutoAwesome,
+                                                    highlighted = false,
+                                                    onClick = { adjustments = PhotoAdjustments.autoEnhanced() },
+                                                    testTag = "photo_tune_auto"
+                                                )
+                                            }
+                                            items(AdjustChannel.entries) { ch ->
+                                                val v = adjustments.valueFor(ch)
+                                                val isModified = kotlin.math.abs(v - ch.defaultValue) > 0.02f
+                                                StudioSelectPill(
+                                                    label = ch.label,
+                                                    selected = activeAdjustChannel == ch,
+                                                    hasDot = isModified,
+                                                    onClick = { activeAdjustChannel = ch }
+                                                )
+                                            }
+                                            if (!adjustments.isDefault) {
+                                                item {
+                                                    StudioActionPill(
+                                                        label = "Сброс",
+                                                        icon = Icons.Rounded.RestartAlt,
+                                                        highlighted = false,
+                                                        onClick = { adjustments = PhotoAdjustments() }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        val curVal = adjustments.valueFor(activeAdjustChannel)
+                                        val displayPct = when (activeAdjustChannel) {
+                                            AdjustChannel.CONTRAST, AdjustChannel.SATURATION -> "${((curVal - 1f) * 100).roundToInt()}"
+                                            else -> "${(curVal * 100).roundToInt()}"
+                                        }
+                                        StudioPrecisionSlider(
+                                            label = activeAdjustChannel.label,
+                                            valueText = displayPct,
+                                            value = curVal,
+                                            valueRange = activeAdjustChannel.min..activeAdjustChannel.max,
+                                            onValueChange = { adjustments = adjustments.withChannel(activeAdjustChannel, it) }
+                                        )
+                                    }
+                                }
+
+                                PhotoStudioTab.CROP -> {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = 14.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            items(CropAspectPreset.entries) { preset ->
+                                                StudioSelectPill(
+                                                    label = if (preset == CropAspectPreset.STORY_9_16) "9:16 История" else preset.label,
+                                                    selected = selectedAspect == preset,
+                                                    onClick = {
+                                                        selectedAspect = preset
+                                                        val bmp = loadedBitmap
+                                                        val w = if (rotationDegrees % 180 == 90) bmp?.height ?: 1080 else bmp?.width ?: 1080
+                                                        val h = if (rotationDegrees % 180 == 90) bmp?.width ?: 1920 else bmp?.height ?: 1920
+                                                        cropRect = computeCenteredAspectCrop(w, h, preset.ratio)
+                                                    }
+                                                )
+                                            }
+                                        }
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = 14.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            item {
+                                                StudioActionPill(
+                                                    label = "Поворот 90°",
+                                                    icon = Icons.Rounded.RotateRight,
+                                                    highlighted = rotationDegrees != 0,
+                                                    onClick = { rotationDegrees = (rotationDegrees + 90) % 360 },
+                                                    testTag = "photo_crop_rotate"
+                                                )
+                                            }
+                                            item {
+                                                StudioActionPill(
+                                                    label = "Отзеркалить X",
+                                                    icon = Icons.Rounded.Flip,
+                                                    highlighted = flipH,
+                                                    onClick = { flipH = !flipH },
+                                                    testTag = "photo_crop_flip_h"
+                                                )
+                                            }
+                                            item {
+                                                StudioActionPill(
+                                                    label = "Отразить Y",
+                                                    icon = Icons.Rounded.Flip,
+                                                    highlighted = flipV,
+                                                    onClick = { flipV = !flipV },
+                                                    testTag = "photo_crop_flip_v"
+                                                )
+                                            }
+                                            if (!cropRect.isFullFrame || rotationDegrees != 0 || flipH || flipV) {
+                                                item {
+                                                    StudioActionPill(
+                                                        label = "Сброс",
+                                                        icon = Icons.Rounded.RestartAlt,
+                                                        highlighted = false,
+                                                        onClick = {
+                                                            cropRect = NormalizedCropRect()
+                                                            selectedAspect = CropAspectPreset.FREE
+                                                            rotationDegrees = 0
+                                                            flipH = false
+                                                            flipV = false
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                PhotoStudioTab.DRAW -> {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = 14.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            items(BrushStyle.entries) { style ->
+                                                StudioSelectPill(
+                                                    label = style.label,
+                                                    selected = brushStyle == style,
+                                                    onClick = { brushStyle = style }
+                                                )
+                                            }
+                                            if (strokes.isNotEmpty()) {
+                                                item {
+                                                    StudioActionPill(
+                                                        label = "Очистить",
+                                                        icon = Icons.Rounded.Delete,
+                                                        highlighted = false,
+                                                        onClick = {
+                                                            strokes.clear()
+                                                            redoStrokes.clear()
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        ColorPaletteStrip(
+                                            selectedColor = brushColor,
+                                            onSelect = { brushColor = it }
+                                        )
+                                        StudioPrecisionSlider(
+                                            label = "Толщина",
+                                            valueText = "${(brushSizeNorm * 1000).roundToInt()}",
+                                            value = brushSizeNorm,
+                                            valueRange = 0.005f..0.045f,
+                                            onValueChange = { brushSizeNorm = it }
+                                        )
+                                    }
+                                }
+
+                                PhotoStudioTab.TEXT -> {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Button(
+                                            onClick = {
+                                                editingTextTarget = null
+                                                showTextDialog = true
+                                            },
+                                            shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier.testTag("photo_add_text_button")
+                                        ) {
+                                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Добавить текст")
+                                        }
+                                        Text(
+                                            text = if (textOverlays.isEmpty()) "Перетаскивайте текст пальцем"
+                                            else "Нажмите на текст для стиля или удаления",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color.White.copy(alpha = 0.65f),
+                                            maxLines = 2,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+
+                                PhotoStudioTab.STICKER -> {
+                                    StickerStudioTray(
+                                        selectedSticker = stickerOverlays.firstOrNull { it.id == selectedStickerId },
+                                        onAddSticker = { newSticker ->
+                                            stickerOverlays.add(newSticker)
+                                            selectedStickerId = newSticker.id
+                                        },
+                                        onScaleSelected = { delta ->
+                                            val idx = stickerOverlays.indexOfFirst { it.id == selectedStickerId }
+                                            if (idx >= 0) {
+                                                val cur = stickerOverlays[idx]
+                                                stickerOverlays[idx] = cur.copy(scale = (cur.scale + delta).coerceIn(0.55f, 2.4f))
+                                            }
+                                        },
+                                        onDeleteSelected = {
+                                            stickerOverlays.removeAll { it.id == selectedStickerId }
+                                            selectedStickerId = null
+                                        }
+                                    )
                                 }
                             }
                         }
-                    }
-                    3 -> {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(MediaFilterPreset.entries) { preset ->
-                                FilterChip(
-                                    selected = filterPreset == preset,
-                                    onClick = { filterPreset = preset },
-                                    label = { Text(preset.label) }
+
+                        // Tool Tab Bar
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(PhotoStudioTab.entries) { tab ->
+                                StudioTabPill(
+                                    label = tab.label,
+                                    icon = tab.icon,
+                                    selected = activeTab == tab,
+                                    onClick = { activeTab = tab },
+                                    testTag = "photo_tab_${tab.name.lowercase()}"
                                 )
                             }
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Яркость", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(68.dp))
-                            Slider(
-                                value = brightness,
-                                onValueChange = { brightness = it },
-                                valueRange = -0.35f..0.35f,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Контраст", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(68.dp))
-                            Slider(
-                                value = contrast,
-                                onValueChange = { contrast = it },
-                                valueRange = 0.6f..1.6f,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
                     }
                 }
-            }
-        }
 
-        // Caption & Bottom Send/Story Action Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF14161A))
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedTextField(
-                value = caption,
-                onValueChange = { caption = it },
-                placeholder = { Text("Подпись…", color = Color.White.copy(alpha = 0.55f)) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Sentences,
-                    autoCorrectEnabled = true,
-                    keyboardType = KeyboardType.Text
-                ),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = Color.White,
-                    cursorColor = Color.White,
-                    focusedBorderColor = Color.White.copy(alpha = 0.65f),
-                    unfocusedBorderColor = Color.White.copy(alpha = 0.28f)
-                ),
-                shape = RoundedCornerShape(22.dp),
-                modifier = Modifier.weight(1f)
-            )
-            OutlinedButton(
-                onClick = {
-                    scope.launch {
-                        exporting = true
-                        val finalCrop = if (isCropMode && !draftCrop.isFullFrame) draftCrop else appliedCrop
-                        val outPath = renderEditedPhoto(
-                            context = context,
-                            srcPath = currentPath,
-                            rotationDegrees = rotationDegrees,
-                            cropRect = finalCrop,
-                            colorMatrix = colorMatrixArray,
-                            strokes = strokes.toList(),
-                            textOverlays = textOverlays.toList()
-                        ) ?: currentPath
-                        exporting = false
-                        onPostStory(outPath, caption)
-                    }
-                },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                modifier = Modifier.testTag("photo_post_story_button")
-            ) {
-                Icon(Icons.Rounded.AutoAwesome, contentDescription = strings.postToStory, modifier = Modifier.size(16.dp))
-            }
-            IconButton(
-                onClick = {
-                    scope.launch {
-                        exporting = true
-                        val finalCrop = if (isCropMode && !draftCrop.isFullFrame) draftCrop else appliedCrop
-                        val outPath = renderEditedPhoto(
-                            context = context,
-                            srcPath = currentPath,
-                            rotationDegrees = rotationDegrees,
-                            cropRect = finalCrop,
-                            colorMatrix = colorMatrixArray,
-                            strokes = strokes.toList(),
-                            textOverlays = textOverlays.toList()
-                        ) ?: currentPath
-                        exporting = false
-                        onSendPhoto(outPath, caption, hasSpoiler)
-                    }
-                },
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary)
-                    .testTag("photo_editor_send_button")
-            ) {
-                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = strings.sendPhoto, tint = Color.White)
+                // Caption & Primary Send / Publish Story Bar
+                StudioCaptionSendRow(
+                    caption = caption,
+                    onCaptionChange = { caption = it },
+                    hasSpoiler = hasSpoiler,
+                    showSpoilerButton = !isStoryMode,
+                    onToggleSpoiler = { hasSpoiler = !hasSpoiler },
+                    isStoryMode = isStoryMode,
+                    isExporting = isExporting,
+                    onSubmit = { exportAndDispatch(toStory = isStoryMode) }
+                )
             }
         }
     }
 
-    if (showAddTextDialog) {
-        var txt by remember { mutableStateOf("") }
-        var txtColor by remember { mutableStateOf(Color.White) }
-        AlertDialog(
-            onDismissRequest = { showAddTextDialog = false },
-            title = { Text(strings.addText) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = txt,
-                        onValueChange = { txt = it },
-                        label = { Text(strings.addText) },
-                        singleLine = true
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(Color.White, Color(0xFFFFD93D), Color(0xFFFF6B6B), Color(0xFF4D96FF), Color(0xFF6BCB77)).forEach { c ->
-                            Surface(
-                                shape = CircleShape,
-                                color = c,
-                                border = if (txtColor == c) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clickable { txtColor = c }
-                            ) {}
-                        }
-                    }
+    if (showTextDialog) {
+        RichTextOverlayDialog(
+            initial = editingTextTarget,
+            onDismiss = { showTextDialog = false },
+            onDelete = editingTextTarget?.let { target ->
+                {
+                    textOverlays.removeAll { it.id == target.id }
+                    showTextDialog = false
                 }
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (txt.isNotBlank()) {
-                            textOverlays.add(TextOverlayItem(txt.trim(), txtColor, 0.2f, 0.45f))
-                        }
-                        showAddTextDialog = false
-                    }
-                ) { Text(strings.save) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddTextDialog = false }) { Text(strings.cancel) }
+            onConfirm = { result ->
+                val existingIdx = editingTextTarget?.let { t -> textOverlays.indexOfFirst { it.id == t.id } } ?: -1
+                if (existingIdx >= 0) {
+                    textOverlays[existingIdx] = result
+                } else {
+                    textOverlays.add(result)
+                }
+                showTextDialog = false
             }
         )
     }
-}
-
-private enum class VideoEditTab(val label: String) {
-    TRIM("Длина"),
-    CROP("Кадр"),
-    QUALITY("Качество"),
-    FILTER("Фильтр")
 }
 
 @OptIn(UnstableApi::class)
@@ -903,6 +1176,7 @@ private enum class VideoEditTab(val label: String) {
 private fun InAppVideoPlayerEditor(
     videoPath: String,
     startInEditor: Boolean,
+    isStoryMode: Boolean,
     strings: FluxStrings,
     onDismiss: () -> Unit,
     onSendVideo: (path: String, caption: String, hasSpoiler: Boolean, durationSec: Int, asVideoNote: Boolean) -> Unit,
@@ -910,48 +1184,62 @@ private fun InAppVideoPlayerEditor(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var isEditing by remember { mutableStateOf(startInEditor) }
+    var activeTab by remember { mutableStateOf(VideoStudioTab.TRIM) }
+    var caption by remember { mutableStateOf("") }
+    var hasSpoiler by remember { mutableStateOf(false) }
+    var asVideoNote by remember { mutableStateOf(false) }
+    var muteAudio by remember { mutableStateOf(false) }
+    var isExporting by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
 
-    val videoMeta = remember(videoPath) {
-        val r = MediaMetadataRetriever()
-        var durMs = 5000L
-        var width = 0
-        var height = 0
-        var metaRot = 0
-        runCatching {
-            r.setDataSource(videoPath)
-            durMs = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 5000L
-            width = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-            height = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-            metaRot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+    var durationMs by remember(videoPath) { mutableIntStateOf(15_000) }
+    var videoWidth by remember(videoPath) { mutableIntStateOf(720) }
+    var videoHeight by remember(videoPath) { mutableIntStateOf(1280) }
+    var trimStartMs by remember(videoPath) { mutableFloatStateOf(0f) }
+    var trimEndMs by remember(videoPath) { mutableFloatStateOf(15_000f) }
+    var currentPosMs by remember { mutableIntStateOf(0) }
+    var isPlaying by remember { mutableStateOf(true) }
+
+    var rotationDegrees by remember { mutableIntStateOf(0) }
+    var flipH by remember { mutableStateOf(false) }
+    var cropRect by remember { mutableStateOf(NormalizedCropRect()) }
+    var selectedAspect by remember { mutableStateOf(CropAspectPreset.FREE) }
+    var selectedFilter by remember { mutableStateOf(MediaFilterPreset.ORIGINAL) }
+    var videoSpeed by remember { mutableStateOf(VideoSpeedPreset.NORMAL) }
+    var qualityPreset by remember { mutableStateOf(VideoQualityPreset.HD_720) }
+    var videoBrightness by remember { mutableFloatStateOf(0f) }
+    var videoContrast by remember { mutableFloatStateOf(1f) }
+    var videoSaturation by remember { mutableFloatStateOf(1f) }
+
+    val textOverlays = remember { mutableStateListOf<TextOverlayItem>() }
+    val stickerOverlays = remember { mutableStateListOf<StickerOverlayItem>() }
+    var selectedStickerId by remember { mutableStateOf<Long?>(null) }
+    var editingTextTarget by remember { mutableStateOf<TextOverlayItem?>(null) }
+    var showTextDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(videoPath) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val retriever = MediaMetadataRetriever()
+                retriever.setDataSource(videoPath)
+                val d = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toIntOrNull() ?: 15_000
+                val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 720
+                val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 1280
+                val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                retriever.release()
+                val effW = if (rot == 90 || rot == 270) h else w
+                val effH = if (rot == 90 || rot == 270) w else h
+                withContext(Dispatchers.Main) {
+                    durationMs = d.coerceAtLeast(1_000)
+                    videoWidth = effW.coerceAtLeast(320)
+                    videoHeight = effH.coerceAtLeast(320)
+                    trimStartMs = 0f
+                    trimEndMs = if (isStoryMode) durationMs.coerceAtMost(60_000).toFloat() else durationMs.toFloat()
+                }
+            }
         }
-        runCatching { r.release() }
-        val effW = if (metaRot % 180 != 0) height else width
-        val effH = if (metaRot % 180 != 0) width else height
-        val ratio = if (effW > 0 && effH > 0) (effW.toFloat() / effH.toFloat()).coerceIn(0.35f, 3.0f) else (9f / 16f)
-        Triple(durMs.coerceAtLeast(1000L), ratio, metaRot)
     }
-    val totalDurationMs = videoMeta.first
-    var videoAspectRatio by remember(videoPath) { mutableFloatStateOf(videoMeta.second) }
-
-    // Start in clean uncluttered preview mode; expand edit tools ONLY when user taps the edit icon
-    var showEditPanel by remember(videoPath) { mutableStateOf(false) }
-    var activeEditTab by remember(videoPath) { mutableStateOf(VideoEditTab.TRIM) }
-    var showMoreActions by remember { mutableStateOf(false) }
-    var isPlaying by remember(videoPath) { mutableStateOf(true) }
-    var currentPosMs by remember(videoPath) { mutableFloatStateOf(0f) }
-
-    var trimStartSec by remember(videoPath) { mutableFloatStateOf(0f) }
-    var trimEndSec by remember(videoPath) { mutableFloatStateOf((totalDurationMs / 1000f).coerceAtLeast(1f)) }
-    var rotationDegrees by remember(videoPath) { mutableIntStateOf(0) }
-    var isVideoCropMode by remember(videoPath) { mutableStateOf(false) }
-    var draftVideoCrop by remember(videoPath) { mutableStateOf(NormalizedCropRect()) }
-    var appliedVideoCrop by remember(videoPath) { mutableStateOf<NormalizedCropRect?>(null) }
-    var filterPreset by remember(videoPath) { mutableStateOf(MediaFilterPreset.ORIGINAL) }
-    var qualityPreset by remember(videoPath) { mutableStateOf(VideoQualityPreset.ORIGINAL) }
-    var muteAudio by remember(videoPath) { mutableStateOf(false) }
-    var hasSpoiler by remember(videoPath) { mutableStateOf(false) }
-    var caption by remember(videoPath) { mutableStateOf("") }
-    var exporting by remember { mutableStateOf(false) }
 
     val exoPlayer = remember(videoPath) {
         ExoPlayer.Builder(context).build().apply {
@@ -963,1075 +1251,1520 @@ private fun InAppVideoPlayerEditor(
     }
 
     DisposableEffect(exoPlayer) {
-        val listener = object : Player.Listener {
-            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
-                if (videoSize.width > 0 && videoSize.height > 0) {
-                    val par = if (videoSize.pixelWidthHeightRatio > 0f) videoSize.pixelWidthHeightRatio else 1f
-                    val rawRatio = (videoSize.width.toFloat() * par) / videoSize.height.toFloat()
-                    if (rawRatio in 0.25f..4.0f) {
-                        videoAspectRatio = rawRatio
-                    }
-                }
-            }
-
-            override fun onIsPlayingChanged(playing: Boolean) {
-                isPlaying = playing
-            }
-        }
-        exoPlayer.addListener(listener)
-        onDispose {
-            exoPlayer.removeListener(listener)
-            exoPlayer.release()
-        }
+        onDispose { runCatching { exoPlayer.release() } }
     }
 
     LaunchedEffect(muteAudio) {
         exoPlayer.volume = if (muteAudio) 0f else 1f
     }
 
-    LaunchedEffect(trimStartSec, trimEndSec, exoPlayer) {
+    LaunchedEffect(videoSpeed) {
+        exoPlayer.setPlaybackSpeed(videoSpeed.speed)
+    }
+
+    LaunchedEffect(exoPlayer, trimStartMs, trimEndMs) {
         while (true) {
-            val startMs = (trimStartSec * 1000f).toLong()
-            val endMs = (trimEndSec * 1000f).toLong()
-            val pos = exoPlayer.currentPosition
-            currentPosMs = pos.toFloat()
-            if (pos < startMs || (endMs > startMs + 300L && pos >= endMs)) {
-                exoPlayer.seekTo(startMs)
+            val pos = exoPlayer.currentPosition.toInt().coerceAtLeast(0)
+            currentPosMs = pos
+            isPlaying = exoPlayer.isPlaying
+            if (isEditing && pos > trimEndMs.toInt() + 100) {
+                exoPlayer.seekTo(trimStartMs.toLong())
             }
-            delay(180)
+            delay(180L)
         }
     }
 
-    val tintOverlay = when (filterPreset) {
-        MediaFilterPreset.WARM -> Color(0x28FFB74D)
-        MediaFilterPreset.COOL -> Color(0x284FC3F7)
-        MediaFilterPreset.VIVID -> Color(0x1AE91E63)
-        MediaFilterPreset.MONO -> Color(0x45808080)
-        MediaFilterPreset.ORIGINAL -> Color.Transparent
-    }
+    val effectiveDurationSec = (((trimEndMs - trimStartMs).coerceAtLeast(500f) / videoSpeed.speed) / 1000f)
+        .roundToInt().coerceAtLeast(1)
 
-    val effectiveRatio = if (rotationDegrees % 180 != 0) {
-        (1f / videoAspectRatio.coerceAtLeast(0.25f)).coerceIn(0.35f, 3.0f)
-    } else {
-        videoAspectRatio
+    val needsTransform = trimStartMs > 250f ||
+        trimEndMs < durationMs - 250f ||
+        muteAudio ||
+        rotationDegrees != 0 ||
+        flipH ||
+        !cropRect.isFullFrame ||
+        selectedFilter != MediaFilterPreset.ORIGINAL ||
+        videoSpeed != VideoSpeedPreset.NORMAL ||
+        qualityPreset != VideoQualityPreset.ORIGINAL ||
+        kotlin.math.abs(videoBrightness) > 0.03f ||
+        kotlin.math.abs(videoContrast - 1f) > 0.03f ||
+        kotlin.math.abs(videoSaturation - 1f) > 0.03f ||
+        textOverlays.isNotEmpty() ||
+        stickerOverlays.isNotEmpty()
+
+    fun exportAndDispatch(toStory: Boolean) {
+        if (isExporting) return
+        scope.launch {
+            isExporting = true
+            runCatching { exoPlayer.pause() }
+            val outPath = if (needsTransform) {
+                transformVideoWithMedia3(
+                    context = context,
+                    srcPath = videoPath,
+                    startMs = trimStartMs.toLong(),
+                    endMs = trimEndMs.toLong(),
+                    muteAudio = muteAudio,
+                    rotationDegrees = rotationDegrees,
+                    flipHorizontal = flipH,
+                    cropRect = cropRect.takeIf { !it.isFullFrame },
+                    maxHeight = qualityPreset.maxShortSide,
+                    filter = selectedFilter,
+                    speed = videoSpeed.speed,
+                    brightness = videoBrightness,
+                    contrast = videoContrast,
+                    saturation = videoSaturation,
+                    texts = textOverlays.toList(),
+                    stickers = stickerOverlays.toList()
+                ) ?: videoPath
+            } else {
+                videoPath
+            }
+            isExporting = false
+            if (toStory) onPostStory(outPath, effectiveDurationSec.toDouble(), caption.trim())
+            else onSendVideo(outPath, caption.trim(), hasSpoiler, effectiveDurationSec, asVideoNote)
+        }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0B0D11))
+            .background(StudioCanvasBg)
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
-        // Minimal, clean top bar (Close, Mute, Edit Tools toggle, Spoiler)
+        // Floating Glass Top Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            IconButton(onClick = onDismiss) {
-                Icon(Icons.Rounded.Close, contentDescription = strings.close, tint = Color.White)
-            }
-
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                IconButton(
-                    onClick = { muteAudio = !muteAudio },
-                    modifier = Modifier.testTag("editor_video_mute_button")
-                ) {
-                    Icon(
-                        imageVector = if (muteAudio) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                        contentDescription = strings.muteAudio,
-                        tint = if (muteAudio) Color(0xFFFF8A80) else Color.White.copy(alpha = 0.85f)
-                    )
-                }
-
+                StudioGlassIconButton(
+                    icon = Icons.Rounded.Close,
+                    contentDescription = strings.close,
+                    onClick = onDismiss,
+                    testTag = "video_editor_close"
+                )
                 Surface(
                     shape = RoundedCornerShape(20.dp),
-                    color = if (showEditPanel) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.14f),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .clickable { showEditPanel = !showEditPanel }
-                        .testTag("toggle_video_editor_mode")
+                    color = StudioGlassBg,
+                    border = BorderStroke(1.dp, StudioGlassBorder)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Tune,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        if (isStoryMode) {
+                            Icon(
+                                Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
                         Text(
-                            text = if (showEditPanel) "Готово" else "Изменить",
-                            style = MaterialTheme.typography.labelMedium,
+                            text = "${if (isStoryMode) "Видео-история" else "Видео"} • ${MaxUiHelpers.formatDuration(effectiveDurationSec)}",
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White
                         )
                     }
                 }
+            }
 
-                IconButton(onClick = { hasSpoiler = !hasSpoiler }) {
-                    Icon(
-                        imageVector = Icons.Rounded.HideImage,
-                        contentDescription = strings.spoilerLabel,
-                        tint = if (hasSpoiler) Color(0xFFFFD54F) else Color.White.copy(alpha = 0.78f)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                StudioGlassIconButton(
+                    icon = if (muteAudio) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                    contentDescription = if (muteAudio) "Включить звук" else "Убрать звук",
+                    highlighted = muteAudio,
+                    onClick = { muteAudio = !muteAudio },
+                    testTag = "video_editor_mute"
+                )
+                if (!isStoryMode) {
+                    StudioGlassIconButton(
+                        icon = if (isEditing) Icons.Rounded.Visibility else Icons.Rounded.Edit,
+                        contentDescription = if (isEditing) "Просмотр" else "Редактировать",
+                        highlighted = isEditing,
+                        onClick = { isEditing = !isEditing },
+                        testTag = "video_editor_toggle_edit"
                     )
+                    Box {
+                        StudioGlassIconButton(
+                            icon = Icons.Rounded.MoreVert,
+                            contentDescription = "Ещё",
+                            onClick = { showMoreMenu = true },
+                            testTag = "video_editor_more"
+                        )
+                        DropdownMenu(
+                            expanded = showMoreMenu,
+                            onDismissRequest = { showMoreMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Опубликовать в историю") },
+                                leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    exportAndDispatch(toStory = true)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (asVideoNote) "Обычное видео" else "Отправить кружком") },
+                                leadingIcon = { Icon(Icons.Rounded.FaceRetouchingNatural, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    asVideoNote = !asVideoNote
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (hasSpoiler) "Убрать спойлер" else "Скрыть под спойлером") },
+                                leadingIcon = { Icon(Icons.Rounded.HideImage, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    hasSpoiler = !hasSpoiler
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // Spacious, exact aspect-ratio TextureView video preview (NEVER squashed or stretched!)
-        BoxWithConstraints(
+        // Video Preview Viewport with Live Overlays & Crop Box
+        Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .padding(horizontal = 10.dp),
             contentAlignment = Alignment.Center
         ) {
-            val containerW = maxWidth
-            val containerH = maxHeight
-            val containerRatio = if (containerH.value > 0f) containerW.value / containerH.value else 1f
-            val (fitW, fitH) = if (effectiveRatio > containerRatio) {
-                containerW to (containerW / effectiveRatio)
-            } else {
-                (containerH * effectiveRatio) to containerH
-            }
-            val unrotatedW = if (rotationDegrees % 180 != 0) fitH else fitW
-            val unrotatedH = if (rotationDegrees % 180 != 0) fitW else fitH
-
-            Box(
+            val aspect = (videoWidth.toFloat() / videoHeight.coerceAtLeast(1).toFloat()).coerceIn(0.42f, 2.2f)
+            BoxWithConstraints(
                 modifier = Modifier
-                    .size(width = fitW, height = fitH)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color.Black)
-                    .then(
-                        if (!isVideoCropMode) {
-                            Modifier.clickable {
-                                if (exoPlayer.isPlaying) {
-                                    exoPlayer.pause()
-                                } else {
-                                    exoPlayer.play()
-                                }
-                            }
-                        } else Modifier
-                    ),
+                    .fillMaxSize()
+                    .padding(vertical = 4.dp),
                 contentAlignment = Alignment.Center
             ) {
-                AndroidView(
-                    factory = { ctx ->
-                        TextureView(ctx).apply {
-                            layoutParams = FrameLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            )
-                            exoPlayer.setVideoTextureView(this)
-                        }
-                    },
-                    update = { tv ->
-                        exoPlayer.setVideoTextureView(tv)
-                    },
-                    modifier = Modifier
-                        .size(width = unrotatedW, height = unrotatedH)
-                        .graphicsLayer { rotationZ = rotationDegrees.toFloat() }
-                )
-
-                if (tintOverlay != Color.Transparent) {
-                    Box(
+                val fitMod = if (maxWidth / maxHeight > aspect) {
+                    Modifier.height(maxHeight).aspectRatio(aspect)
+                } else {
+                    Modifier.width(maxWidth).aspectRatio(aspect)
+                }
+                Box(
+                    modifier = fitMod
+                        .clip(if (asVideoNote) CircleShape else RoundedCornerShape(18.dp))
+                        .background(Color.Black)
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                useController = false
+                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                layoutParams = FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                                player = exoPlayer
+                                // TextureView enables Compose graphicsLayer rotation & mirror preview smoothly
+                                val tv = TextureView(ctx)
+                                exoPlayer.setVideoTextureView(tv)
+                                removeAllViews()
+                                addView(
+                                    tv,
+                                    FrameLayout.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
+                                )
+                            }
+                        },
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(tintOverlay)
+                            .graphicsLayer {
+                                rotationZ = rotationDegrees.toFloat()
+                                scaleX = if (flipH) -1f else 1f
+                            }
+                            .clickable {
+                                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                            }
                     )
-                }
 
-                if (isVideoCropMode) {
-                    FreeformCropOverlay(
-                        cropRect = draftVideoCrop,
-                        onCropChange = { draftVideoCrop = it },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else if (appliedVideoCrop != null) {
-                    val committed = appliedVideoCrop!!
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val l = committed.left * size.width
-                        val t = committed.top * size.height
-                        val r = committed.right * size.width
-                        val b = committed.bottom * size.height
-                        val dim = Color.Black.copy(alpha = 0.62f)
-                        drawRect(dim, topLeft = Offset.Zero, size = androidx.compose.ui.geometry.Size(size.width, t))
-                        drawRect(dim, topLeft = Offset(0f, b), size = androidx.compose.ui.geometry.Size(size.width, (size.height - b).coerceAtLeast(0f)))
-                        drawRect(dim, topLeft = Offset(0f, t), size = androidx.compose.ui.geometry.Size(l, (b - t).coerceAtLeast(0f)))
-                        drawRect(dim, topLeft = Offset(r, t), size = androidx.compose.ui.geometry.Size((size.width - r).coerceAtLeast(0f), (b - t).coerceAtLeast(0f)))
-                        drawRect(
-                            color = Color.White.copy(alpha = 0.85f),
-                            topLeft = Offset(l, t),
-                            size = androidx.compose.ui.geometry.Size((r - l).coerceAtLeast(1f), (b - t).coerceAtLeast(1f)),
-                            style = Stroke(width = 1.5.dp.toPx())
+                    // Subtle filter tint indicator badge on video preview
+                    if (selectedFilter != MediaFilterPreset.ORIGINAL) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color.Black.copy(alpha = 0.58f),
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(10.dp)
+                        ) {
+                            Text(
+                                text = "Фильтр: ${selectedFilter.label}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    // Live Draggable Text & Sticker Overlays on Video
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val boxW = constraints.maxWidth.coerceAtLeast(1)
+                        val boxH = constraints.maxHeight.coerceAtLeast(1)
+                        stickerOverlays.forEachIndexed { idx, st ->
+                            val isSel = selectedStickerId == st.id
+                            Box(
+                                modifier = Modifier
+                                    .offset {
+                                        IntOffset(
+                                            (st.normX * boxW).roundToInt() - 48,
+                                            (st.normY * boxH).roundToInt() - 28
+                                        )
+                                    }
+                                    .pointerInput(st.id) {
+                                        detectDragGestures { change, dragAmount ->
+                                            change.consume()
+                                            val cur = stickerOverlays.getOrNull(idx) ?: return@detectDragGestures
+                                            stickerOverlays[idx] = cur.copy(
+                                                normX = (cur.normX + dragAmount.x / boxW).coerceIn(0.08f, 0.92f),
+                                                normY = (cur.normY + dragAmount.y / boxH).coerceIn(0.08f, 0.92f)
+                                            )
+                                        }
+                                    }
+                                    .clickable { selectedStickerId = if (isSel) null else st.id }
+                            ) {
+                                StickerOverlayPreviewChip(item = st, selected = isSel)
+                            }
+                        }
+                        textOverlays.forEachIndexed { idx, item ->
+                            Box(
+                                modifier = Modifier
+                                    .offset {
+                                        IntOffset(
+                                            (item.normX * boxW).roundToInt() - 68,
+                                            (item.normY * boxH).roundToInt() - 24
+                                        )
+                                    }
+                                    .pointerInput(item.id) {
+                                        detectDragGestures { change, dragAmount ->
+                                            change.consume()
+                                            val cur = textOverlays.getOrNull(idx) ?: return@detectDragGestures
+                                            textOverlays[idx] = cur.copy(
+                                                normX = (cur.normX + dragAmount.x / boxW).coerceIn(0.08f, 0.92f),
+                                                normY = (cur.normY + dragAmount.y / boxH).coerceIn(0.08f, 0.92f)
+                                            )
+                                        }
+                                    }
+                                    .clickable {
+                                        editingTextTarget = item
+                                        showTextDialog = true
+                                    }
+                            ) {
+                                TextOverlayPreviewView(item = item)
+                            }
+                        }
+                    }
+
+                    // Crop overlay when in CROP tab
+                    if (isEditing && activeTab == VideoStudioTab.CROP) {
+                        InteractiveCropOverlay(
+                            cropRect = cropRect,
+                            onCropChange = {
+                                cropRect = it
+                                selectedAspect = CropAspectPreset.FREE
+                            }
                         )
                     }
-                }
 
-                if (!isPlaying && !exporting && !isVideoCropMode) {
+                    // Floating Play/Pause indicator
                     Surface(
                         shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.56f),
-                        modifier = Modifier.size(62.dp)
+                        color = StudioGlassBg,
+                        border = BorderStroke(1.dp, StudioGlassBorder),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(10.dp)
+                            .minimumInteractiveComponentSize()
+                            .size(44.dp)
+                            .clickable {
+                                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                            }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = Icons.Rounded.PlayArrow,
-                                contentDescription = "Воспроизвести",
+                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPlaying) "Пауза" else "Воспроизвести",
                                 tint = Color.White,
-                                modifier = Modifier.size(34.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     }
                 }
             }
 
-            // Compact unobtrusive duration + quality + crop badge at bottom-start of preview
-            val clipDurSec = (trimEndSec - trimStartSec).toInt().coerceAtLeast(1)
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = Color.Black.copy(alpha = 0.55f),
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(10.dp)
-            ) {
-                Text(
-                    text = "${MaxUiHelpers.formatDuration(clipDurSec)} • ${qualityPreset.shortLabel}${if (appliedVideoCrop != null) " • Обрезано" else ""}${if (muteAudio) " • Без звука" else ""}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.92f),
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                )
-            }
-
-            if (exporting) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.62f)),
-                    contentAlignment = Alignment.Center
+            if (isExporting) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = StudioGlassBg,
+                    border = BorderStroke(1.dp, StudioGlassBorder)
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = Color.White)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("Обработка видео…", color = Color.White)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.5.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "Рендеринг видео...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White
+                        )
                     }
                 }
             }
         }
 
-        // Sleek minimal playback scrubber when edit panel is collapsed
-        if (!showEditPanel) {
-            val startMs = (trimStartSec * 1000f).coerceAtLeast(0f)
-            val endMs = (trimEndSec * 1000f).coerceAtLeast(startMs + 500f)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = MaxUiHelpers.formatDuration((currentPosMs / 1000f).toInt().coerceAtLeast(0)),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.72f)
-                )
-                Slider(
-                    value = currentPosMs.coerceIn(startMs, endMs),
-                    onValueChange = { target ->
-                        currentPosMs = target
-                        exoPlayer.seekTo(target.toLong())
-                    },
-                    valueRange = startMs..endMs,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(28.dp)
-                )
-                Text(
-                    text = MaxUiHelpers.formatDuration((endMs / 1000f).toInt()),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.72f)
-                )
-            }
-        }
-
-        // Collapsible single-tool edit tray (only ONE compact control row visible at a time)
-        AnimatedVisibility(visible = showEditPanel) {
+        // Bottom Studio Dock for Video
+        Surface(
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            color = StudioDockBg,
+            border = BorderStroke(1.dp, StudioGlassBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF15181F))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(top = 10.dp, bottom = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        items(VideoEditTab.entries) { tab ->
-                            FilterChip(
-                                selected = activeEditTab == tab,
-                                onClick = {
-                                    if (tab != VideoEditTab.CROP) isVideoCropMode = false
-                                    activeEditTab = tab
-                                },
-                                label = { Text(tab.label, style = MaterialTheme.typography.labelMedium) }
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = {
-                            rotationDegrees = (rotationDegrees + 90) % 360
-                            appliedVideoCrop = null
-                            draftVideoCrop = NormalizedCropRect()
-                            isVideoCropMode = false
-                        },
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.RotateRight,
-                            contentDescription = "Повернуть",
-                            tint = if (rotationDegrees != 0) MaterialTheme.colorScheme.primary else Color.White
-                        )
-                    }
-                }
+                AnimatedVisibility(visible = isEditing) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AnimatedContent(
+                            targetState = activeTab,
+                            transitionSpec = { fadeIn() togetherWith fadeOut() },
+                            label = "video_studio_panel"
+                        ) { tab ->
+                            when (tab) {
+                                VideoStudioTab.TRIM -> {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                "${MaxUiHelpers.formatDuration((trimStartMs / 1000).toInt())} — ${MaxUiHelpers.formatDuration((trimEndMs / 1000).toInt())}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = Color.White,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                listOf(15_000 to "15с", 30_000 to "30с", 60_000 to "60с").forEach { (ms, lbl) ->
+                                                    if (durationMs > ms) {
+                                                        StudioSelectPill(
+                                                            label = lbl,
+                                                            selected = kotlin.math.abs((trimEndMs - trimStartMs) - ms) < 600f,
+                                                            onClick = {
+                                                                trimEndMs = (trimStartMs + ms).coerceAtMost(durationMs.toFloat())
+                                                                exoPlayer.seekTo(trimStartMs.toLong())
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        RangeSlider(
+                                            value = trimStartMs..trimEndMs.coerceAtLeast(trimStartMs + 500f),
+                                            onValueChange = { range ->
+                                                trimStartMs = range.start.coerceIn(0f, (durationMs - 500).coerceAtLeast(0).toFloat())
+                                                trimEndMs = range.endInclusive.coerceIn(trimStartMs + 500f, durationMs.toFloat())
+                                            },
+                                            onValueChangeFinished = {
+                                                exoPlayer.seekTo(trimStartMs.toLong())
+                                            },
+                                            valueRange = 0f..durationMs.toFloat().coerceAtLeast(1000f),
+                                            colors = SliderDefaults.colors(
+                                                thumbColor = MaterialTheme.colorScheme.primary,
+                                                activeTrackColor = MaterialTheme.colorScheme.primary
+                                            )
+                                        )
+                                    }
+                                }
 
-                when (activeEditTab) {
-                    VideoEditTab.TRIM -> {
-                        val maxSec = (totalDurationMs / 1000f).coerceAtLeast(1f)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = MaxUiHelpers.formatDuration(trimStartSec.toInt()),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.8f)
-                            )
-                            Text(
-                                text = "${strings.trimVideo}: ${MaxUiHelpers.formatDuration((trimEndSec - trimStartSec).toInt().coerceAtLeast(1))}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.7f)
-                            )
-                            Text(
-                                text = MaxUiHelpers.formatDuration(trimEndSec.toInt()),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.8f)
-                            )
-                        }
-                        RangeSlider(
-                            value = trimStartSec..trimEndSec,
-                            onValueChange = { range ->
-                                if (range.endInclusive - range.start >= 0.8f) {
-                                    trimStartSec = range.start
-                                    trimEndSec = range.endInclusive
+                                VideoStudioTab.SPEED -> {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = 14.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            items(VideoSpeedPreset.entries) { sp ->
+                                                StudioSelectPill(
+                                                    label = sp.label,
+                                                    selected = videoSpeed == sp,
+                                                    onClick = { videoSpeed = sp }
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = "Итоговая длительность: ${MaxUiHelpers.formatDuration(effectiveDurationSec)} (скорость ${videoSpeed.label})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White.copy(alpha = 0.65f),
+                                            modifier = Modifier.padding(horizontal = 16.dp)
+                                        )
+                                    }
                                 }
-                            },
-                            valueRange = 0f..maxSec
-                        )
-                    }
-                    VideoEditTab.CROP -> {
-                        if (isVideoCropMode) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                TextButton(onClick = { isVideoCropMode = false }) {
-                                    Text("Отмена", color = Color.White.copy(alpha = 0.8f))
+
+                                VideoStudioTab.FILTER -> {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = 14.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            items(MediaFilterPreset.entries) { preset ->
+                                                StudioSelectPill(
+                                                    label = preset.label,
+                                                    selected = selectedFilter == preset,
+                                                    accentDotColor = Color(preset.accentColorHex),
+                                                    onClick = { selectedFilter = preset }
+                                                )
+                                            }
+                                        }
+                                        StudioPrecisionSlider(
+                                            label = "Контраст",
+                                            valueText = "${((videoContrast - 1f) * 100).roundToInt()}",
+                                            value = videoContrast,
+                                            valueRange = 0.5f..1.7f,
+                                            onValueChange = { videoContrast = it }
+                                        )
+                                        StudioPrecisionSlider(
+                                            label = "Насыщенность",
+                                            valueText = "${((videoSaturation - 1f) * 100).roundToInt()}",
+                                            value = videoSaturation,
+                                            valueRange = 0f..1.8f,
+                                            onValueChange = { videoSaturation = it }
+                                        )
+                                    }
                                 }
-                                TextButton(onClick = { draftVideoCrop = NormalizedCropRect() }) {
-                                    Text("Сбросить", color = Color(0xFFFFD54F))
+
+                                VideoStudioTab.CROP -> {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = 14.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            items(CropAspectPreset.entries) { preset ->
+                                                StudioSelectPill(
+                                                    label = if (preset == CropAspectPreset.STORY_9_16) "9:16 История" else preset.label,
+                                                    selected = selectedAspect == preset,
+                                                    onClick = {
+                                                        selectedAspect = preset
+                                                        cropRect = computeCenteredAspectCrop(videoWidth, videoHeight, preset.ratio)
+                                                    }
+                                                )
+                                            }
+                                        }
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = 14.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            item {
+                                                StudioActionPill(
+                                                    label = "Поворот 90°",
+                                                    icon = Icons.Rounded.RotateRight,
+                                                    highlighted = rotationDegrees != 0,
+                                                    onClick = { rotationDegrees = (rotationDegrees + 90) % 360 }
+                                                )
+                                            }
+                                            item {
+                                                StudioActionPill(
+                                                    label = "Отзеркалить",
+                                                    icon = Icons.Rounded.Flip,
+                                                    highlighted = flipH,
+                                                    onClick = { flipH = !flipH }
+                                                )
+                                            }
+                                            if (!cropRect.isFullFrame || rotationDegrees != 0 || flipH) {
+                                                item {
+                                                    StudioActionPill(
+                                                        label = "Сброс",
+                                                        icon = Icons.Rounded.RestartAlt,
+                                                        highlighted = false,
+                                                        onClick = {
+                                                            cropRect = NormalizedCropRect()
+                                                            selectedAspect = CropAspectPreset.FREE
+                                                            rotationDegrees = 0
+                                                            flipH = false
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
-                                Spacer(modifier = Modifier.weight(1f))
-                                Button(
-                                    onClick = {
-                                        appliedVideoCrop = if (draftVideoCrop.isFullFrame) null else draftVideoCrop
-                                        isVideoCropMode = false
-                                    },
-                                    modifier = Modifier.testTag("video_crop_apply_button")
-                                ) {
-                                    Text("Применить")
+
+                                VideoStudioTab.TEXT -> {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Button(
+                                            onClick = {
+                                                editingTextTarget = null
+                                                showTextDialog = true
+                                            },
+                                            shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier.testTag("video_add_text_button")
+                                        ) {
+                                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Добавить текст")
+                                        }
+                                        Text(
+                                            text = "Текст вшивается прямо в итоговое видео",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color.White.copy(alpha = 0.65f),
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
                                 }
-                            }
-                        } else {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                FilterChip(
-                                    selected = appliedVideoCrop != null,
-                                    onClick = {
-                                        draftVideoCrop = appliedVideoCrop ?: NormalizedCropRect()
-                                        isVideoCropMode = true
-                                    },
-                                    label = { Text(if (appliedVideoCrop != null) "Кадр обрезан · Изменить" else "Обрезать кадр") },
-                                    leadingIcon = { Icon(Icons.Rounded.Crop, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    modifier = Modifier.testTag("video_crop_start_button")
-                                )
-                                if (appliedVideoCrop != null) {
-                                    TextButton(onClick = {
-                                        appliedVideoCrop = null
-                                        draftVideoCrop = NormalizedCropRect()
-                                    }) {
-                                        Text("Сбросить", color = Color(0xFFFF8A80))
+
+                                VideoStudioTab.STICKER -> {
+                                    StickerStudioTray(
+                                        selectedSticker = stickerOverlays.firstOrNull { it.id == selectedStickerId },
+                                        onAddSticker = { newSticker ->
+                                            stickerOverlays.add(newSticker)
+                                            selectedStickerId = newSticker.id
+                                        },
+                                        onScaleSelected = { delta ->
+                                            val idx = stickerOverlays.indexOfFirst { it.id == selectedStickerId }
+                                            if (idx >= 0) {
+                                                val cur = stickerOverlays[idx]
+                                                stickerOverlays[idx] = cur.copy(scale = (cur.scale + delta).coerceIn(0.55f, 2.4f))
+                                            }
+                                        },
+                                        onDeleteSelected = {
+                                            stickerOverlays.removeAll { it.id == selectedStickerId }
+                                            selectedStickerId = null
+                                        }
+                                    )
+                                }
+
+                                VideoStudioTab.QUALITY -> {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            items(VideoQualityPreset.entries) { q ->
+                                                StudioSelectPill(
+                                                    label = q.label,
+                                                    selected = qualityPreset == q,
+                                                    onClick = { qualityPreset = q }
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("Без звука", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                                            Switch(checked = muteAudio, onCheckedChange = { muteAudio = it })
+                                        }
+                                        if (!isStoryMode) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text("Отправить как кружок", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                                                Switch(checked = asVideoNote, onCheckedChange = { asVideoNote = it })
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    VideoEditTab.QUALITY -> {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(VideoQualityPreset.entries) { q ->
-                                FilterChip(
-                                    selected = qualityPreset == q,
-                                    onClick = { qualityPreset = q },
-                                    label = { Text(q.label) },
-                                    modifier = Modifier.testTag("video_quality_${q.name.lowercase()}")
-                                )
-                            }
-                        }
-                    }
-                    VideoEditTab.FILTER -> {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(MediaFilterPreset.entries) { preset ->
-                                FilterChip(
-                                    selected = filterPreset == preset,
-                                    onClick = { filterPreset = preset },
-                                    label = { Text(preset.label) }
+
+                        // Video Studio Tool Tab Bar
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(VideoStudioTab.entries) { tab ->
+                                StudioTabPill(
+                                    label = tab.label,
+                                    icon = tab.icon,
+                                    selected = activeTab == tab,
+                                    onClick = { activeTab = tab },
+                                    testTag = "video_tab_${tab.name.lowercase()}"
                                 )
                             }
                         }
                     }
                 }
+
+                // Caption & Submit Row
+                StudioCaptionSendRow(
+                    caption = caption,
+                    onCaptionChange = { caption = it },
+                    hasSpoiler = hasSpoiler,
+                    showSpoilerButton = !isStoryMode,
+                    onToggleSpoiler = { hasSpoiler = !hasSpoiler },
+                    isStoryMode = isStoryMode,
+                    isExporting = isExporting,
+                    onSubmit = { exportAndDispatch(toStory = isStoryMode) }
+                )
             }
         }
+    }
 
-        // Clean, uncluttered bottom send bar (Caption + compact More menu + Send)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF12141A))
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedTextField(
-                value = caption,
-                onValueChange = { caption = it },
-                placeholder = { Text("Подпись…", color = Color.White.copy(alpha = 0.55f)) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Sentences,
-                    autoCorrectEnabled = true,
-                    keyboardType = KeyboardType.Text
-                ),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = Color.White,
-                    cursorColor = Color.White,
-                    focusedBorderColor = Color.White.copy(alpha = 0.55f),
-                    unfocusedBorderColor = Color.White.copy(alpha = 0.24f)
-                ),
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier.weight(1f)
-            )
-
-            Box {
-                IconButton(
-                    onClick = { showMoreActions = true },
-                    modifier = Modifier.testTag("video_editor_more_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = "Дополнительно",
-                        tint = Color.White.copy(alpha = 0.85f)
-                    )
+    if (showTextDialog) {
+        RichTextOverlayDialog(
+            initial = editingTextTarget,
+            onDismiss = { showTextDialog = false },
+            onDelete = editingTextTarget?.let { target ->
+                {
+                    textOverlays.removeAll { it.id == target.id }
+                    showTextDialog = false
                 }
-                DropdownMenu(
-                    expanded = showMoreActions,
-                    onDismissRequest = { showMoreActions = false }
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Опубликовать в историю") },
-                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
-                        onClick = {
-                            showMoreActions = false
-                            scope.launch {
-                                exporting = true
-                                val finalCrop = if (isVideoCropMode && !draftVideoCrop.isFullFrame) draftVideoCrop else appliedVideoCrop
-                                val isUnmodified = trimStartSec <= 0.1f &&
-                                    trimEndSec >= (totalDurationMs / 1000f) - 0.2f &&
-                                    rotationDegrees == 0 &&
-                                    finalCrop == null &&
-                                    filterPreset == MediaFilterPreset.ORIGINAL &&
-                                    qualityPreset == VideoQualityPreset.ORIGINAL &&
-                                    !muteAudio
-                                val outPath = if (isUnmodified) {
-                                    videoPath
-                                } else {
-                                    transformVideoWithMedia3(
-                                        context = context,
-                                        srcPath = videoPath,
-                                        startMs = (trimStartSec * 1000f).toLong(),
-                                        endMs = (trimEndSec * 1000f).toLong(),
-                                        rotationDegrees = rotationDegrees,
-                                        cropRect = finalCrop,
-                                        filter = filterPreset,
-                                        muteAudio = muteAudio,
-                                        maxHeight = qualityPreset.maxHeight
-                                    ) ?: videoPath
-                                }
-                                val dur = (trimEndSec - trimStartSec).toDouble().coerceAtLeast(1.0)
-                                exporting = false
-                                onPostStory(outPath, dur, caption)
-                            }
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Отправить кружком") },
-                        leadingIcon = { Icon(Icons.Rounded.FaceRetouchingNatural, contentDescription = null) },
-                        onClick = {
-                            showMoreActions = false
-                            scope.launch {
-                                exporting = true
-                                val finalCrop = if (isVideoCropMode && !draftVideoCrop.isFullFrame) draftVideoCrop else appliedVideoCrop
-                                val outPath = transformVideoWithMedia3(
-                                    context = context,
-                                    srcPath = videoPath,
-                                    startMs = (trimStartSec * 1000f).toLong(),
-                                    endMs = ((trimStartSec + (trimEndSec - trimStartSec).coerceAtMost(59f)) * 1000f).toLong(),
-                                    rotationDegrees = rotationDegrees,
-                                    cropRect = finalCrop,
-                                    filter = filterPreset,
-                                    muteAudio = muteAudio,
-                                    maxHeight = 480
-                                ) ?: videoPath
-                                val dur = (trimEndSec - trimStartSec).toInt().coerceIn(1, 59)
-                                exporting = false
-                                onSendVideo(outPath, "", false, dur, true)
-                            }
-                        }
-                    )
-                }
+            },
+            onConfirm = { result ->
+                val existingIdx = editingTextTarget?.let { t -> textOverlays.indexOfFirst { it.id == t.id } } ?: -1
+                if (existingIdx >= 0) textOverlays[existingIdx] = result
+                else textOverlays.add(result)
+                showTextDialog = false
             }
+        )
+    }
+}
 
-            IconButton(
-                onClick = {
-                    scope.launch {
-                        exporting = true
-                        val finalCrop = if (isVideoCropMode && !draftVideoCrop.isFullFrame) draftVideoCrop else appliedVideoCrop
-                        val isUnmodified = trimStartSec <= 0.1f &&
-                            trimEndSec >= (totalDurationMs / 1000f) - 0.2f &&
-                            rotationDegrees == 0 &&
-                            finalCrop == null &&
-                            filterPreset == MediaFilterPreset.ORIGINAL &&
-                            qualityPreset == VideoQualityPreset.ORIGINAL &&
-                            !muteAudio
-                        val outPath = if (isUnmodified) {
-                            videoPath
-                        } else {
-                            transformVideoWithMedia3(
-                                context = context,
-                                srcPath = videoPath,
-                                startMs = (trimStartSec * 1000f).toLong(),
-                                endMs = (trimEndSec * 1000f).toLong(),
-                                rotationDegrees = rotationDegrees,
-                                cropRect = finalCrop,
-                                filter = filterPreset,
-                                muteAudio = muteAudio,
-                                maxHeight = qualityPreset.maxHeight
-                            ) ?: videoPath
-                        }
-                        val dur = (trimEndSec - trimStartSec).toInt().coerceAtLeast(1)
-                        exporting = false
-                        onSendVideo(outPath, caption, hasSpoiler, dur, false)
-                    }
-                },
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary)
-                    .testTag("video_editor_send_button")
-            ) {
-                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = strings.sendVideo, tint = Color.White)
+// =========================================================================
+// Studio UI Components (New Flux Dark Glass Aesthetic)
+// =========================================================================
+
+@Composable
+private fun StudioGlassIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    highlighted: Boolean = false,
+    onClick: () -> Unit,
+    testTag: String? = null
+) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (highlighted) MaterialTheme.colorScheme.primary else StudioGlassBg,
+        border = BorderStroke(1.dp, if (highlighted) MaterialTheme.colorScheme.primary else StudioGlassBorder),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+    ) {
+        Box(
+            modifier = Modifier.size(40.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = Color.White,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun StudioTabPill(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.06f),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.08f)
+        ),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .testTag(testTag)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.78f),
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (selected) Color.White else Color.White.copy(alpha = 0.75f),
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun StudioSelectPill(
+    label: String,
+    selected: Boolean,
+    hasDot: Boolean = false,
+    accentDotColor: Color? = null,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.10f)),
+        modifier = Modifier.minimumInteractiveComponentSize()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (accentDotColor != null) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(accentDotColor)
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = Color.White,
+                maxLines = 1
+            )
+            if (hasDot) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) Color.White else MaterialTheme.colorScheme.primary)
+                )
             }
         }
     }
 }
 
 @Composable
-private fun EditorToolTabButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+private fun StudioActionPill(
     label: String,
+    icon: ImageVector,
+    highlighted: Boolean,
+    onClick: () -> Unit,
+    testTag: String? = null
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (highlighted) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.09f),
+        border = BorderStroke(1.dp, if (highlighted) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.12f)),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+            Text(label, style = MaterialTheme.typography.labelMedium, color = Color.White, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun FilterThumbCard(
+    preset: MediaFilterPreset,
+    thumbBitmap: Bitmap?,
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val cmValues = remember(preset) {
+        if (preset == MediaFilterPreset.ORIGINAL) null
+        else buildComposeColorMatrixValues(preset, 1f, PhotoAdjustments())
+    }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
+            .width(66.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.78f),
-            modifier = Modifier.size(22.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(58.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .border(
+                    width = if (selected) 2.5.dp else 1.dp,
+                    color = if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(14.dp)
+                )
+                .background(Color(preset.accentColorHex).copy(alpha = 0.35f)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (thumbBitmap != null) {
+                Image(
+                    bitmap = thumbBitmap.asImageBitmap(),
+                    contentDescription = preset.label,
+                    contentScale = ContentScale.Crop,
+                    colorFilter = cmValues?.let {
+                        ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix(it))
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(Color(preset.accentColorHex))
+                )
+            }
+        }
         Text(
-            text = label,
+            text = preset.label,
             style = MaterialTheme.typography.labelSmall,
-            color = if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.78f),
-            maxLines = 1
+            color = if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.8f),
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
-}
-
-private enum class CropDragHandle {
-    NONE, TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT, LEFT, RIGHT, TOP, BOTTOM, MOVE
 }
 
 @Composable
-private fun FreeformCropOverlay(
-    cropRect: NormalizedCropRect,
-    onCropChange: (NormalizedCropRect) -> Unit,
-    modifier: Modifier = Modifier
+private fun StudioPrecisionSlider(
+    label: String,
+    valueText: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit
 ) {
-    var activeHandle by remember { mutableStateOf(CropDragHandle.NONE) }
-    val latestCrop = androidx.compose.runtime.rememberUpdatedState(cropRect)
-    val latestOnChange = androidx.compose.runtime.rememberUpdatedState(onCropChange)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = Color.White.copy(alpha = 0.8f),
+            modifier = Modifier.width(86.dp),
+            maxLines = 1
+        )
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            colors = SliderDefaults.colors(
+                thumbColor = MaterialTheme.colorScheme.primary,
+                activeTrackColor = MaterialTheme.colorScheme.primary,
+                inactiveTrackColor = Color.White.copy(alpha = 0.2f)
+            ),
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = valueText,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.End,
+            modifier = Modifier.width(36.dp)
+        )
+    }
+}
 
+@Composable
+private fun ColorPaletteStrip(
+    selectedColor: Color,
+    onSelect: (Color) -> Unit
+) {
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items(EDITOR_PALETTE_COLORS) { color ->
+            val isSel = selectedColor == color
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(color)
+                    .border(
+                        width = if (isSel) 3.dp else 1.5.dp,
+                        color = if (isSel) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.45f),
+                        shape = CircleShape
+                    )
+                    .clickable { onSelect(color) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun StickerStudioTray(
+    selectedSticker: StickerOverlayItem?,
+    onAddSticker: (StickerOverlayItem) -> Unit,
+    onScaleSelected: (Float) -> Unit,
+    onDeleteSelected: () -> Unit
+) {
+    val badges = remember { buildStoryBadgePresets() }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (selectedSticker != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Стикер: ${selectedSticker.emoji} ${selectedSticker.label}".trim(),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                StudioGlassIconButton(
+                    icon = Icons.Rounded.Remove,
+                    contentDescription = "Уменьшить стикер",
+                    onClick = { onScaleSelected(-0.18f) }
+                )
+                StudioGlassIconButton(
+                    icon = Icons.Rounded.Add,
+                    contentDescription = "Увеличить стикер",
+                    onClick = { onScaleSelected(0.18f) }
+                )
+                StudioGlassIconButton(
+                    icon = Icons.Rounded.Delete,
+                    contentDescription = "Удалить стикер",
+                    onClick = onDeleteSelected
+                )
+            }
+        }
+        // Story badges row
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(badges) { (emoji, label) ->
+                Surface(
+                    onClick = {
+                        onAddSticker(
+                            StickerOverlayItem(
+                                emoji = emoji,
+                                label = label,
+                                isBadge = true,
+                                normX = 0.5f,
+                                normY = 0.35f
+                            )
+                        )
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color.White.copy(alpha = 0.11f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Text(
+                        text = "$emoji $label",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+        }
+        // Emoji stickers row
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            items(EDITOR_QUICK_EMOJIS) { emoji ->
+                Surface(
+                    onClick = {
+                        onAddSticker(
+                            StickerOverlayItem(
+                                emoji = emoji,
+                                isBadge = false,
+                                normX = 0.5f,
+                                normY = 0.5f
+                            )
+                        )
+                    },
+                    shape = CircleShape,
+                    color = Color.White.copy(alpha = 0.08f),
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Box(
+                        modifier = Modifier.size(44.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(text = emoji, fontSize = 22.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StickerOverlayPreviewChip(
+    item: StickerOverlayItem,
+    selected: Boolean
+) {
+    if (item.isBadge) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = item.badgeColor,
+            border = BorderStroke(
+                width = if (selected) 2.dp else 1.dp,
+                color = if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.3f)
+            )
+        ) {
+            Text(
+                text = "${item.emoji} ${item.label}".trim(),
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                fontSize = (15f * item.scale).coerceIn(11f, 34f).sp,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+            )
+        }
+    } else {
+        Box(
+            modifier = Modifier
+                .then(
+                    if (selected) Modifier
+                        .clip(CircleShape)
+                        .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                        .background(Color.Black.copy(alpha = 0.28f))
+                        .padding(6.dp)
+                    else Modifier.padding(4.dp)
+                )
+        ) {
+            Text(
+                text = item.emoji,
+                fontSize = (42f * item.scale).coerceIn(22f, 88f).sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun TextOverlayPreviewView(item: TextOverlayItem) {
+    val fontFamily = when (item.font) {
+        TextFontStyle.SANS -> FontFamily.SansSerif
+        TextFontStyle.BOLD -> FontFamily.SansSerif
+        TextFontStyle.MONO -> FontFamily.Monospace
+    }
+    val fontWeight = if (item.font == TextFontStyle.SANS) FontWeight.Medium else FontWeight.Bold
+    val fontSize = (20f * item.scale).coerceIn(12f, 44f).sp
+    val bgColor = when (item.style) {
+        TextStyleVariant.PILL -> if (item.color == Color(0xFF14161D)) Color.White.copy(alpha = 0.88f) else Color(0xCC12141D)
+        TextStyleVariant.NEON -> item.color.copy(alpha = 0.22f)
+        TextStyleVariant.OUTLINE -> Color.Black.copy(alpha = 0.35f)
+        TextStyleVariant.CLEAN -> Color.Transparent
+    }
+    val borderStroke = when (item.style) {
+        TextStyleVariant.OUTLINE -> BorderStroke(1.5.dp, if (item.color == Color(0xFF14161D)) Color.White else Color.Black)
+        TextStyleVariant.NEON -> BorderStroke(1.5.dp, item.color.copy(alpha = 0.8f))
+        else -> null
+    }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = bgColor,
+        border = borderStroke
+    ) {
+        Text(
+            text = item.text,
+            color = item.color,
+            fontSize = fontSize,
+            fontFamily = fontFamily,
+            fontWeight = fontWeight,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        )
+    }
+}
+
+@Composable
+private fun StudioCaptionSendRow(
+    caption: String,
+    onCaptionChange: (String) -> Unit,
+    hasSpoiler: Boolean,
+    showSpoilerButton: Boolean,
+    onToggleSpoiler: () -> Unit,
+    isStoryMode: Boolean,
+    isExporting: Boolean,
+    onSubmit: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        OutlinedTextField(
+            value = caption,
+            onValueChange = onCaptionChange,
+            placeholder = {
+                Text(
+                    if (isStoryMode) "Подпись к истории..." else "Добавить подпись...",
+                    color = Color.White.copy(alpha = 0.55f),
+                    maxLines = 1
+                )
+            },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Sentences,
+                keyboardType = KeyboardType.Text
+            ),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = Color.White,
+                unfocusedTextColor = Color.White,
+                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                unfocusedBorderColor = Color.White.copy(alpha = 0.16f),
+                focusedContainerColor = Color.White.copy(alpha = 0.07f),
+                unfocusedContainerColor = Color.White.copy(alpha = 0.06f)
+            ),
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier
+                .weight(1f)
+                .testTag("media_editor_caption_input")
+        )
+        if (showSpoilerButton) {
+            StudioGlassIconButton(
+                icon = Icons.Rounded.HideImage,
+                contentDescription = "Спойлер",
+                highlighted = hasSpoiler,
+                onClick = onToggleSpoiler,
+                testTag = "media_editor_spoiler_toggle"
+            )
+        }
+        if (isStoryMode) {
+            Button(
+                onClick = onSubmit,
+                enabled = !isExporting,
+                shape = RoundedCornerShape(24.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = Color.White
+                ),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("media_editor_publish_story_button")
+            ) {
+                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Опубликовать", fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        } else {
+            Surface(
+                onClick = { if (!isExporting) onSubmit() },
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("media_editor_send_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = "Отправить",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RichTextOverlayDialog(
+    initial: TextOverlayItem?,
+    onDismiss: () -> Unit,
+    onDelete: (() -> Unit)?,
+    onConfirm: (TextOverlayItem) -> Unit
+) {
+    var text by remember(initial) { mutableStateOf(initial?.text.orEmpty()) }
+    var color by remember(initial) { mutableStateOf(initial?.color ?: Color.White) }
+    var style by remember(initial) { mutableStateOf(initial?.style ?: TextStyleVariant.PILL) }
+    var font by remember(initial) { mutableStateOf(initial?.font ?: TextFontStyle.BOLD) }
+    var scale by remember(initial) { mutableFloatStateOf(initial?.scale ?: 1f) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "Новый текст" else "Редактировать текст") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    placeholder = { Text("Введите текст...") },
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                    maxLines = 3,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("media_text_overlay_input")
+                )
+                Text("Стиль", style = MaterialTheme.typography.labelMedium)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(TextStyleVariant.entries) { st ->
+                        StudioSelectPill(
+                            label = st.label,
+                            selected = style == st,
+                            onClick = { style = st }
+                        )
+                    }
+                }
+                Text("Шрифт", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextFontStyle.entries.forEach { fn ->
+                        StudioSelectPill(
+                            label = fn.label,
+                            selected = font == fn,
+                            onClick = { font = fn }
+                        )
+                    }
+                }
+                Text("Размер: ${(scale * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
+                Slider(
+                    value = scale,
+                    onValueChange = { scale = it },
+                    valueRange = 0.65f..2.1f
+                )
+                ColorPaletteStrip(selectedColor = color, onSelect = { color = it })
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val trimmed = text.trim()
+                    if (trimmed.isNotBlank()) {
+                        onConfirm(
+                            (initial ?: TextOverlayItem(text = trimmed, color = color)).copy(
+                                text = trimmed,
+                                color = color,
+                                style = style,
+                                font = font,
+                                scale = scale
+                            )
+                        )
+                    }
+                },
+                enabled = text.isNotBlank()
+            ) {
+                Text("Готово")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (onDelete != null) {
+                    TextButton(onClick = onDelete) {
+                        Text("Удалить", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Отмена")
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun ZoomablePhotoPage(path: String) {
+    var bmp by remember(path) { mutableStateOf<Bitmap?>(null) }
+    var scale by remember(path) { mutableFloatStateOf(1f) }
+    var offset by remember(path) { mutableStateOf(Offset.Zero) }
+
+    LaunchedEffect(path) {
+        withContext(Dispatchers.IO) {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, opts)
+            var sample = 1
+            while (opts.outWidth / sample > 2048 || opts.outHeight / sample > 2048) sample *= 2
+            val decoded = runCatching {
+                BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+            }.getOrNull()
+            withContext(Dispatchers.Main) { bmp = decoded }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(path) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    val newScale = (scale * zoom).coerceIn(1f, 4f)
+                    scale = newScale
+                    offset = if (newScale > 1.02f) offset + pan else Offset.Zero
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        val b = bmp
+        if (b == null) {
+            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+        } else {
+            Image(
+                bitmap = b.asImageBitmap(),
+                contentDescription = "Фото",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = offset.x
+                        translationY = offset.y
+                    }
+            )
+        }
+    }
+}
+
+@Composable
+private fun InteractiveCropOverlay(
+    cropRect: NormalizedCropRect,
+    onCropChange: (NormalizedCropRect) -> Unit
+) {
+    var currentRect by remember(cropRect) { mutableStateOf(cropRect) }
+    val primaryColor = MaterialTheme.colorScheme.primary
     Canvas(
-        modifier = modifier
+        modifier = Modifier
+            .fillMaxSize()
             .pointerInput(Unit) {
+                var activeHandle = 0 // 1=TL, 2=TR, 3=BL, 4=BR, 5=MOVE
                 detectDragGestures(
                     onDragStart = { start ->
-                        val w = size.width.toFloat().coerceAtLeast(1f)
-                        val h = size.height.toFloat().coerceAtLeast(1f)
-                        val r = latestCrop.value
-                        val lPx = r.left * w
-                        val tPx = r.top * h
-                        val rPx = r.right * w
-                        val bPx = r.bottom * h
-                        val cornerTol = 44.dp.toPx()
-                        val edgeTol = 30.dp.toPx()
-
-                        fun near(x: Float, y: Float) =
-                            kotlin.math.hypot((start.x - x).toDouble(), (start.y - y).toDouble()) <= cornerTol
-
+                        val nx = start.x / size.width.coerceAtLeast(1)
+                        val ny = start.y / size.height.coerceAtLeast(1)
+                        val thr = 0.14f
                         activeHandle = when {
-                            near(lPx, tPx) -> CropDragHandle.TOP_LEFT
-                            near(rPx, tPx) -> CropDragHandle.TOP_RIGHT
-                            near(lPx, bPx) -> CropDragHandle.BOTTOM_LEFT
-                            near(rPx, bPx) -> CropDragHandle.BOTTOM_RIGHT
-                            kotlin.math.abs(start.x - lPx) <= edgeTol && start.y in tPx..bPx -> CropDragHandle.LEFT
-                            kotlin.math.abs(start.x - rPx) <= edgeTol && start.y in tPx..bPx -> CropDragHandle.RIGHT
-                            kotlin.math.abs(start.y - tPx) <= edgeTol && start.x in lPx..rPx -> CropDragHandle.TOP
-                            kotlin.math.abs(start.y - bPx) <= edgeTol && start.x in lPx..rPx -> CropDragHandle.BOTTOM
-                            start.x in lPx..rPx && start.y in tPx..bPx -> CropDragHandle.MOVE
-                            else -> CropDragHandle.NONE
+                            kotlin.math.abs(nx - currentRect.left) < thr && kotlin.math.abs(ny - currentRect.top) < thr -> 1
+                            kotlin.math.abs(nx - currentRect.right) < thr && kotlin.math.abs(ny - currentRect.top) < thr -> 2
+                            kotlin.math.abs(nx - currentRect.left) < thr && kotlin.math.abs(ny - currentRect.bottom) < thr -> 3
+                            kotlin.math.abs(nx - currentRect.right) < thr && kotlin.math.abs(ny - currentRect.bottom) < thr -> 4
+                            nx in currentRect.left..currentRect.right && ny in currentRect.top..currentRect.bottom -> 5
+                            else -> 0
                         }
                     },
-                    onDragEnd = { activeHandle = CropDragHandle.NONE },
-                    onDragCancel = { activeHandle = CropDragHandle.NONE },
                     onDrag = { change, dragAmount ->
-                        if (activeHandle == CropDragHandle.NONE) return@detectDragGestures
                         change.consume()
-                        val w = size.width.toFloat().coerceAtLeast(1f)
-                        val h = size.height.toFloat().coerceAtLeast(1f)
-                        val dx = dragAmount.x / w
-                        val dy = dragAmount.y / h
-                        val minSpan = 0.15f
-                        val c = latestCrop.value
+                        val dx = dragAmount.x / size.width.coerceAtLeast(1)
+                        val dy = dragAmount.y / size.height.coerceAtLeast(1)
+                        val minSpan = 0.18f
                         val next = when (activeHandle) {
-                            CropDragHandle.TOP_LEFT -> c.copy(
-                                left = (c.left + dx).coerceIn(0f, c.right - minSpan),
-                                top = (c.top + dy).coerceIn(0f, c.bottom - minSpan)
+                            1 -> currentRect.copy(
+                                left = (currentRect.left + dx).coerceIn(0f, currentRect.right - minSpan),
+                                top = (currentRect.top + dy).coerceIn(0f, currentRect.bottom - minSpan)
                             )
-                            CropDragHandle.TOP_RIGHT -> c.copy(
-                                right = (c.right + dx).coerceIn(c.left + minSpan, 1f),
-                                top = (c.top + dy).coerceIn(0f, c.bottom - minSpan)
+                            2 -> currentRect.copy(
+                                right = (currentRect.right + dx).coerceIn(currentRect.left + minSpan, 1f),
+                                top = (currentRect.top + dy).coerceIn(0f, currentRect.bottom - minSpan)
                             )
-                            CropDragHandle.BOTTOM_LEFT -> c.copy(
-                                left = (c.left + dx).coerceIn(0f, c.right - minSpan),
-                                bottom = (c.bottom + dy).coerceIn(c.top + minSpan, 1f)
+                            3 -> currentRect.copy(
+                                left = (currentRect.left + dx).coerceIn(0f, currentRect.right - minSpan),
+                                bottom = (currentRect.bottom + dy).coerceIn(currentRect.top + minSpan, 1f)
                             )
-                            CropDragHandle.BOTTOM_RIGHT -> c.copy(
-                                right = (c.right + dx).coerceIn(c.left + minSpan, 1f),
-                                bottom = (c.bottom + dy).coerceIn(c.top + minSpan, 1f)
+                            4 -> currentRect.copy(
+                                right = (currentRect.right + dx).coerceIn(currentRect.left + minSpan, 1f),
+                                bottom = (currentRect.bottom + dy).coerceIn(currentRect.top + minSpan, 1f)
                             )
-                            CropDragHandle.LEFT -> c.copy(left = (c.left + dx).coerceIn(0f, c.right - minSpan))
-                            CropDragHandle.RIGHT -> c.copy(right = (c.right + dx).coerceIn(c.left + minSpan, 1f))
-                            CropDragHandle.TOP -> c.copy(top = (c.top + dy).coerceIn(0f, c.bottom - minSpan))
-                            CropDragHandle.BOTTOM -> c.copy(bottom = (c.bottom + dy).coerceIn(c.top + minSpan, 1f))
-                            CropDragHandle.MOVE -> {
-                                val spanW = c.right - c.left
-                                val spanH = c.bottom - c.top
-                                val nl = (c.left + dx).coerceIn(0f, 1f - spanW)
-                                val nt = (c.top + dy).coerceIn(0f, 1f - spanH)
-                                NormalizedCropRect(nl, nt, nl + spanW, nt + spanH)
+                            5 -> {
+                                val w = currentRect.right - currentRect.left
+                                val h = currentRect.bottom - currentRect.top
+                                val nl = (currentRect.left + dx).coerceIn(0f, 1f - w)
+                                val nt = (currentRect.top + dy).coerceIn(0f, 1f - h)
+                                currentRect.copy(left = nl, top = nt, right = nl + w, bottom = nt + h)
                             }
-                            CropDragHandle.NONE -> c
+                            else -> currentRect
                         }
-                        latestOnChange.value(next)
+                        currentRect = next
+                        onCropChange(next)
                     }
                 )
             }
     ) {
-        val l = cropRect.left * size.width
-        val t = cropRect.top * size.height
-        val r = cropRect.right * size.width
-        val b = cropRect.bottom * size.height
-        val cw = (r - l).coerceAtLeast(1f)
-        val ch = (b - t).coerceAtLeast(1f)
-
-        // Darkened mask outside crop box
-        val mask = Color.Black.copy(alpha = 0.58f)
-        drawRect(mask, topLeft = Offset.Zero, size = androidx.compose.ui.geometry.Size(size.width, t))
-        drawRect(mask, topLeft = Offset(0f, b), size = androidx.compose.ui.geometry.Size(size.width, (size.height - b).coerceAtLeast(0f)))
-        drawRect(mask, topLeft = Offset(0f, t), size = androidx.compose.ui.geometry.Size(l, ch))
-        drawRect(mask, topLeft = Offset(r, t), size = androidx.compose.ui.geometry.Size((size.width - r).coerceAtLeast(0f), ch))
-
-        // 3x3 rule-of-thirds grid
-        val gridColor = Color.White.copy(alpha = 0.36f)
-        val gridW = 1.dp.toPx()
-        for (i in 1..2) {
-            val gx = l + cw * (i / 3f)
-            val gy = t + ch * (i / 3f)
-            drawLine(gridColor, Offset(gx, t), Offset(gx, b), strokeWidth = gridW)
-            drawLine(gridColor, Offset(l, gy), Offset(r, gy), strokeWidth = gridW)
-        }
-
-        // Crisp border
+        val l = currentRect.left * size.width
+        val t = currentRect.top * size.height
+        val r = currentRect.right * size.width
+        val b = currentRect.bottom * size.height
+        val scrim = Color.Black.copy(alpha = 0.58f)
+        // Outer dim regions
+        drawRect(scrim, topLeft = Offset(0f, 0f), size = androidx.compose.ui.geometry.Size(size.width, t))
+        drawRect(scrim, topLeft = Offset(0f, b), size = androidx.compose.ui.geometry.Size(size.width, size.height - b))
+        drawRect(scrim, topLeft = Offset(0f, t), size = androidx.compose.ui.geometry.Size(l, b - t))
+        drawRect(scrim, topLeft = Offset(r, t), size = androidx.compose.ui.geometry.Size(size.width - r, b - t))
+        // Rule-of-thirds grid
+        val gridColor = Color.White.copy(alpha = 0.32f)
+        val thirdW = (r - l) / 3f
+        val thirdH = (b - t) / 3f
+        drawLine(gridColor, Offset(l + thirdW, t), Offset(l + thirdW, b), strokeWidth = 1.5f)
+        drawLine(gridColor, Offset(l + thirdW * 2, t), Offset(l + thirdW * 2, b), strokeWidth = 1.5f)
+        drawLine(gridColor, Offset(l, t + thirdH), Offset(r, t + thirdH), strokeWidth = 1.5f)
+        drawLine(gridColor, Offset(l, t + thirdH * 2), Offset(r, t + thirdH * 2), strokeWidth = 1.5f)
+        // Border frame
         drawRect(
             color = Color.White,
             topLeft = Offset(l, t),
-            size = androidx.compose.ui.geometry.Size(cw, ch),
-            style = Stroke(width = 1.8.dp.toPx())
+            size = androidx.compose.ui.geometry.Size(r - l, b - t),
+            style = Stroke(width = 3f)
         )
-
-        // Bold L-shaped corner handles + edge midpoint pills
-        val arm = minOf(22.dp.toPx(), cw * 0.3f, ch * 0.3f)
-        val hStroke = 4.dp.toPx()
-        // Top-Left
-        drawLine(Color.White, Offset(l, t), Offset(l + arm, t), strokeWidth = hStroke, cap = StrokeCap.Round)
-        drawLine(Color.White, Offset(l, t), Offset(l, t + arm), strokeWidth = hStroke, cap = StrokeCap.Round)
-        // Top-Right
-        drawLine(Color.White, Offset(r, t), Offset(r - arm, t), strokeWidth = hStroke, cap = StrokeCap.Round)
-        drawLine(Color.White, Offset(r, t), Offset(r, t + arm), strokeWidth = hStroke, cap = StrokeCap.Round)
-        // Bottom-Left
-        drawLine(Color.White, Offset(l, b), Offset(l + arm, b), strokeWidth = hStroke, cap = StrokeCap.Round)
-        drawLine(Color.White, Offset(l, b), Offset(l, b - arm), strokeWidth = hStroke, cap = StrokeCap.Round)
-        // Bottom-Right
-        drawLine(Color.White, Offset(r, b), Offset(r - arm, b), strokeWidth = hStroke, cap = StrokeCap.Round)
-        drawLine(Color.White, Offset(r, b), Offset(r, b - arm), strokeWidth = hStroke, cap = StrokeCap.Round)
-        // Edge midpoint handles
-        val midArm = arm * 0.65f
-        val mx = (l + r) / 2f
-        val my = (t + b) / 2f
-        drawLine(Color.White, Offset(mx - midArm / 2f, t), Offset(mx + midArm / 2f, t), strokeWidth = hStroke, cap = StrokeCap.Round)
-        drawLine(Color.White, Offset(mx - midArm / 2f, b), Offset(mx + midArm / 2f, b), strokeWidth = hStroke, cap = StrokeCap.Round)
-        drawLine(Color.White, Offset(l, my - midArm / 2f), Offset(l, my + midArm / 2f), strokeWidth = hStroke, cap = StrokeCap.Round)
-        drawLine(Color.White, Offset(r, my - midArm / 2f), Offset(r, my + midArm / 2f), strokeWidth = hStroke, cap = StrokeCap.Round)
-    }
-}
-
-private fun cropBitmapByNormalizedRect(source: Bitmap, rect: NormalizedCropRect): Bitmap {
-    val l = (rect.left * source.width).roundToInt().coerceIn(0, (source.width - 2).coerceAtLeast(0))
-    val t = (rect.top * source.height).roundToInt().coerceIn(0, (source.height - 2).coerceAtLeast(0))
-    val r = (rect.right * source.width).roundToInt().coerceIn(l + 2, source.width)
-    val b = (rect.bottom * source.height).roundToInt().coerceIn(t + 2, source.height)
-    return runCatching {
-        Bitmap.createBitmap(source, l, t, (r - l).coerceAtLeast(2), (b - t).coerceAtLeast(2))
-    }.getOrDefault(source)
-}
-
-private fun decodeSampledBitmap(path: String, maxDim: Int): Bitmap? {
-    return runCatching {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(path, bounds)
-        var sample = 1
-        while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
-            sample *= 2
-        }
-        BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
-    }.getOrNull()
-}
-
-private fun buildFilterColorMatrix(
-    preset: MediaFilterPreset,
-    brightness: Float,
-    contrast: Float
-): FloatArray {
-    val cm = ColorMatrix()
-    when (preset) {
-        MediaFilterPreset.MONO -> cm.setSaturation(0f)
-        MediaFilterPreset.VIVID -> cm.setSaturation(1.45f)
-        MediaFilterPreset.WARM -> cm.set(
-            floatArrayOf(
-                1.12f, 0f, 0f, 0f, 8f,
-                0f, 1.03f, 0f, 0f, 4f,
-                0f, 0f, 0.88f, 0f, -6f,
-                0f, 0f, 0f, 1f, 0f
-            )
-        )
-        MediaFilterPreset.COOL -> cm.set(
-            floatArrayOf(
-                0.90f, 0f, 0f, 0f, -5f,
-                0f, 1.02f, 0f, 0f, 2f,
-                0f, 0f, 1.16f, 0f, 10f,
-                0f, 0f, 0f, 1f, 0f
-            )
-        )
-        MediaFilterPreset.ORIGINAL -> Unit
-    }
-    val translate = brightness * 255f + (1f - contrast) * 128f
-    val adj = ColorMatrix(
-        floatArrayOf(
-            contrast, 0f, 0f, 0f, translate,
-            0f, contrast, 0f, 0f, translate,
-            0f, 0f, contrast, 0f, translate,
-            0f, 0f, 0f, 1f, 0f
-        )
-    )
-    cm.postConcat(adj)
-    return cm.array
-}
-
-private suspend fun renderEditedPhoto(
-    context: Context,
-    srcPath: String,
-    rotationDegrees: Int,
-    cropRect: NormalizedCropRect?,
-    colorMatrix: FloatArray,
-    strokes: List<NormStroke>,
-    textOverlays: List<TextOverlayItem>
-): String? = withContext(Dispatchers.IO) {
-    runCatching {
-        val raw = decodeSampledBitmap(srcPath, 2048) ?: return@withContext null
-        val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
-        val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
-
-        val cropped = if (cropRect != null && !cropRect.isFullFrame) {
-            cropBitmapByNormalizedRect(rotated, cropRect)
-        } else {
-            rotated
-        }
-
-        val outBmp = Bitmap.createBitmap(cropped.width, cropped.height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(outBmp)
-        val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            colorFilter = ColorMatrixColorFilter(ColorMatrix(colorMatrix))
-        }
-        canvas.drawBitmap(cropped, 0f, 0f, imgPaint)
-
-        val minDim = minOf(outBmp.width, outBmp.height).toFloat()
-        strokes.forEach { s ->
-            if (s.points.size >= 2) {
-                val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeCap = Paint.Cap.ROUND
-                    strokeJoin = Paint.Join.ROUND
-                    strokeWidth = s.widthNorm * minDim
-                    color = s.color.toArgb()
-                }
-                val p = android.graphics.Path()
-                p.moveTo(s.points.first().x * outBmp.width, s.points.first().y * outBmp.height)
-                for (i in 1 until s.points.size) {
-                    p.lineTo(s.points[i].x * outBmp.width, s.points[i].y * outBmp.height)
-                }
-                canvas.drawPath(p, strokePaint)
-            }
-        }
-
-        textOverlays.forEach { t ->
-            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = android.graphics.Color.argb(110, 0, 0, 0)
-            }
-            val txtPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = t.color.toArgb()
-                textSize = minDim * 0.06f
-                isFakeBoldText = true
-            }
-            val x = t.normX * outBmp.width
-            val y = t.normY * outBmp.height + txtPaint.textSize
-            val w = txtPaint.measureText(t.text)
-            canvas.drawRoundRect(
-                RectF(x - 14f, y - txtPaint.textSize - 6f, x + w + 14f, y + 14f),
-                16f, 16f, bgPaint
-            )
-            canvas.drawText(t.text, x, y, txtPaint)
-        }
-
-        val outFile = File(context.cacheDir, "edited_${System.currentTimeMillis()}.jpg")
-        FileOutputStream(outFile).use { fos ->
-            outBmp.compress(Bitmap.CompressFormat.JPEG, 92, fos)
-        }
-        outFile.absolutePath
-    }.getOrNull()
-}
-
-private enum class VideoQualityPreset(val label: String, val shortLabel: String, val maxHeight: Int?) {
-    ORIGINAL("Оригинал", "Оригинал", null),
-    HD_720("720p (Сжатие)", "720p", 720),
-    SD_480("480p (Эконом)", "480p", 480)
-}
-
-@OptIn(UnstableApi::class)
-private suspend fun transformVideoWithMedia3(
-    context: Context,
-    srcPath: String,
-    startMs: Long,
-    endMs: Long,
-    rotationDegrees: Int,
-    cropRect: NormalizedCropRect? = null,
-    filter: MediaFilterPreset,
-    muteAudio: Boolean,
-    maxHeight: Int? = null
-): String? {
-    val transformed = suspendCancellableCoroutine<String?> { cont ->
-        val outFile = File(context.cacheDir, "edited_vid_${System.currentTimeMillis()}.mp4")
-        val clipConfig = MediaItem.ClippingConfiguration.Builder()
-            .setStartPositionMs(startMs.coerceAtLeast(0L))
-            .setEndPositionMs(endMs.coerceAtLeast(startMs + 500L))
-            .build()
-        val mediaItem = MediaItem.Builder()
-            .setUri(Uri.fromFile(File(srcPath)))
-            .setClippingConfiguration(clipConfig)
-            .build()
-
-        val videoEffects = buildList<Effect> {
-            if (rotationDegrees != 0) {
-                add(ScaleAndRotateTransformation.Builder().setRotationDegrees(rotationDegrees.toFloat()).build())
-            }
-            if (cropRect != null && !cropRect.isFullFrame) {
-                // Media3 Crop takes OpenGL NDC [-1..1] with bottom < top (Y+ is up)
-                val leftNdc = (cropRect.left * 2f - 1f).coerceIn(-1f, 0.85f)
-                val rightNdc = (cropRect.right * 2f - 1f).coerceIn(leftNdc + 0.1f, 1f)
-                val bottomNdc = (1f - cropRect.bottom * 2f).coerceIn(-1f, 0.85f)
-                val topNdc = (1f - cropRect.top * 2f).coerceIn(bottomNdc + 0.1f, 1f)
-                add(Crop(leftNdc, rightNdc, bottomNdc, topNdc))
-            }
-            if (maxHeight != null) {
-                add(Presentation.createForShortSide(maxHeight))
-            }
-            when (filter) {
-                MediaFilterPreset.MONO -> add(RgbFilter.createGrayscaleFilter())
-                MediaFilterPreset.VIVID -> add(Contrast(0.25f))
-                MediaFilterPreset.WARM -> add(
-                    RgbAdjustment.Builder().setRedScale(1.15f).setBlueScale(0.85f).build()
-                )
-                MediaFilterPreset.COOL -> add(
-                    RgbAdjustment.Builder().setRedScale(0.85f).setBlueScale(1.15f).build()
-                )
-                MediaFilterPreset.ORIGINAL -> Unit
-            }
-        }
-
-        val editedItem = EditedMediaItem.Builder(mediaItem)
-            .setRemoveAudio(muteAudio)
-            .setEffects(Effects(emptyList(), videoEffects))
-            .build()
-
-        Handler(Looper.getMainLooper()).post {
-            val transformer = Transformer.Builder(context)
-                .addListener(object : Transformer.Listener {
-                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                        if (cont.isActive) cont.resume(outFile.absolutePath)
-                    }
-
-                    override fun onError(
-                        composition: Composition,
-                        exportResult: ExportResult,
-                        exportException: ExportException
-                    ) {
-                        runCatching { outFile.delete() }
-                        if (cont.isActive) cont.resume(null)
-                    }
-                })
-                .build()
-            transformer.start(editedItem, outFile.absolutePath)
+        // Corner handles
+        val handleR = 11f
+        listOf(Offset(l, t), Offset(r, t), Offset(l, b), Offset(r, b)).forEach { corner ->
+            drawCircle(color = primaryColor, radius = handleR, center = corner)
+            drawCircle(color = Color.White, radius = handleR - 3f, center = corner)
         }
     }
-    if (transformed != null) return transformed
-    return trimVideoWithMuxerFallback(context, srcPath, startMs, endMs, muteAudio)
-}
-
-private suspend fun trimVideoWithMuxerFallback(
-    context: Context,
-    srcPath: String,
-    startMs: Long,
-    endMs: Long,
-    muteAudio: Boolean
-): String? = withContext(Dispatchers.IO) {
-    runCatching {
-        val outFile = File(context.cacheDir, "trimmed_vid_${System.currentTimeMillis()}.mp4")
-        val extractor = android.media.MediaExtractor()
-        extractor.setDataSource(srcPath)
-        val muxer = android.media.MediaMuxer(outFile.absolutePath, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        val trackIndexMap = HashMap<Int, Int>()
-        for (i in 0 until extractor.trackCount) {
-            val format = extractor.getTrackFormat(i)
-            val mime = format.getString(android.media.MediaFormat.KEY_MIME).orEmpty()
-            if (mime.startsWith("video/") || (!muteAudio && mime.startsWith("audio/"))) {
-                extractor.selectTrack(i)
-                trackIndexMap[i] = muxer.addTrack(format)
-            }
-        }
-        if (trackIndexMap.isEmpty()) {
-            extractor.release()
-            muxer.release()
-            return@withContext null
-        }
-        muxer.start()
-        val startUs = startMs.coerceAtLeast(0L) * 1000L
-        val endUs = endMs.coerceAtLeast(startMs + 500L) * 1000L
-        extractor.seekTo(startUs, android.media.MediaExtractor.SEEK_TO_CLOSEST_SYNC)
-        val buffer = java.nio.ByteBuffer.allocate(512 * 1024)
-        val bufferInfo = android.media.MediaCodec.BufferInfo()
-        while (true) {
-            bufferInfo.offset = 0
-            bufferInfo.size = extractor.readSampleData(buffer, 0)
-            if (bufferInfo.size < 0) break
-            val sampleTime = extractor.sampleTime
-            if (sampleTime > endUs) break
-            if (sampleTime >= startUs) {
-                bufferInfo.presentationTimeUs = (sampleTime - startUs).coerceAtLeast(0L)
-                val sampleFlags = extractor.sampleFlags
-                var codecFlags = 0
-                if ((sampleFlags and android.media.MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
-                    codecFlags = codecFlags or android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME
-                }
-                if ((sampleFlags and android.media.MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0) {
-                    codecFlags = codecFlags or android.media.MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
-                }
-                bufferInfo.flags = codecFlags
-                val dstTrack = trackIndexMap[extractor.sampleTrackIndex]
-                if (dstTrack != null) {
-                    muxer.writeSampleData(dstTrack, buffer, bufferInfo)
-                }
-            }
-            extractor.advance()
-        }
-        muxer.stop()
-        muxer.release()
-        extractor.release()
-        if (outFile.exists() && outFile.length() > 0L) outFile.absolutePath else null
-    }.getOrNull()
 }

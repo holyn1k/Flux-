@@ -1,8 +1,15 @@
 package com.example.ui.screens
 
+import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -38,6 +45,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.QrCode2
@@ -59,6 +67,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -66,13 +75,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.AutofillNode
+import androidx.compose.ui.autofill.AutofillType
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalAutofill
+import androidx.compose.ui.platform.LocalAutofillTree
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -89,6 +106,10 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.AuthUiState
 import com.example.data.ConnectionUiState
 import com.example.data.CountryCatalog
@@ -99,6 +120,9 @@ import com.example.ui.components.FluxFlowEntrance
 import com.example.ui.components.FluxLogo
 import com.example.ui.components.FluxSearchBar
 import com.example.ui.theme.LocalFluxVisualConfig
+import com.google.android.gms.auth.api.phone.SmsRetriever
+import com.google.android.gms.common.api.CommonStatusCodes
+import com.google.android.gms.common.api.Status
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.delay
@@ -431,8 +455,12 @@ fun CodeAuthScreen(
     onChangeNumber: () -> Unit,
     onClearError: () -> Unit
 ) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var code by remember(state.phoneNumber) { mutableStateOf("") }
     var remaining by remember(state.phoneNumber) { mutableIntStateOf(60) }
+    var clipboardSuggestedCode by remember(state.phoneNumber) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(state.phoneNumber) {
         while (remaining > 0) {
@@ -441,7 +469,100 @@ fun CodeAuthScreen(
         }
     }
 
-    val expectedLength = if (state.codeLength > 0) state.codeLength else 6
+    val expectedLength = (if (state.codeLength > 0) state.codeLength else 6).coerceIn(4, 8)
+
+    fun extractOtpCode(rawText: String, targetLen: Int): String? {
+        if (rawText.isBlank()) return null
+        val exactMatch = Regex("(?<!\\d)\\d{$targetLen}(?!\\d)").find(rawText)?.value
+        if (exactMatch != null) return exactMatch
+        return Regex("(?<!\\d)\\d{4,8}(?!\\d)").find(rawText)?.value?.take(targetLen)
+    }
+
+    fun applyAutoFilledCode(digits: String) {
+        val clean = digits.filter { it.isDigit() }.take(expectedLength)
+        if (clean.length < 4) return
+        code = clean
+        clipboardSuggestedCode = null
+        if (error != null) onClearError()
+        if (clean.length == expectedLength && !busy) {
+            onSubmitCode(clean)
+        }
+    }
+
+    // Layer 1: Zero-permission Google Play Services SMS User Consent API
+    // (Gracefully no-ops on non-GMS Huawei/HarmonyOS devices without crashing)
+    val smsConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val smsBody = result.data?.getStringExtra(SmsRetriever.EXTRA_SMS_MESSAGE).orEmpty()
+            extractOtpCode(smsBody, expectedLength)?.let { extracted ->
+                applyAutoFilledCode(extracted)
+            }
+        }
+    }
+
+    DisposableEffect(context, state.phoneNumber, expectedLength) {
+        runCatching {
+            SmsRetriever.getClient(context).startSmsUserConsent(null)
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action != SmsRetriever.SMS_RETRIEVED_ACTION) return
+                val extras = intent.extras ?: return
+                val status = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    extras.getParcelable(SmsRetriever.EXTRA_STATUS, Status::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    extras.getParcelable(SmsRetriever.EXTRA_STATUS)
+                }
+                if (status?.statusCode == CommonStatusCodes.SUCCESS) {
+                    val consentIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        extras.getParcelable(SmsRetriever.EXTRA_CONSENT_INTENT, Intent::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        extras.getParcelable(SmsRetriever.EXTRA_CONSENT_INTENT)
+                    }
+                    if (consentIntent != null) {
+                        runCatching { smsConsentLauncher.launch(consentIntent) }
+                    }
+                }
+            }
+        }
+        val registered = runCatching {
+            val filter = IntentFilter(SmsRetriever.SMS_RETRIEVED_ACTION)
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                filter,
+                SmsRetriever.SEND_PERMISSION,
+                null,
+                ContextCompat.RECEIVER_EXPORTED
+            )
+            true
+        }.getOrDefault(false)
+
+        onDispose {
+            if (registered) {
+                runCatching { context.unregisterReceiver(receiver) }
+            }
+        }
+    }
+
+    // Layer 3: Smart clipboard OTP suggestion on resume (great instant helper on Huawei/HarmonyOS)
+    DisposableEffect(lifecycleOwner, expectedLength) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val clipText = runCatching { clipboard.getText()?.text.orEmpty() }.getOrDefault("")
+                val candidate = extractOtpCode(clipText, expectedLength)
+                if (candidate != null && candidate != code) {
+                    clipboardSuggestedCode = candidate
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     Scaffold(containerColor = MaterialTheme.colorScheme.background) { innerPadding ->
         Box(
@@ -502,7 +623,7 @@ fun CodeAuthScreen(
 
                     SegmentedOtpInput(
                         code = code,
-                        length = expectedLength.coerceIn(4, 8),
+                        length = expectedLength,
                         hasError = !error.isNullOrBlank(),
                         enabled = !busy,
                         onCodeChange = { digits ->
@@ -516,6 +637,23 @@ fun CodeAuthScreen(
                             if (code.length >= 4 && !busy) onSubmitCode(code)
                         }
                     )
+
+                    if (!clipboardSuggestedCode.isNullOrBlank() && clipboardSuggestedCode != code) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        FilterChip(
+                            selected = true,
+                            onClick = { clipboardSuggestedCode?.let { applyAutoFilledCode(it) } },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.ContentPaste,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text("Вставить код: $clipboardSuggestedCode") },
+                            modifier = Modifier.testTag("paste_otp_code_chip")
+                        )
+                    }
 
                     if (!error.isNullOrBlank()) {
                         Spacer(modifier = Modifier.height(8.dp))
@@ -568,6 +706,7 @@ fun CodeAuthScreen(
                         TextButton(
                             onClick = {
                                 remaining = 60
+                                runCatching { SmsRetriever.getClient(context).startSmsUserConsent(null) }
                                 onResendCode()
                             },
                             enabled = remaining == 0 && !busy,
@@ -599,6 +738,7 @@ fun CodeAuthScreen(
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun SegmentedOtpInput(
     code: String,
@@ -610,6 +750,26 @@ private fun SegmentedOtpInput(
 ) {
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+    val autofill = LocalAutofill.current
+    val autofillTree = LocalAutofillTree.current
+
+    // Layer 2: Native Android & Huawei HarmonyOS System Autofill (zero SMS permissions!)
+    val autofillNode = remember(length) {
+        AutofillNode(
+            autofillTypes = listOf(AutofillType.SmsOtpCode),
+            onFill = { filled ->
+                val digits = filled.filter { it.isDigit() }.take(length)
+                if (digits.isNotEmpty()) {
+                    onCodeChange(digits)
+                }
+            }
+        )
+    }
+
+    DisposableEffect(autofillNode) {
+        autofillTree += autofillNode
+        onDispose { autofillTree.children.remove(autofillNode.id) }
+    }
 
     LaunchedEffect(Unit) {
         focusRequester.requestFocus()
@@ -631,15 +791,26 @@ private fun SegmentedOtpInput(
         },
         enabled = enabled,
         singleLine = true,
-        textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),
+        textStyle = TextStyle(color = Color.Transparent, fontSize = 16.sp),
         cursorBrush = SolidColor(Color.Transparent),
         keyboardOptions = KeyboardOptions(
             keyboardType = KeyboardType.Number,
+            autoCorrectEnabled = false,
             imeAction = ImeAction.Done
         ),
         keyboardActions = KeyboardActions(onDone = { onDone() }),
         modifier = Modifier
             .fillMaxWidth()
+            .onGloballyPositioned { coords ->
+                autofillNode.boundingBox = coords.boundsInWindow()
+            }
+            .onFocusChanged { focusState ->
+                if (focusState.isFocused) {
+                    autofill?.requestAutofillForNode(autofillNode)
+                } else {
+                    autofill?.cancelAutofillForNode(autofillNode)
+                }
+            }
             .focusRequester(focusRequester)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -647,12 +818,13 @@ private fun SegmentedOtpInput(
             ) {
                 focusRequester.requestFocus()
                 keyboardController?.show()
+                autofill?.requestAutofillForNode(autofillNode)
             }
             .testTag("auth_code_input"),
         decorationBox = { innerTextField ->
             Box(contentAlignment = Alignment.Center) {
-                // Keep actual TextField host minimal & invisible while keeping IME focus intact
-                Box(modifier = Modifier.size(1.dp)) {
+                // Full-width transparent input layer so Android/HarmonyOS Autofill & keyboard OTP chips attach reliably
+                Box(modifier = Modifier.matchParentSize()) {
                     innerTextField()
                 }
                 Row(

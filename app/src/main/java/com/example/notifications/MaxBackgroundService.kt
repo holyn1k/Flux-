@@ -329,49 +329,7 @@ class MaxBackgroundService : Service() {
                 engine.incomingMessageAlerts.collect { msg ->
                     if (app.isUiInForeground) return@collect
                     acquireBriefWakeLock(5_000L)
-                    val prefs = runCatching { app.preferencesRepository.preferencesFlow.first() }.getOrNull()
-                    if (prefs?.notificationsMasterEnabled == false) return@collect
-                    val chat = engine.chats.value.firstOrNull { it.id == msg.chatId }
-                    if (chat?.isMuted == true) return@collect
-                    val isGroupOrChannel = chat?.kind == MaxChatKind.GROUP || chat?.kind == MaxChatKind.CHANNEL
-                    val enabledForScope = when (chat?.kind) {
-                        MaxChatKind.CHANNEL -> !(prefs?.notifChannelMuted ?: false)
-                        MaxChatKind.GROUP -> !(prefs?.notifGroupMuted ?: false)
-                        else -> !(prefs?.notifPrivateMuted ?: false)
-                    }
-                    if (!enabledForScope) return@collect
-                    val showPreview = when (chat?.kind) {
-                        MaxChatKind.CHANNEL -> prefs?.notifChannelPreview ?: true
-                        MaxChatKind.GROUP -> prefs?.notifGroupPreview ?: true
-                        else -> prefs?.notifPrivatePreview ?: true
-                    }
-                    val playSound = when (chat?.kind) {
-                        MaxChatKind.CHANNEL -> prefs?.notifChannelSound ?: false
-                        MaxChatKind.GROUP -> prefs?.notifGroupSound ?: true
-                        else -> prefs?.notifPrivateSound ?: true
-                    }
-                    val vibrate = when (chat?.kind) {
-                        MaxChatKind.CHANNEL -> prefs?.notifChannelVibrate ?: false
-                        MaxChatKind.GROUP -> prefs?.notifGroupVibrate ?: true
-                        else -> prefs?.notifPrivateVibrate ?: true
-                    }
-                    val previewText = if (showPreview) {
-                        com.flux.shared.max.MaxMappers.formatMessagePreview(msg).ifBlank { "Новое сообщение" }
-                    } else {
-                        "Новое сообщение"
-                    }
-                    FluxNotificationHelper.showIncomingMessage(
-                        context = this@MaxBackgroundService,
-                        chatId = msg.chatId,
-                        chatTitle = chat?.title ?: msg.senderName,
-                        senderName = msg.senderName,
-                        messageText = previewText,
-                        isGroupOrChannel = isGroupOrChannel,
-                        hideLockScreenPreview = prefs?.privacyLockScreenHidePreview ?: false,
-                        playSound = playSound,
-                        vibrate = vibrate,
-                        showBadge = prefs?.notifBadgeCount ?: true
-                    )
+                    FluxNotificationHelper.dispatchIncomingMessageAlert(app, msg)
                 }
             }
 

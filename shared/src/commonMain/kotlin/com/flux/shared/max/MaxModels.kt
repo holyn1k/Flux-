@@ -381,7 +381,10 @@ data class MaxStory(
     val createdAtSec: Long = 0L,
     val isViewed: Boolean = false,
     val isPublishedToServer: Boolean = false,
-    val ownerType: Int = 0
+    val ownerType: Int = 0,
+    val viewsCount: Int = 0,
+    val reactionsCount: Int = 0,
+    val myReaction: String = ""
 )
 
 @Serializable

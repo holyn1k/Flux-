@@ -12,18 +12,38 @@ on:
       - main
       - master
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner pool"
+        required: false
+        default: "macos-15"
+        type: choice
+        options:
+          - macos-15
+          - macos-14
+          - macos-latest
 
 permissions:
   contents: write
 
+concurrency:
+  group: build-ios-ipa-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   build-ipa:
     name: Build flux iOS IPA
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    timeout-minutes: 60
 
     steps:
-      - name: Check Xcode environment
-        run: xcodebuild -version
+      - name: Select latest Xcode 16+ & check environment
+        run: |
+          BEST_XCODE=$(ls -d /Applications/Xcode_16*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$BEST_XCODE" ] && [ -d "$BEST_XCODE/Contents/Developer" ]; then
+            sudo xcode-select -s "$BEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -39,12 +59,18 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Build KMP FluxShared.xcframework
+      - name: Build KMP FluxShared.xcframework (arm64)
         env:
-          GRADLE_OPTS: "-Xmx5g -XX:MaxMetaspaceSize=1g"
+          GRADLE_OPTS: "-Xmx4g -XX:MaxMetaspaceSize=1g"
         run: |
           set -o pipefail
-          if ! gradle :shared:assembleFluxSharedReleaseXCFramework -PskipAndroidApp=true -PiosOnly=true --no-daemon --no-configuration-cache --console=plain 2>&1 | tee build-kmp.log; then
+          if ! gradle :shared:assembleFluxSharedReleaseXCFramework \
+            -PskipAndroidApp=true \
+            -PiosOnly=true \
+            -PiosDeviceOnly=true \
+            --no-daemon \
+            --no-configuration-cache \
+            --console=plain 2>&1 | tee build-kmp.log; then
             echo "=== KMP COMPILER DIAGNOSTICS ==="
             grep -nE "^e: |Unresolved reference|Type mismatch|Cannot access|Caused by:|What went wrong" build-kmp.log | tail -n 80 || true
             exit 1
@@ -57,7 +83,13 @@ jobs:
           test -f iosApp/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
 
       - name: Generate Xcode project
         working-directory: iosApp

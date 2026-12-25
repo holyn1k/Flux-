@@ -5,16 +5,26 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
+import com.example.FluxApp
 import com.example.MainActivity
 import com.example.R
+import com.flux.shared.max.MaxChatKind
+import com.flux.shared.max.MaxMappers
+import com.flux.shared.max.MaxMessage
+import kotlinx.coroutines.flow.first
 
 object FluxNotificationHelper {
 
@@ -23,15 +33,157 @@ object FluxNotificationHelper {
     const val ACTION_MARK_READ = "ru.flux.app.ACTION_MARK_READ"
     const val KEY_TEXT_REPLY = "key_flux_text_reply"
     const val BG_SYNC_NOTIFICATION_ID = 4001
-    private const val CHANNEL_MESSAGES = "flux_messages_channel"
-    private const val CHANNEL_MESSAGES_VIBRATE = "flux_messages_vibrate_channel"
-    private const val CHANNEL_MESSAGES_SILENT = "flux_messages_silent_channel"
-    private const val CHANNEL_CALLS = "flux_calls_channel"
+    private const val CHANNEL_MESSAGES = "flux_messages_channel_v2"
+    private const val CHANNEL_MESSAGES_VIBRATE = "flux_messages_vibrate_channel_v2"
+    private const val CHANNEL_MESSAGES_SILENT = "flux_messages_silent_channel_v2"
+    private const val CHANNEL_CALLS = "flux_calls_channel_v2"
     private const val CHANNEL_BACKGROUND_SYNC = "flux_bg_sync_channel_v2"
+
+    private val notifiedMessageIds = LinkedHashSet<Long>()
+
+    fun isHuaweiOrHonorDevice(): Boolean {
+        val m = Build.MANUFACTURER.orEmpty().lowercase()
+        val b = Build.BRAND.orEmpty().lowercase()
+        return m.contains("huawei") || b.contains("huawei") || m.contains("honor") || b.contains("honor")
+    }
+
+    fun openOemAutoLaunchSettings(context: Context): Boolean {
+        val candidates = listOf(
+            // Huawei EMUI / HarmonyOS App Launch & Protected Apps
+            ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+            ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity"),
+            ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.optimize.process.ProtectActivity"),
+            // Honor MagicOS
+            ComponentName("com.hihonor.systemmanager", "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+            ComponentName("com.hihonor.systemmanager", "com.hihonor.systemmanager.optimize.process.ProtectActivity"),
+            // Xiaomi MIUI / HyperOS
+            ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"),
+            // Oppo / Realme / OnePlus
+            ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"),
+            ComponentName("com.oplus.battery", "com.oplus.powermanager.fuelgaue.PowerUsageModelActivity"),
+            // Vivo
+            ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity")
+        )
+        for (comp in candidates) {
+            val intent = Intent().apply {
+                component = comp
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { context.startActivity(intent) }.isSuccess) return true
+        }
+        return runCatching {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:${context.packageName}")
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.isSuccess
+    }
+
+    fun openAppNotificationSettings(context: Context) {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${context.packageName}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { context.startActivity(intent) }.isFailure) {
+            runCatching {
+                context.startActivity(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:${context.packageName}")
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+    }
+
+    suspend fun dispatchIncomingMessageAlert(app: FluxApp, msg: MaxMessage) {
+        if (app.isUiInForeground) return
+        val dedupKey = if (msg.id != 0L) msg.id else (msg.chatId * 31L + msg.timestampSec)
+        val shouldNotify = synchronized(notifiedMessageIds) {
+            if (dedupKey in notifiedMessageIds) {
+                false
+            } else {
+                notifiedMessageIds.add(dedupKey)
+                if (notifiedMessageIds.size > 160) {
+                    val iter = notifiedMessageIds.iterator()
+                    if (iter.hasNext()) {
+                        iter.next()
+                        iter.remove()
+                    }
+                }
+                true
+            }
+        }
+        if (!shouldNotify) return
+
+        val prefs = runCatching { app.preferencesRepository.preferencesFlow.first() }.getOrNull()
+        if (prefs?.notificationsMasterEnabled == false) return
+        val chat = app.maxEngine.chats.value.firstOrNull { it.id == msg.chatId }
+        if (chat?.isMuted == true) return
+        val isGroupOrChannel = chat?.kind == MaxChatKind.GROUP || chat?.kind == MaxChatKind.CHANNEL
+        val enabledForScope = when (chat?.kind) {
+            MaxChatKind.CHANNEL -> !(prefs?.notifChannelMuted ?: false)
+            MaxChatKind.GROUP -> !(prefs?.notifGroupMuted ?: false)
+            else -> !(prefs?.notifPrivateMuted ?: false)
+        }
+        if (!enabledForScope) return
+        val showPreview = when (chat?.kind) {
+            MaxChatKind.CHANNEL -> prefs?.notifChannelPreview ?: true
+            MaxChatKind.GROUP -> prefs?.notifGroupPreview ?: true
+            else -> prefs?.notifPrivatePreview ?: true
+        }
+        val playSound = when (chat?.kind) {
+            MaxChatKind.CHANNEL -> prefs?.notifChannelSound ?: false
+            MaxChatKind.GROUP -> prefs?.notifGroupSound ?: true
+            else -> prefs?.notifPrivateSound ?: true
+        }
+        val vibrate = when (chat?.kind) {
+            MaxChatKind.CHANNEL -> prefs?.notifChannelVibrate ?: false
+            MaxChatKind.GROUP -> prefs?.notifGroupVibrate ?: true
+            else -> prefs?.notifPrivateVibrate ?: true
+        }
+        val previewText = if (showPreview) {
+            MaxMappers.formatMessagePreview(msg).ifBlank { "Новое сообщение" }
+        } else {
+            "Новое сообщение"
+        }
+        showIncomingMessage(
+            context = app.applicationContext,
+            chatId = msg.chatId,
+            chatTitle = chat?.title ?: msg.senderName,
+            senderName = msg.senderName,
+            messageText = previewText,
+            isGroupOrChannel = isGroupOrChannel,
+            hideLockScreenPreview = prefs?.privacyLockScreenHidePreview ?: false,
+            playSound = playSound,
+            vibrate = vibrate,
+            showBadge = prefs?.notifBadgeCount ?: true
+        )
+    }
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val mgr = context.getSystemService(NotificationManager::class.java) ?: return
+            val defaultSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            val notifAudioAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            val callSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            val callAudioAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+
             if (mgr.getNotificationChannel(CHANNEL_MESSAGES) == null) {
                 mgr.createNotificationChannel(
                     NotificationChannel(
@@ -40,7 +192,12 @@ object FluxNotificationHelper {
                         NotificationManager.IMPORTANCE_HIGH
                     ).apply {
                         description = "Уведомления о входящих сообщениях со звуком"
+                        setSound(defaultSoundUri, notifAudioAttrs)
                         enableVibration(true)
+                        vibrationPattern = longArrayOf(0L, 180L, 100L, 180L)
+                        enableLights(true)
+                        setShowBadge(true)
+                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                     }
                 )
             }
@@ -54,6 +211,10 @@ object FluxNotificationHelper {
                         description = "Уведомления без звука с вибрацией"
                         setSound(null, null)
                         enableVibration(true)
+                        vibrationPattern = longArrayOf(0L, 180L, 100L, 180L)
+                        enableLights(true)
+                        setShowBadge(true)
+                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                     }
                 )
             }
@@ -62,11 +223,13 @@ object FluxNotificationHelper {
                     NotificationChannel(
                         CHANNEL_MESSAGES_SILENT,
                         "Сообщения MAX (без звука)",
-                        NotificationManager.IMPORTANCE_LOW
+                        NotificationManager.IMPORTANCE_DEFAULT
                     ).apply {
                         description = "Тихие уведомления о сообщениях"
                         setSound(null, null)
                         enableVibration(false)
+                        setShowBadge(true)
+                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                     }
                 )
             }
@@ -78,7 +241,10 @@ object FluxNotificationHelper {
                         NotificationManager.IMPORTANCE_HIGH
                     ).apply {
                         description = "Уведомления о входящих звонках"
+                        setSound(callSoundUri, callAudioAttrs)
                         enableVibration(true)
+                        enableLights(true)
+                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                     }
                 )
             }
@@ -216,15 +382,25 @@ object FluxNotificationHelper {
             messageText
         }
 
+        val defaults = buildDefaultsMask(playSound = playSound, vibrate = vibrate)
+
         val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_stat_flux)
             .setContentTitle(chatTitle.ifBlank { "flux" })
             .setContentText(body.ifBlank { "Новое сообщение" })
             .setStyle(NotificationCompat.BigTextStyle().bigText(body.ifBlank { "Новое сообщение" }))
-            .setPriority(if (playSound || vibrate) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_LOW)
-            .setSilent(!playSound && !vibrate)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(if (playSound || vibrate) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
+
+        if (!playSound && !vibrate) {
+            builder.setSilent(true)
+        } else {
+            builder.setDefaults(defaults)
+        }
 
         val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
@@ -285,11 +461,26 @@ object FluxNotificationHelper {
             builder
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setPublicVersion(publicVersion)
+        } else {
+            builder.setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
         }
 
+        val built = builder.build()
         runCatching {
-            NotificationManagerCompat.from(context).notify(requestCode, builder.build())
+            val mgr = context.getSystemService(NotificationManager::class.java)
+            if (mgr != null) {
+                mgr.notify(requestCode, built)
+            } else {
+                NotificationManagerCompat.from(context).notify(requestCode, built)
+            }
         }
+    }
+
+    private fun buildDefaultsMask(playSound: Boolean, vibrate: Boolean): Int {
+        var mask = NotificationCompat.DEFAULT_LIGHTS
+        if (playSound) mask = mask or NotificationCompat.DEFAULT_SOUND
+        if (vibrate) mask = mask or NotificationCompat.DEFAULT_VIBRATE
+        return mask
     }
 
     const val EXTRA_INCOMING_CALL = "flux_incoming_call"

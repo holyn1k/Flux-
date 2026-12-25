@@ -292,9 +292,9 @@ fun ChatsScreen(
                 }
                 if (file != null) {
                     storyEditorInput = if (isVideo) {
-                        InAppMediaInput.VideoSingle(file.absolutePath, startInEditor = true)
+                        InAppMediaInput.VideoSingle(file.absolutePath, startInEditor = true, isStoryMode = true)
                     } else {
-                        InAppMediaInput.PhotoGallery(listOf(file.absolutePath), 0, startInEditor = true)
+                        InAppMediaInput.PhotoGallery(listOf(file.absolutePath), 0, startInEditor = true, isStoryMode = true)
                     }
                 }
             }
@@ -2313,6 +2313,27 @@ private fun StoryViewerDialog(
     var reloadNonce by remember(story.storyId) { mutableIntStateOf(0) }
     var isMuted by remember { mutableStateOf(false) }
     var emptySrcTimedOut by remember(story.storyId, mediaSrc) { mutableStateOf(false) }
+    var liveStats by remember(story.storyId) {
+        mutableStateOf<StoryStatsUi?>(
+            if (story.viewsCount > 0 || story.reactionsCount > 0) {
+                StoryStatsUi(
+                    storyId = story.storyId,
+                    viewsCount = story.viewsCount,
+                    reactionsCount = story.reactionsCount,
+                    viewers = emptyList()
+                )
+            } else null
+        )
+    }
+
+    LaunchedEffect(story.storyId, isOwnStory) {
+        if (isOwnStory && onFetchStats != null) {
+            val loaded = runCatching { onFetchStats() }.getOrNull()
+            if (loaded != null) {
+                liveStats = loaded
+            }
+        }
+    }
 
     LaunchedEffect(story.storyId, mediaSrc) {
         emptySrcTimedOut = false
@@ -2640,7 +2661,9 @@ private fun StoryViewerDialog(
                     )
                 }
                 if (onReact != null) {
-                    var chosenReaction by remember(story.storyId) { mutableStateOf<String?>(null) }
+                    var chosenReaction by remember(story.storyId, story.myReaction) {
+                        mutableStateOf(story.myReaction.takeIf { it.isNotBlank() })
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceEvenly,
@@ -2671,6 +2694,8 @@ private fun StoryViewerDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (isOwnStory && onFetchStats != null) {
+                        val viewsDisplay = maxOf(story.viewsCount, liveStats?.viewsCount ?: 0)
+                        val reactsDisplay = maxOf(story.reactionsCount, liveStats?.reactionsCount ?: 0)
                         Button(
                             onClick = { showStatsSheet = true },
                             modifier = Modifier
@@ -2679,7 +2704,15 @@ private fun StoryViewerDialog(
                         ) {
                             Icon(Icons.Rounded.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Просмотры и реакции")
+                            Text(
+                                text = if (viewsDisplay > 0 || reactsDisplay > 0) {
+                                    "Просмотры: $viewsDisplay  •  ❤️ $reactsDisplay"
+                                } else {
+                                    "Просмотры и реакции"
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     } else if (story.senderChatId != 0L) {
                         Button(
@@ -2703,8 +2736,13 @@ private fun StoryViewerDialog(
     if (showStatsSheet && onFetchStats != null) {
         StoryStatsBottomSheet(
             storyId = story.storyId,
+            initialStats = liveStats,
             onDismiss = { showStatsSheet = false },
-            onLoadStats = onFetchStats
+            onLoadStats = {
+                val loaded = onFetchStats()
+                liveStats = loaded
+                loaded
+            }
         )
     }
 

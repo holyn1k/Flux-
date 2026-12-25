@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RemoveModerator
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Visibility
@@ -95,15 +96,20 @@ import kotlinx.coroutines.launch
 @Composable
 fun StoryStatsBottomSheet(
     storyId: Long,
+    initialStats: StoryStatsUi? = null,
     onDismiss: () -> Unit,
     onLoadStats: suspend () -> StoryStatsUi
 ) {
-    var loading by remember(storyId) { mutableStateOf(true) }
-    var stats by remember(storyId) { mutableStateOf<StoryStatsUi?>(null) }
+    val scope = rememberCoroutineScope()
+    var loading by remember(storyId) { mutableStateOf(initialStats == null) }
+    var stats by remember(storyId) { mutableStateOf(initialStats) }
 
     LaunchedEffect(storyId) {
-        loading = true
-        stats = onLoadStats()
+        if (stats == null) loading = true
+        val fresh = runCatching { onLoadStats() }.getOrNull()
+        if (fresh != null) {
+            stats = fresh
+        }
         loading = false
     }
 
@@ -130,12 +136,31 @@ fun StoryStatsBottomSheet(
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold
                 )
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Закрыть")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = {
+                            if (!loading) {
+                                scope.launch {
+                                    loading = true
+                                    runCatching { onLoadStats() }.onSuccess { stats = it }
+                                    loading = false
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("story_stats_refresh_button")
+                    ) {
+                        Icon(
+                            androidx.compose.material.icons.Icons.Rounded.Refresh,
+                            contentDescription = "Обновить"
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Закрыть")
+                    }
                 }
             }
 
-            if (loading) {
+            if (loading && stats == null) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()

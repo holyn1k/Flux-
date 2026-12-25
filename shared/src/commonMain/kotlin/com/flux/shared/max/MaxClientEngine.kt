@@ -1795,14 +1795,42 @@ class MaxClientEngine {
         }
     }
 
+    private val deletedStoryIds = LinkedHashSet<Long>()
+    private var deletedStoryIdsLoaded = false
+
+    private fun ensureDeletedStoryIdsLoaded() {
+        if (deletedStoryIdsLoaded) return
+        deletedStoryIdsLoaded = true
+        val raw = storage.getString(slotKey("deleted_story_ids")).orEmpty()
+        if (raw.isNotBlank()) {
+            raw.split(',').forEach { token ->
+                token.trim().toLongOrNull()?.takeIf { it > 0L }?.let { deletedStoryIds.add(it) }
+            }
+        }
+    }
+
+    private fun saveDeletedStoryIds() {
+        runCatching {
+            val trimmed = deletedStoryIds.toList().takeLast(64)
+            deletedStoryIds.clear()
+            deletedStoryIds.addAll(trimmed)
+            storage.putString(slotKey("deleted_story_ids"), trimmed.joinToString(","))
+        }
+    }
+
     private fun restoreLocalStories() {
+        ensureDeletedStoryIdsLoaded()
         val raw = storage.getString(slotKey(KEY_LOCAL_STORIES)) ?: return
         runCatching {
             val nowSec = platformEpochMillis() / 1000L
             val list = MaxPacketCodec.json.decodeFromString(
                 ListSerializer(MaxStory.serializer()),
                 raw
-            ).filter { it.isPublishedToServer && (it.createdAtSec <= 0L || (nowSec - it.createdAtSec) < 86_400L) }
+            ).filter {
+                it.isPublishedToServer &&
+                    it.id !in deletedStoryIds &&
+                    (it.createdAtSec <= 0L || (nowSec - it.createdAtSec) < 86_400L)
+            }
             if (list.isNotEmpty()) {
                 mergeStories(list)
             }
@@ -1810,10 +1838,15 @@ class MaxClientEngine {
     }
 
     private fun saveLocalStories(list: List<MaxStory>) {
+        ensureDeletedStoryIdsLoaded()
         runCatching {
             val nowSec = platformEpochMillis() / 1000L
             val fresh = list
-                .filter { it.isPublishedToServer && (it.createdAtSec <= 0L || (nowSec - it.createdAtSec) < 86_400L) }
+                .filter {
+                    it.isPublishedToServer &&
+                        it.id !in deletedStoryIds &&
+                        (it.createdAtSec <= 0L || (nowSec - it.createdAtSec) < 86_400L)
+                }
                 .sortedByDescending { it.createdAtSec }
                 .take(40)
             val encoded = MaxPacketCodec.json.encodeToString(
@@ -1848,11 +1881,12 @@ class MaxClientEngine {
     }
 
     private fun mergeStories(incoming: List<MaxStory>) {
+        ensureDeletedStoryIdsLoaded()
         if (incoming.isEmpty()) return
         val nowSec = platformEpochMillis() / 1000L
         val combined = LinkedHashMap<Long, MaxStory>()
         (_stories.value + incoming)
-            .filter { it.createdAtSec <= 0L || (nowSec - it.createdAtSec) < 86_400L }
+            .filter { it.id !in deletedStoryIds && (it.createdAtSec <= 0L || (nowSec - it.createdAtSec) < 86_400L) }
             .sortedByDescending { it.createdAtSec }
             .forEach { st ->
                 val prev = combined[st.id]
@@ -1863,7 +1897,10 @@ class MaxClientEngine {
                         localPath = st.localPath?.takeIf { it.isNotBlank() } ?: prev.localPath,
                         caption = st.caption.ifBlank { prev.caption },
                         authorAvatarUrl = st.authorAvatarUrl?.takeIf { it.isNotBlank() } ?: prev.authorAvatarUrl,
-                        authorName = if (st.authorName == "История" && prev.authorName != "История") prev.authorName else st.authorName
+                        authorName = if (st.authorName == "История" && prev.authorName != "История") prev.authorName else st.authorName,
+                        viewsCount = maxOf(prev.viewsCount, st.viewsCount),
+                        reactionsCount = maxOf(prev.reactionsCount, st.reactionsCount),
+                        myReaction = st.myReaction.ifBlank { prev.myReaction }
                     )
                 } else {
                     st
@@ -10414,21 +10451,82 @@ class MaxClientEngine {
     }
 
     fun deleteStory(storyId: Long) {
+        if (storyId <= 0L) return
+        ensureDeletedStoryIdsLoaded()
         // Strictly remove only from stories — never touch deleted-messages retention
         val target = _stories.value.firstOrNull { it.id == storyId }
+        deletedStoryIds.add(storyId)
+        saveDeletedStoryIds()
         _stories.value = _stories.value.filterNot { it.id == storyId }
         saveLocalStories(_stories.value)
-        if (target?.isPublishedToServer == true && isSocketOpen && handshakeCompleted) {
-            scope.launch {
-                runCatching {
-                    sendRequest(
-                        MaxOpcode.STORIES_DELETE,
-                        buildJsonObject {
-                            put("storyIds", buildJsonArray { add(JsonPrimitive(storyId)) })
-                            put("storyId", JsonPrimitive(storyId))
-                        }
-                    )
+
+        scope.launch {
+            if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
+                waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 8_000L)
+            }
+            if (!isSocketOpen || !handshakeCompleted) return@launch
+
+            val ownerId = target?.authorId?.takeIf { it > 0L }
+                ?: _currentUser.value?.id?.takeIf { it > 0L }
+                ?: inferSelfUserIdFromLocalChats()
+            val ownerType = target?.ownerType ?: 0
+            val ownerObj = if (ownerId > 0L) {
+                buildJsonObject {
+                    put("ownerId", JsonPrimitive(ownerId))
+                    put("type", JsonPrimitive(ownerType))
                 }
+            } else null
+
+            val deletePayloads = buildList<JsonObject> {
+                if (ownerObj != null) {
+                    add(buildJsonObject {
+                        put("owner", ownerObj)
+                        put("storyIds", buildJsonArray { add(JsonPrimitive(storyId)) })
+                    })
+                    add(buildJsonObject {
+                        put("owner", ownerObj)
+                        put("storyId", JsonPrimitive(storyId))
+                    })
+                    add(buildJsonObject {
+                        put("owner", ownerObj)
+                        put("ids", buildJsonArray { add(JsonPrimitive(storyId)) })
+                    })
+                    add(buildJsonObject {
+                        put("owner", ownerObj)
+                        put("id", JsonPrimitive(storyId))
+                    })
+                }
+                add(buildJsonObject {
+                    put("storyIds", buildJsonArray { add(JsonPrimitive(storyId)) })
+                })
+                add(buildJsonObject {
+                    put("storyId", JsonPrimitive(storyId))
+                })
+            }
+
+            var deletedOnServer = false
+            var lastError: String? = null
+            for (payload in deletePayloads) {
+                val res = runCatching { sendRequest(MaxOpcode.STORIES_DELETE, payload) }.getOrNull()
+                if (res != null && res.isSuccess) {
+                    deletedOnServer = true
+                    break
+                }
+                val errMsg = res?.exceptionOrNull()?.message.orEmpty()
+                val lower = errMsg.lowercase()
+                if (lower.contains("not.found") || lower.contains("already.deleted")) {
+                    deletedOnServer = true
+                    break
+                }
+                if (errMsg.isNotBlank()) lastError = errMsg
+            }
+
+            if (deletedOnServer) {
+                // Keep locally removed and re-sync server state so other devices stay consistent
+                _stories.value = _stories.value.filterNot { it.id == storyId }
+                saveLocalStories(_stories.value)
+            } else if (!lastError.isNullOrBlank()) {
+                _errors.tryEmit("Не удалось удалить историю на сервере MAX: $lastError")
             }
         }
     }
@@ -17531,25 +17629,66 @@ class MaxClientEngine {
 
     fun reactToStory(storyId: Long, ownerId: Long, ownerType: Int = 0, emoji: String) {
         if (storyId <= 0L || emoji.isBlank()) return
+        val existing = _stories.value.firstOrNull { it.id == storyId }
+        val resolvedOwner = ownerId.takeIf { it > 0L }
+            ?: existing?.authorId?.takeIf { it > 0L }
+            ?: _currentUser.value?.id?.takeIf { it > 0L }
+            ?: 0L
+        val resolvedType = existing?.ownerType ?: ownerType
+
+        // Optimistic UI update
+        _stories.value = _stories.value.map { st ->
+            if (st.id != storyId) st
+            else {
+                val hadReaction = st.myReaction.isNotBlank()
+                st.copy(
+                    myReaction = emoji,
+                    reactionsCount = if (hadReaction) st.reactionsCount.coerceAtLeast(1) else st.reactionsCount + 1
+                )
+            }
+        }
+        saveLocalStories(_stories.value)
+
         scope.launch {
-            val res = sendRequest(
-                MaxOpcode.STORIES_REACT,
+            if (!isSocketOpen || !handshakeCompleted) waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 6_000L)
+            val ownerObj = if (resolvedOwner > 0L) {
                 buildJsonObject {
-                    if (ownerId > 0L) {
-                        put("owner", buildJsonObject {
-                            put("ownerId", JsonPrimitive(ownerId))
-                            put("type", JsonPrimitive(ownerType))
-                        })
-                    }
-                    put("storyId", JsonPrimitive(storyId))
-                    put("reaction", buildJsonObject {
-                        put("reactionType", JsonPrimitive("EMOJI"))
-                        put("id", JsonPrimitive(emoji))
-                    })
+                    put("ownerId", JsonPrimitive(resolvedOwner))
+                    put("type", JsonPrimitive(resolvedType))
                 }
-            )
-            res.onFailure { err ->
-                _errors.tryEmit(err.message ?: "Не удалось отправить реакцию на историю")
+            } else null
+            val reactionObj = buildJsonObject {
+                put("reactionType", JsonPrimitive("EMOJI"))
+                put("id", JsonPrimitive(emoji))
+            }
+            val variants = buildList<JsonObject> {
+                add(buildJsonObject {
+                    if (ownerObj != null) put("owner", ownerObj)
+                    put("storyId", JsonPrimitive(storyId))
+                    put("reaction", reactionObj)
+                })
+                add(buildJsonObject {
+                    if (ownerObj != null) put("owner", ownerObj)
+                    put("storyId", JsonPrimitive(storyId))
+                    put("reaction", JsonPrimitive(emoji))
+                })
+                add(buildJsonObject {
+                    put("storyId", JsonPrimitive(storyId))
+                    put("reaction", reactionObj)
+                })
+            }
+            var lastErr: Throwable? = null
+            var ok = false
+            for (payload in variants) {
+                val res = sendRequest(MaxOpcode.STORIES_REACT, payload)
+                if (res.isSuccess) {
+                    ok = true
+                    break
+                }
+                lastErr = res.exceptionOrNull()
+            }
+            if (!ok) {
+                _errors.tryEmit(lastErr?.message ?: "Не удалось отправить реакцию на историю")
             }
         }
     }
@@ -18661,44 +18800,139 @@ class MaxClientEngine {
 
     suspend fun fetchStoryStats(storyId: Long, ownerId: Long = 0L, ownerType: Int = 0): MaxStoryStats {
         if (storyId <= 0L) return MaxStoryStats(storyId = storyId)
-        if (!isSocketOpen || !handshakeCompleted) waitUntilConnected(3_500L)
-        val effectiveOwner = if (ownerId > 0L) ownerId else (_currentUser.value?.id ?: 0L)
-
-        val basePayload = buildJsonObject {
-            put("storyId", JsonPrimitive(storyId))
-            put("count", JsonPrimitive(100))
-            if (effectiveOwner > 0L) {
-                put("owner", buildJsonObject {
-                    put("ownerId", JsonPrimitive(effectiveOwner))
-                    put("type", JsonPrimitive(ownerType))
-                })
+        if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
+            waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 5_000L)
+        }
+        val cachedStory = _stories.value.firstOrNull { it.id == storyId }
+        val effectiveOwner = when {
+            ownerId > 0L -> ownerId
+            (cachedStory?.authorId ?: 0L) > 0L -> cachedStory!!.authorId
+            else -> _currentUser.value?.id?.takeIf { it > 0L } ?: inferSelfUserIdFromLocalChats()
+        }
+        val effectiveOwnerType = cachedStory?.ownerType ?: ownerType
+        val ownerObj = if (effectiveOwner > 0L) {
+            buildJsonObject {
+                put("ownerId", JsonPrimitive(effectiveOwner))
+                put("type", JsonPrimitive(effectiveOwnerType))
             }
+        } else null
+
+        suspend fun tryFirstSuccess(opcode: Int, payloads: List<JsonObject>): JsonObject? {
+            for (payload in payloads) {
+                val res = runCatching { sendRequest(opcode, payload) }.getOrNull()
+                if (res != null && res.isSuccess) return res.getOrNull()
+            }
+            return null
         }
 
-        val detailed = sendRequest(MaxOpcode.STORIES_GET_DETAILED_STATS, basePayload).getOrNull()
-        val summary = sendRequest(MaxOpcode.STORIES_GET_STATS, basePayload).getOrNull()
+        val detailedPayloads = buildList<JsonObject> {
+            if (ownerObj != null) {
+                add(buildJsonObject {
+                    put("owner", ownerObj)
+                    put("storyId", JsonPrimitive(storyId))
+                    put("count", JsonPrimitive(100))
+                })
+                add(buildJsonObject {
+                    put("owner", ownerObj)
+                    put("storyId", JsonPrimitive(storyId))
+                    put("from", JsonPrimitive(0L))
+                    put("count", JsonPrimitive(100))
+                })
+                add(buildJsonObject {
+                    put("owner", ownerObj)
+                    put("storyId", JsonPrimitive(storyId))
+                })
+                add(buildJsonObject {
+                    put("owner", ownerObj)
+                    put("storyIds", buildJsonArray { add(JsonPrimitive(storyId)) })
+                })
+            }
+            add(buildJsonObject {
+                put("storyId", JsonPrimitive(storyId))
+                put("count", JsonPrimitive(100))
+            })
+            add(buildJsonObject {
+                put("storyId", JsonPrimitive(storyId))
+            })
+        }
+
+        val summaryPayloads = buildList<JsonObject> {
+            if (ownerObj != null) {
+                add(buildJsonObject {
+                    put("owner", ownerObj)
+                    put("storyIds", buildJsonArray { add(JsonPrimitive(storyId)) })
+                })
+                add(buildJsonObject {
+                    put("owner", ownerObj)
+                    put("storyId", JsonPrimitive(storyId))
+                })
+            }
+            add(buildJsonObject {
+                put("storyIds", buildJsonArray { add(JsonPrimitive(storyId)) })
+            })
+            add(buildJsonObject {
+                put("storyId", JsonPrimitive(storyId))
+            })
+        }
+
+        val detailed = tryFirstSuccess(MaxOpcode.STORIES_GET_DETAILED_STATS, detailedPayloads)
+        val summary = tryFirstSuccess(MaxOpcode.STORIES_GET_STATS, summaryPayloads)
+
+        val byIdRes = if (detailed == null && summary == null) {
+            tryFirstSuccess(
+                MaxOpcode.STORIES_GET_BY_STORY_ID,
+                buildList {
+                    if (ownerObj != null) {
+                        add(buildJsonObject {
+                            put("owner", ownerObj)
+                            put("storyIds", buildJsonArray { add(JsonPrimitive(storyId)) })
+                        })
+                    }
+                    add(buildJsonObject {
+                        put("storyIds", buildJsonArray { add(JsonPrimitive(storyId)) })
+                    })
+                    add(buildJsonObject {
+                        put("storyId", JsonPrimitive(storyId))
+                    })
+                }
+            )
+        } else null
 
         val viewersById = LinkedHashMap<Long, MaxStoryViewer>()
         val missingUserIds = LinkedHashSet<Long>()
+        var bestViewsCount = cachedStory?.viewsCount ?: 0
+        var bestReactionsCount = cachedStory?.reactionsCount ?: 0
 
         fun normalizeSec(raw: Long): Long = if (raw > 1_000_000_000_000L) raw / 1000L else raw
 
+        fun extractReactionText(obj: JsonObject): String {
+            val reactObj = obj.obj("reaction") ?: obj.obj("reactionInfo") ?: obj.obj("userReaction")
+            return reactObj?.str("id")
+                ?: reactObj?.str("emoji")
+                ?: reactObj?.str("reaction")
+                ?: reactObj?.obj("reaction")?.str("id")
+                ?: obj.str("reaction")
+                ?: obj.str("emoji")
+                ?: obj.str("reactionId")
+                ?: ""
+        }
+
         fun ingestContacts(payload: JsonObject?) {
-            payload?.arr("contacts")?.forEach { el ->
-                el.asObjOrNull()?.let { uObj ->
-                    MaxMappers.parseUser(uObj, usersById[uObj.longOrNull("id") ?: -1L])?.let { usersById[it.id] = it }
-                }
-            }
-            payload?.arr("users")?.forEach { el ->
-                el.asObjOrNull()?.let { uObj ->
-                    MaxMappers.parseUser(uObj, usersById[uObj.longOrNull("id") ?: -1L])?.let { usersById[it.id] = it }
+            if (payload == null) return
+            listOfNotNull(
+                payload.arr("contacts"),
+                payload.arr("users"),
+                payload.arr("profiles")
+            ).forEach { arr ->
+                arr.forEach { el ->
+                    el.asObjOrNull()?.let { uObj ->
+                        MaxMappers.parseUser(uObj, usersById[uObj.longOrNull("id") ?: -1L])?.let { usersById[it.id] = it }
+                    }
                 }
             }
         }
-        ingestContacts(detailed)
-        ingestContacts(summary)
 
-        fun ingestViewerArray(arr: JsonArray?) {
+        fun ingestViewerArray(arr: JsonArray?, defaultIsReaction: Boolean = false) {
             arr?.forEach { el ->
                 val obj = el.asObjOrNull()
                 if (obj == null) {
@@ -18714,27 +18948,28 @@ class MaxClientEngine {
                     }
                     return@forEach
                 }
-                val contactObj = obj.obj("contact") ?: obj.obj("user")
+                val contactObj = obj.obj("contact") ?: obj.obj("user") ?: obj.obj("viewer") ?: obj.obj("profile")
                 val parsedUser = contactObj?.let { MaxMappers.parseUser(it, usersById[it.longOrNull("id") ?: -1L]) }
                 if (parsedUser != null) usersById[parsedUser.id] = parsedUser
                 val uid = parsedUser?.id
                     ?: obj.longOrNull("userId")
                     ?: obj.longOrNull("contactId")
+                    ?: obj.longOrNull("viewerId")
+                    ?: obj.longOrNull("from")
                     ?: obj.longOrNull("id")
                     ?: return@forEach
                 if (uid <= 0L) return@forEach
                 val u = parsedUser ?: usersById[uid]
                 if (u == null) missingUserIds.add(uid)
-                val reaction = obj.obj("reaction")?.str("id")
-                    ?: obj.obj("reaction")?.str("emoji")
-                    ?: obj.str("reaction")
-                    ?: obj.str("emoji")
-                    ?: ""
+                val rawReaction = extractReactionText(obj)
+                val reaction = if (rawReaction.isNotBlank()) rawReaction else if (defaultIsReaction) "❤️" else ""
                 val viewedAt = normalizeSec(
                     obj.longOrNull("viewedAt")
                         ?: obj.longOrNull("viewTime")
+                        ?: obj.longOrNull("reactedAt")
                         ?: obj.longOrNull("time")
                         ?: obj.longOrNull("timestamp")
+                        ?: obj.longOrNull("date")
                         ?: 0L
                 )
                 val existing = viewersById[uid]
@@ -18748,17 +18983,124 @@ class MaxClientEngine {
             }
         }
 
-        listOfNotNull(
-            detailed?.arr("viewers"),
-            detailed?.arr("views"),
-            detailed?.arr("items"),
-            detailed?.arr("reactions"),
-            detailed?.obj("stats")?.arr("viewers"),
-            detailed?.obj("stats")?.arr("reactions"),
-            summary?.arr("viewers"),
-            summary?.arr("views"),
-            summary?.arr("reactions")
-        ).forEach { ingestViewerArray(it) }
+        fun inspectStatsNode(node: JsonObject?, depth: Int = 0) {
+            if (node == null || depth > 4) return
+            ingestContacts(node)
+
+            // Extract scalar counts
+            listOfNotNull(
+                node.intOrNull("viewsCount"),
+                node.intOrNull("views"),
+                node.intOrNull("viewCount"),
+                node.intOrNull("viewersCount"),
+                node.intOrNull("totalViews"),
+                node.intOrNull("totalViewsCount"),
+                node.intOrNull("seenCount")
+            ).maxOrNull()?.let { bestViewsCount = maxOf(bestViewsCount, it) }
+
+            listOfNotNull(
+                node.intOrNull("reactionsCount"),
+                node.intOrNull("reactionCount"),
+                node.intOrNull("likesCount"),
+                node.intOrNull("totalReactions"),
+                node.intOrNull("totalReactionsCount")
+            ).maxOrNull()?.let { bestReactionsCount = maxOf(bestReactionsCount, it) }
+
+            // Reaction counters object/array (e.g. reactionInfo: { totalCount: 3, counters: [{reaction, count}] })
+            val reactInfo = node.obj("reactionInfo") ?: node.obj("reactions")
+            if (reactInfo != null) {
+                listOfNotNull(
+                    reactInfo.intOrNull("totalCount"),
+                    reactInfo.intOrNull("count"),
+                    reactInfo.intOrNull("reactionsCount")
+                ).maxOrNull()?.let { bestReactionsCount = maxOf(bestReactionsCount, it) }
+                val sumCounters = reactInfo.arr("counters")?.sumOf { el ->
+                    el.asObjOrNull()?.intOrNull("count") ?: 0
+                } ?: 0
+                bestReactionsCount = maxOf(bestReactionsCount, sumCounters)
+                ingestViewerArray(reactInfo.arr("items") ?: reactInfo.arr("users") ?: reactInfo.arr("reactions"), defaultIsReaction = true)
+            }
+            val directCountersSum = (node.arr("reactionCounters") ?: node.arr("counters"))?.sumOf { el ->
+                el.asObjOrNull()?.intOrNull("count") ?: 0
+            } ?: 0
+            if (directCountersSum > 0) {
+                bestReactionsCount = maxOf(bestReactionsCount, directCountersSum)
+            }
+
+            // Viewer / reaction lists
+            ingestViewerArray(node.arr("viewers"))
+            ingestViewerArray(node.arr("storyViewers"))
+            ingestViewerArray(node.arr("views"))
+            ingestViewerArray(node.arr("items"))
+            ingestViewerArray(node.arr("entries"))
+            ingestViewerArray(node.arr("userViews"))
+            ingestViewerArray(node.arr("reactions"), defaultIsReaction = true)
+            ingestViewerArray(node.arr("reactors"), defaultIsReaction = true)
+            ingestViewerArray(node.arr("storyReactions"), defaultIsReaction = true)
+            ingestViewerArray(node.arr("userReactions"), defaultIsReaction = true)
+
+            // Map of reactions keyed by userId -> emoji/object (some MAX endpoints return reactionsByUser)
+            listOfNotNull(node.obj("reactionsByUser"), node.obj("userReactions"), node.obj("viewersMap")).forEach { mapObj ->
+                mapObj.forEach { (k, v) ->
+                    val uid = k.toLongOrNull() ?: return@forEach
+                    if (uid <= 0L) return@forEach
+                    val u = usersById[uid]
+                    if (u == null) missingUserIds.add(uid)
+                    val vObj = v.asObjOrNull()
+                    val emoji = vObj?.let { extractReactionText(it) }
+                        ?: runCatching { v.jsonPrimitive.content }.getOrNull().orEmpty().takeIf { it.any { ch -> !ch.isDigit() } }.orEmpty()
+                    val ts = vObj?.let {
+                        normalizeSec(it.longOrNull("viewedAt") ?: it.longOrNull("time") ?: it.longOrNull("timestamp") ?: 0L)
+                    } ?: runCatching { v.jsonPrimitive.longOrNull }.getOrNull()?.let { normalizeSec(it) } ?: 0L
+                    val prev = viewersById[uid]
+                    viewersById[uid] = MaxStoryViewer(
+                        userId = uid,
+                        displayName = u?.fullName ?: prev?.displayName ?: "Пользователь #$uid",
+                        avatarUrl = u?.avatarUrl ?: prev?.avatarUrl,
+                        viewedAtSec = if (ts > 0L) ts else (prev?.viewedAtSec ?: 0L),
+                        reactionEmoji = emoji.ifBlank { prev?.reactionEmoji.orEmpty() }
+                    )
+                }
+            }
+
+            // Nested stats containers (object, map keyed by storyId, or array of stats)
+            listOf("stats", "stat", "storyStats", "detailedStats", "storyStat", "result", "story").forEach { key ->
+                val childObj = node.obj(key)
+                if (childObj != null) {
+                    val keyedByStory = childObj.obj(storyId.toString())
+                    if (keyedByStory != null) {
+                        inspectStatsNode(keyedByStory, depth + 1)
+                    } else {
+                        inspectStatsNode(childObj, depth + 1)
+                        // If childObj is a map of storyId -> statsObj, inspect matching or single entry
+                        if (childObj.size == 1) {
+                            childObj.values.firstOrNull()?.asObjOrNull()?.let { only ->
+                                inspectStatsNode(only, depth + 1)
+                            }
+                        }
+                    }
+                }
+                val childArr = node.arr(key)
+                childArr?.forEach { el ->
+                    val o = el.asObjOrNull() ?: return@forEach
+                    val entryStoryId = o.longOrNull("storyId") ?: o.longOrNull("id") ?: 0L
+                    if (entryStoryId == 0L || entryStoryId == storyId) {
+                        inspectStatsNode(o, depth + 1)
+                    }
+                }
+            }
+            node.arr("stories")?.forEach { el ->
+                val o = el.asObjOrNull() ?: return@forEach
+                val entryId = o.longOrNull("id") ?: o.longOrNull("storyId") ?: 0L
+                if (entryId == 0L || entryId == storyId) {
+                    inspectStatsNode(o, depth + 1)
+                }
+            }
+        }
+
+        inspectStatsNode(detailed)
+        inspectStatsNode(summary)
+        inspectStatsNode(byIdRes)
 
         if (missingUserIds.isNotEmpty()) {
             hydrateUsersByIds(missingUserIds.toList())
@@ -18776,24 +19118,26 @@ class MaxClientEngine {
             compareByDescending<MaxStoryViewer> { it.reactionEmoji.isNotBlank() }
                 .thenByDescending { it.viewedAtSec }
         )
-        val rawViewsCount = detailed?.intOrNull("viewsCount")
-            ?: detailed?.intOrNull("views")
-            ?: detailed?.obj("stats")?.intOrNull("viewsCount")
-            ?: detailed?.obj("stats")?.intOrNull("views")
-            ?: summary?.intOrNull("viewsCount")
-            ?: summary?.intOrNull("views")
-            ?: summary?.obj("stats")?.intOrNull("viewsCount")
-            ?: 0
-        val rawReactionsCount = detailed?.intOrNull("reactionsCount")
-            ?: detailed?.obj("stats")?.intOrNull("reactionsCount")
-            ?: summary?.intOrNull("reactionsCount")
-            ?: summary?.obj("stats")?.intOrNull("reactionsCount")
-            ?: 0
+        val finalViews = maxOf(bestViewsCount, viewerList.size)
+        val finalReactions = maxOf(bestReactionsCount, viewerList.count { it.reactionEmoji.isNotBlank() })
+
+        // Persist fresh views/reactions counts back into _stories so viewer badges stay up to date
+        if (cachedStory != null && (finalViews > cachedStory.viewsCount || finalReactions > cachedStory.reactionsCount)) {
+            _stories.value = _stories.value.map { st ->
+                if (st.id == storyId) {
+                    st.copy(
+                        viewsCount = maxOf(st.viewsCount, finalViews),
+                        reactionsCount = maxOf(st.reactionsCount, finalReactions)
+                    )
+                } else st
+            }
+            saveLocalStories(_stories.value)
+        }
 
         return MaxStoryStats(
             storyId = storyId,
-            viewsCount = maxOf(rawViewsCount, viewerList.size),
-            reactionsCount = maxOf(rawReactionsCount, viewerList.count { it.reactionEmoji.isNotBlank() }),
+            viewsCount = finalViews,
+            reactionsCount = finalReactions,
             viewers = viewerList
         )
     }

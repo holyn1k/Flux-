@@ -24,11 +24,14 @@ kotlin {
         }
     }
 
+    val iosDeviceOnly = providers.gradleProperty("iosDeviceOnly").orNull == "true"
     val xcf = XCFramework("FluxShared")
-    listOf(
-        iosArm64(),
-        iosSimulatorArm64()
-    ).forEach { iosTarget ->
+    val iosTargets = if (iosDeviceOnly) {
+        listOf(iosArm64())
+    } else {
+        listOf(iosArm64(), iosSimulatorArm64())
+    }
+    iosTargets.forEach { iosTarget ->
         iosTarget.binaries.framework {
             baseName = "FluxShared"
             isStatic = true

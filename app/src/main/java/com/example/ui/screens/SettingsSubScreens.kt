@@ -2120,33 +2120,47 @@ fun NotificationsSettingsScreen(
                             ) {
                                 Text("Настройки батареи (без ограничений)")
                             }
+                            if (com.example.notifications.FluxNotificationHelper.isHuaweiOrHonorDevice()) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "Для Huawei / Honor: откройте «Запуск приложений», найдите flux, переключите на «Управление вручную» и включите Автозапуск, Косвенный запуск и Работу в фоновом режиме.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(12.dp)
+                                    )
+                                }
+                            }
                             OutlinedButton(
                                 onClick = {
-                                    val miuiAutostart = Intent().apply {
-                                        component = android.content.ComponentName(
-                                            "com.miui.securitycenter",
-                                            "com.miui.permcenter.autostart.AutoStartManagementActivity"
-                                        )
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                    val opened = runCatching { context.startActivity(miuiAutostart) }.isSuccess
-                                    if (!opened) {
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(
-                                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                                    Uri.parse("package:${context.packageName}")
-                                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            )
-                                        }
-                                    }
+                                    com.example.notifications.FluxNotificationHelper.openOemAutoLaunchSettings(context)
                                 },
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("open_autostart_settings_button")
                             ) {
-                                Text("Автозапуск и фоновая работа (Xiaomi / ОС)")
+                                Text(
+                                    if (com.example.notifications.FluxNotificationHelper.isHuaweiOrHonorDevice()) {
+                                        "Запуск приложений (Huawei / Honor)"
+                                    } else {
+                                        "Автозапуск и фоновая работа (Huawei / Xiaomi / ОС)"
+                                    }
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    com.example.notifications.FluxNotificationHelper.openAppNotificationSettings(context)
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("open_system_notif_settings_button")
+                            ) {
+                                Text("Системные каналы уведомлений")
                             }
                         }
                     }

@@ -14,6 +14,7 @@ import coil.memory.MemoryCache
 import com.example.calls.MaxCallEngine
 import com.example.data.FluxCacheManager
 import com.example.data.PreferencesRepository
+import com.example.notifications.FluxNotificationHelper
 import com.example.notifications.MaxBackgroundService
 import com.example.notifications.MaxSyncWorker
 import com.flux.shared.AndroidSharedStorageHolder
@@ -92,10 +93,21 @@ class FluxApp : Application(), ImageLoaderFactory {
         callEngine = MaxCallEngine(this, maxEngine)
         FluxBadgesService.startAutoRefresh()
 
+        FluxNotificationHelper.ensureChannels(this)
+
         // Keep WebRTC call engine subscribed to engine.activeCall across Activity lifecycles
         appScope.launch {
             maxEngine.activeCall.collect { call ->
                 callEngine.onCallStateUpdated(call)
+            }
+        }
+
+        // Application-scoped incoming message alert collector (critical for Huawei/Honor EMUI/HarmonyOS
+        // where PowerGenie may kill MaxBackgroundService or when background banner is hidden,
+        // ensuring MaxSyncWorker & background WebSocket events still fire notifications reliably!)
+        appScope.launch {
+            maxEngine.incomingMessageAlerts.collect { msg ->
+                FluxNotificationHelper.dispatchIncomingMessageAlert(this@FluxApp, msg)
             }
         }
 

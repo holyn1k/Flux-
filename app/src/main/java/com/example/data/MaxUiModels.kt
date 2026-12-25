@@ -541,6 +541,9 @@ data class StoryStatusUi(
     val date: Int,
     val isViewed: Boolean,
     val isPublishedToServer: Boolean = false,
+    val viewsCount: Int = 0,
+    val reactionsCount: Int = 0,
+    val myReaction: String = "",
     val content: StoryContentUi
 )
 
@@ -1159,6 +1162,9 @@ fun MaxStory.toUi(): StoryStatusUi = StoryStatusUi(
     date = createdAtSec.toInt(),
     isViewed = isViewed,
     isPublishedToServer = isPublishedToServer,
+    viewsCount = viewsCount,
+    reactionsCount = reactionsCount,
+    myReaction = myReaction,
     content = if (isVideo) {
         StoryContentUi.Video(0, localPath, mediaUrl, 10)
     } else {

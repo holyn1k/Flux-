@@ -1827,6 +1827,39 @@ object MaxMappers {
             ?: obj.longOrNull("updateTime")
             ?: obj.longOrNull("date")
             ?: (platformEpochMillis() / 1000L)
+        val statObj = obj.obj("stats") ?: obj.obj("stat") ?: obj.obj("storyStats") ?: obj.obj("counters")
+        val reactionInfoObj = obj.obj("reactionInfo")
+            ?: statObj?.obj("reactionInfo")
+            ?: obj.obj("reactions")
+        val reactionCountersSum = (reactionInfoObj?.arr("counters") ?: obj.arr("reactionCounters") ?: statObj?.arr("reactionCounters"))
+            ?.sumOf { el -> el.asObjOrNull()?.intOrNull("count") ?: 0 } ?: 0
+        val parsedViewsCount = obj.intOrNull("viewsCount")
+            ?: obj.intOrNull("views")
+            ?: obj.intOrNull("viewCount")
+            ?: obj.intOrNull("viewersCount")
+            ?: statObj?.intOrNull("viewsCount")
+            ?: statObj?.intOrNull("views")
+            ?: statObj?.intOrNull("viewCount")
+            ?: statObj?.intOrNull("viewersCount")
+            ?: statObj?.intOrNull("totalViews")
+            ?: obj.arr("viewers")?.size
+            ?: 0
+        val parsedReactionsCount = obj.intOrNull("reactionsCount")
+            ?: obj.intOrNull("reactionCount")
+            ?: obj.intOrNull("likesCount")
+            ?: statObj?.intOrNull("reactionsCount")
+            ?: statObj?.intOrNull("reactions")
+            ?: statObj?.intOrNull("reactionCount")
+            ?: statObj?.intOrNull("likesCount")
+            ?: reactionInfoObj?.intOrNull("totalCount")
+            ?: reactionInfoObj?.intOrNull("count")
+            ?: reactionCountersSum
+        val parsedMyReaction = reactionInfoObj?.str("yourReaction")
+            ?: reactionInfoObj?.obj("yourReaction")?.str("id")
+            ?: obj.str("yourReaction")
+            ?: obj.obj("myReaction")?.str("id")
+            ?: obj.str("myReaction")
+            ?: ""
         return MaxStory(
             id = id,
             chatId = obj.longOrNull("chatId") ?: authorId,
@@ -1839,7 +1872,10 @@ object MaxMappers {
             createdAtSec = normalizeTimestampSec(rawTime),
             isViewed = obj.boolOrNull("viewed") ?: obj.boolOrNull("isViewed") ?: obj.boolOrNull("seen") ?: false,
             isPublishedToServer = true,
-            ownerType = ownerType
+            ownerType = ownerType,
+            viewsCount = parsedViewsCount.coerceAtLeast(0),
+            reactionsCount = parsedReactionsCount.coerceAtLeast(0),
+            myReaction = parsedMyReaction
         )
     }
 
