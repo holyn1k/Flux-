@@ -75,6 +75,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -112,6 +113,7 @@ fun ChatFormattingToolbar(
     hasSelection: Boolean = false,
     showSchedule: Boolean = true,
     onApplyFormat: (TextEntityKind) -> Unit,
+    onInsertLink: () -> Unit = {},
     onClearFormats: () -> Unit,
     onOpenScheduleDialog: () -> Unit,
     strings: FluxStrings
@@ -170,6 +172,43 @@ fun ChatFormattingToolbar(
                         imageVector = icon,
                         contentDescription = label,
                         tint = if (isActive) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else if (hasSelection) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+        // Insert clickable blue hyperlink button
+        val isLinkActive = TextEntityKind.URL in activeKinds
+        Box(
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .focusProperties { canFocus = false }
+                .clickable(onClick = onInsertLink)
+                .testTag("format_btn_link"),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (isLinkActive) {
+                    MaterialTheme.colorScheme.primary
+                } else if (hasSelection) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                },
+                modifier = Modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Link,
+                        contentDescription = "Вставить ссылку",
+                        tint = if (isLinkActive) {
                             MaterialTheme.colorScheme.onPrimary
                         } else if (hasSelection) {
                             MaterialTheme.colorScheme.onPrimaryContainer

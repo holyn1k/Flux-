@@ -239,6 +239,32 @@ class MaxClientEngine {
     private var serverCallsAppKey: String = DEFAULT_CALLS_APP_KEY
     private val pendingCallSignalingFrames = mutableListOf<String>()
     private val probedBotWebApps = HashSet<Long>()
+    private var incomingCallTimeoutJob: Job? = null
+    private val endedOrSeenCallIds = LinkedHashSet<String>()
+    private var endedCallIdsLoaded: Boolean = false
+
+    private fun ensureEndedCallIdsLoaded() {
+        if (endedCallIdsLoaded) return
+        endedCallIdsLoaded = true
+        val saved = storage.getString(slotKey("ended_call_ids")).orEmpty()
+        if (saved.isNotBlank()) {
+            saved.split('|').filter { it.isNotBlank() }.forEach { endedOrSeenCallIds.add(it) }
+        }
+    }
+
+    private fun rememberEndedCallId(callId: String) {
+        if (callId.isBlank()) return
+        ensureEndedCallIdsLoaded()
+        endedOrSeenCallIds.add(callId)
+        while (endedOrSeenCallIds.size > 60) {
+            val iter = endedOrSeenCallIds.iterator()
+            if (iter.hasNext()) {
+                iter.next()
+                iter.remove()
+            } else break
+        }
+        storage.putString(slotKey("ended_call_ids"), endedOrSeenCallIds.joinToString("|"))
+    }
 
     private data class PendingTextOutboxItem(
         val cid: Long,
@@ -3751,6 +3777,7 @@ class MaxClientEngine {
                 }
             }
             MaxOpcode.NOTIF_CALL -> {
+                ensureEndedCallIdsLoaded()
                 val rawVcp = payload.str("vcp") ?: payload.str("vcap")
                 val decodedVcp = decodeVcpPayload(rawVcp)
                 val callId = payload.str("conversationId")
@@ -3767,21 +3794,66 @@ class MaxClientEngine {
                 val caller = usersById[callerId]
                 val event = (payload.str("event") ?: payload.str("type") ?: decodedVcp?.str("type"))
                     ?.uppercase().orEmpty()
-                if (event == "HANGUP" || event == "ENDED" || event == "DECLINED" || event == "CANCELLED") {
+                val isEndEvent = event in setOf(
+                    "HANGUP", "ENDED", "DECLINED", "CANCELLED", "CANCELED",
+                    "MISSED", "TIMEOUT", "BUSY", "REJECTED", "FINISHED", "ABORTED", "STOP"
+                )
+                if (isEndEvent) {
+                    incomingCallTimeoutJob?.cancel()
+                    incomingCallTimeoutJob = null
+                    rememberEndedCallId(callId)
                     closeCallSignalingSocket()
-                    _activeCall.value?.let { recordCallToHistory(it, missed = event == "DECLINED" || event == "CANCELLED") }
-                    _activeCall.value = _activeCall.value?.copy(phase = MaxCallPhase.ENDED)
-                    scope.launch {
-                        delay(1000L)
-                        if (_activeCall.value?.callId == callId) {
-                            _activeCall.value = null
+                    val active = _activeCall.value
+                    if (active != null && (active.callId == callId || callId.startsWith("call_"))) {
+                        val wasMissed = event in setOf("DECLINED", "CANCELLED", "CANCELED", "MISSED", "TIMEOUT")
+                        recordCallToHistory(active, missed = wasMissed)
+                        _activeCall.value = active.copy(phase = MaxCallPhase.ENDED)
+                        scope.launch {
+                            delay(900L)
+                            if (_activeCall.value?.callId == active.callId) {
+                                _activeCall.value = null
+                            }
                         }
                     }
                 } else if (event == "ANSWERED" || event == "ACCEPTED") {
+                    incomingCallTimeoutJob?.cancel()
+                    incomingCallTimeoutJob = null
                     _activeCall.value = _activeCall.value?.copy(
                         phase = MaxCallPhase.CONNECTING
                     )
                 } else {
+                    // Guard against replayed / yesterday's stale incoming call pushes!
+                    if (callId in endedOrSeenCallIds) {
+                        return
+                    }
+                    if (_activeCall.value?.callId == callId) {
+                        return
+                    }
+                    val nowMs = platformEpochMillis()
+                    val rawTs = payload.longOrNull("time")
+                        ?: payload.longOrNull("timestamp")
+                        ?: payload.longOrNull("createdAt")
+                        ?: payload.longOrNull("sentAt")
+                        ?: payload.longOrNull("date")
+                        ?: payload.longOrNull("serverTime")
+                        ?: decodedVcp?.longOrNull("ts")
+                        ?: decodedVcp?.longOrNull("t")
+                        ?: decodedVcp?.longOrNull("iat")
+                        ?: decodedVcp?.longOrNull("createdAt")
+                        ?: decodedVcp?.longOrNull("time")
+                    val callTsMs = rawTs?.let { if (it in 1L..99_999_999_999L) it * 1000L else it }
+                    val rawExp = payload.longOrNull("exp")
+                        ?: payload.longOrNull("expiresAt")
+                        ?: decodedVcp?.longOrNull("exp")
+                        ?: decodedVcp?.longOrNull("expiresAt")
+                    val expMs = rawExp?.let { if (it in 1L..99_999_999_999L) it * 1000L else it }
+                    val isTooOld = callTsMs != null && callTsMs > 0L && (nowMs - callTsMs) > 45_000L
+                    val isExpired = expMs != null && expMs > 0L && nowMs > expMs
+                    if (isTooOld || isExpired) {
+                        rememberEndedCallId(callId)
+                        return
+                    }
+
                     val vcpToken = decodedVcp?.str("tkn") ?: decodedVcp?.str("token")
                     val vcpWsEndpoint = decodedVcp?.str("wse") ?: decodedVcp?.str("endpoint") ?: decodedVcp?.str("wss")
                     val vcpTurnUser = decodedVcp?.str("trnu")
@@ -3818,7 +3890,7 @@ class MaxClientEngine {
                     activeCallSelfCallsUserId = selfCallsUserId
                     activeCallPeerCallsUserId = callerId
                     activeCallPeerDeviceIdx = 0
-                    _activeCall.value = MaxActiveCall(
+                    val incomingCall = MaxActiveCall(
                         callId = callId,
                         peerUserId = callerId,
                         peerName = payload.str("callerName") ?: caller?.fullName ?: "Звонок MAX",
@@ -3831,6 +3903,21 @@ class MaxClientEngine {
                         endpointUrl = builtWs2Url,
                         iceServers = parsedIce
                     )
+                    _activeCall.value = incomingCall
+
+                    // Auto-timeout ringing after 45s so missed calls never ring forever
+                    incomingCallTimeoutJob?.cancel()
+                    incomingCallTimeoutJob = scope.launch {
+                        delay(45_000L)
+                        val cur = _activeCall.value
+                        if (cur != null && cur.callId == callId && cur.phase == MaxCallPhase.INCOMING_RINGING) {
+                            rememberEndedCallId(callId)
+                            recordCallToHistory(cur, missed = true)
+                            closeCallSignalingSocket()
+                            _activeCall.value = null
+                        }
+                    }
+
                     if (callerId > 0L && caller == null) {
                         scope.launch {
                             hydrateUsersByIds(listOf(callerId))
@@ -13594,41 +13681,37 @@ class MaxClientEngine {
 
             if (isSocketOpen && handshakeCompleted && sessionAuthenticated) {
                 val cleanLookupLinks = buildList {
-                    add(canonicalHttpsUrl)
                     add("https://max.ru/$pathOnly")
                     add("https://max.ru/$slug")
-                    add("max.ru/$slug")
-                    add("https://max.ru/c/$slug")
-                    add("https://max.ru/channel/$slug")
-                    add("https://max.ru/@$slug")
+                    add(canonicalHttpsUrl)
                     add("@$slug")
                     add(slug)
+                    add("https://max.ru/join/$slug")
                 }.distinct()
-                val linkResponses = coroutineScope {
-                    cleanLookupLinks.map { lookupUrl ->
-                        async {
-                            withTimeoutOrNull(3_800L) {
-                                runCatching {
-                                    sendRequest(
-                                        MaxOpcode.LINK_INFO,
-                                        buildJsonObject { put("link", JsonPrimitive(lookupUrl)) }
-                                    ).getOrNull()
-                                }.getOrNull()
-                            }
-                        }
-                    }.awaitAll().filterNotNull()
-                }
-                for (rawRes in linkResponses) {
-                    val linkRes = rawRes.obj("result") ?: rawRes.obj("data") ?: rawRes
+
+                suspend fun tryExtractLinkResolution(rawRes: JsonObject): MaxResolvedLink? {
+                    val linkRes = rawRes.obj("result")
+                        ?: rawRes.obj("data")
+                        ?: rawRes.obj("payload")
+                        ?: rawRes.obj("linkInfo")
+                        ?: rawRes.obj("info")
+                        ?: rawRes.obj("entity")
+                        ?: rawRes
                     val linkChatObj = linkRes.obj("chat")
                         ?: linkRes.obj("chatInfo")
                         ?: linkRes.obj("channel")
                         ?: linkRes.obj("group")
+                        ?: linkRes.arr("chats")?.firstOrNull()?.asObjOrNull()
+                        ?: linkRes.takeIf { it.str("type") in setOf("CHAT", "CHANNEL", "GROUP", "DIALOG") && (it.longOrNull("id") != null || it.longOrNull("chatId") != null) }
                     val linkContactObj = linkRes.obj("contact")
                         ?: linkRes.obj("user")
                         ?: linkRes.obj("bot")
+                        ?: linkRes.obj("profile")
                         ?: linkRes.obj("contactInfo")
                         ?: linkRes.obj("botInfo")
+                        ?: linkRes.arr("contacts")?.firstOrNull()?.asObjOrNull()
+                        ?: linkRes.takeIf { (it.arr("names") != null || it.str("firstName") != null || it.str("accountStatus") != null) && it.longOrNull("id") != null }
+
                     if (linkContactObj != null) {
                         MaxMappers.parseUser(linkContactObj)?.let { u ->
                             usersById[u.id] = u
@@ -13700,13 +13783,46 @@ class MaxClientEngine {
                         sessionOpenedChatIds.add(directChatId)
                         return MaxResolvedLink(kind = "CHAT", chatId = directChatId, title = slug, url = canonicalHttpsUrl)
                     }
+                    return null
+                }
+
+                // Staged sequential LINK_INFO lookup (avoids flooding 9 concurrent requests & rate-limit errors)
+                for (lookupUrl in cleanLookupLinks) {
+                    val rawRes = withTimeoutOrNull(3_200L) {
+                        runCatching {
+                            sendRequest(
+                                MaxOpcode.LINK_INFO,
+                                buildJsonObject { put("link", JsonPrimitive(lookupUrl)) }
+                            ).getOrNull()
+                        }.getOrNull()
+                    } ?: continue
+                    val resolved = tryExtractLinkResolution(rawRes)
+                    if (resolved != null) return resolved
+                }
+
+                // 1b. If LINK_INFO didn't resolve an invite/public group link, try CHAT_JOIN (57)
+                if (!slug.endsWith("_bot", ignoreCase = true) && !hasStartApp) {
+                    for (joinCandidate in listOf("https://max.ru/$slug", slug)) {
+                        val joinRes = withTimeoutOrNull(3_000L) {
+                            runCatching {
+                                sendRequest(
+                                    MaxOpcode.CHAT_JOIN,
+                                    buildJsonObject { put("link", JsonPrimitive(joinCandidate)) }
+                                ).getOrNull()
+                            }.getOrNull()
+                        } ?: continue
+                        val resolved = tryExtractLinkResolution(joinRes)
+                        if (resolved != null) return resolved
+                    }
                 }
             }
 
-            // 2. Strict fallback to PUBLIC_SEARCH (60): ONLY accept exact slug/handle/title matches,
-            //    NEVER blindly pick .firstOrNull() which could open an unrelated subscribed channel!
+            // 2. Fallback to PUBLIC_SEARCH (60): match exact handle/link first, then normalized bot/channel name,
+            //    or a matching remote (non-subscribed) bot/channel result when MAX omits username/inviteLink on search cards.
             val searchHits = searchChatsAndUsers(slug)
             val normalizedSlug = slug.lowercase()
+            val strippedBotSlug = normalizedSlug.removeSuffix("_bot").removeSuffix("bot").replace("_", "")
+            val slugExpectsBot = normalizedSlug.endsWith("_bot") || normalizedSlug.endsWith("bot") || hasStartApp
             val found = searchHits.firstOrNull { cand ->
                 val candSlug = MaxMappers.extractExactLinkSlug(cand.inviteLink).lowercase()
                 val candUsername = cand.peerUserId?.let { usersById[it]?.username }.orEmpty().removePrefix("@").lowercase()
@@ -13715,9 +13831,29 @@ class MaxClientEngine {
                     (candUsername.isNotBlank() && candUsername == normalizedSlug) ||
                     (previewHandle.isNotBlank() && previewHandle == normalizedSlug)
             } ?: searchHits.firstOrNull { cand ->
+                val cleanTitle = cand.title.trim().lowercase().replace(" ", "").replace("_", "")
                 cand.title.trim().equals(slug, ignoreCase = true) ||
-                    (cand.id !in subscribedServerChatIds && cand.title.replace(" ", "").equals(slug.replace("_", ""), ignoreCase = true))
+                    cleanTitle == normalizedSlug.replace("_", "") ||
+                    (strippedBotSlug.length >= 3 && cleanTitle == strippedBotSlug)
+            } ?: searchHits.firstOrNull { cand ->
+                // Remote hit matching bot/channel kind when MAX hides link/username in PUBLIC_SEARCH payload
+                val isRemote = cand.id !in subscribedServerChatIds
+                val titleLower = cand.title.lowercase()
+                val linkLower = cand.inviteLink.lowercase()
+                val matchesKind = if (slugExpectsBot) (cand.kind == MaxChatKind.BOT || cand.kind == MaxChatKind.DIALOG) else true
+                isRemote && matchesKind && (
+                    linkLower.contains(normalizedSlug) ||
+                        titleLower.contains(normalizedSlug) ||
+                        (strippedBotSlug.length >= 3 && titleLower.replace(" ", "").contains(strippedBotSlug))
+                    )
+            } ?: run {
+                val remoteByKind = searchHits.filter { cand ->
+                    cand.id !in subscribedServerChatIds &&
+                        (!slugExpectsBot || cand.kind == MaxChatKind.BOT)
+                }
+                if (remoteByKind.size == 1) remoteByKind.first() else null
             }
+
             if (found != null) {
                 val targetChatId = if (found.kind == MaxChatKind.DIALOG || found.kind == MaxChatKind.BOT) {
                     val peerUid = found.peerUserId ?: found.id
@@ -14627,6 +14763,8 @@ class MaxClientEngine {
 
     fun acceptIncomingCall() {
         val current = _activeCall.value ?: return
+        incomingCallTimeoutJob?.cancel()
+        incomingCallTimeoutJob = null
         _activeCall.value = current.copy(
             phase = MaxCallPhase.CONNECTING
         )
@@ -14643,6 +14781,9 @@ class MaxClientEngine {
 
     fun endCall() {
         val current = _activeCall.value ?: return
+        incomingCallTimeoutJob?.cancel()
+        incomingCallTimeoutJob = null
+        rememberEndedCallId(current.callId)
         recordCallToHistory(current, missed = false)
         _activeCall.value = current.copy(phase = MaxCallPhase.ENDED)
         if (isCallSignalingWsOpen) {

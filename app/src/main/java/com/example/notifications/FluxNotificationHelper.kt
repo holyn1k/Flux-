@@ -36,7 +36,7 @@ object FluxNotificationHelper {
     private const val CHANNEL_MESSAGES = "flux_messages_channel_v2"
     private const val CHANNEL_MESSAGES_VIBRATE = "flux_messages_vibrate_channel_v2"
     private const val CHANNEL_MESSAGES_SILENT = "flux_messages_silent_channel_v2"
-    private const val CHANNEL_CALLS = "flux_calls_channel_v2"
+    private const val CHANNEL_CALLS = "flux_calls_channel_v3"
     private const val CHANNEL_BACKGROUND_SYNC = "flux_bg_sync_channel_v2"
 
     private val notifiedMessageIds = LinkedHashSet<Long>()
@@ -240,10 +240,12 @@ object FluxNotificationHelper {
                         "Входящие звонки MAX",
                         NotificationManager.IMPORTANCE_HIGH
                     ).apply {
-                        description = "Уведомления о входящих звонках"
+                        description = "Уведомления о входящих звонках со звуком рингтона"
                         setSound(callSoundUri, callAudioAttrs)
                         enableVibration(true)
+                        vibrationPattern = longArrayOf(0L, 600L, 400L, 600L)
                         enableLights(true)
+                        setBypassDnd(true)
                         lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                     }
                 )
@@ -526,6 +528,7 @@ object FluxNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val title = if (isVideo) "Входящий видеозвонок MAX" else "Входящий звонок MAX"
+        val ringtoneUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
         val builder = NotificationCompat.Builder(context, CHANNEL_CALLS)
             .setSmallIcon(R.drawable.ic_stat_flux)
             .setContentTitle(title)
@@ -533,13 +536,24 @@ object FluxNotificationHelper {
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setSound(ringtoneUri)
+            .setVibrate(longArrayOf(0L, 600L, 400L, 600L))
             .setOngoing(true)
             .setAutoCancel(true)
             .setContentIntent(pi)
             .setFullScreenIntent(pi, true)
 
+        val notif = builder.build().apply {
+            flags = flags or Notification.FLAG_INSISTENT
+        }
+
         runCatching {
-            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_INCOMING_CALL, builder.build())
+            val mgr = context.getSystemService(NotificationManager::class.java)
+            if (mgr != null) {
+                mgr.notify(NOTIFICATION_ID_INCOMING_CALL, notif)
+            } else {
+                NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_INCOMING_CALL, notif)
+            }
         }
     }
 

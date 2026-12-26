@@ -909,6 +909,19 @@ object MaxMappers {
             if (length <= 0) return@mapNotNull null
             val typeStr = (obj.str("type") ?: obj.str("_type"))?.trim()?.uppercase().orEmpty()
             val intType = obj.intOrNull("type")
+            val attrs = obj.obj("attributes")
+            val entityId = obj.longOrNull("entityId")
+                ?: attrs?.longOrNull("entityId")
+                ?: attrs?.longOrNull("userId")
+                ?: obj.longOrNull("userId")
+            val mentionChatId = attrs?.longOrNull("chatId") ?: obj.longOrNull("chatId")
+            val rawUrl = attrs?.str("url")
+                ?: attrs?.str("href")
+                ?: attrs?.str("link")
+                ?: obj.str("url")
+                ?: obj.str("href")
+                ?: obj.str("link")
+                ?: ""
             val kind = when (typeStr) {
                 "STRONG", "BOLD", "HEADING" -> MaxTextEntityKind.BOLD
                 "EMPHASIS", "EMPHASIZED", "ITALIC", "QUOTE", "BLOCKQUOTE" -> MaxTextEntityKind.ITALIC
@@ -916,8 +929,9 @@ object MaxMappers {
                 "STRIKETHROUGH", "STRIKE", "STRIKEOUT", "DEL", "CROSSED" -> MaxTextEntityKind.STRIKETHROUGH
                 "CODE", "MONOSPACE", "MONOSPACED", "PRE" -> MaxTextEntityKind.CODE
                 "SPOILER" -> MaxTextEntityKind.SPOILER
-                "LINK", "URL", "TEXT_LINK" -> MaxTextEntityKind.URL
+                "LINK", "URL", "TEXT_LINK", "HYPERLINK", "USER_MENTION", "MENTION", "CHAT_MENTION", "BOT_MENTION" -> MaxTextEntityKind.URL
                 else -> when (intType) {
+                    1 -> if (rawUrl.isNotBlank() || (entityId != null && entityId > 0L) || (mentionChatId != null && mentionChatId != 0L)) MaxTextEntityKind.URL else return@mapNotNull null
                     2, 9 -> MaxTextEntityKind.CODE
                     3, 8 -> MaxTextEntityKind.BOLD
                     4, 12 -> MaxTextEntityKind.ITALIC
@@ -925,11 +939,16 @@ object MaxMappers {
                     6 -> MaxTextEntityKind.STRIKETHROUGH
                     7 -> MaxTextEntityKind.UNDERLINE
                     11 -> MaxTextEntityKind.SPOILER
-                    else -> return@mapNotNull null
+                    else -> if (rawUrl.isNotBlank()) MaxTextEntityKind.URL else return@mapNotNull null
                 }
             }
-            val url = obj.obj("attributes")?.str("url") ?: obj.str("url").orEmpty()
-            MaxTextEntity(offset = offset, length = length, kind = kind, url = url)
+            val resolvedUrl = when {
+                rawUrl.isNotBlank() -> rawUrl.trim()
+                kind == MaxTextEntityKind.URL && entityId != null && entityId > 0L -> "https://max.ru/u/$entityId"
+                kind == MaxTextEntityKind.URL && mentionChatId != null && mentionChatId != 0L -> "https://max.ru/chat/$mentionChatId"
+                else -> ""
+            }
+            MaxTextEntity(offset = offset, length = length, kind = kind, url = resolvedUrl)
         }
     }
 
@@ -1008,6 +1027,43 @@ object MaxMappers {
                     else -> eEnd
                 }
                 entities[i] = e.copy(offset = newStart, length = (newEnd - newStart).coerceAtLeast(0))
+            }
+        }
+
+        // Pass 0: Markdown hyperlinks [display text](https://...) -> clean text + URL entity
+        var mdLinkSearch = 0
+        while (mdLinkSearch < currentChars.length) {
+            val openBracket = currentChars.indexOf("[", mdLinkSearch)
+            if (openBracket < 0) break
+            val closeBracket = currentChars.indexOf("](", openBracket + 1)
+            if (closeBracket < 0) break
+            val closeParen = currentChars.indexOf(")", closeBracket + 2)
+            if (closeParen < 0) break
+            val label = currentChars.substring(openBracket + 1, closeBracket)
+            val rawLink = currentChars.substring(closeBracket + 2, closeParen).trim()
+            if (label.isNotEmpty() && !label.contains('\n') && rawLink.isNotBlank() && !rawLink.contains(' ') &&
+                (rawLink.startsWith("http://", ignoreCase = true) ||
+                    rawLink.startsWith("https://", ignoreCase = true) ||
+                    rawLink.startsWith("max://", ignoreCase = true) ||
+                    rawLink.contains('.'))
+            ) {
+                val normalizedLink = if (rawLink.contains("://")) rawLink else "https://$rawLink"
+                val suffixLen = (closeParen + 1) - closeBracket
+                currentChars.deleteRange(closeBracket, closeParen + 1)
+                shiftEntitiesAfterRemoval(closeBracket, suffixLen)
+                currentChars.deleteRange(openBracket, openBracket + 1)
+                shiftEntitiesAfterRemoval(openBracket, 1)
+                entities.add(
+                    MaxTextEntity(
+                        offset = openBracket,
+                        length = label.length,
+                        kind = MaxTextEntityKind.URL,
+                        url = normalizedLink
+                    )
+                )
+                mdLinkSearch = openBracket + label.length
+            } else {
+                mdLinkSearch = openBracket + 1
             }
         }
 

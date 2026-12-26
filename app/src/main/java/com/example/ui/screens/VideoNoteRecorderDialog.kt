@@ -144,6 +144,10 @@ fun VideoNoteRecorderDialog(
                 CameraSelector.DEFAULT_BACK_CAMERA
             }
             isSwitchingCamera = true
+            val wasRecording = isRecording && activeRecording != null
+            if (wasRecording) {
+                runCatching { activeRecording?.pause() }
+            }
             runCatching {
                 provider.unbindAll()
                 previewUseCase.surfaceProvider = previewView.surfaceProvider
@@ -162,6 +166,9 @@ fun VideoNoteRecorderDialog(
                 if (!squareBound) {
                     provider.bindToLifecycle(lifecycleOwner, selector, previewUseCase, videoCapture)
                 }
+            }
+            if (wasRecording) {
+                runCatching { activeRecording?.resume() }
             }
             isSwitchingCamera = false
         }, ContextCompat.getMainExecutor(context))

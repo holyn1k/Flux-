@@ -2772,7 +2772,7 @@ private struct MessageBubble: View {
                 if kind == "URL" || kind == "LINK" {
                     Image(systemName: "arrow.up.right")
                         .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(palette.textSecondary.opacity(0.75))
+                        .foregroundStyle(Color.secondary.opacity(0.8))
                         .padding(.top, 6)
                         .padding(.trailing, 7)
                 } else if kind == "WEB_APP" || kind == "OPEN_APP" {
@@ -2783,12 +2783,12 @@ private struct MessageBubble: View {
                         .padding(.trailing, 7)
                 }
             }
-            .background(palette.surfaceElevated.opacity(0.88), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .background(Color(.secondarySystemBackground).opacity(0.92), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(palette.textSecondary.opacity(0.22), lineWidth: 0.75)
+                    .strokeBorder(Color.secondary.opacity(0.22), lineWidth: 0.75)
             )
-            .foregroundStyle(palette.textPrimary)
+            .foregroundStyle(Color.primary)
         }
         .buttonStyle(.plain)
     }

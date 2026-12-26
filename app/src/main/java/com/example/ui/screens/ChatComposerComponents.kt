@@ -2236,7 +2236,7 @@ fun RecordingBottomStrip(
  * Inline circular CameraX Кружок overlay displayed in-place while holding or locking Video-Note mode.
  */
 @SuppressLint("MissingPermission")
-@OptIn(ExperimentalPersistentRecording::class)
+@androidx.annotation.OptIn(ExperimentalPersistentRecording::class)
 @Composable
 fun InlineVideoNoteRecorderOverlay(
     strings: FluxStrings,
@@ -2306,7 +2306,11 @@ fun InlineVideoNoteRecorderOverlay(
                 CameraSelector.DEFAULT_BACK_CAMERA
             }
             isSwitchingCamera = true
+            val wasRecording = activeRecording != null
             runCatching {
+                if (wasRecording) {
+                    runCatching { activeRecording?.pause() }
+                }
                 provider.unbindAll()
                 previewUseCase.surfaceProvider = previewView.surfaceProvider
                 val rotation = previewView.display?.rotation ?: android.view.Surface.ROTATION_0
@@ -2324,7 +2328,9 @@ fun InlineVideoNoteRecorderOverlay(
                 if (!squareBound) {
                     provider.bindToLifecycle(lifecycleOwner, selector, previewUseCase, videoCaptureUseCase)
                 }
-                if (!recordingStarted && activeRecording == null && !pendingEarlyStop && !dropResult) {
+                if (wasRecording) {
+                    runCatching { activeRecording?.resume() }
+                } else if (!recordingStarted && activeRecording == null && !pendingEarlyStop && !dropResult) {
                     recordingStarted = true
                     recordStartedAtMs = System.currentTimeMillis()
                     val outDir = File(context.cacheDir, "flux_vnotes").apply { mkdirs() }
@@ -2332,6 +2338,7 @@ fun InlineVideoNoteRecorderOverlay(
                     val outputOptions = FileOutputOptions.Builder(outFile).build()
                     val rec = videoCaptureUseCase.output
                         .prepareRecording(context, outputOptions)
+                        .asPersistentRecording()
                         .withAudioEnabled()
                         .start(ContextCompat.getMainExecutor(context)) { event ->
                             if (event is VideoRecordEvent.Finalize) {

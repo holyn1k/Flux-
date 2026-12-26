@@ -19,6 +19,7 @@ import com.example.notifications.MaxBackgroundService
 import com.example.notifications.MaxSyncWorker
 import com.flux.shared.AndroidSharedStorageHolder
 import com.flux.shared.badges.FluxBadgesService
+import com.flux.shared.max.MaxCallPhase
 import com.flux.shared.max.MaxClientEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -96,9 +97,19 @@ class FluxApp : Application(), ImageLoaderFactory {
         FluxNotificationHelper.ensureChannels(this)
 
         // Keep WebRTC call engine subscribed to engine.activeCall across Activity lifecycles
+        // and immediately ring in background via high-priority insistent call notification
         appScope.launch {
             maxEngine.activeCall.collect { call ->
                 callEngine.onCallStateUpdated(call)
+                if (call != null && call.phase == MaxCallPhase.INCOMING_RINGING && !isUiInForeground) {
+                    FluxNotificationHelper.showIncomingCallNotification(
+                        context = this@FluxApp,
+                        callerName = call.peerName,
+                        isVideo = call.isVideo
+                    )
+                } else if (call == null || call.phase != MaxCallPhase.INCOMING_RINGING) {
+                    FluxNotificationHelper.cancelIncomingCallNotification(this@FluxApp)
+                }
             }
         }
 

@@ -2622,14 +2622,6 @@ private fun StoryViewerDialog(
                                 )
                             }
                         }
-                        if (isOwnStory && onEditCaption != null) {
-                            IconButton(
-                                onClick = { showEditDialog = true },
-                                modifier = Modifier.testTag("story_edit_caption_button")
-                            ) {
-                                Icon(Icons.Rounded.Edit, contentDescription = "Редактировать", tint = Color.White)
-                            }
-                        }
                         if (onDelete != null) {
                             IconButton(onClick = onDelete) {
                                 Icon(Icons.Rounded.Delete, contentDescription = strings.delete, tint = Color.White)

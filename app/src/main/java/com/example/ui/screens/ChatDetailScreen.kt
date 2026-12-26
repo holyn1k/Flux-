@@ -518,6 +518,7 @@ fun ChatDetailScreen(
     }
     var showVideoNoteRecorder by remember { mutableStateOf(false) }
     var showScheduleDialog by remember { mutableStateOf(false) }
+    var showInsertLinkDialog by remember { mutableStateOf(false) }
     var showContactPicker by remember { mutableStateOf(false) }
     var showAutoDeleteDialog by remember { mutableStateOf(false) }
     var showClearHistoryDialog by remember { mutableStateOf(false) }
@@ -1423,6 +1424,7 @@ fun ChatDetailScreen(
                                 }
                             }
                         },
+                        onInsertLink = { showInsertLinkDialog = true },
                         onClearFormats = {
                             pendingEntities.clear()
                             entitiesVersion++
@@ -3728,6 +3730,114 @@ fun ChatDetailScreen(
         )
     }
 
+    if (showInsertLinkDialog) {
+        val currentSel = when {
+            inputField.selection.length > 0 -> inputField.selection
+            lastNonEmptySelection != null && lastNonEmptySelection!!.max <= inputField.text.length -> lastNonEmptySelection!!
+            else -> null
+        }
+        val prefilledLabel = remember(showInsertLinkDialog) {
+            if (currentSel != null && currentSel.length > 0) {
+                inputField.text.substring(
+                    currentSel.min.coerceIn(0, inputField.text.length),
+                    currentSel.max.coerceIn(0, inputField.text.length)
+                )
+            } else ""
+        }
+        var linkLabel by remember(showInsertLinkDialog) { mutableStateOf(prefilledLabel) }
+        var linkUrl by remember(showInsertLinkDialog) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showInsertLinkDialog = false },
+            shape = RoundedCornerShape(28.dp),
+            title = {
+                Text(
+                    text = "Вставить ссылку",
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = linkLabel,
+                        onValueChange = { linkLabel = it },
+                        label = { Text("Текст ссылки") },
+                        placeholder = { Text("Например: Сайт или Бот") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("insert_link_text_input")
+                    )
+                    OutlinedTextField(
+                        value = linkUrl,
+                        onValueChange = { linkUrl = it },
+                        label = { Text("URL") },
+                        placeholder = { Text("https://max.ru/...") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("insert_link_url_input")
+                    )
+                }
+            },
+            confirmButton = {
+                val cleanedUrl = linkUrl.trim()
+                val canConfirm = cleanedUrl.isNotEmpty()
+                Button(
+                    enabled = canConfirm,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.testTag("insert_link_confirm_btn"),
+                    onClick = {
+                        val normalizedUrl = if (cleanedUrl.contains("://")) cleanedUrl else "https://$cleanedUrl"
+                        val displayLabel = linkLabel.trim().ifEmpty { cleanedUrl }
+                        val txt = inputField.text
+                        if (currentSel != null && currentSel.length > 0 && displayLabel == prefilledLabel) {
+                            val start = currentSel.min.coerceIn(0, txt.length)
+                            val end = currentSel.max.coerceIn(start, txt.length)
+                            val len = (end - start).coerceAtLeast(0)
+                            if (len > 0) {
+                                pendingEntities.removeAll { it.kind == TextEntityKind.URL && it.offset < end && (it.offset + it.length) > start }
+                                pendingEntities.add(TextEntityUi(start, len, TextEntityKind.URL, normalizedUrl))
+                                entitiesVersion++
+                            }
+                        } else {
+                            val replaceStart = (currentSel?.min ?: inputField.selection.min).coerceIn(0, txt.length)
+                            val replaceEnd = (currentSel?.max ?: inputField.selection.max).coerceIn(replaceStart, txt.length)
+                            val delta = displayLabel.length - (replaceEnd - replaceStart)
+                            val newText = txt.substring(0, replaceStart) + displayLabel + txt.substring(replaceEnd)
+                            val shifted = pendingEntities.mapNotNull { e ->
+                                val eEnd = e.offset + e.length
+                                when {
+                                    eEnd <= replaceStart -> e
+                                    e.offset >= replaceEnd -> e.copy(offset = (e.offset + delta).coerceAtLeast(0))
+                                    else -> null
+                                }
+                            }
+                            pendingEntities.clear()
+                            pendingEntities.addAll(shifted)
+                            pendingEntities.add(TextEntityUi(replaceStart, displayLabel.length, TextEntityKind.URL, normalizedUrl))
+                            inputField = TextFieldValue(
+                                text = newText,
+                                selection = TextRange(replaceStart + displayLabel.length)
+                            )
+                            lastNonEmptySelection = null
+                            entitiesVersion++
+                        }
+                        showInsertLinkDialog = false
+                    }
+                ) {
+                    Text("Вставить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showInsertLinkDialog = false }) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
+
 
     if (showContactPicker) {
         ContactPickerDialog(
@@ -4027,40 +4137,40 @@ fun ChatDetailScreen(
                 }
             },
             onSendGalleryItems = { items, captionText ->
-                val uriItems = items.mapNotNull { it.contentUri }
-                if (uriItems.size == items.size && uriItems.size > 1) {
-                    onSendMediaAlbumUris(chatId, uriItems, captionText, replyingTo?.id)
-                    replyingTo = null
-                } else {
-                    scope.launch {
-                        items.forEachIndexed { idx, item ->
-                            val cap = if (idx == 0) captionText else ""
-                            val resolvedFile = item.file ?: item.contentUri?.let { uri ->
-                                withContext(Dispatchers.IO) {
-                                    MaxUiHelpers.copyUriToTempFile(context, uri, if (item.isVideo) "vid" else "img")
-                                }
+                scope.launch {
+                    val resolved = items.mapNotNull { item ->
+                        val file = item.file ?: item.contentUri?.let { uri ->
+                            withContext(Dispatchers.IO) {
+                                MaxUiHelpers.copyUriToTempFile(context, uri, if (item.isVideo) "vid" else "img")
                             }
-                            if (resolvedFile != null) {
-                                if (item.isVideo) {
-                                    val durSec = (item.durationMs / 1000L).toInt().coerceAtLeast(1)
-                                    onSendEditedVideoFile(
-                                        chatId,
-                                        resolvedFile.absolutePath,
-                                        cap,
-                                        false,
-                                        durSec,
-                                        selectedTopicId
-                                    )
-                                } else {
-                                    onSendEditedPhotoFile(
-                                        chatId,
-                                        resolvedFile.absolutePath,
-                                        cap,
-                                        false,
-                                        selectedTopicId
-                                    )
-                                }
-                            }
+                        }
+                        if (file != null) item to file.absolutePath else null
+                    }
+                    if (resolved.isEmpty()) return@launch
+                    val first = resolved.first()
+                    if (resolved.size == 1 && first.first.isVideo) {
+                        activeMediaEditor = InAppMediaInput.VideoSingle(
+                            path = first.second,
+                            startInEditor = true
+                        )
+                    } else if (resolved.all { !it.first.isVideo }) {
+                        activeMediaEditor = InAppMediaInput.PhotoGallery(
+                            paths = resolved.map { it.second },
+                            initialIndex = 0,
+                            startInEditor = true
+                        )
+                    } else {
+                        // Mixed photo+video multi-selection fallback
+                        val uriItems = items.mapNotNull { it.contentUri }
+                        if (uriItems.size > 1) {
+                            onSendMediaAlbumUris(chatId, uriItems, captionText, replyingTo?.id)
+                            replyingTo = null
+                        } else {
+                            activeMediaEditor = InAppMediaInput.PhotoGallery(
+                                paths = resolved.map { it.second },
+                                initialIndex = 0,
+                                startInEditor = true
+                            )
                         }
                     }
                 }
