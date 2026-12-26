@@ -973,10 +973,24 @@ fun CreateGroupChannelWizardSheet(
     var creating by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
+    var pendingCropGroupAvatarUri by remember { mutableStateOf<Uri?>(null) }
+
     val avatarPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null) avatarUri = uri
+        if (uri != null) pendingCropGroupAvatarUri = uri
+    }
+
+    pendingCropGroupAvatarUri?.let { rawUri ->
+        com.example.ui.components.AvatarCropDialog(
+            sourceUri = rawUri,
+            title = if (isChannel) "Аватар канала" else "Аватар группы",
+            onDismiss = { pendingCropGroupAvatarUri = null },
+            onCropped = { croppedUri ->
+                pendingCropGroupAvatarUri = null
+                avatarUri = croppedUri
+            }
+        )
     }
 
     val filteredContacts = remember(contacts, searchQuery) {

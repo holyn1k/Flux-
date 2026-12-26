@@ -58,6 +58,7 @@ import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.People
@@ -359,11 +360,15 @@ fun ChatsScreen(
         if (searchQuery.isNotBlank()) {
             folderFiltered
         } else {
-            when (selectedTab) {
+            val tabFiltered = when (selectedTab) {
                 ChatFilterTab.ALL -> folderFiltered
                 ChatFilterTab.CHANNELS -> folderFiltered.filter { it.kind == ChatKind.CHANNEL }
                 ChatFilterTab.UNREAD -> folderFiltered.filter { it.unreadCount > 0 }
             }
+            tabFiltered.sortedWith(
+                compareByDescending<ChatItemUi> { it.isPinned }
+                    .thenByDescending { it.lastMessageTimestamp }
+            )
         }
     }
 
@@ -1898,9 +1903,9 @@ private fun ChatRowItem(
                             if (chat.isPinned) {
                                 Icon(
                                     imageVector = Icons.Rounded.PushPin,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(14.dp)
+                                    contentDescription = strings.pin,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(15.dp)
                                 )
                             }
                             if (chat.unreadCount > 0) {
@@ -2295,6 +2300,7 @@ private fun StoryViewerDialog(
     onDelete: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val storyScope = rememberCoroutineScope()
     val isVideo = story.content is StoryContentUi.Video
     val mediaSrc = remember(story.storyId, story.content) {
         when (val content = story.content) {
@@ -2308,6 +2314,7 @@ private fun StoryViewerDialog(
     var showStatsSheet by remember(story.storyId) { mutableStateOf(false) }
     var showEditDialog by remember(story.storyId) { mutableStateOf(false) }
     var isHolding by remember(story.storyId) { mutableStateOf(false) }
+    var isDownloadingStory by remember(story.storyId) { mutableStateOf(false) }
     var isMediaReady by remember(story.storyId, mediaSrc) { mutableStateOf(false) }
     var mediaError by remember(story.storyId, mediaSrc) { mutableStateOf(false) }
     var reloadNonce by remember(story.storyId) { mutableIntStateOf(0) }
@@ -2343,7 +2350,7 @@ private fun StoryViewerDialog(
         }
     }
 
-    val paused = showStatsSheet || showEditDialog || isHolding || !isMediaReady || mediaError
+    val paused = showStatsSheet || showEditDialog || isHolding || isDownloadingStory || !isMediaReady || mediaError
 
     LaunchedEffect(story.storyId, paused, durationMs) {
         if (paused) return@LaunchedEffect
@@ -2622,6 +2629,38 @@ private fun StoryViewerDialog(
                                 )
                             }
                         }
+                        if (!mediaSrc.isNullOrBlank()) {
+                            IconButton(
+                                enabled = !isDownloadingStory,
+                                onClick = {
+                                    isDownloadingStory = true
+                                    storyScope.launch {
+                                        val ok = saveStoryMediaToGallery(context, mediaSrc, isVideo)
+                                        isDownloadingStory = false
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            if (ok) "История сохранена в галерею" else "Не удалось сохранить историю",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
+                                modifier = Modifier.testTag("story_download_button")
+                            ) {
+                                if (isDownloadingStory) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Download,
+                                        contentDescription = "Скачать историю",
+                                        tint = Color.White
+                                    )
+                                }
+                            }
+                        }
                         if (onDelete != null) {
                             IconButton(onClick = onDelete) {
                                 Icon(Icons.Rounded.Delete, contentDescription = strings.delete, tint = Color.White)
@@ -2746,3 +2785,68 @@ private fun StoryViewerDialog(
         )
     }
 }
+
+private suspend fun saveStoryMediaToGallery(
+    context: android.content.Context,
+    mediaSrc: String,
+    isVideo: Boolean
+): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    runCatching {
+        val bytes: ByteArray = if (mediaSrc.startsWith("http://", ignoreCase = true) || mediaSrc.startsWith("https://", ignoreCase = true)) {
+            val conn = java.net.URL(mediaSrc).openConnection() as java.net.HttpURLConnection
+            conn.connectTimeout = 20_000
+            conn.readTimeout = 30_000
+            conn.instanceFollowRedirects = true
+            conn.inputStream.use { it.readBytes() }
+        } else {
+            val f = File(mediaSrc)
+            if (f.exists()) f.readBytes() else {
+                context.contentResolver.openInputStream(Uri.parse(mediaSrc))?.use { it.readBytes() }
+                    ?: return@runCatching false
+            }
+        }
+        if (bytes.isEmpty()) return@runCatching false
+
+        val ext = if (isVideo) "mp4" else "jpg"
+        val mime = if (isVideo) "video/mp4" else "image/jpeg"
+        val fileName = "flux_story_${System.currentTimeMillis()}.$ext"
+
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            val collection = if (isVideo) {
+                android.provider.MediaStore.Video.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            } else {
+                android.provider.MediaStore.Images.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            }
+            val relPath = if (isVideo) {
+                "${android.os.Environment.DIRECTORY_MOVIES}/Flux"
+            } else {
+                "${android.os.Environment.DIRECTORY_PICTURES}/Flux"
+            }
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(collection, values) ?: return@runCatching false
+            resolver.openOutputStream(uri)?.use { out ->
+                out.write(bytes)
+                out.flush()
+            } ?: return@runCatching false
+            values.clear()
+            values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            true
+        } else {
+            val dir = context.getExternalFilesDir(
+                if (isVideo) android.os.Environment.DIRECTORY_MOVIES else android.os.Environment.DIRECTORY_PICTURES
+            ) ?: context.filesDir
+            if (!dir.exists()) dir.mkdirs()
+            val outFile = File(dir, fileName)
+            outFile.writeBytes(bytes)
+            true
+        }
+    }.getOrDefault(false)
+}
+

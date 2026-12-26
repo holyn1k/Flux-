@@ -255,6 +255,10 @@ private val FLUX_URL_REGEX = Regex(
     RegexOption.IGNORE_CASE
 )
 
+private val FLUX_USERNAME_REGEX = Regex(
+    """(?<![A-Za-z0-9._%+-])@([A-Za-z0-9_]{3,64})\b"""
+)
+
 private fun isFluxInAppMaxLink(url: String): Boolean {
     val lower = url.trim().lowercase()
     return lower.contains("://max.ru/") ||
@@ -308,8 +312,10 @@ fun buildFormattedMessageAnnotatedString(
                         com.flux.shared.max.MaxTextEntityKind.CODE -> TextEntityKind.CODE
                         com.flux.shared.max.MaxTextEntityKind.SPOILER -> TextEntityKind.SPOILER
                         com.flux.shared.max.MaxTextEntityKind.URL -> TextEntityKind.URL
+                        com.flux.shared.max.MaxTextEntityKind.MENTION -> TextEntityKind.MENTION
                     },
-                    url = e.url
+                    url = e.url,
+                    entityId = e.entityId
                 )
             }
         } else {
@@ -353,6 +359,7 @@ fun buildFormattedMessageAnnotatedString(
                 val isCode = active.any { it.kind == TextEntityKind.CODE }
                 val isSpoiler = active.any { it.kind == TextEntityKind.SPOILER }
                 val urlEntity = active.firstOrNull { it.kind == TextEntityKind.URL }
+                val mentionEntity = active.firstOrNull { it.kind == TextEntityKind.MENTION }
 
                 val decorations = mutableListOf<TextDecoration>()
                 if (isUnderline || urlEntity != null) decorations.add(TextDecoration.Underline)
@@ -365,7 +372,7 @@ fun buildFormattedMessageAnnotatedString(
 
                 val segColor = when {
                     isSpoiler && !spoilerRevealed && hideSpoilerText -> Color.Transparent
-                    urlEntity != null -> linkColor
+                    urlEntity != null || mentionEntity != null -> linkColor
                     else -> Color.Unspecified
                 }
                 val segBg = when {
@@ -378,7 +385,11 @@ fun buildFormattedMessageAnnotatedString(
                 addStyle(
                     SpanStyle(
                         color = segColor,
-                        fontWeight = if (isBold) FontWeight.Bold else null,
+                        fontWeight = when {
+                            isBold -> FontWeight.Bold
+                            mentionEntity != null -> FontWeight.Medium
+                            else -> null
+                        },
                         fontStyle = if (isItalic) FontStyle.Italic else null,
                         textDecoration = combinedDecoration,
                         fontFamily = if (isCode) FontFamily.Monospace else null,
@@ -399,17 +410,30 @@ fun buildFormattedMessageAnnotatedString(
                         "https://$targetUrl"
                     }
                     addStringAnnotation("URL", finalUrl, segStart, segEnd)
+                } else if (mentionEntity != null) {
+                    val rawHandle = text.substring(segStart, segEnd).trim().removePrefix("@")
+                    val targetUrl = when {
+                        mentionEntity.entityId > 0L -> "https://max.ru/u/${mentionEntity.entityId}"
+                        mentionEntity.url.isNotBlank() -> mentionEntity.url
+                        rawHandle.isNotBlank() -> "https://max.ru/$rawHandle"
+                        else -> ""
+                    }
+                    if (targetUrl.isNotBlank()) {
+                        addStringAnnotation("URL", targetUrl, segStart, segEnd)
+                    }
                 }
             }
         }
-        // Auto-link raw https://max.ru/... / max://... links even if server sent no URL entities
+        // Auto-link raw https://max.ru/... / max://... links AND standalone @username MAX handles
         if (includeAutoLinks && len > 0) {
+            val linkedRanges = mutableListOf<IntRange>()
             FLUX_URL_REGEX.findAll(text).forEach { match ->
                 val start = match.range.first
                 val end = match.range.last + 1
                 val url = match.value.trimEnd('.', ',', ')', ']', ';')
                 val clippedEnd = (start + url.length).coerceAtMost(end)
                 if (clippedEnd > start) {
+                    linkedRanges.add(start until clippedEnd)
                     val alreadyHasStrike = entities.any { e ->
                         e.kind == TextEntityKind.STRIKETHROUGH &&
                             e.offset <= start && (e.offset + e.length) >= clippedEnd
@@ -425,6 +449,39 @@ fun buildFormattedMessageAnnotatedString(
                     )
                     addStringAnnotation("URL", url, start, clippedEnd)
                 }
+            }
+            FLUX_USERNAME_REGEX.findAll(text).forEach { match ->
+                val start = match.range.first
+                val end = match.range.last + 1
+                val username = match.groupValues.getOrNull(1).orEmpty()
+                if (username.length < 3 || end <= start) return@forEach
+                val overlapsUrl = linkedRanges.any { r -> start < r.last + 1 && end > r.first }
+                if (overlapsUrl) return@forEach
+                val overlapsProtectedEntity = entities.any { e ->
+                    val eStart = e.offset
+                    val eEnd = e.offset + e.length
+                    (e.kind == TextEntityKind.URL || e.kind == TextEntityKind.MENTION || e.kind == TextEntityKind.CODE) &&
+                        start < eEnd && end > eStart
+                }
+                if (overlapsProtectedEntity) return@forEach
+                val alreadyHasStrike = entities.any { e ->
+                    e.kind == TextEntityKind.STRIKETHROUGH &&
+                        e.offset <= start && (e.offset + e.length) >= end
+                }
+                val isSpoilerHidden = !spoilerRevealed && hideSpoilerText && entities.any { e ->
+                    e.kind == TextEntityKind.SPOILER &&
+                        e.offset <= start && (e.offset + e.length) >= end
+                }
+                addStyle(
+                    SpanStyle(
+                        color = if (isSpoilerHidden) Color.Transparent else linkColor,
+                        fontWeight = FontWeight.Medium,
+                        textDecoration = if (alreadyHasStrike) TextDecoration.LineThrough else null
+                    ),
+                    start,
+                    end
+                )
+                addStringAnnotation("URL", "https://max.ru/$username", start, end)
             }
         }
     }
@@ -3141,23 +3198,36 @@ private fun isMiniAppInternalAuthOrServiceUrl(url: String): Boolean {
     val host = uri.host?.lowercase().orEmpty()
     val lower = url.lowercase()
     return host.endsWith("digital-id.max.ru") ||
+        host.endsWith("digitalid.max.ru") ||
         host.endsWith("id.max.ru") ||
         host.endsWith("oauth.max.ru") ||
         host.endsWith("auth.max.ru") ||
+        host.endsWith("lk.max.ru") ||
         host.endsWith("gosuslugi.ru") ||
+        host.endsWith("gu-st.ru") ||
         host.endsWith("esia.gosuslugi.ru") ||
         host.endsWith("vk.com") ||
         host.endsWith("vk.ru") ||
         host.endsWith("sberbank.ru") ||
+        host.endsWith("sber.ru") ||
         host.endsWith("tbank.ru") ||
         host.endsWith("alfabank.ru") ||
+        host.contains("esia") ||
+        host.contains("sso.") ||
         lower.contains("webappdata=") ||
         lower.contains("/oauth") ||
         lower.contains("/auth") ||
+        lower.contains("/login") ||
+        lower.contains("/signin") ||
+        lower.contains("/authorize") ||
         lower.contains("/callback") ||
         lower.contains("esia") ||
+        lower.contains("gosuslugi") ||
         lower.contains("digital-id") ||
-        lower.contains("digitalid")
+        lower.contains("digitalid") ||
+        lower.contains("gosid") ||
+        lower.contains("state=") ||
+        lower.contains("redirect_uri=")
 }
 
 private tailrec fun Context.findMiniAppActivity(): android.app.Activity? = when (this) {
@@ -3417,6 +3487,25 @@ fun MiniAppWebViewDialog(
     }
     val parsedBridgeConfig = remember(bridgeConfigJson) {
         runCatching { org.json.JSONObject(bridgeConfigJson) }.getOrNull()
+    }
+    var showUserQrDialog by remember { mutableStateOf(false) }
+    val userQrInfo = remember(parsedBridgeConfig) {
+        val uObj = parsedBridgeConfig?.optJSONObject("user")
+        val uid = uObj?.optLong("id", 0L) ?: 0L
+        val uname = uObj?.optString("username").orEmpty().trim().removePrefix("@")
+        val phone = uObj?.optString("phone").orEmpty().trim()
+        val label = when {
+            uname.isNotBlank() -> "@$uname"
+            phone.isNotBlank() -> phone
+            uid > 0L -> "ID: $uid"
+            else -> ""
+        }
+        val qrLink = when {
+            uname.isNotBlank() -> "https://max.ru/$uname"
+            uid > 0L -> "https://max.ru/u/$uid"
+            else -> ""
+        }
+        if (qrLink.isNotBlank()) label to qrLink else null
     }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -3783,6 +3872,18 @@ fun MiniAppWebViewDialog(
                                     }
                                 }
                             }
+                            if (userQrInfo != null && (title.contains("Цифровой", ignoreCase = true) || isMiniAppInternalAuthOrServiceUrl(safeInitialUrl.orEmpty()))) {
+                                IconButton(
+                                    onClick = { showUserQrDialog = true },
+                                    modifier = Modifier.testTag("miniapp_qr_button")
+                                ) {
+                                    Icon(
+                                        imageVector = FluxIcons.QrCode,
+                                        contentDescription = "Мой QR-код",
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
                             IconButton(
                                 onClick = {
                                     mainFrameError = null
@@ -4062,9 +4163,20 @@ fun MiniAppWebViewDialog(
                                                     dispatchWebViewEvent(wvInstance, "content_safe_area_changed", out)
                                                 }
                                                 "WebAppClose", "web_app_close" -> {
-                                                    // Prevent premature auto-close while channel or bot Mini App initializes
+                                                    // Prevent premature auto-close during Digital ID / Gosuslugi ESIA OAuth flows
                                                     val elapsed = SystemClock.elapsedRealtime() - openedAtElapsedMs
-                                                    if (hasLoadedMainPage && hasUserInteracted && elapsed > 1_200L) {
+                                                    val isDigitalIdOrAuthFlow = isMiniAppInternalAuthOrServiceUrl(safeInitialUrl) ||
+                                                        isMiniAppInternalAuthOrServiceUrl(currentUrl) ||
+                                                        title.contains("Цифровой", ignoreCase = true) ||
+                                                        title.contains("Госуслуг", ignoreCase = true)
+                                                    if (isDigitalIdOrAuthFlow) {
+                                                        // During Gosuslugi/ESIA OAuth inside Digital ID, the page or OAuth bridge
+                                                        // often fires WebAppClose right after opening ESIA or returning from login.
+                                                        // Never dismiss the Digital ID window automatically; step back if on a popup.
+                                                        if (wvInstance.canGoBack() && (currentUrl.contains("esia", ignoreCase = true) || currentUrl.contains("gosuslugi", ignoreCase = true))) {
+                                                            wvInstance.goBack()
+                                                        }
+                                                    } else if (hasLoadedMainPage && hasUserInteracted && elapsed > 1_200L) {
                                                         onDismiss()
                                                     }
                                                 }
@@ -4480,7 +4592,10 @@ fun MiniAppWebViewDialog(
                                                     val rawLink = parsed?.optString("url").orEmpty()
                                                         .ifBlank { parsed?.optString("path").orEmpty().let { if (it.startsWith("/")) "https://max.ru$it" else it } }
                                                     if (rawLink.isNotBlank()) {
-                                                        if (isMiniAppInternalAuthOrServiceUrl(rawLink)) {
+                                                        val inDigitalIdFlow = isMiniAppInternalAuthOrServiceUrl(safeInitialUrl) ||
+                                                            isMiniAppInternalAuthOrServiceUrl(currentUrl) ||
+                                                            title.contains("Цифровой", ignoreCase = true)
+                                                        if (isMiniAppInternalAuthOrServiceUrl(rawLink) || inDigitalIdFlow) {
                                                             sanitizeMiniAppUrl(rawLink)?.let { wvInstance.loadUrl(it, maxSpoofHeaders) }
                                                         } else if (hasUserInteracted) {
                                                             onDismiss()
@@ -4490,7 +4605,11 @@ fun MiniAppWebViewDialog(
                                                 }
                                                 "WebAppOpenLink", "web_app_open_link" -> {
                                                     val rawLink = parsed?.optString("url").orEmpty()
-                                                    if (isMiniAppInternalAuthOrServiceUrl(rawLink)) {
+                                                    val inDigitalIdFlow = isMiniAppInternalAuthOrServiceUrl(safeInitialUrl) ||
+                                                        isMiniAppInternalAuthOrServiceUrl(currentUrl) ||
+                                                        title.contains("Цифровой", ignoreCase = true)
+                                                    if (isMiniAppInternalAuthOrServiceUrl(rawLink) || inDigitalIdFlow) {
+                                                        // Keep Gosuslugi / ESIA / Digital ID OAuth entirely inside WebView so cookies & session persist
                                                         sanitizeMiniAppUrl(rawLink)?.let { wvInstance.loadUrl(it, maxSpoofHeaders) }
                                                     } else if (isFluxInAppMaxLink(rawLink)) {
                                                         if (hasUserInteracted) {
@@ -4500,8 +4619,6 @@ fun MiniAppWebViewDialog(
                                                     } else {
                                                         val link = sanitizeMiniAppUrl(rawLink)
                                                         if (link != null) {
-                                                            // Open external web links in system browser (or load inside WebView if browser unavailable)
-                                                            // Never pass arbitrary non-MAX OAuth/service URLs into onOpenInAppLink!
                                                             val opened = runCatching {
                                                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
                                                                 true
@@ -4570,7 +4687,12 @@ fun MiniAppWebViewDialog(
                                         val targetUri = request?.url ?: return true
                                         val targetStr = targetUri.toString()
                                         val isMainFrame = request.isForMainFrame
+                                        val inDigitalIdFlow = isMiniAppInternalAuthOrServiceUrl(safeInitialUrl) ||
+                                            isMiniAppInternalAuthOrServiceUrl(currentUrl) ||
+                                            title.contains("Цифровой", ignoreCase = true) ||
+                                            title.contains("Госуслуг", ignoreCase = true)
                                         val isMaxDeepLink = isFluxInAppMaxLink(targetStr) &&
+                                            !inDigitalIdFlow &&
                                             !isMiniAppInternalAuthOrServiceUrl(targetStr) &&
                                             !targetStr.contains("WebAppData=", ignoreCase = true) &&
                                             !targetStr.contains("startapp=", ignoreCase = true)
@@ -4581,20 +4703,38 @@ fun MiniAppWebViewDialog(
                                         }
                                         val scheme = targetUri.scheme?.lowercase().orEmpty()
                                         return when (scheme) {
-                                            "https" -> false // Stay inside Mini App
+                                            "https" -> false // Stay inside Mini App (preserves Gosuslugi/ESIA OAuth cookies)
                                             "http" -> {
                                                 val upgraded = "https://" + targetStr.substring(7)
-                                                if (isMainFrame) view?.loadUrl(upgraded)
+                                                if (isMainFrame) view?.loadUrl(upgraded, maxSpoofHeaders)
                                                 true
                                             }
                                             "max", "oneme" -> {
-                                                // Handle OAuth / Digital ID callback redirects embedded in max:// or oneme:// even without user gesture
-                                                val embeddedHttps = listOf("url", "link", "redirect", "redirect_uri", "callback")
+                                                // Handle OAuth / Digital ID callback redirects embedded in max:// or oneme://
+                                                val embeddedHttps = listOf("url", "link", "redirect", "redirect_uri", "callback", "return_url")
                                                     .firstNotNullOfOrNull { key ->
                                                         targetUri.getQueryParameter(key)?.let { sanitizeMiniAppUrl(it) }
                                                     }
                                                 if (embeddedHttps != null) {
                                                     if (isMainFrame) view?.loadUrl(embeddedHttps, maxSpoofHeaders)
+                                                } else if (inDigitalIdFlow || isMiniAppInternalAuthOrServiceUrl(targetStr)) {
+                                                    // Keep Digital ID / ESIA callback inside the WebView instead of closing it!
+                                                    val pathAndQuery = buildString {
+                                                        val hostPart = targetUri.host.orEmpty()
+                                                        val pathPart = targetUri.encodedPath.orEmpty()
+                                                        if (hostPart.isNotBlank() && hostPart != "max.ru") {
+                                                            append("/").append(hostPart)
+                                                        }
+                                                        append(pathPart)
+                                                        val q = targetUri.encodedQuery.orEmpty()
+                                                        if (q.isNotBlank()) append("?").append(q)
+                                                    }
+                                                    val converted = sanitizeMiniAppUrl("https://max.ru$pathAndQuery")
+                                                    if (converted != null && isMainFrame) {
+                                                        view?.loadUrl(converted, maxSpoofHeaders)
+                                                    } else if (isMainFrame) {
+                                                        view?.loadUrl(safeInitialUrl, maxSpoofHeaders)
+                                                    }
                                                 } else if (isMainFrame && onOpenInAppLink != null && (request.hasGesture() || hasUserInteracted)) {
                                                     onDismiss()
                                                     onOpenInAppLink.invoke(targetStr)
@@ -4602,25 +4742,40 @@ fun MiniAppWebViewDialog(
                                                 true
                                             }
                                             "intent" -> {
-                                                // Gosuslugi / ESIA device-binding redirects frequently use intent:// with browser_fallback_url
+                                                // Gosuslugi / ESIA frequently uses intent:// with browser_fallback_url.
+                                                // ALWAYS prefer browser_fallback_url inside the WebView first so ESIA login
+                                                // stays inside Flux instead of jumping to ru.rostel (whose callback exits to MAX).
                                                 val parsedIntent = runCatching {
                                                     Intent.parseUri(targetStr, Intent.URI_INTENT_SCHEME)
                                                 }.getOrNull()
                                                 val fallbackUrl = parsedIntent?.getStringExtra("browser_fallback_url")
                                                     ?.let { sanitizeMiniAppUrl(it) }
-                                                val targetScheme = parsedIntent?.data?.scheme?.lowercase().orEmpty()
-                                                val launchedExternal = if (parsedIntent != null && (targetScheme == "gosuslugi" || targetScheme == "esia" || parsedIntent.`package` == "ru.rostel")) {
-                                                    runCatching {
-                                                        context.startActivity(parsedIntent)
-                                                        true
-                                                    }.getOrDefault(false)
-                                                } else false
-                                                if (!launchedExternal && fallbackUrl != null && isMainFrame) {
+                                                    ?: parsedIntent?.dataString?.let { sanitizeMiniAppUrl(it) }
+                                                if (fallbackUrl != null && isMainFrame) {
                                                     view?.loadUrl(fallbackUrl, maxSpoofHeaders)
+                                                } else if (parsedIntent != null) {
+                                                    val targetScheme = parsedIntent.data?.scheme?.lowercase().orEmpty()
+                                                    if (targetScheme == "gosuslugi" || targetScheme == "esia" || parsedIntent.`package` == "ru.rostel") {
+                                                        runCatching { context.startActivity(parsedIntent) }
+                                                    }
                                                 }
                                                 true
                                             }
-                                            "mailto", "tel", "gosuslugi", "esia" -> {
+                                            "gosuslugi", "esia" -> {
+                                                val embeddedHttps = listOf("url", "redirect_uri", "fallback", "callback")
+                                                    .firstNotNullOfOrNull { key ->
+                                                        targetUri.getQueryParameter(key)?.let { sanitizeMiniAppUrl(it) }
+                                                    }
+                                                if (embeddedHttps != null && isMainFrame) {
+                                                    view?.loadUrl(embeddedHttps, maxSpoofHeaders)
+                                                } else {
+                                                    runCatching {
+                                                        context.startActivity(Intent(Intent.ACTION_VIEW, targetUri))
+                                                    }
+                                                }
+                                                true
+                                            }
+                                            "mailto", "tel" -> {
                                                 runCatching {
                                                     context.startActivity(Intent(Intent.ACTION_VIEW, targetUri))
                                                 }
@@ -4643,6 +4798,7 @@ fun MiniAppWebViewDialog(
                                         hasLoadedMainPage = true
                                         if (!pageUrl.isNullOrBlank()) currentUrl = pageUrl
                                         canGoBack = view?.canGoBack() == true
+                                        runCatching { CookieManager.getInstance().flush() }
                                         view?.evaluateJavascript(buildCleanFallbackMiniAppJs(bridgeConfigJson), null)
                                     }
 
@@ -4653,6 +4809,12 @@ fun MiniAppWebViewDialog(
                                     ) {
                                         super.onReceivedError(view, request, error)
                                         if (request?.isForMainFrame == true) {
+                                            val errCode = error?.errorCode ?: 0
+                                            val reqScheme = request.url?.scheme?.lowercase().orEmpty()
+                                            // Ignore unsupported scheme errors triggered by custom OAuth redirects
+                                            if (errCode == ERROR_UNSUPPORTED_SCHEME || reqScheme !in setOf("http", "https")) {
+                                                return
+                                            }
                                             val desc = error?.description?.toString()?.takeIf { it.isNotBlank() }
                                             mainFrameError = desc ?: "Не удалось загрузить страницу"
                                         }
@@ -4668,6 +4830,13 @@ fun MiniAppWebViewDialog(
                                 }
 
                                 webChromeClient = object : WebChromeClient() {
+                                    override fun onCloseWindow(window: WebView?) {
+                                        // Never dismiss the Mini App dialog when an OAuth/Gosuslugi popup calls window.close()
+                                        if (wvInstance.canGoBack()) {
+                                            wvInstance.goBack()
+                                        }
+                                    }
+
                                     override fun onCreateWindow(
                                         view: WebView?,
                                         isDialog: Boolean,
@@ -4676,6 +4845,12 @@ fun MiniAppWebViewDialog(
                                     ): Boolean {
                                         val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
                                         val popupWebView = WebView(ctx).apply {
+                                            settings.javaScriptEnabled = true
+                                            settings.domStorageEnabled = true
+                                            runCatching {
+                                                CookieManager.getInstance().setAcceptCookie(true)
+                                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                            }
                                             webViewClient = object : WebViewClient() {
                                                 override fun shouldOverrideUrlLoading(
                                                     popup: WebView?,
@@ -4684,15 +4859,38 @@ fun MiniAppWebViewDialog(
                                                     val targetUri = request?.url ?: return true
                                                     val targetStr = targetUri.toString()
                                                     val scheme = targetUri.scheme?.lowercase().orEmpty()
+                                                    val inDigitalIdFlow = isMiniAppInternalAuthOrServiceUrl(safeInitialUrl) ||
+                                                        isMiniAppInternalAuthOrServiceUrl(currentUrl) ||
+                                                        title.contains("Цифровой", ignoreCase = true)
                                                     when (scheme) {
-                                                        "https" -> wvInstance.loadUrl(targetStr)
-                                                        "http" -> wvInstance.loadUrl("https://" + targetStr.substring(7))
+                                                        "https" -> wvInstance.loadUrl(targetStr, maxSpoofHeaders)
+                                                        "http" -> wvInstance.loadUrl("https://" + targetStr.substring(7), maxSpoofHeaders)
+                                                        "intent" -> {
+                                                            val parsedIntent = runCatching {
+                                                                Intent.parseUri(targetStr, Intent.URI_INTENT_SCHEME)
+                                                            }.getOrNull()
+                                                            val fb = parsedIntent?.getStringExtra("browser_fallback_url")
+                                                                ?.let { sanitizeMiniAppUrl(it) }
+                                                            if (fb != null) {
+                                                                wvInstance.loadUrl(fb, maxSpoofHeaders)
+                                                            } else if (parsedIntent != null) {
+                                                                runCatching { context.startActivity(parsedIntent) }
+                                                            }
+                                                        }
                                                         "gosuslugi", "esia", "mailto", "tel" -> runCatching {
                                                             context.startActivity(Intent(Intent.ACTION_VIEW, targetUri))
                                                         }
-                                                        "max", "oneme" -> if (onOpenInAppLink != null) {
-                                                            onDismiss()
-                                                            onOpenInAppLink.invoke(targetStr)
+                                                        "max", "oneme" -> {
+                                                            val embedded = listOf("url", "link", "redirect", "redirect_uri", "callback")
+                                                                .firstNotNullOfOrNull { key ->
+                                                                    targetUri.getQueryParameter(key)?.let { sanitizeMiniAppUrl(it) }
+                                                                }
+                                                            if (embedded != null) {
+                                                                wvInstance.loadUrl(embedded, maxSpoofHeaders)
+                                                            } else if (!inDigitalIdFlow && onOpenInAppLink != null) {
+                                                                onDismiss()
+                                                                onOpenInAppLink.invoke(targetStr)
+                                                            }
                                                         }
                                                     }
                                                     popup?.destroy()
@@ -4914,6 +5112,59 @@ fun MiniAppWebViewDialog(
             }
         }
         }
+    }
+
+    if (showUserQrDialog && userQrInfo != null) {
+        val (qrLabel, qrUrl) = userQrInfo
+        AlertDialog(
+            onDismissRequest = { showUserQrDialog = false },
+            title = { Text("Мой QR-код MAX", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color.White,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        FluxQrCodeView(
+                            content = qrUrl,
+                            modifier = Modifier
+                                .padding(14.dp)
+                                .size(210.dp)
+                        )
+                    }
+                    if (qrLabel.isNotBlank()) {
+                        Text(
+                            text = qrLabel,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Text(
+                        text = qrUrl,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("MAX QR", qrUrl))
+                        showUserQrDialog = false
+                    }
+                ) { Text("Копировать") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUserQrDialog = false }) { Text(strings.close) }
+            }
+        )
     }
 
     pendingJsAlert?.let { (msg, res) ->

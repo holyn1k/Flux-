@@ -1539,7 +1539,8 @@ final class FluxMaxClient: ObservableObject {
                 offset: Int32(item.offset),
                 length: Int32(item.length),
                 kind: kKind,
-                url: item.url
+                url: item.url,
+                entityId: 0
             )
         }
     }
@@ -3450,7 +3451,7 @@ final class FluxMaxClient: ObservableObject {
             case .strikethrough: kind = .strikethrough
             case .code: kind = .code
             case .spoiler: kind = .spoiler
-            case .url: kind = .url
+            case .url, .mention: kind = .url
             default: kind = .bold
             }
             return FluxTextEntityItem(

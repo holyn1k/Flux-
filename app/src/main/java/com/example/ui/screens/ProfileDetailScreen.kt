@@ -258,7 +258,10 @@ fun ProfileDetailScreen(
         reload()
     }
 
-    val effectiveMediaChatId = chatProfile?.chatId?.takeIf { it != 0L } ?: chatId
+    val effectiveMediaChatId = chatProfile?.chatId?.takeIf { it != 0L }
+        ?: chatId.takeIf { it != 0L }
+        ?: userProfile?.directChatId?.takeIf { it != 0L }
+        ?: 0L
     LaunchedEffect(effectiveMediaChatId, selectedProfileTab, onFetchChatMedia != null) {
         val fetcher = onFetchChatMedia ?: return@LaunchedEffect
         if (effectiveMediaChatId == 0L) return@LaunchedEffect
@@ -638,11 +641,21 @@ fun ProfileDetailScreen(
             // Rounded Frosted Info Card with trailing QR icon (Screenshot 2)
             item {
                 val targetId = up?.userId?.takeIf { it != 0L } ?: chatId
-                val idLabel = if (up != null) "ID пользователя" else "ID чата"
+                val idLabel = when {
+                    up?.isBot == true -> "ID бота"
+                    up != null -> "ID пользователя"
+                    else -> "ID чата"
+                }
+                val resolvedUsername = up?.username?.trim()?.removePrefix("@")?.takeIf { it.isNotBlank() }
+                    ?: cp?.username?.trim()?.removePrefix("@")?.takeIf { it.isNotBlank() }
+                    ?: ""
+                val resolvedBio = cp?.description?.takeIf { it.isNotBlank() }
+                    ?: up?.bio?.takeIf { it.isNotBlank() }
+                    ?: ""
                 val hasInfo = targetId != 0L ||
                     up?.phoneNumber?.isNotBlank() == true ||
-                    cp?.username?.isNotBlank() == true ||
-                    cp?.description?.isNotBlank() == true ||
+                    resolvedUsername.isNotBlank() ||
+                    resolvedBio.isNotBlank() ||
                     cp?.inviteLink?.isNotBlank() == true ||
                     up?.birthdate != null
                 if (hasInfo) {
@@ -655,9 +668,8 @@ fun ProfileDetailScreen(
                             .padding(horizontal = 16.dp)
                     ) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            if (cp != null && cp.username.isNotBlank()) {
-                                val cleanUser = cp.username.removePrefix("@")
-                                val handle = "@$cleanUser"
+                            if (resolvedUsername.isNotBlank()) {
+                                val handle = "@$resolvedUsername"
                                 ProfileInfoRow(
                                     label = "Имя пользователя",
                                     value = handle,
@@ -667,13 +679,13 @@ fun ProfileDetailScreen(
                                         onShowToast(strings.copiedToast)
                                     },
                                     onTrailingClick = {
-                                        profileQrTarget = handle to "https://max.ru/$cleanUser"
+                                        profileQrTarget = handle to "https://max.ru/$resolvedUsername"
                                     }
                                 )
                             }
                             if (up != null && up.phoneNumber.isNotBlank()) {
                                 val cleanPhone = up.phoneNumber.filter { it.isDigit() || it == '+' }
-                                val showQrOnPhone = cp?.username.isNullOrBlank()
+                                val showQrOnPhone = resolvedUsername.isBlank()
                                 ProfileInfoRow(
                                     label = "Телефон",
                                     value = up.phoneNumber,
@@ -704,8 +716,8 @@ fun ProfileDetailScreen(
                                 else "%02d.%02d".format(bd.day, bd.month)
                                 ProfileInfoRow(label = strings.birthdateLabel, value = bdStr)
                             }
-                            if (cp != null && cp.description.isNotBlank()) {
-                                ProfileInfoRow(label = "О себе / Описание", value = cp.description)
+                            if (resolvedBio.isNotBlank()) {
+                                ProfileInfoRow(label = "О себе / Описание", value = resolvedBio)
                             }
                             if (cp != null && cp.inviteLink.isNotBlank()) {
                                 ProfileInfoRow(
@@ -819,14 +831,14 @@ fun ProfileDetailScreen(
                             Icon(
                                 imageVector = if (up.isContact) FluxIcons.Edit else FluxIcons.PersonAdd,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = if (up.isContact) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(22.dp)
                             )
                             Text(
-                                text = if (up.isContact) strings.editContact else strings.addToContacts,
+                                text = if (up.isContact) "В контактах • ${strings.editContact}" else strings.addToContacts,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = if (up.isContact) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.weight(1f)
                             )
                         }

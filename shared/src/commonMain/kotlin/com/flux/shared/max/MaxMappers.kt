@@ -77,7 +77,12 @@ object MaxMappers {
         val isOnline = statusStr == "ONLINE" ||
             (lastSeenSec > 0L && (nowSec - lastSeenSec) in -30L..90L)
 
-        val phoneRaw = obj.str("phone") ?: obj.longOrNull("phone")?.toString()
+        val phoneRaw = obj.str("phone")?.takeIf { it.isNotBlank() }
+            ?: obj.longOrNull("phone")?.takeIf { it > 0L }?.toString()
+            ?: obj.str("phoneNumber")?.takeIf { it.isNotBlank() }
+            ?: obj.longOrNull("phoneNumber")?.takeIf { it > 0L }?.toString()
+            ?: obj.obj("contact")?.str("phone")?.takeIf { it.isNotBlank() }
+            ?: obj.obj("contact")?.longOrNull("phone")?.takeIf { it > 0L }?.toString()
         val phoneFormatted = formatPhoneDisplay(phoneRaw).ifBlank { existing?.phone.orEmpty() }
 
         val rawPhotoCandidates = buildList {
@@ -141,15 +146,45 @@ object MaxMappers {
             (obj.boolOrNull("bot") ?: existing?.isBot ?: false) ||
             !webAppUrl.isNullOrBlank()
 
+        fun cleanHandle(raw: String?): String {
+            val s = raw?.trim().orEmpty()
+            if (s.isBlank()) return ""
+            val cleaned = s
+                .removePrefix("https://max.ru/")
+                .removePrefix("http://max.ru/")
+                .removePrefix("https://www.max.ru/")
+                .removePrefix("max.ru/")
+                .substringBefore("?")
+                .substringBefore("#")
+                .trim('/')
+                .removePrefix("@")
+                .trim()
+            return if (cleaned.isNotBlank() && !cleaned.startsWith("join/", ignoreCase = true) && !cleaned.contains('/')) {
+                cleaned
+            } else {
+                ""
+            }
+        }
+
+        val resolvedUsername = listOf(
+            cleanHandle(obj.str("link")),
+            cleanHandle(obj.str("username")),
+            cleanHandle(obj.str("nick")),
+            cleanHandle(obj.obj("botInfo")?.str("username")),
+            cleanHandle(obj.obj("botInfo")?.str("link")),
+            cleanHandle(existing?.username)
+        ).firstOrNull { it.isNotBlank() }.orEmpty()
+
         return MaxUser(
             id = id,
             firstName = firstName.ifBlank { existing?.firstName.orEmpty() },
             lastName = lastName.ifBlank { existing?.lastName.orEmpty() },
-            username = obj.str("link")?.removePrefix("https://max.ru/")?.removePrefix("@")
-                ?: obj.str("username")
-                ?: existing?.username.orEmpty(),
+            username = resolvedUsername,
             phone = phoneFormatted,
-            bio = obj.str("description") ?: obj.str("bio") ?: existing?.bio.orEmpty(),
+            bio = obj.str("description")?.takeIf { it.isNotBlank() }
+                ?: obj.str("bio")?.takeIf { it.isNotBlank() }
+                ?: obj.obj("botInfo")?.str("description")?.takeIf { it.isNotBlank() }
+                ?: existing?.bio.orEmpty(),
             avatarUrl = avatar,
             photoUrls = dedupPhotos,
             isOnline = if (isBot) false else isOnline,
@@ -273,8 +308,15 @@ object MaxMappers {
             dontDisturbMs < 0L ||
             dontDisturbMs > platformEpochMillis()
 
-        val isPinned = (obj.boolOrNull("pinned") ?: obj.boolOrNull("isPinned") ?: false) ||
-            (obj.longOrNull("pinnedTime") ?: 0L) > 0L
+        val isPinned = (obj.boolOrNull("pinned")
+            ?: obj.boolOrNull("isPinned")
+            ?: obj.boolOrNull("favorite")
+            ?: obj.boolOrNull("isFavorite")
+            ?: false) ||
+            (obj.longOrNull("pinnedTime") ?: 0L) > 0L ||
+            (obj.longOrNull("favoriteIndex") ?: 0L) > 0L ||
+            "PINNED" in chatOptions ||
+            "FAVORITE" in chatOptions
 
         val statusStr = obj.str("status")?.uppercase().orEmpty()
         val isArchived = statusStr == "ARCHIVED" || (obj.boolOrNull("archived") ?: false)
@@ -929,9 +971,14 @@ object MaxMappers {
                 "STRIKETHROUGH", "STRIKE", "STRIKEOUT", "DEL", "CROSSED" -> MaxTextEntityKind.STRIKETHROUGH
                 "CODE", "MONOSPACE", "MONOSPACED", "PRE" -> MaxTextEntityKind.CODE
                 "SPOILER" -> MaxTextEntityKind.SPOILER
-                "LINK", "URL", "TEXT_LINK", "HYPERLINK", "USER_MENTION", "MENTION", "CHAT_MENTION", "BOT_MENTION" -> MaxTextEntityKind.URL
+                "USER_MENTION", "MENTION", "BOT_MENTION" -> MaxTextEntityKind.MENTION
+                "LINK", "URL", "TEXT_LINK", "HYPERLINK", "CHAT_MENTION" -> MaxTextEntityKind.URL
                 else -> when (intType) {
-                    1 -> if (rawUrl.isNotBlank() || (entityId != null && entityId > 0L) || (mentionChatId != null && mentionChatId != 0L)) MaxTextEntityKind.URL else return@mapNotNull null
+                    1 -> when {
+                        entityId != null && entityId > 0L && rawUrl.isBlank() -> MaxTextEntityKind.MENTION
+                        rawUrl.isNotBlank() || (mentionChatId != null && mentionChatId != 0L) -> MaxTextEntityKind.URL
+                        else -> return@mapNotNull null
+                    }
                     2, 9 -> MaxTextEntityKind.CODE
                     3, 8 -> MaxTextEntityKind.BOLD
                     4, 12 -> MaxTextEntityKind.ITALIC
@@ -944,11 +991,17 @@ object MaxMappers {
             }
             val resolvedUrl = when {
                 rawUrl.isNotBlank() -> rawUrl.trim()
-                kind == MaxTextEntityKind.URL && entityId != null && entityId > 0L -> "https://max.ru/u/$entityId"
+                (kind == MaxTextEntityKind.MENTION || kind == MaxTextEntityKind.URL) && entityId != null && entityId > 0L -> "https://max.ru/u/$entityId"
                 kind == MaxTextEntityKind.URL && mentionChatId != null && mentionChatId != 0L -> "https://max.ru/chat/$mentionChatId"
                 else -> ""
             }
-            MaxTextEntity(offset = offset, length = length, kind = kind, url = resolvedUrl)
+            MaxTextEntity(
+                offset = offset,
+                length = length,
+                kind = kind,
+                url = resolvedUrl,
+                entityId = entityId ?: 0L
+            )
         }
     }
 
@@ -959,6 +1012,17 @@ object MaxMappers {
                 val from = e.offset.coerceIn(0, textLength)
                 val len = e.length.coerceAtMost(textLength - from)
                 if (len <= 0) continue
+                if (e.kind == MaxTextEntityKind.MENTION && e.entityId > 0L) {
+                    add(
+                        buildJsonObject {
+                            put("type", JsonPrimitive("USER_MENTION"))
+                            put("from", JsonPrimitive(from))
+                            put("length", JsonPrimitive(len))
+                            put("entityId", JsonPrimitive(e.entityId))
+                        }
+                    )
+                    continue
+                }
                 val typeName = when (e.kind) {
                     MaxTextEntityKind.BOLD -> "STRONG"
                     MaxTextEntityKind.ITALIC -> "EMPHASIZED"
@@ -966,14 +1030,14 @@ object MaxMappers {
                     MaxTextEntityKind.STRIKETHROUGH -> "STRIKETHROUGH"
                     MaxTextEntityKind.CODE -> "MONOSPACED"
                     MaxTextEntityKind.SPOILER -> "SPOILER"
-                    MaxTextEntityKind.URL -> "LINK"
+                    MaxTextEntityKind.URL, MaxTextEntityKind.MENTION -> "LINK"
                 }
                 add(
                     buildJsonObject {
                         put("type", JsonPrimitive(typeName))
                         put("from", JsonPrimitive(from))
                         put("length", JsonPrimitive(len))
-                        if (e.kind == MaxTextEntityKind.URL && e.url.isNotBlank()) {
+                        if ((e.kind == MaxTextEntityKind.URL || e.kind == MaxTextEntityKind.MENTION) && e.url.isNotBlank()) {
                             put("attributes", buildJsonObject {
                                 put("url", JsonPrimitive(e.url))
                             })

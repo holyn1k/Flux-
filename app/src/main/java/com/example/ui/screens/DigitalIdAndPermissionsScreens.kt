@@ -40,8 +40,10 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -84,6 +86,7 @@ import com.example.data.UserProfileUi
 import com.example.localization.FluxStrings
 import com.example.ui.components.FluxAvatar
 import com.example.ui.components.FluxBadge
+import com.example.ui.components.FluxQrCodeView
 import com.example.ui.components.FluxVerifiedBadge
 import com.example.ui.components.MiniAppWebViewDialog
 import com.flux.shared.max.MaxResolvedLink
@@ -330,6 +333,102 @@ fun DigitalIdScreen(
                             Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Госуслуги", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+
+            // Personal MAX QR Code Card
+            val cleanHandle = currentUser?.username?.trim()?.removePrefix("@").orEmpty()
+            val qrProfileUrl = when {
+                cleanHandle.isNotBlank() -> "https://max.ru/$cleanHandle"
+                userId > 0L -> "https://max.ru/u/$userId"
+                else -> ""
+            }
+            if (qrProfileUrl.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.QrCode2,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Мой QR-код MAX",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = Color.White,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            FluxQrCodeView(
+                                content = qrProfileUrl,
+                                modifier = Modifier
+                                    .padding(14.dp)
+                                    .size(200.dp)
+                                    .testTag("digital_id_qr_code")
+                            )
+                        }
+                        Text(
+                            text = if (cleanHandle.isNotBlank()) "@$cleanHandle • $qrProfileUrl" else qrProfileUrl,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("MAX QR", qrProfileUrl))
+                                    onNotify("Ссылка скопирована")
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("digital_id_qr_copy_button")
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Копировать", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, qrProfileUrl)
+                                        }
+                                        context.startActivity(Intent.createChooser(shareIntent, "Поделиться QR-ссылкой"))
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("digital_id_qr_share_button")
+                            ) {
+                                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Поделиться", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }

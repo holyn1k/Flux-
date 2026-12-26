@@ -2394,6 +2394,14 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         if (stickerId > 0L) {
             max.sendStickerAttachment(chatId, stickerId, emoji, remoteUrl)
+        } else if (stickerPath.isNotBlank() && File(stickerPath).exists()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val f = File(stickerPath)
+                if (f.exists()) {
+                    val mime = if (f.extension.equals("png", ignoreCase = true)) "image/png" else "image/jpeg"
+                    max.sendAttachmentBytes(chatId, "PHOTO", f.name, mime, f.readBytes(), "")
+                }
+            }
         } else if (emoji.isNotBlank()) {
             max.sendTextMessage(chatId, emoji)
         }
@@ -2422,10 +2430,15 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun fetchUserFullProfile(userId: Long): UserFullProfileUi? {
+        if (max.contacts.value.isEmpty()) {
+            runCatching { max.fetchContacts() }
+        }
         val resolved = max.resolveUserInfo(userId) ?: max.userById(userId)
         val photos = max.fetchUserProfilePhotos(userId)
         val user = max.userById(userId) ?: resolved ?: return null
-        val mergedPhotos = (photos + user.allPhotoUrls).distinct()
+        val contactEntry = max.contacts.value.firstOrNull { it.id == userId }
+        val existingDialog = max.chats.value.firstOrNull { it.peerUserId == userId }
+        val mergedPhotos = (photos + user.allPhotoUrls + listOfNotNull(contactEntry?.avatarUrl)).distinct()
         val observedSeen = max.observedLastOnlineSec(userId).toInt()
         val baseProfile = user.toFullProfileUi()
         val effectiveLastSeen = when {
@@ -2433,10 +2446,27 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             observedSeen > 0 -> observedSeen
             else -> 0
         }
+        val mergedIsContact = user.isContact || contactEntry != null
+        val mergedPhone = user.phone.ifBlank { contactEntry?.phone.orEmpty() }
+        val dialogSlug = existingDialog?.inviteLink
+            ?.takeIf { it.isNotBlank() }
+            ?.let { com.flux.shared.max.MaxMappers.extractExactLinkSlug(it) }
+            ?.takeIf { !it.startsWith("join/", ignoreCase = true) }
+            .orEmpty()
+        val mergedUsername = user.username
+            .ifBlank { contactEntry?.username.orEmpty() }
+            .ifBlank { dialogSlug }
+        val mergedBio = user.bio.ifBlank { contactEntry?.bio.orEmpty() }
+            .ifBlank { existingDialog?.description.orEmpty() }
         return baseProfile.copy(
+            username = mergedUsername,
+            phoneNumber = mergedPhone,
+            bio = mergedBio,
+            isContact = mergedIsContact,
             avatarLocalPath = mergedPhotos.firstOrNull() ?: user.avatarUrl,
             photoUrls = mergedPhotos,
-            lastSeenSeconds = effectiveLastSeen
+            lastSeenSeconds = effectiveLastSeen,
+            directChatId = existingDialog?.id ?: 0L
         )
     }
 
@@ -2491,6 +2521,9 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         ) {
             c = max.fetchOrRefreshChat(chatId) ?: c
         }
+        val peerUser = c.peerUserId?.takeIf { it > 0L }?.let { uid ->
+            max.userById(uid) ?: max.resolveUserInfo(uid)
+        }
         val peerPhotos = c.peerUserId?.takeIf { it > 0L }?.let { uid ->
             max.fetchUserProfilePhotos(uid)
         }.orEmpty()
@@ -2498,19 +2531,24 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
             c.avatarUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
             peerPhotos.forEach { if (it.isNotBlank() && it !in this) add(it) }
         }
+        val resolvedUsername = peerUser?.username?.takeIf { it.isNotBlank() }
+            ?: com.flux.shared.max.MaxMappers.extractExactLinkSlug(c.inviteLink)
+                ?.takeIf { it.isNotBlank() && !it.startsWith("join/", ignoreCase = true) }
+            ?: ""
         return ChatFullProfileUi(
             chatId = c.id,
             title = c.title,
             kind = c.toUi().kind,
             peerUserId = c.peerUserId,
-            description = c.description,
+            username = resolvedUsername,
+            description = c.description.ifBlank { peerUser?.bio.orEmpty() },
             inviteLink = c.inviteLink,
             memberCount = c.memberCount,
             isMuted = c.isMuted,
             avatarLocalPath = allPhotos.firstOrNull() ?: c.avatarUrl,
             photoUrls = allPhotos,
             canEditInfo = c.isAdmin,
-            isVerified = c.isVerified,
+            isVerified = c.isVerified || (peerUser?.isVerified == true),
             noForwards = c.noForwards,
             isSubscribed = c.isSubscribed
         )

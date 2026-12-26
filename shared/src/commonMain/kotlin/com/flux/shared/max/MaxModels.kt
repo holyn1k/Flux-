@@ -140,7 +140,8 @@ enum class MaxTextEntityKind {
     UNDERLINE,
     CODE,
     SPOILER,
-    URL
+    URL,
+    MENTION
 }
 
 @Serializable
@@ -148,7 +149,8 @@ data class MaxTextEntity(
     val offset: Int,
     val length: Int,
     val kind: MaxTextEntityKind,
-    val url: String = ""
+    val url: String = "",
+    val entityId: Long = 0L
 )
 
 @Serializable

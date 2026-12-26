@@ -1510,9 +1510,33 @@ fun ChatDetailScreen(
                                             val after = inputField.text.substring(cursor)
                                             val atIdx = before.lastIndexOf('@')
                                             if (atIdx >= 0) {
-                                                val handle = member.displayName.trim().replace(Regex("\\s+"), "_")
-                                                val insert = "@$handle "
+                                                val cleanDisplay = member.displayName.trim().ifBlank { "user${member.userId}" }
+                                                val mentionToken = "@$cleanDisplay"
+                                                val insert = "$mentionToken "
                                                 val updated = before.substring(0, atIdx) + insert + after
+                                                val replacedLen = cursor - atIdx
+                                                val delta = insert.length - replacedLen
+                                                val shifted = pendingEntities.mapNotNull { e ->
+                                                    val eStart = e.offset
+                                                    val eEnd = e.offset + e.length
+                                                    when {
+                                                        eEnd <= atIdx -> e
+                                                        eStart >= cursor -> e.copy(offset = (eStart + delta).coerceAtLeast(0))
+                                                        else -> null
+                                                    }
+                                                }
+                                                pendingEntities.clear()
+                                                pendingEntities.addAll(shifted)
+                                                pendingEntities.add(
+                                                    TextEntityUi(
+                                                        offset = atIdx,
+                                                        length = mentionToken.length,
+                                                        kind = TextEntityKind.MENTION,
+                                                        url = "https://max.ru/u/${member.userId}",
+                                                        entityId = member.userId
+                                                    )
+                                                )
+                                                entitiesVersion++
                                                 val newCursor = atIdx + insert.length
                                                 inputField = TextFieldValue(updated, selection = TextRange(newCursor))
                                             }
@@ -1537,7 +1561,7 @@ fun ChatDetailScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "@${member.displayName.trim().replace(Regex("\\s+"), "_")}",
+                                            text = member.roleLabel.ifBlank { "@${member.displayName.trim().replace(Regex("\\s+"), "_")}" },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary,
                                             maxLines = 1,
@@ -1886,7 +1910,13 @@ fun ChatDetailScreen(
                                                                 }
                                                             }
                                                             val len = newEnd - newStart
-                                                            if (len > 0) e.copy(offset = newStart, length = len) else null
+                                                            if (len <= 0) {
+                                                                null
+                                                            } else if (e.kind == TextEntityKind.MENTION && (newStart >= newLen || next.text[newStart] != '@')) {
+                                                                null
+                                                            } else {
+                                                                e.copy(offset = newStart, length = len)
+                                                            }
                                                         }
                                                         pendingEntities.clear()
                                                         pendingEntities.addAll(updated)

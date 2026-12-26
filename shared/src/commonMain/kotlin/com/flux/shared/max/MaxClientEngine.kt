@@ -59,6 +59,7 @@ class MaxClientEngine {
         private const val KEY_STICKER_SETS = "cached_sticker_sets_v1"
         private const val KEY_MUTED_CHATS = "muted_chats_v1"
         private const val KEY_ARCHIVED_CHATS = "archived_chats_v1"
+        private const val KEY_PINNED_CHATS = "pinned_chats_v1"
         private const val KEY_SCHEDULED_MESSAGES = "scheduled_messages_v1"
         private const val KEY_VIDEO_NOTE_IDS = "known_video_note_ids_v1"
         private const val KEY_PENDING_READ_MARKS = "pending_read_marks_v1"
@@ -215,6 +216,7 @@ class MaxClientEngine {
     private val lastServerReadResyncMs = LinkedHashMap<Long, Long>()
     private val localMutedOverrideByChat = LinkedHashMap<Long, Boolean>()
     private val localArchivedOverrideByChat = LinkedHashMap<Long, Boolean>()
+    private val localPinnedOverrideByChat = LinkedHashMap<Long, Boolean>()
     private val deletedMessagesByChat = LinkedHashMap<Long, LinkedHashMap<Long, MaxMessage>>()
     private val editHistoryByChat = LinkedHashMap<Long, LinkedHashMap<Long, MutableList<MaxMessageEditVersion>>>()
     private val notifiedIncomingMsgIds = LinkedHashSet<Long>()
@@ -1610,6 +1612,7 @@ class MaxClientEngine {
         restoreCachedStickerSets()
         restoreMutedChats()
         restoreArchivedChats()
+        restorePinnedChats()
         restoreScheduledMessages()
         val cachedTwoFa = storage.getString(slotKey(KEY_2FA_ENABLED)) == "1"
         val cachedHint = storage.getString(slotKey(KEY_2FA_HINT)).orEmpty()
@@ -1626,7 +1629,7 @@ class MaxClientEngine {
                 _currentUser.value = snap.me
                 usersById[snap.me.id] = snap.me
             }
-            if (snap.chats.isNotEmpty()) _chats.value = sortChats(snap.chats.map { applyLocalArchiveOverride(applyLocalMuteOverride(it)) })
+            if (snap.chats.isNotEmpty()) _chats.value = sortChats(snap.chats.map { applyLocalPinOverride(applyLocalArchiveOverride(applyLocalMuteOverride(it))) })
             if (snap.folders.isNotEmpty()) _folders.value = snap.folders
         }
     }
@@ -1679,6 +1682,31 @@ class MaxClientEngine {
     private fun applyLocalArchiveOverride(chat: MaxChat): MaxChat {
         val override = localArchivedOverrideByChat[chat.id] ?: return chat
         return if (chat.isArchived != override) chat.copy(isArchived = override) else chat
+    }
+
+    private fun restorePinnedChats() {
+        localPinnedOverrideByChat.clear()
+        val raw = storage.getString(slotKey(KEY_PINNED_CHATS)) ?: return
+        raw.split(',').forEach { entry ->
+            val parts = entry.split(':')
+            if (parts.size == 2) {
+                val cid = parts[0].toLongOrNull()
+                val pinned = parts[1] == "1"
+                if (cid != null) localPinnedOverrideByChat[cid] = pinned
+            }
+        }
+    }
+
+    private fun savePinnedChats() {
+        val serialized = localPinnedOverrideByChat.entries.joinToString(",") { (cid, pinned) ->
+            "$cid:${if (pinned) 1 else 0}"
+        }
+        storage.putString(slotKey(KEY_PINNED_CHATS), serialized)
+    }
+
+    private fun applyLocalPinOverride(chat: MaxChat): MaxChat {
+        val override = localPinnedOverrideByChat[chat.id] ?: return chat
+        return if (chat.isPinned != override) chat.copy(isPinned = override) else chat
     }
 
     private fun restoreDeletedMessages() {
@@ -2612,15 +2640,15 @@ class MaxClientEngine {
                     if (idx >= 0) {
                         val existing = cur[idx]
                         cur[idx] = mergePreservingChatMetadata(
-                            applyLocalArchiveOverride(parsed),
+                            applyLocalPinOverride(applyLocalArchiveOverride(parsed)),
                             existing
                         ).copy(
                             isMuted = localMutedOverrideByChat[parsed.id] ?: parsed.isMuted
                         )
-                        _chats.value = cur
+                        _chats.value = sortChats(cur)
                     } else if (parsed.id == openChatId || parsed.id in sessionOpenedChatIds) {
                         cur.add(
-                            applyLocalArchiveOverride(parsed).copy(
+                            applyLocalPinOverride(applyLocalArchiveOverride(parsed)).copy(
                                 isMuted = localMutedOverrideByChat[parsed.id] ?: parsed.isMuted
                             )
                         )
@@ -3556,7 +3584,7 @@ class MaxClientEngine {
                 }
                 val prevChat = _chats.value.firstOrNull { it.id == chatId }
                 val chat = mergePreservingChatMetadata(
-                    adjustChatUnreadForLocalReadState(applyLocalArchiveOverride(applyLocalMuteOverride(rawChat))),
+                    adjustChatUnreadForLocalReadState(applyLocalPinOverride(applyLocalArchiveOverride(applyLocalMuteOverride(rawChat)))),
                     prevChat
                 )
                 upsertChat(chat)
@@ -5134,7 +5162,7 @@ class MaxClientEngine {
                     }
                 }
                 val finalChat = mergePreservingChatMetadata(
-                    adjustChatUnreadForLocalReadState(applyLocalArchiveOverride(applyLocalMuteOverride(parsedChat))),
+                    adjustChatUnreadForLocalReadState(applyLocalPinOverride(applyLocalArchiveOverride(applyLocalMuteOverride(parsedChat)))),
                     prevChatsById[parsedChat.id]
                 )
                 val prevSeen = lastSeenChatMsgId[finalChat.id] ?: prevChatsById[finalChat.id]?.lastMessageId ?: 0L
@@ -5426,11 +5454,13 @@ class MaxClientEngine {
             storage.remove(slotKey(KEY_SNAPSHOT))
             storage.remove(slotKey(KEY_MUTED_CHATS))
             storage.remove(slotKey(KEY_ARCHIVED_CHATS))
+            storage.remove(slotKey(KEY_PINNED_CHATS))
             usersById.clear()
             chatParticipantIds.clear()
             chatParticipantReadMarks.clear()
             localMutedOverrideByChat.clear()
             localArchivedOverrideByChat.clear()
+            localPinnedOverrideByChat.clear()
             sessionOpenedChatIds.clear()
             hydratedPinnedChats.clear()
             _currentUser.value = null
@@ -5567,7 +5597,7 @@ class MaxClientEngine {
                 val finalChat = mergePreservingChatMetadata(
                     applyLocalProtectionOverride(
                         adjustChatUnreadForLocalReadState(
-                            applyLocalArchiveOverride(applyLocalMuteOverride(withDraft))
+                            applyLocalPinOverride(applyLocalArchiveOverride(applyLocalMuteOverride(withDraft)))
                         )
                     ),
                     prevChatsById[parsedChat.id]
@@ -9210,17 +9240,30 @@ class MaxClientEngine {
     }
 
     fun togglePinChat(chatId: Long, pinned: Boolean) {
+        localPinnedOverrideByChat[chatId] = pinned
+        savePinnedChats()
+        _chats.value = sortChats(_chats.value.map {
+            if (it.id == chatId) it.copy(isPinned = pinned) else it
+        })
+        saveCachedSnapshot()
         scope.launch {
-            sendRequest(
+            val favIndex = if (pinned) platformEpochMillis() else 0L
+            val res = sendRequest(
                 MaxOpcode.CHAT_UPDATE,
                 buildJsonObject {
                     put("chatId", JsonPrimitive(chatId))
-                    put("pinned", JsonPrimitive(pinned))
+                    put("favoriteIndex", JsonPrimitive(favIndex))
                 }
             )
-            _chats.value = sortChats(_chats.value.map {
-                if (it.id == chatId) it.copy(isPinned = pinned) else it
-            })
+            if (res.isFailure) {
+                sendRequest(
+                    MaxOpcode.CHAT_UPDATE,
+                    buildJsonObject {
+                        put("chatId", JsonPrimitive(chatId))
+                        put("pinned", JsonPrimitive(pinned))
+                    }
+                )
+            }
         }
     }
 
@@ -15622,8 +15665,8 @@ class MaxClientEngine {
         }
 
         if (unchecked.isNotEmpty() && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
-            withTimeoutOrNull(4_500L) {
-                for (chat in unchecked.take(15)) {
+            withTimeoutOrNull(6_500L) {
+                for (chat in unchecked.take(25)) {
                     val members = runCatching { fetchChatMembers(chat.id) }.getOrDefault(emptyList())
                     if (members.any { it.user.id == userId } || userId in chatParticipantIds[chat.id].orEmpty()) {
                         matched[chat.id] = chat
@@ -15809,12 +15852,40 @@ class MaxClientEngine {
         val remoteMsgs = res.getOrNull()?.arr("messages")?.mapNotNull { el ->
             el.asObjOrNull()?.let { MaxMappers.parseMessage(it, chatId, myId, usersById) }
         }.orEmpty()
-        val source = if (remoteMsgs.isNotEmpty()) remoteMsgs else _messagesByChat.value[chatId].orEmpty()
+        var localMsgs = _messagesByChat.value[chatId].orEmpty()
+        if (remoteMsgs.isEmpty() && localMsgs.isEmpty() && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
+            runCatching { refreshChatHistory(chatId = chatId, backward = 50) }
+            localMsgs = _messagesByChat.value[chatId].orEmpty()
+        }
+        val source = (remoteMsgs + localMsgs).distinctBy { it.id }.sortedByDescending { it.timestampSec }
         val items = mutableListOf<MaxChatMediaItem>()
-        for (msg in source.sortedByDescending { it.timestampSec }) {
+        val urlRegex = Regex("""https?://[^\s]+|max\.ru/[^\s]+""", RegexOption.IGNORE_CASE)
+        for (msg in source) {
+            if (attachType.equals("SHARE", ignoreCase = true) || attachType.equals("LINK", ignoreCase = true)) {
+                val urlFromEntity = msg.entities.firstOrNull {
+                    it.kind == MaxTextEntityKind.URL && it.url.isNotBlank()
+                }?.url
+                val urlFromText = urlRegex.find(msg.text)?.value?.let { raw ->
+                    if (raw.startsWith("http", ignoreCase = true)) raw else "https://$raw"
+                }
+                val resolvedLink = urlFromEntity ?: urlFromText
+                if (!resolvedLink.isNullOrBlank()) {
+                    items.add(
+                        MaxChatMediaItem(
+                            messageId = msg.id,
+                            chatId = chatId,
+                            senderName = msg.senderName,
+                            timestampSec = msg.timestampSec,
+                            text = msg.text.ifBlank { resolvedLink },
+                            attachment = MaxAttachment.Call(callId = resolvedLink)
+                        )
+                    )
+                }
+                continue
+            }
             for (att in msg.attachments) {
                 val matches = when (attachType) {
-                    "PHOTO" -> att is MaxAttachment.Photo || att is MaxAttachment.Video
+                    "PHOTO" -> att is MaxAttachment.Photo
                     "VIDEO" -> att is MaxAttachment.Video
                     "FILE" -> att is MaxAttachment.File
                     "AUDIO" -> att is MaxAttachment.Audio
@@ -18018,7 +18089,7 @@ class MaxClientEngine {
             recordChatParticipants(cObj)
             val myId = _currentUser.value?.id ?: inferSelfUserIdFromLocalChats()
             MaxMappers.parseChat(cObj, myId, usersById)?.takeIf { it.id == chatId }?.let { parsed ->
-                upsertChat(applyLocalProtectionOverride(adjustChatUnreadForLocalReadState(applyLocalArchiveOverride(applyLocalMuteOverride(parsed)))))
+                upsertChat(applyLocalProtectionOverride(adjustChatUnreadForLocalReadState(applyLocalPinOverride(applyLocalArchiveOverride(applyLocalMuteOverride(parsed))))))
             }
             val current = _chats.value.firstOrNull { it.id == chatId }
             if (current != null && (current.kind == MaxChatKind.DIALOG || current.kind == MaxChatKind.BOT) &&
@@ -20095,7 +20166,7 @@ class MaxClientEngine {
     }
 
     private fun mergePreservingChatMetadata(incoming: MaxChat, existing: MaxChat?): MaxChat {
-        if (existing == null) return applyLocalProtectionOverride(incoming)
+        if (existing == null) return applyLocalPinOverride(applyLocalProtectionOverride(incoming))
         val mergedKind = when {
             existing.kind == MaxChatKind.GROUP || existing.kind == MaxChatKind.CHANNEL -> existing.kind
             existing.kind == MaxChatKind.SAVED -> MaxChatKind.SAVED
@@ -20124,39 +20195,41 @@ class MaxClientEngine {
         val mergedIsLastRead = incoming.isLastRead ||
             (incoming.isLastOutgoing && peerReadMark > 0L && incomingLastMs > 0L && incomingLastMs <= peerReadMark) ||
             (incoming.isLastOutgoing && sameLastMessage && existing.isLastRead)
-        return applyLocalProtectionOverride(
-            incoming.copy(
-                title = mergedTitle,
-                kind = mergedKind,
-                avatarUrl = mergedAvatar,
-                peerUserId = mergedPeerId,
-                isOnline = if (allowPresence) incoming.isOnline else false,
-                lastSeenSeconds = mergedLastSeen,
-                isVerified = incoming.isVerified || existing.isVerified,
-                isLastRead = mergedIsLastRead,
-                webAppUrl = if (isDialogLike) (incoming.webAppUrl ?: existing.webAppUrl) else null,
-                description = incoming.description.ifBlank { existing.description },
-                inviteLink = incoming.inviteLink.ifBlank { existing.inviteLink },
-                linkedChatId = incoming.linkedChatId ?: existing.linkedChatId,
-                commentsEnabled = incoming.commentsEnabled || existing.commentsEnabled,
-                memberCount = if (incoming.memberCount > 0) incoming.memberCount else existing.memberCount,
-                noForwards = incoming.noForwards || existing.noForwards,
-                isSubscribed = if (mergedKind == MaxChatKind.CHANNEL) {
-                    incoming.isSubscribed || (incoming.id in subscribedServerChatIds)
-                } else {
-                    incoming.isSubscribed
-                },
-                lastMessageThumbUrl = incoming.lastMessageThumbUrl ?: if (keepExistingThumb) existing.lastMessageThumbUrl else null,
-                pinnedMessageIds = buildList {
-                    pinnedMessageIdsByChat[incoming.id]?.forEach { if (it > 0L && it !in this) add(it) }
-                    existing.pinnedMessageIds.forEach { if (it > 0L && it !in this) add(it) }
-                    incoming.pinnedMessageIds.forEach { if (it > 0L && it !in this) add(it) }
-                    incoming.pinnedMessageId?.takeIf { it > 0L && it !in this }?.let { add(it) }
-                },
-                pinnedMessageId = incoming.pinnedMessageId
-                    ?: pinnedMessageIdsByChat[incoming.id]?.lastOrNull()
-                    ?: existing.pinnedMessageId,
-                pinnedMessage = incoming.pinnedMessage ?: existing.pinnedMessage
+        return applyLocalPinOverride(
+            applyLocalProtectionOverride(
+                incoming.copy(
+                    title = mergedTitle,
+                    kind = mergedKind,
+                    avatarUrl = mergedAvatar,
+                    peerUserId = mergedPeerId,
+                    isOnline = if (allowPresence) incoming.isOnline else false,
+                    lastSeenSeconds = mergedLastSeen,
+                    isVerified = incoming.isVerified || existing.isVerified,
+                    isLastRead = mergedIsLastRead,
+                    webAppUrl = if (isDialogLike) (incoming.webAppUrl ?: existing.webAppUrl) else null,
+                    description = incoming.description.ifBlank { existing.description },
+                    inviteLink = incoming.inviteLink.ifBlank { existing.inviteLink },
+                    linkedChatId = incoming.linkedChatId ?: existing.linkedChatId,
+                    commentsEnabled = incoming.commentsEnabled || existing.commentsEnabled,
+                    memberCount = if (incoming.memberCount > 0) incoming.memberCount else existing.memberCount,
+                    noForwards = incoming.noForwards || existing.noForwards,
+                    isSubscribed = if (mergedKind == MaxChatKind.CHANNEL) {
+                        incoming.isSubscribed || (incoming.id in subscribedServerChatIds)
+                    } else {
+                        incoming.isSubscribed
+                    },
+                    lastMessageThumbUrl = incoming.lastMessageThumbUrl ?: if (keepExistingThumb) existing.lastMessageThumbUrl else null,
+                    pinnedMessageIds = buildList {
+                        pinnedMessageIdsByChat[incoming.id]?.forEach { if (it > 0L && it !in this) add(it) }
+                        existing.pinnedMessageIds.forEach { if (it > 0L && it !in this) add(it) }
+                        incoming.pinnedMessageIds.forEach { if (it > 0L && it !in this) add(it) }
+                        incoming.pinnedMessageId?.takeIf { it > 0L && it !in this }?.let { add(it) }
+                    },
+                    pinnedMessageId = incoming.pinnedMessageId
+                        ?: pinnedMessageIdsByChat[incoming.id]?.lastOrNull()
+                        ?: existing.pinnedMessageId,
+                    pinnedMessage = incoming.pinnedMessage ?: existing.pinnedMessage
+                )
             )
         )
     }

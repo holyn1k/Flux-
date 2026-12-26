@@ -215,10 +215,24 @@ fun ProfileEditScreen(
         onLoadProfilePhotos()
     }
 
+    var pendingCropAvatarUri by remember { mutableStateOf<Uri?>(null) }
+
     val photoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null) onUpdatePhotoUri(uri)
+        if (uri != null) pendingCropAvatarUri = uri
+    }
+
+    pendingCropAvatarUri?.let { rawUri ->
+        com.example.ui.components.AvatarCropDialog(
+            sourceUri = rawUri,
+            title = "Обрезка аватара",
+            onDismiss = { pendingCropAvatarUri = null },
+            onCropped = { croppedUri ->
+                pendingCropAvatarUri = null
+                onUpdatePhotoUri(croppedUri)
+            }
+        )
     }
 
     SettingsSubScaffold(title = strings.profile, onBack = onBack) {

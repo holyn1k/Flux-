@@ -456,11 +456,8 @@ fun CodeAuthScreen(
     onClearError: () -> Unit
 ) {
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     var code by remember(state.phoneNumber) { mutableStateOf("") }
     var remaining by remember(state.phoneNumber) { mutableIntStateOf(60) }
-    var clipboardSuggestedCode by remember(state.phoneNumber) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(state.phoneNumber) {
         while (remaining > 0) {
@@ -482,7 +479,6 @@ fun CodeAuthScreen(
         val clean = digits.filter { it.isDigit() }.take(expectedLength)
         if (clean.length < 4) return
         code = clean
-        clipboardSuggestedCode = null
         if (error != null) onClearError()
         if (clean.length == expectedLength && !busy) {
             onSubmitCode(clean)
@@ -547,21 +543,6 @@ fun CodeAuthScreen(
                 runCatching { context.unregisterReceiver(receiver) }
             }
         }
-    }
-
-    // Layer 3: Smart clipboard OTP suggestion on resume (great instant helper on Huawei/HarmonyOS)
-    DisposableEffect(lifecycleOwner, expectedLength) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                val clipText = runCatching { clipboard.getText()?.text.orEmpty() }.getOrDefault("")
-                val candidate = extractOtpCode(clipText, expectedLength)
-                if (candidate != null && candidate != code) {
-                    clipboardSuggestedCode = candidate
-                }
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     Scaffold(containerColor = MaterialTheme.colorScheme.background) { innerPadding ->
@@ -637,23 +618,6 @@ fun CodeAuthScreen(
                             if (code.length >= 4 && !busy) onSubmitCode(code)
                         }
                     )
-
-                    if (!clipboardSuggestedCode.isNullOrBlank() && clipboardSuggestedCode != code) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        FilterChip(
-                            selected = true,
-                            onClick = { clipboardSuggestedCode?.let { applyAutoFilledCode(it) } },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Rounded.ContentPaste,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            label = { Text("Вставить код: $clipboardSuggestedCode") },
-                            modifier = Modifier.testTag("paste_otp_code_chip")
-                        )
-                    }
 
                     if (!error.isNullOrBlank()) {
                         Spacer(modifier = Modifier.height(8.dp))

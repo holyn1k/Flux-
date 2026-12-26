@@ -78,7 +78,7 @@ enum class UserStatusUi {
 }
 
 enum class TextEntityKind {
-    BOLD, ITALIC, STRIKETHROUGH, UNDERLINE, CODE, SPOILER, URL
+    BOLD, ITALIC, STRIKETHROUGH, UNDERLINE, CODE, SPOILER, URL, MENTION
 }
 
 @Immutable
@@ -86,7 +86,8 @@ data class TextEntityUi(
     val offset: Int,
     val length: Int,
     val kind: TextEntityKind,
-    val url: String = ""
+    val url: String = "",
+    val entityId: Long = 0L
 )
 
 enum class InlineButtonTypeKind {
@@ -398,7 +399,8 @@ data class UserFullProfileUi(
     val isBlocked: Boolean = false,
     val isBot: Boolean = false,
     val isVerified: Boolean = false,
-    val birthdate: BirthdateUi? = null
+    val birthdate: BirthdateUi? = null,
+    val directChatId: Long = 0L
 ) {
     val fullName: String
         get() = listOf(firstName, lastName).filter { it.isNotBlank() }.joinToString(" ")
@@ -627,8 +629,10 @@ fun TextEntityUi.toMax(): MaxTextEntity = MaxTextEntity(
         TextEntityKind.CODE -> MaxTextEntityKind.CODE
         TextEntityKind.SPOILER -> MaxTextEntityKind.SPOILER
         TextEntityKind.URL -> MaxTextEntityKind.URL
+        TextEntityKind.MENTION -> MaxTextEntityKind.MENTION
     },
-    url = url
+    url = url,
+    entityId = entityId
 )
 
 fun MaxTextEntity.toUi(): TextEntityUi = TextEntityUi(
@@ -642,8 +646,10 @@ fun MaxTextEntity.toUi(): TextEntityUi = TextEntityUi(
         MaxTextEntityKind.CODE -> TextEntityKind.CODE
         MaxTextEntityKind.SPOILER -> TextEntityKind.SPOILER
         MaxTextEntityKind.URL -> TextEntityKind.URL
+        MaxTextEntityKind.MENTION -> TextEntityKind.MENTION
     },
-    url = url
+    url = url,
+    entityId = entityId
 )
 
 data class ForumTopicUi(
@@ -1331,6 +1337,6 @@ fun MaxChatMediaItem.toUi(): SharedMediaItemUi = when (val att = attachment) {
         timestamp = timestampSec.toInt(),
         fileId = messageId.toInt(),
         localPath = null,
-        remoteUrl = null
+        remoteUrl = (att as? MaxAttachment.Call)?.callId?.takeIf { it.startsWith("http", ignoreCase = true) }
     )
 }

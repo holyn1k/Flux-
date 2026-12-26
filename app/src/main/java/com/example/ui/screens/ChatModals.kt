@@ -1,8 +1,10 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -23,10 +26,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -43,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,7 +61,7 @@ import com.example.localization.FluxStrings
 import kotlinx.coroutines.launch
 import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun StickersPickerSheet(
     strings: FluxStrings,
@@ -65,12 +73,35 @@ fun StickersPickerSheet(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    var sets by remember { mutableStateOf<List<StickerSetUi>>(emptyList()) }
+    var remoteSets by remember { mutableStateOf<List<StickerSetUi>>(emptyList()) }
+    var customStickers by remember {
+        mutableStateOf(com.example.ui.components.CustomStickerStore.loadStickers(context))
+    }
     var loading by remember { mutableStateOf(true) }
     var selectedSetIndex by remember { mutableStateOf(0) }
+    var showStickerCreator by remember { mutableStateOf(false) }
+    var stickerPendingDelete by remember { mutableStateOf<StickerItemUi?>(null) }
+
+    val sets = remember(remoteSets, customStickers) {
+        buildList {
+            if (customStickers.isNotEmpty()) {
+                add(
+                    StickerSetUi(
+                        id = com.example.ui.components.CustomStickerStore.CUSTOM_SET_ID,
+                        title = "Мои стикеры (${customStickers.size})",
+                        stickers = customStickers,
+                        isAnimated = false,
+                        isInstalled = true
+                    )
+                )
+            }
+            addAll(remoteSets)
+        }
+    }
 
     LaunchedEffect(Unit) {
-        sets = onFetchStickerSets()
+        remoteSets = onFetchStickerSets()
+        customStickers = com.example.ui.components.CustomStickerStore.loadStickers(context)
         loading = false
     }
 
@@ -94,7 +125,16 @@ fun StickersPickerSheet(
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FilledTonalButton(
+                        onClick = { showStickerCreator = true },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("stickers_create_button")
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Создать", style = MaterialTheme.typography.labelLarge)
+                    }
                     if (onOpenStickerCatalog != null) {
                         TextButton(
                             onClick = {
@@ -109,7 +149,8 @@ fun StickersPickerSheet(
                         onClick = {
                             scope.launch {
                                 loading = true
-                                sets = (onRefreshStickerSets ?: onFetchStickerSets).invoke()
+                                remoteSets = (onRefreshStickerSets ?: onFetchStickerSets).invoke()
+                                customStickers = com.example.ui.components.CustomStickerStore.loadStickers(context)
                                 selectedSetIndex = 0
                                 loading = false
                             }
@@ -121,16 +162,28 @@ fun StickersPickerSheet(
             }
             Spacer(modifier = Modifier.height(8.dp))
 
-            if (loading) {
+            if (loading && sets.isEmpty()) {
                 Box(modifier = Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
                 }
             } else if (sets.isEmpty()) {
-                Box(modifier = Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(180.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
                     Text(
                         text = "Стикеры MAX пока не синхронизированы",
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Button(onClick = { showStickerCreator = true }) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Создать свой стикер")
+                    }
                 }
             } else {
                 val safeIdx = selectedSetIndex.coerceIn(0, sets.lastIndex)
@@ -158,6 +211,7 @@ fun StickersPickerSheet(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 val currentSet = sets.getOrNull(safeIdx)
+                val isCustomSet = currentSet?.id == com.example.ui.components.CustomStickerStore.CUSTOM_SET_ID
                 if (currentSet != null) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(4),
@@ -165,7 +219,7 @@ fun StickersPickerSheet(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.height(280.dp)
                     ) {
-                        items(currentSet.stickers, key = { "${currentSet.id}_${it.stickerId}_${it.fileId}" }) { st ->
+                        items(currentSet.stickers, key = { "${currentSet.id}_${it.stickerId}_${it.fileId}_${it.localPath.orEmpty()}" }) { st ->
                             val imgModel: Any? = when {
                                 !st.remoteUrl.isNullOrBlank() -> st.remoteUrl
                                 !st.localPath.isNullOrBlank() && File(st.localPath).exists() -> File(st.localPath)
@@ -178,37 +232,93 @@ fun StickersPickerSheet(
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                                 modifier = Modifier
                                     .size(76.dp)
-                                    .clickable {
-                                        if (st.stickerId > 0L || imgModel != null || !st.lottieUrl.isNullOrBlank() || st.emoji.isNotBlank()) {
-                                            onSelectSticker(st)
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (st.stickerId > 0L || imgModel != null || !st.lottieUrl.isNullOrBlank() || st.emoji.isNotBlank()) {
+                                                onSelectSticker(st)
+                                            }
+                                        },
+                                        onLongClick = {
+                                            if (isCustomSet && !st.localPath.isNullOrBlank()) {
+                                                stickerPendingDelete = st
+                                            }
                                         }
-                                    }
+                                    )
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    com.example.ui.components.StickerBubbleView(
-                                        sticker = com.example.data.MessageMediaUi.Sticker(
-                                            fileId = st.fileId,
-                                            localPath = st.localPath,
-                                            remoteUrl = st.remoteUrl ?: st.thumbPath,
-                                            emoji = st.emoji,
-                                            format = st.format,
-                                            stickerId = st.stickerId,
-                                            setId = currentSet.id,
-                                            lottieUrl = st.lottieUrl,
-                                            isAnimated = st.isAnimated
-                                        ),
-                                        size = 62.dp,
-                                        onDownloadFile = {},
-                                        onClick = { onSelectSticker(st) }
-                                    )
+                                    if (isCustomSet && imgModel != null) {
+                                        Image(
+                                            painter = rememberAsyncImagePainter(model = imgModel),
+                                            contentDescription = st.emoji,
+                                            modifier = Modifier.size(64.dp)
+                                        )
+                                    } else {
+                                        com.example.ui.components.StickerBubbleView(
+                                            sticker = com.example.data.MessageMediaUi.Sticker(
+                                                fileId = st.fileId,
+                                                localPath = st.localPath,
+                                                remoteUrl = st.remoteUrl ?: st.thumbPath,
+                                                emoji = st.emoji,
+                                                format = st.format,
+                                                stickerId = st.stickerId,
+                                                setId = currentSet.id,
+                                                lottieUrl = st.lottieUrl,
+                                                isAnimated = st.isAnimated
+                                            ),
+                                            size = 62.dp,
+                                            onDownloadFile = {},
+                                            onClick = { onSelectSticker(st) }
+                                        )
+                                    }
                                 }
                             }
                         }
+                    }
+                    if (isCustomSet) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Удерживайте стикер, чтобы удалить его из «Моих стикеров»",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
             Spacer(modifier = Modifier.height(16.dp))
         }
+    }
+
+    if (showStickerCreator) {
+        com.example.ui.components.CustomStickerCreatorDialog(
+            onDismiss = { showStickerCreator = false },
+            onStickerCreated = {
+                customStickers = com.example.ui.components.CustomStickerStore.loadStickers(context)
+                selectedSetIndex = 0
+                showStickerCreator = false
+            }
+        )
+    }
+
+    stickerPendingDelete?.let { delSt ->
+        AlertDialog(
+            onDismissRequest = { stickerPendingDelete = null },
+            title = { Text("Удалить стикер?") },
+            text = { Text("Стикер будет удалён из вашего набора «Мои стикеры».") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        delSt.localPath?.let { path ->
+                            com.example.ui.components.CustomStickerStore.deleteSticker(context, path)
+                        }
+                        customStickers = com.example.ui.components.CustomStickerStore.loadStickers(context)
+                        stickerPendingDelete = null
+                    }
+                ) { Text("Удалить", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { stickerPendingDelete = null }) { Text(strings.cancel) }
+            }
+        )
     }
 }
 
