@@ -1747,6 +1747,13 @@ private fun InAppVideoPlayerEditor(
                                             }
                                         }
                                         StudioPrecisionSlider(
+                                            label = "Яркость",
+                                            valueText = "${(videoBrightness * 100).roundToInt()}",
+                                            value = videoBrightness,
+                                            valueRange = -0.5f..0.5f,
+                                            onValueChange = { videoBrightness = it }
+                                        )
+                                        StudioPrecisionSlider(
                                             label = "Контраст",
                                             valueText = "${((videoContrast - 1f) * 100).roundToInt()}",
                                             value = videoContrast,

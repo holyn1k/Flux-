@@ -13,6 +13,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.example.FluxApp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
@@ -39,6 +40,9 @@ class MaxSyncWorker(
         return runCatching {
             withContext(Dispatchers.Main.immediate) {
                 app.maxEngine.setVpnBypassEnabled(prefs?.vpnBypassEnabled ?: true)
+                if (app.maxEngine.hasSavedAuthToken()) {
+                    app.maxEngine.start(prefs?.activeAccountId ?: "default")
+                }
                 app.maxEngine.syncNowOnce()
             }
             if (showBanner) {
@@ -47,6 +51,11 @@ class MaxSyncWorker(
                 }
             } else {
                 MaxBackgroundService.stop(applicationContext)
+            }
+            // Give the MAX socket enough time to finish handshake & emit incomingMessageAlerts
+            // before Huawei/Honor PowerGenie freezes the background worker process.
+            if (!app.isUiInForeground) {
+                delay(6_000L)
             }
             Result.success()
         }.getOrElse {
