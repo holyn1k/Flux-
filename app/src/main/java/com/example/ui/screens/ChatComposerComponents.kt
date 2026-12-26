@@ -402,7 +402,6 @@ fun ChatAttachmentModalSheet(
     val embeddedSupported = remember { isEmbeddedPhotoPickerAvailable() }
     var embeddedFailed by remember { mutableStateOf(false) }
     val useEmbeddedPicker = embeddedSupported && !embeddedFailed && onSendGalleryItems != null
-    var embeddedExpanded by remember { mutableStateOf(false) }
     var selectedEmbeddedUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var safConnected by remember { mutableStateOf(FluxSafGalleryStore.hasConnectedFolder(context)) }
     var galleryReloadTick by remember { mutableIntStateOf(0) }
@@ -477,6 +476,8 @@ fun ChatAttachmentModalSheet(
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    val embeddedGalleryActive = activeTab == AttachSheetTab.GALLERY && useEmbeddedPicker
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -484,10 +485,10 @@ fun ChatAttachmentModalSheet(
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.98f),
         contentWindowInsets = { WindowInsets(0) }
     ) {
-        val sheetContentModifier = if (activeTab == AttachSheetTab.GALLERY && useEmbeddedPicker) {
+        val sheetContentModifier = if (embeddedGalleryActive) {
             Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(if (embeddedExpanded) 0.84f else 0.72f)
+                .fillMaxHeight(0.84f)
         } else {
             Modifier
                 .fillMaxWidth()
@@ -519,17 +520,7 @@ fun ChatAttachmentModalSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        if (useEmbeddedPicker) {
-                            TextButton(
-                                onClick = { embeddedExpanded = !embeddedExpanded },
-                                modifier = Modifier.testTag("attach_toggle_picker_expand")
-                            ) {
-                                Text(
-                                    text = if (embeddedExpanded) "Сетка" else "Альбомы",
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        } else {
+                        if (!useEmbeddedPicker) {
                             TextButton(
                                 onClick = {
                                     safFolderLauncher.launch(FluxSafGalleryStore.defaultDcimInitialUri())
@@ -551,6 +542,27 @@ fun ChatAttachmentModalSheet(
                         ) {
                             Text("Все фото", fontWeight = FontWeight.SemiBold)
                         }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("attach_close_sheet")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Закрыть",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                } else {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("attach_close_sheet")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Закрыть",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
@@ -571,7 +583,7 @@ fun ChatAttachmentModalSheet(
                                 EmbeddedDevicePhotoPickerPane(
                                     isDarkTheme = isDarkTheme,
                                     accentColorRgb = pickerAccentRgb,
-                                    expanded = embeddedExpanded,
+                                    expanded = true,
                                     maxSelectionLimit = 10,
                                     onUrisGranted = { granted ->
                                         val existing = selectedEmbeddedUris.toMutableList()

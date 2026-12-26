@@ -849,7 +849,7 @@ struct ChatDetailScreen: View {
             }
         } else {
             let payload = button.payload.isEmpty ? button.text : button.payload
-            maxClient.sendBotCallback(chatId: chat.id, messageId: message.id, payload: payload, intent: button.intent)
+            maxClient.sendBotCallback(chatId: chat.id, messageId: message.id, payload: payload, intent: button.intent, callbackId: button.callbackId)
         }
     }
 

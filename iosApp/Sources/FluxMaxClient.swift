@@ -110,6 +110,7 @@ struct FluxInlineButtonItem: Hashable, Identifiable {
     let payload: String
     let url: String
     var intent: String = "DEFAULT"
+    var callbackId: String = ""
 }
 
 struct FluxSessionItem: Identifiable, Hashable {
@@ -1256,8 +1257,8 @@ final class FluxMaxClient: ObservableObject {
 
     // MARK: - Bot Inline Buttons & Bot-Only Mini Apps
 
-    func sendBotCallback(chatId: Int64, messageId: Int64, payload: String, intent: String = "DEFAULT") {
-        engine.sendBotCallbackWithIntent(chatId: chatId, messageId: messageId, callbackPayload: payload, intent: intent)
+    func sendBotCallback(chatId: Int64, messageId: Int64, payload: String, intent: String = "DEFAULT", callbackId: String = "") {
+        engine.sendBotCallbackWithIntent(chatId: chatId, messageId: messageId, callbackPayload: payload, intent: intent, callbackId: callbackId)
     }
 
     func buildBotMiniAppUrl(botUserId: Int64, chatId: Int64, rawUrl: String) -> String {
@@ -3435,7 +3436,8 @@ final class FluxMaxClient: ObservableObject {
                     kind: btn.type,
                     payload: btn.payload,
                     url: btn.url,
-                    intent: btn.intent
+                    intent: btn.intent,
+                    callbackId: btn.callbackId
                 )
             }
         }

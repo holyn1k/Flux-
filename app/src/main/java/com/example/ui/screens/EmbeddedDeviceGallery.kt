@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.ext.SdkExtensions
 import android.provider.DocumentsContract
 import android.view.Display
+import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.widget.photopicker.EmbeddedPhotoPickerClient
@@ -186,7 +187,7 @@ object FluxSafGalleryStore {
 fun EmbeddedDevicePhotoPickerPane(
     isDarkTheme: Boolean,
     accentColorRgb: Long? = null,
-    expanded: Boolean = false,
+    expanded: Boolean = true,
     maxSelectionLimit: Int = 10,
     onUrisGranted: (List<Uri>) -> Unit,
     onUrisRevoked: (List<Uri>) -> Unit,
@@ -238,6 +239,17 @@ fun EmbeddedDevicePhotoPickerPane(
                 var sessionRequested = false
                 SurfaceView(ctx).apply {
                     setZOrderOnTop(true)
+                    setOnTouchListener { v, event ->
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                                v.parent?.requestDisallowInterceptTouchEvent(true)
+                            }
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                v.parent?.requestDisallowInterceptTouchEvent(false)
+                            }
+                        }
+                        false
+                    }
                     holder.addCallback(object : SurfaceHolder.Callback {
                         override fun surfaceCreated(holder: SurfaceHolder) {
                             tryOpenSession(this@apply)
@@ -246,7 +258,10 @@ fun EmbeddedDevicePhotoPickerPane(
                         override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
                             val current = activeSession
                             if (current != null && width > 0 && height > 0) {
-                                runCatching { current.notifyResized(width, height) }
+                                runCatching {
+                                    current.notifyResized(width, height)
+                                    current.notifyPhotoPickerExpanded(latestExpanded)
+                                }
                             } else {
                                 tryOpenSession(this@apply, width, height)
                             }
@@ -289,6 +304,12 @@ fun EmbeddedDevicePhotoPickerPane(
                                         runCatching {
                                             sv.setChildSurfacePackage(session.surfacePackage)
                                             session.notifyPhotoPickerExpanded(latestExpanded)
+                                            sv.post {
+                                                runCatching { session.notifyPhotoPickerExpanded(latestExpanded) }
+                                            }
+                                            sv.postDelayed({
+                                                runCatching { session.notifyPhotoPickerExpanded(latestExpanded) }
+                                            }, 120L)
                                         }.onFailure {
                                             latestFallback()
                                         }
