@@ -22,6 +22,9 @@ class FluxBootReceiver : BroadcastReceiver() {
             val appCtx = context.applicationContext
             MaxSyncWorker.schedule(appCtx)
             MaxSyncWorker.triggerImmediate(appCtx)
+            if (MaxBackgroundService.shouldBackgroundSync(appCtx)) {
+                MaxBackgroundService.scheduleKeepAliveAlarm(appCtx, delayMs = 60_000L)
+            }
             if (MaxBackgroundService.shouldKeepAlive(appCtx)) {
                 runCatching { MaxBackgroundService.start(appCtx) }
             }

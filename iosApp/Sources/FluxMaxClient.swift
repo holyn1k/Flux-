@@ -564,6 +564,7 @@ final class FluxMaxClient: ObservableObject {
 
     let callSignalSubject = PassthroughSubject<MaxCallSignal, Never>()
 
+    private static let lastNotifiedTimestampsKey = "flux_ios_last_notified_ts_by_chat_v1"
     private var activeChatId: Int64? = nil
     private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
     private var lastNotifiedTimestampByChat: [Int64: Int64] = [:]
@@ -574,6 +575,25 @@ final class FluxMaxClient: ObservableObject {
     deinit {
         watchers.forEach { $0.cancel() }
         watchers.removeAll()
+    }
+
+    private func loadNotifiedTimestamps() {
+        guard let raw = UserDefaults.standard.dictionary(forKey: Self.lastNotifiedTimestampsKey) else { return }
+        var restored: [Int64: Int64] = [:]
+        for (k, v) in raw {
+            if let cid = Int64(k), let ts = (v as? NSNumber)?.int64Value, ts > 0 {
+                restored[cid] = ts
+            }
+        }
+        lastNotifiedTimestampByChat = restored
+    }
+
+    private func saveNotifiedTimestamps() {
+        var encoded: [String: NSNumber] = [:]
+        for (cid, ts) in lastNotifiedTimestampByChat where ts > 0 {
+            encoded[String(cid)] = NSNumber(value: ts)
+        }
+        UserDefaults.standard.set(encoded, forKey: Self.lastNotifiedTimestampsKey)
     }
 
     func onAppBecameActive() {
@@ -594,6 +614,7 @@ final class FluxMaxClient: ObservableObject {
         isInBackground = true
         engine.setAppInForeground(inForeground: false)
         FluxBadgesService.shared.setAppForeground(active: false)
+        engine.keepAliveTick()
         // Keep socket alive during the iOS background grace window (~25-30s) and continuously if location keep-alive is enabled
         if bgTaskId != .invalid {
             UIApplication.shared.endBackgroundTask(bgTaskId)
@@ -611,17 +632,37 @@ final class FluxMaxClient: ObservableObject {
     }
 
     private func deliverLocalNotificationsIfNeeded(for updatedChats: [FluxChatItem]) {
+        let defaults = UserDefaults.standard
+        let masterEnabled = defaults.object(forKey: "flux_notif_master") as? Bool ?? true
+        guard masterEnabled else { return }
+        let nowSec = Int64(Date().timeIntervalSince1970)
+        var changed = false
+
         for chat in updatedChats where !chat.isMuted && chat.unreadCount > 0 && !chat.isLastOutgoing {
             let lastTs = chat.lastTimestamp
+            guard lastTs > 0 else { continue }
+            // Avoid alerting stale historical chats (>24h old)
+            if nowSec > lastTs && (nowSec - lastTs) > 86_400 { continue }
             let prevNotified = lastNotifiedTimestampByChat[chat.id] ?? 0
-            if lastTs > prevNotified && activeChatId != chat.id {
+            let canNotifyChat = isInBackground || activeChatId != chat.id
+            if lastTs > prevNotified && canNotifyChat {
+                let scopePrefix = chat.isChannel ? "channel" : (chat.isGroup ? "group" : "private")
+                let scopeEnabled = defaults.object(forKey: "flux_notif_\(scopePrefix)_enabled") as? Bool ?? true
+                guard scopeEnabled else { continue }
+                let showPreview = defaults.object(forKey: "flux_notif_\(scopePrefix)_preview") as? Bool ?? true
+                let playSound = defaults.object(forKey: "flux_notif_\(scopePrefix)_sound") as? Bool ?? true
+
                 lastNotifiedTimestampByChat[chat.id] = lastTs
+                changed = true
                 let content = UNMutableNotificationContent()
                 content.title = chat.title.isEmpty ? "flux" : chat.title
-                content.body = chat.lastMessage.isEmpty ? "Новое сообщение в MAX" : chat.lastMessage
-                content.sound = .default
+                content.body = (!showPreview || chat.lastMessage.isEmpty) ? "Новое сообщение в MAX" : chat.lastMessage
+                content.sound = playSound ? .default : nil
                 content.categoryIdentifier = "FLUX_MESSAGE_CATEGORY"
                 content.userInfo = ["chatId": chat.id]
+                if #available(iOS 15.0, *) {
+                    content.interruptionLevel = .active
+                }
                 let req = UNNotificationRequest(
                     identifier: "max_bg_\(chat.id)_\(lastTs)",
                     content: content,
@@ -630,39 +671,35 @@ final class FluxMaxClient: ObservableObject {
                 UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
             }
         }
+        if changed {
+            saveNotifiedTimestamps()
+        }
     }
 
     func performBackgroundSync() async -> Bool {
+        if UIApplication.shared.applicationState == .background {
+            isInBackground = true
+        }
         if !started {
             start()
         }
+        if isInBackground {
+            engine.setAppInForeground(inForeground: false)
+        }
         let ok = (try? await engine.syncNowOnce().boolValue) ?? false
         try? await Task.sleep(nanoseconds: 1_500_000_000)
-        for chat in chats where !chat.isMuted && chat.unreadCount > 0 && !chat.isLastOutgoing {
-            let lastTs = chat.lastTimestamp
-            let prevNotified = lastNotifiedTimestampByChat[chat.id] ?? 0
-            if lastTs > prevNotified && activeChatId != chat.id {
-                lastNotifiedTimestampByChat[chat.id] = lastTs
-                let content = UNMutableNotificationContent()
-                content.title = chat.title.isEmpty ? "flux" : chat.title
-                content.body = chat.lastMessage.isEmpty ? "Новое сообщение в MAX" : chat.lastMessage
-                content.sound = .default
-                content.categoryIdentifier = "FLUX_MESSAGE_CATEGORY"
-                content.userInfo = ["chatId": chat.id]
-                let req = UNNotificationRequest(
-                    identifier: "max_bg_\(chat.id)_\(lastTs)",
-                    content: content,
-                    trigger: nil
-                )
-                try? await UNUserNotificationCenter.current().add(req)
-            }
-        }
+        deliverLocalNotificationsIfNeeded(for: chats)
         return ok
     }
 
     func start() {
         guard !started else { return }
         started = true
+        loadNotifiedTimestamps()
+        if UIApplication.shared.applicationState == .background {
+            isInBackground = true
+            engine.setAppInForeground(inForeground: false)
+        }
         requestLocalNotificationPermission()
         FluxBadgeStore.shared.start()
 
@@ -725,13 +762,23 @@ final class FluxMaxClient: ObservableObject {
                 guard let self else { return }
                 let mapped = list.map(Self.mapChat)
                 let hadInitialChats = !self.chats.isEmpty
+                let hadPersistedBaseline = !self.lastNotifiedTimestampByChat.isEmpty
                 self.chats = mapped
                 self.rebuildFolders()
-                if hadInitialChats && self.isInBackground {
+                let totalUnread = mapped.filter { !$0.isMuted && !$0.isArchived }.reduce(0) { $0 + max(0, $1.unreadCount) }
+                if #available(iOS 16.0, *) {
+                    UNUserNotificationCenter.current().setBadgeCount(totalUnread, withCompletionHandler: nil)
+                } else {
+                    UIApplication.shared.applicationIconBadgeNumber = totalUnread
+                }
+                if (hadInitialChats || hadPersistedBaseline) && self.isInBackground {
                     self.deliverLocalNotificationsIfNeeded(for: mapped)
-                } else if !hadInitialChats {
+                } else if !hadPersistedBaseline {
                     for chat in mapped where chat.lastTimestamp > 0 {
                         self.lastNotifiedTimestampByChat[chat.id] = max(self.lastNotifiedTimestampByChat[chat.id] ?? 0, chat.lastTimestamp)
+                    }
+                    if !self.lastNotifiedTimestampByChat.isEmpty {
+                        self.saveNotifiedTimestamps()
                     }
                 }
             }
@@ -1082,8 +1129,15 @@ final class FluxMaxClient: ObservableObject {
         let chat = chats.first(where: { $0.id == msg.chatId })
         let isMuted = chat?.isMuted ?? false
         guard !isMuted else { return }
-        // Don't spam banner if the user is actively viewing this exact chat in foreground
-        if activeChatId == msg.chatId { return }
+        // Don't spam banner if the user is actively viewing this exact chat in foreground,
+        // but ALWAYS notify when the app is in background or phone is locked!
+        if !isInBackground && activeChatId == msg.chatId { return }
+
+        let msgTs = msg.timestampSec > 0 ? msg.timestampSec : (msg.timestampMs / 1000)
+        if msgTs > 0 {
+            lastNotifiedTimestampByChat[msg.chatId] = max(lastNotifiedTimestampByChat[msg.chatId] ?? 0, msgTs)
+            saveNotifiedTimestamps()
+        }
 
         let scopePrefix: String
         if chat?.isChannel == true {
@@ -1118,6 +1172,9 @@ final class FluxMaxClient: ObservableObject {
         content.sound = playSound ? .default : nil
         content.categoryIdentifier = "FLUX_MESSAGE_CATEGORY"
         content.userInfo = ["chatId": msg.chatId]
+        if #available(iOS 15.0, *) {
+            content.interruptionLevel = .active
+        }
 
         let req = UNNotificationRequest(
             identifier: "max_msg_\(msg.chatId)_\(msg.id)",

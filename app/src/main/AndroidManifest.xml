@@ -132,6 +132,7 @@
             android:exported="false">
             <intent-filter>
                 <action android:name="ru.flux.app.ACTION_RESTART_BG_SERVICE" />
+                <action android:name="ru.flux.app.ACTION_BG_KEEPALIVE_TICK" />
             </intent-filter>
         </receiver>
 

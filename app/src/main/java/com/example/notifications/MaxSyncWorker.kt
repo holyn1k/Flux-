@@ -1,6 +1,7 @@
 package com.example.notifications
 
 import android.content.Context
+import android.os.PowerManager
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -20,7 +21,8 @@ import java.util.concurrent.TimeUnit
 
 /**
  * WorkManager background "Service Worker" that periodically wakes up the MAX socket,
- * syncs unread chats/messages, and keeps MaxBackgroundService alive for instant push notifications.
+ * syncs unread chats/messages, re-arms Doze-proof AlarmManager wakeups, and keeps
+ * MaxBackgroundService alive for instant push notifications across Android & Huawei/Honor.
  */
 class MaxSyncWorker(
     appContext: Context,
@@ -34,32 +36,44 @@ class MaxSyncWorker(
         val showBanner = prefs?.showBackgroundNotification != false
         MaxBackgroundService.saveKeepAlivePrefs(applicationContext, bgEnabled, showBanner)
         if (!bgEnabled) {
+            MaxBackgroundService.cancelKeepAliveAlarm(applicationContext)
             MaxBackgroundService.stop(applicationContext)
             return Result.success()
         }
-        return runCatching {
-            withContext(Dispatchers.Main.immediate) {
+        val wakeLock = runCatching {
+            val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "flux:sync_worker")?.apply {
+                setReferenceCounted(false)
+                acquire(14_000L)
+            }
+        }.getOrNull()
+
+        return try {
+            val synced = withContext(Dispatchers.Main.immediate) {
                 app.maxEngine.setVpnBypassEnabled(prefs?.vpnBypassEnabled ?: true)
                 if (app.maxEngine.hasSavedAuthToken()) {
                     app.maxEngine.start(prefs?.activeAccountId ?: "default")
+                    MaxBackgroundService.scheduleKeepAliveAlarm(applicationContext, delayMs = 60_000L)
                 }
                 app.maxEngine.syncNowOnce()
             }
-            if (showBanner) {
+            if (showBanner && app.maxEngine.hasSavedAuthToken()) {
                 if (!MaxBackgroundService.isRunning.value) {
                     MaxBackgroundService.start(applicationContext)
                 }
-            } else {
+            } else if (!showBanner) {
                 MaxBackgroundService.stop(applicationContext)
             }
-            // Give the MAX socket enough time to finish handshake & emit incomingMessageAlerts
-            // before Huawei/Honor PowerGenie freezes the background worker process.
+            // Allow emitted incomingMessageAlerts to finish dispatching to NotificationManager
+            // before OEM power managers (Huawei PowerGenie / Xiaomi MIUI) freeze the worker.
             if (!app.isUiInForeground) {
-                delay(6_000L)
+                delay(if (synced) 2_500L else 4_500L)
             }
             Result.success()
-        }.getOrElse {
+        } catch (_: Throwable) {
             Result.retry()
+        } finally {
+            runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
         }
     }
 

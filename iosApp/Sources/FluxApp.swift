@@ -64,7 +64,7 @@ final class FluxIosAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
 
     func scheduleBackgroundRefresh() {
         let request = BGAppRefreshTaskRequest(identifier: fluxBgRefreshTaskId)
-        request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 5 * 60)
         try? BGTaskScheduler.shared.submit(request)
     }
 

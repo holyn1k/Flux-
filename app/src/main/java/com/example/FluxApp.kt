@@ -132,9 +132,14 @@ class FluxApp : Application(), ImageLoaderFactory {
             MaxBackgroundService.saveKeepAlivePrefs(this@FluxApp, bgEnabled, showBanner)
             if (bgEnabled) {
                 MaxSyncWorker.schedule(this@FluxApp)
-                if (showBanner && maxEngine.hasSavedAuthToken()) {
-                    MaxBackgroundService.start(this@FluxApp)
+                if (maxEngine.hasSavedAuthToken()) {
+                    MaxBackgroundService.scheduleKeepAliveAlarm(this@FluxApp, delayMs = 60_000L)
+                    if (showBanner) {
+                        MaxBackgroundService.start(this@FluxApp)
+                    }
                 }
+            } else {
+                MaxBackgroundService.cancelKeepAliveAlarm(this@FluxApp)
             }
             if (prefs?.cacheAutoCleanEnabled != false) {
                 val maxMb = (prefs?.cacheMaxSizeMb ?: 100).coerceIn(30, 500)

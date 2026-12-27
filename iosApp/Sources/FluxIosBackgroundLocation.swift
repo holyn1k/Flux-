@@ -357,7 +357,7 @@ final class FluxIosBackgroundKeepAlive: NSObject, ObservableObject, CLLocationMa
             guard let self, self.isEnabled else { return }
             self.isRunning = true
             let now = Date().timeIntervalSince1970
-            if now - self.lastHeartbeatTime >= 20.0 {
+            if now - self.lastHeartbeatTime >= 15.0 {
                 self.lastHeartbeatTime = now
                 self.onHeartbeat?()
             }

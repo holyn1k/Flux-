@@ -60,6 +60,8 @@ class MaxClientEngine {
         private const val KEY_MUTED_CHATS = "muted_chats_v1"
         private const val KEY_ARCHIVED_CHATS = "archived_chats_v1"
         private const val KEY_PINNED_CHATS = "pinned_chats_v1"
+        private const val KEY_LAST_SEEN_CHAT_MSG_IDS = "last_seen_chat_msg_ids_v1"
+        private const val KEY_NOTIFIED_MSG_IDS = "notified_msg_ids_v1"
         private const val KEY_SCHEDULED_MESSAGES = "scheduled_messages_v1"
         private const val KEY_VIDEO_NOTE_IDS = "known_video_note_ids_v1"
         private const val KEY_PENDING_READ_MARKS = "pending_read_marks_v1"
@@ -1027,14 +1029,14 @@ class MaxClientEngine {
             } else if (!isSocketOpen && isConnecting && connectStartedAtMs > 0L && (nowMs - connectStartedAtMs) > 30_000L) {
                 reconnectAttempt = 0
                 connectSocket()
-            } else if (isSocketOpen && handshakeCompleted && idleMs > 75_000L) {
+            } else if (isSocketOpen && handshakeCompleted && idleMs > 45_000L) {
                 val res = sendRequest(
                     MaxOpcode.PING,
-                    buildJsonObject { put("interactive", JsonPrimitive(isAppInForeground)) }
+                    buildJsonObject { put("interactive", JsonPrimitive(true)) }
                 )
                 if (res.isFailure) {
                     val afterIdleMs = if (lastFrameReceivedMs > 0L) platformEpochMillis() - lastFrameReceivedMs else 100_000L
-                    if (afterIdleMs > 105_000L && isSocketOpen) {
+                    if (afterIdleMs > 50_000L && isSocketOpen) {
                         closeActiveSockets()
                         handleDisconnect("background resume ping failed")
                     }
@@ -1070,23 +1072,29 @@ class MaxClientEngine {
             if (!isSocketOpen && !isConnecting) {
                 reconnectAttempt = 0
                 connectSocket()
+            } else if (!isSocketOpen && isConnecting && connectStartedAtMs > 0L && (nowMs - connectStartedAtMs) > 20_000L) {
+                closeActiveSockets()
+                reconnectAttempt = 0
+                connectSocket()
             } else if (isSocketOpen && handshakeCompleted) {
                 val idleMs = if (lastFrameReceivedMs > 0L) nowMs - lastFrameReceivedMs else 0L
-                if (idleMs >= 30_000L) {
+                if (idleMs >= 18_000L) {
+                    // CRITICAL: Always keep interactive=true on background PING!
+                    // Flux does not hold MAX's private FCM/APNs/HMS keys, so sending interactive=false
+                    // causes MAX servers to stop pushing real-time NOTIF_MESSAGE frames over the socket.
                     val res = sendRequest(
                         MaxOpcode.PING,
-                        buildJsonObject { put("interactive", JsonPrimitive(false)) }
+                        buildJsonObject { put("interactive", JsonPrimitive(true)) }
                     )
                     if (res.isFailure) {
-                        val afterIdleMs = if (lastFrameReceivedMs > 0L) platformEpochMillis() - lastFrameReceivedMs else 100_000L
-                        if (afterIdleMs > 100_000L && isSocketOpen) {
+                        if (isSocketOpen) {
                             closeActiveSockets()
                             handleDisconnect("background watchdog ping failed")
                         }
                         return@launch
                     }
                 }
-                if (!isAppInForeground && _authStage.value == MaxAuthStage.Ready && (nowMs - lastChatListBgSyncMs) >= 55_000L) {
+                if (!isAppInForeground && _authStage.value == MaxAuthStage.Ready && (nowMs - lastChatListBgSyncMs) >= 25_000L) {
                     lastChatListBgSyncMs = nowMs
                     runCatching { performRealtimeDeltaSync(reason = "bg_keepalive") }
                 }
@@ -1613,6 +1621,7 @@ class MaxClientEngine {
         restoreMutedChats()
         restoreArchivedChats()
         restorePinnedChats()
+        restoreNotificationBaselines()
         restoreScheduledMessages()
         val cachedTwoFa = storage.getString(slotKey(KEY_2FA_ENABLED)) == "1"
         val cachedHint = storage.getString(slotKey(KEY_2FA_HINT)).orEmpty()
@@ -1629,7 +1638,18 @@ class MaxClientEngine {
                 _currentUser.value = snap.me
                 usersById[snap.me.id] = snap.me
             }
-            if (snap.chats.isNotEmpty()) _chats.value = sortChats(snap.chats.map { applyLocalPinOverride(applyLocalArchiveOverride(applyLocalMuteOverride(it))) })
+            if (snap.chats.isNotEmpty()) {
+                val restoredChats = sortChats(snap.chats.map { applyLocalPinOverride(applyLocalArchiveOverride(applyLocalMuteOverride(it))) })
+                _chats.value = restoredChats
+                // Seed lastSeenChatMsgId baseline from cached snapshot so cold background wakes
+                // (MaxSyncWorker / AlarmManager / iOS BGAppRefreshTask) immediately detect newly arrived messages.
+                restoredChats.forEach { c ->
+                    if (c.lastMessageId > 0L) {
+                        val cur = lastSeenChatMsgId[c.id] ?: 0L
+                        if (c.lastMessageId > cur) lastSeenChatMsgId[c.id] = c.lastMessageId
+                    }
+                }
+            }
             if (snap.folders.isNotEmpty()) _folders.value = snap.folders
         }
     }
@@ -1707,6 +1727,78 @@ class MaxClientEngine {
     private fun applyLocalPinOverride(chat: MaxChat): MaxChat {
         val override = localPinnedOverrideByChat[chat.id] ?: return chat
         return if (chat.isPinned != override) chat.copy(isPinned = override) else chat
+    }
+
+    private fun restoreNotificationBaselines() {
+        lastSeenChatMsgId.clear()
+        notifiedIncomingMsgIds.clear()
+        storage.getString(slotKey(KEY_LAST_SEEN_CHAT_MSG_IDS))?.split(',')?.forEach { entry ->
+            val parts = entry.split(':')
+            if (parts.size == 2) {
+                val cid = parts[0].toLongOrNull()
+                val mid = parts[1].toLongOrNull()
+                if (cid != null && mid != null && mid > 0L) {
+                    lastSeenChatMsgId[cid] = mid
+                }
+            }
+        }
+        storage.getString(slotKey(KEY_NOTIFIED_MSG_IDS))?.split(',')?.forEach { rawId ->
+            rawId.toLongOrNull()?.takeIf { it > 0L }?.let { notifiedIncomingMsgIds.add(it) }
+        }
+    }
+
+    private fun saveNotificationBaselines() {
+        val seenEntries = lastSeenChatMsgId.entries.toList().takeLast(250)
+        storage.putString(
+            slotKey(KEY_LAST_SEEN_CHAT_MSG_IDS),
+            seenEntries.joinToString(",") { (cid, mid) -> "$cid:$mid" }
+        )
+        val notifiedList = notifiedIncomingMsgIds.toList().takeLast(250)
+        storage.putString(
+            slotKey(KEY_NOTIFIED_MSG_IDS),
+            notifiedList.joinToString(",")
+        )
+    }
+
+    private fun emitIncomingAlertIfEligible(
+        chat: MaxChat?,
+        chatId: Long,
+        msg: MaxMessage,
+        isLivePush: Boolean,
+        hadBaseline: Boolean,
+        prevSeenId: Long
+    ) {
+        if (msg.isOutgoing || msg.id <= 0L) return
+        val prev = maxOf(prevSeenId, lastSeenChatMsgId[chatId] ?: 0L)
+        if (msg.id > (lastSeenChatMsgId[chatId] ?: 0L)) {
+            lastSeenChatMsgId[chatId] = msg.id
+        }
+        val isNewMessage = isLivePush || (hadBaseline && msg.id > prev)
+        if (!isNewMessage) return
+
+        // For non-live sync/LOGIN catch-up, only alert unread messages from the last 24h
+        // so initial/historical syncs never spam ancient messages while missed messages always notify.
+        if (!isLivePush) {
+            if (chat != null && chat.unreadCount <= 0) return
+            val nowSec = platformEpochMillis() / 1000L
+            val msgSec = msg.timestampSec.takeIf { it > 0L } ?: (msg.timestampMs / 1000L)
+            if (msgSec > 0L && nowSec > msgSec && (nowSec - msgSec) > 86_400L) return
+        }
+
+        if (isAppInForeground && openChatId == chatId) return
+        val chatMuted = chat?.isMuted == true ||
+            _chats.value.firstOrNull { it.id == chatId }?.isMuted == true ||
+            localMutedOverrideByChat[chatId] == true
+        if (chatMuted) return
+
+        if (notifiedIncomingMsgIds.add(msg.id)) {
+            while (notifiedIncomingMsgIds.size > 400) {
+                val iter = notifiedIncomingMsgIds.iterator()
+                if (iter.hasNext()) { iter.next(); iter.remove() } else break
+            }
+            saveNotificationBaselines()
+            _incomingMessageAlerts.tryEmit(msg)
+        }
     }
 
     private fun restoreDeletedMessages() {
@@ -2594,7 +2686,7 @@ class MaxClientEngine {
                 }
                 val res = sendRequest(
                     MaxOpcode.PING,
-                    buildJsonObject { put("interactive", JsonPrimitive(isAppInForeground)) }
+                    buildJsonObject { put("interactive", JsonPrimitive(true)) }
                 )
                 if (res.isSuccess) {
                     failedPings = 0
@@ -2746,7 +2838,7 @@ class MaxClientEngine {
             val pms = _pmsConfig.value
             val savedHash = pms.configHash.ifBlank { storage.getString(slotKey(KEY_CONFIG_HASH)).orEmpty() }
             val req = buildJsonObject {
-                put("interactive", JsonPrimitive(isAppInForeground))
+                put("interactive", JsonPrimitive(true))
                 put("chatsSync", JsonPrimitive(lastChatsSyncMarker))
                 put("contactsSync", JsonPrimitive(if (pms.getBoolean(MaxPmsKeys.CONTACTS_SYNC_ENABLED, true)) lastContactsSyncMarker else -1L))
                 put("presenceSync", JsonPrimitive(if (pms.getBoolean(MaxPmsKeys.PRESENCE_SYNC_ENABLED, true)) lastPresenceSyncMarker else -1L))
@@ -2830,13 +2922,22 @@ class MaxClientEngine {
             while (started && isSocketOpen && handshakeCompleted && sessionAuthenticated && myGen == connectionGeneration) {
                 delay(3_000L)
                 if (!started || !isSocketOpen || !handshakeCompleted || !sessionAuthenticated || myGen != connectionGeneration) break
-                if (!isAppInForeground || _authStage.value != MaxAuthStage.Ready) continue
+                if (_authStage.value != MaxAuthStage.Ready) continue
                 if (isRealtimeSyncInFlight && _pmsConfig.value.syncLoopFix) continue
                 isRealtimeSyncInFlight = true
                 try {
                     tick++
                     val nowMs = platformEpochMillis()
                     val pms = _pmsConfig.value
+                    if (!isAppInForeground) {
+                        // Keep background socket synced via gentle delta SYNC every 30s as a safety net
+                        // alongside live NOTIF_MESSAGE pushes.
+                        if (nowMs - lastChatListBgSyncMs >= 30_000L) {
+                            lastChatListBgSyncMs = nowMs
+                            runCatching { performRealtimeDeltaSync(reason = "bg_loop") }
+                        }
+                        continue
+                    }
                     val activeCid = openChatId
                     if (activeCid != null) {
                         if (subscribedChatId != activeCid) {
@@ -2988,7 +3089,7 @@ class MaxClientEngine {
                     try {
                         val probe = sendRequest(
                             MaxOpcode.PING,
-                            buildJsonObject { put("interactive", JsonPrimitive(isAppInForeground)) }
+                            buildJsonObject { put("interactive", JsonPrimitive(true)) }
                         )
                         if (probe.isFailure && isSocketOpen && (platformEpochMillis() - lastFrameReceivedMs) >= 45_000L) {
                             closeActiveSockets()
@@ -3446,21 +3547,20 @@ class MaxClientEngine {
                     lastOpenChatPushMs = nowMs
                 }
                 if (!enriched.isOutgoing) {
-                    lastSeenChatMsgId[chatId] = maxOf(lastSeenChatMsgId[chatId] ?: 0L, enriched.id)
                     if (isAppInForeground && openChatId == chatId) {
+                        lastSeenChatMsgId[chatId] = maxOf(lastSeenChatMsgId[chatId] ?: 0L, enriched.id)
                         if (!privacyGhostRead) {
                             markChatRead(chatId)
                         }
                     } else {
-                        val chatMuted = _chats.value.firstOrNull { it.id == chatId }?.isMuted == true ||
-                            localMutedOverrideByChat[chatId] == true
-                        if (!chatMuted && notifiedIncomingMsgIds.add(enriched.id)) {
-                            if (notifiedIncomingMsgIds.size > 400) {
-                                val iter = notifiedIncomingMsgIds.iterator()
-                                if (iter.hasNext()) { iter.next(); iter.remove() }
-                            }
-                            _incomingMessageAlerts.tryEmit(enriched)
-                        }
+                        emitIncomingAlertIfEligible(
+                            chat = _chats.value.firstOrNull { it.id == chatId },
+                            chatId = chatId,
+                            msg = enriched,
+                            isLivePush = true,
+                            hadBaseline = true,
+                            prevSeenId = lastSeenChatMsgId[chatId] ?: 0L
+                        )
                     }
                 }
             }
@@ -3564,20 +3664,14 @@ class MaxClientEngine {
                                 }
                             }
                             if (!parsedLast.isOutgoing && parsedLast.id > prevSeenId) {
-                                lastSeenChatMsgId[chatId] = parsedLast.id
-                                val chatMuted = rawChat.isMuted ||
-                                    _chats.value.firstOrNull { it.id == chatId }?.isMuted == true ||
-                                    localMutedOverrideByChat[chatId] == true
-                                if (!(isAppInForeground && openChatId == chatId) &&
-                                    !chatMuted &&
-                                    notifiedIncomingMsgIds.add(parsedLast.id)
-                                ) {
-                                    if (notifiedIncomingMsgIds.size > 400) {
-                                        val iter = notifiedIncomingMsgIds.iterator()
-                                        if (iter.hasNext()) { iter.next(); iter.remove() }
-                                    }
-                                    _incomingMessageAlerts.tryEmit(parsedLast)
-                                }
+                                emitIncomingAlertIfEligible(
+                                    chat = rawChat,
+                                    chatId = chatId,
+                                    msg = parsedLast,
+                                    isLivePush = true,
+                                    hadBaseline = true,
+                                    prevSeenId = prevSeenId
+                                )
                             }
                         }
                     }
@@ -5167,21 +5261,17 @@ class MaxClientEngine {
                 )
                 val prevSeen = lastSeenChatMsgId[finalChat.id] ?: prevChatsById[finalChat.id]?.lastMessageId ?: 0L
                 if (finalChat.lastMessageId > prevSeen) {
-                    lastSeenChatMsgId[finalChat.id] = finalChat.lastMessageId
-                    if (incremental &&
-                        hadBaseline &&
-                        parsedLast != null &&
-                        !parsedLast.isOutgoing &&
-                        !finalChat.isMuted &&
-                        localMutedOverrideByChat[finalChat.id] != true &&
-                        !(isAppInForeground && openChatId == finalChat.id) &&
-                        notifiedIncomingMsgIds.add(parsedLast.id)
-                    ) {
-                        if (notifiedIncomingMsgIds.size > 400) {
-                            val iter = notifiedIncomingMsgIds.iterator()
-                            if (iter.hasNext()) { iter.next(); iter.remove() }
-                        }
-                        _incomingMessageAlerts.tryEmit(parsedLast)
+                    if (parsedLast != null) {
+                        emitIncomingAlertIfEligible(
+                            chat = finalChat,
+                            chatId = finalChat.id,
+                            msg = parsedLast,
+                            isLivePush = false,
+                            hadBaseline = hadBaseline,
+                            prevSeenId = prevSeen
+                        )
+                    } else {
+                        lastSeenChatMsgId[finalChat.id] = finalChat.lastMessageId
                     }
                 } else if (finalChat.lastMessageId > 0L && finalChat.id !in lastSeenChatMsgId) {
                     lastSeenChatMsgId[finalChat.id] = finalChat.lastMessageId
@@ -5189,6 +5279,9 @@ class MaxClientEngine {
                 finalChat
             }
         }.orEmpty()
+        if (parsedChats.isNotEmpty()) {
+            saveNotificationBaselines()
+        }
 
         val loginChatMarker = payload.longOrNull("chatMarker")
             ?: payload.longOrNull("marker")
@@ -5455,12 +5548,16 @@ class MaxClientEngine {
             storage.remove(slotKey(KEY_MUTED_CHATS))
             storage.remove(slotKey(KEY_ARCHIVED_CHATS))
             storage.remove(slotKey(KEY_PINNED_CHATS))
+            storage.remove(slotKey(KEY_LAST_SEEN_CHAT_MSG_IDS))
+            storage.remove(slotKey(KEY_NOTIFIED_MSG_IDS))
             usersById.clear()
             chatParticipantIds.clear()
             chatParticipantReadMarks.clear()
             localMutedOverrideByChat.clear()
             localArchivedOverrideByChat.clear()
             localPinnedOverrideByChat.clear()
+            lastSeenChatMsgId.clear()
+            notifiedIncomingMsgIds.clear()
             sessionOpenedChatIds.clear()
             hydratedPinnedChats.clear()
             _currentUser.value = null
@@ -5604,20 +5701,17 @@ class MaxClientEngine {
                 )
                 val prevSeen = lastSeenChatMsgId[finalChat.id] ?: prevChatsById[finalChat.id]?.lastMessageId ?: 0L
                 if (finalChat.lastMessageId > prevSeen) {
-                    lastSeenChatMsgId[finalChat.id] = finalChat.lastMessageId
-                    if (hadBaseline &&
-                        parsedLast != null &&
-                        !parsedLast.isOutgoing &&
-                        !finalChat.isMuted &&
-                        localMutedOverrideByChat[finalChat.id] != true &&
-                        !(isAppInForeground && openChatId == finalChat.id) &&
-                        notifiedIncomingMsgIds.add(parsedLast.id)
-                    ) {
-                        if (notifiedIncomingMsgIds.size > 400) {
-                            val iter = notifiedIncomingMsgIds.iterator()
-                            if (iter.hasNext()) { iter.next(); iter.remove() }
-                        }
-                        _incomingMessageAlerts.tryEmit(parsedLast)
+                    if (parsedLast != null) {
+                        emitIncomingAlertIfEligible(
+                            chat = finalChat,
+                            chatId = finalChat.id,
+                            msg = parsedLast,
+                            isLivePush = false,
+                            hadBaseline = hadBaseline,
+                            prevSeenId = prevSeen
+                        )
+                    } else {
+                        lastSeenChatMsgId[finalChat.id] = finalChat.lastMessageId
                     }
                 } else if (finalChat.lastMessageId > 0L && finalChat.id !in lastSeenChatMsgId) {
                     lastSeenChatMsgId[finalChat.id] = finalChat.lastMessageId
@@ -5625,6 +5719,9 @@ class MaxClientEngine {
                 finalChat
             }
         }.orEmpty()
+        if (parsed.isNotEmpty()) {
+            saveNotificationBaselines()
+        }
         val serverMarker = p.longOrNull("marker")
             ?: p.longOrNull("chatMarker")
             ?: p.longOrNull("nextMarker")
@@ -13942,15 +14039,33 @@ class MaxClientEngine {
         }
         val savedToken = storage.getString(slotKey(KEY_AUTH_TOKEN))
         if (savedToken.isNullOrBlank()) return false
-        // Never trigger a duplicate LOGIN from background WorkManager while the socket auto-login flow
-        // owns authentication, and never blast GET_CHATS when app is foreground or freshly logged in.
+        val nowBeforeWait = platformEpochMillis()
+        // If an existing socket has been silent for >= 15s (e.g. half-open NAT drop during Doze),
+        // probe it immediately so dead sockets reconnect instead of stalling the background sync.
+        if (isSocketOpen && handshakeCompleted && lastFrameReceivedMs > 0L && (nowBeforeWait - lastFrameReceivedMs) >= 15_000L) {
+            val probe = sendRequest(
+                MaxOpcode.PING,
+                buildJsonObject { put("interactive", JsonPrimitive(true)) }
+            )
+            if (probe.isFailure && isSocketOpen) {
+                closeActiveSockets()
+                handleDisconnect("bg sync dead socket probe")
+            }
+        }
         if (!waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 10_000L)) {
             return false
         }
-        if (isAppInForeground || (platformEpochMillis() - lastLoginSuccessAtMs) < 30_000L) {
+        if (isAppInForeground) {
             return true
         }
-        runCatching { refreshChats() }
+        // If LOGIN just completed in the last 5 seconds, LOGIN already synced chats and emitted
+        // any missed unread alerts via emitIncomingAlertIfEligible. Otherwise run a delta SYNC now.
+        if ((platformEpochMillis() - lastLoginSuccessAtMs) >= 5_000L) {
+            val deltaOk = runCatching { performRealtimeDeltaSync(reason = "bg_worker") }.getOrDefault(false)
+            if (!deltaOk) {
+                runCatching { refreshChats(force = true) }
+            }
+        }
         return isSocketOpen && handshakeCompleted && sessionAuthenticated
     }
 

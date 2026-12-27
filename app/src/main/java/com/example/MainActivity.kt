@@ -58,6 +58,7 @@ import com.example.data.AuthUiState
 import com.example.localization.stringsFor
 import com.example.notifications.FluxNotificationHelper
 import com.example.notifications.MaxBackgroundService
+import com.example.notifications.MaxSyncWorker
 import com.example.ui.FluxViewModel
 import com.example.ui.screens.AccountsSettingsScreen
 import com.example.ui.screens.AppearanceSettingsScreen
@@ -164,6 +165,10 @@ class MainActivity : ComponentActivity() {
         (applicationContext as? FluxApp)?.let { fluxApp ->
             fluxApp.isUiInForeground = false
             fluxApp.maxEngine.setAppInForeground(false)
+            if (fluxApp.maxEngine.hasSavedAuthToken() && MaxBackgroundService.shouldBackgroundSync(this)) {
+                MaxBackgroundService.scheduleKeepAliveAlarm(this, delayMs = 45_000L)
+                MaxSyncWorker.schedule(this)
+            }
         }
         lifecycleBackgroundTick.value++
     }
@@ -324,14 +329,27 @@ fun FluxRootApp(
             prefs.showBackgroundNotification
         )
         when {
-            authState is AuthUiState.Ready && prefs.backgroundSyncEnabled && prefs.showBackgroundNotification -> {
-                MaxBackgroundService.start(context)
+            authState is AuthUiState.Ready && prefs.backgroundSyncEnabled -> {
+                MaxSyncWorker.schedule(context)
+                MaxBackgroundService.scheduleKeepAliveAlarm(context, delayMs = 60_000L)
+                if (prefs.showBackgroundNotification) {
+                    MaxBackgroundService.start(context)
+                } else {
+                    MaxBackgroundService.stop(context)
+                }
             }
             authState is AuthUiState.Loading -> {
                 // Do not stop an already-running foreground service while auth state initializes
             }
             else -> {
-                MaxBackgroundService.stop(context)
+                if (!prefs.backgroundSyncEnabled ||
+                    authState is AuthUiState.WaitPhoneNumber ||
+                    authState is AuthUiState.WaitCode ||
+                    authState is AuthUiState.LoggingOut
+                ) {
+                    MaxBackgroundService.cancelKeepAliveAlarm(context)
+                    MaxBackgroundService.stop(context)
+                }
             }
         }
     }
