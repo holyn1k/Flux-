@@ -91,6 +91,9 @@ class FluxApp : Application(), ImageLoaderFactory {
         AndroidSharedStorageHolder.init(this)
         preferencesRepository = PreferencesRepository(this)
         maxEngine = MaxClientEngine()
+        // Always start in background mode until MainActivity actually enters foreground;
+        // otherwise cold background wakes (WorkManager / Alarm / Boot) falsely think UI is open.
+        maxEngine.setAppInForeground(false)
         callEngine = MaxCallEngine(this, maxEngine)
         FluxBadgesService.startAutoRefresh()
 

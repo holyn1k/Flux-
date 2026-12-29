@@ -1,0 +1,30 @@
+{
+  "id": "/",
+  "name": "flux — MAX мессенджер",
+  "short_name": "flux",
+  "description": "Быстрый мессенджер MAX как PWA для iPhone, Android и ПК: уведомления, режим невидимки и сохранение удалённых сообщений на 3 дня.",
+  "lang": "ru",
+  "dir": "ltr",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "orientation": "portrait-primary",
+  "background_color": "#090b12",
+  "theme_color": "#0c0f1a",
+  "categories": ["social", "communication"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

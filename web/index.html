@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
+  <meta name="theme-color" content="#0c0f1a" />
+  <meta name="description" content="flux — полноценный мессенджер MAX как PWA для iPhone, Android и ПК: истории, медиа-редактор, стикеры, реакции, режим невидимки и серверный перехват удалённых сообщений (3 дня)." />
+
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="flux" />
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" href="/icons/icon-192.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="stylesheet" href="/styles.css" />
+  <title>flux — MAX мессенджер</title>
+</head>
+<body>
+
+  <!-- ==================== 1. BROWSER INSTALL GATE ==================== -->
+  <main id="installGate" class="gate-shell hidden">
+    <header class="gate-topbar">
+      <div class="brand-lockup">
+        <img src="/icons/icon-192.png" alt="flux" class="brand-icon" />
+        <div>
+          <div class="brand-name">flux</div>
+          <div class="brand-tag">MAX Web • PWA для iPhone, Android и ПК</div>
+        </div>
+      </div>
+      <div class="mode-pill">
+        <span class="mode-pill-dot"></span>
+        <span>Установите как приложение</span>
+      </div>
+    </header>
+
+    <section class="hero-card">
+      <div class="hero-badge">⚡ Все функции Android-версии без App Store и IPA</div>
+      <h1 class="hero-title">
+        Установите <span>flux</span> на рабочий стол — и откройте полный MAX-мессенджер
+      </h1>
+      <p class="hero-subtitle">
+        Истории с просмотром статистики и скачиванием, медиа-редактор, голосовые и расшифровка, реакции, опросы,
+        создание стикеров, Цифровой ID и <strong>серверный перехват удалённых сообщений на 3 дня</strong> — даже если ваш iPhone полностью выключен.
+      </p>
+      <div class="hero-actions">
+        <button id="nativeInstallBtn" class="btn btn-primary hidden" type="button">📲 Установить flux сейчас</button>
+        <a href="#installGuide" class="btn">📖 Инструкция по установке</a>
+        <a href="#fluxFeatures" class="btn">✨ Все возможности</a>
+      </div>
+    </section>
+
+    <section id="installGuide" class="install-panel">
+      <div class="section-head">
+        <h2 class="section-title">Как установить flux за 15 секунд</h2>
+        <div class="platform-tabs" role="tablist">
+          <button class="platform-tab" data-platform="ios" type="button">iPhone / iPad</button>
+          <button class="platform-tab" data-platform="android" type="button">Android</button>
+          <button class="platform-tab" data-platform="desktop" type="button">Компьютер</button>
+        </div>
+      </div>
+
+      <div id="guide-ios" class="platform-guide">
+        <div id="iosNotSafariWarn" class="ios-safari-warn hidden">
+          ⚠️ Откройте эту ссылку в стандартном <strong>Safari</strong> на iPhone/iPad — только Safari позволяет добавить PWA на экран «Домой» с поддержкой уведомлений.
+        </div>
+        <div class="steps-grid">
+          <article class="step-card"><div class="step-num">1</div><h4>Откройте в Safari</h4><p>Используйте встроенный браузер Safari (iOS 16.4+ для системных уведомлений).</p></article>
+          <article class="step-card"><div class="step-num">2</div><h4>Нажмите «Поделиться» (↑)</h4><p>Кнопка квадрата со стрелкой вверх на нижней панели Safari.</p></article>
+          <article class="step-card"><div class="step-num">3</div><h4>«На экран "Домой"» (+)</h4><p>Выберите «На экран "Домой"» и подтвердите кнопкой «Добавить».</p></article>
+          <article class="step-card"><div class="step-num">4</div><h4>Откройте иконку flux</h4><p>Запустите flux с рабочего стола — откроется полноценный мессенджер.</p></article>
+        </div>
+      </div>
+
+      <div id="guide-android" class="platform-guide hidden">
+        <div class="steps-grid">
+          <article class="step-card"><div class="step-num">1</div><h4>Нажмите «Установить»</h4><p>Используйте кнопку «Установить flux сейчас» выше или меню Chrome <strong>⋮</strong>.</p></article>
+          <article class="step-card"><div class="step-num">2</div><h4>«Установить приложение»</h4><p>Подтвердите добавление иконки на рабочий стол.</p></article>
+          <article class="step-card"><div class="step-num">3</div><h4>Откройте с рабочего стола</h4><p>Запустите flux как отдельное приложение с уведомлениями и бейджем.</p></article>
+        </div>
+      </div>
+
+      <div id="guide-desktop" class="platform-guide hidden">
+        <div class="steps-grid">
+          <article class="step-card"><div class="step-num">1</div><h4>Chrome / Edge / Yandex</h4><p>Нажмите иконку <strong>⊕</strong> в адресной строке или кнопку установки выше.</p></article>
+          <article class="step-card"><div class="step-num">2</div><h4>Safari на macOS</h4><p>Меню <strong>Файл → Добавить в Dock…</strong></p></article>
+          <article class="step-card"><div class="step-num">3</div><h4>Запустите flux</h4><p>Приложение откроется в отдельном окне без вкладок браузера.</p></article>
+        </div>
+      </div>
+
+      <div class="gate-footer-note">
+        ☁️ Даже если iOS выгрузит приложение из памяти или вы полностью выключите iPhone, серверная синхронизация сохранит удалённые сообщения (младше 3 дней) и покажет их сразу после входа.
+      </div>
+    </section>
+
+    <section id="fluxFeatures">
+      <div class="section-head"><h2 class="section-title">Все возможности flux Web</h2></div>
+      <div class="features-grid">
+        <article class="feature-card"><div class="feature-icon">☁️</div><h3>Серверный перехват удалённых (3 дня)</h3><p>Работает на стороне сервера без хитростей с аудио и геолокацией — даже при выключенном iPhone. Записи старше 3 дней удаляются автоматически.</p></article>
+        <article class="feature-card"><div class="feature-icon">📸</div><h3>Истории, статистика и редактор</h3><p>Лента историй, просмотры и реакции, скачивание, удаление своих историй и публикация через встроенный фоторедактор.</p></article>
+        <article class="feature-card"><div class="feature-icon">🎨</div><h3>Медиа-редактор, стикеры и голос</h3><p>Фильтры, рисование, текст, обрезка аватарки, конструктор стикеров, запись голосовых и расшифровка речи в текст.</p></article>
+        <article class="feature-card"><div class="feature-icon">💬</div><h3>Полный чат MAX</h3><p>Ответы, пересылка, редактирование с историей изменений, реакции, опросы, закрепление, поиск по чату, кликабельные @username и папки.</p></article>
+        <article class="feature-card"><div class="feature-icon">👻</div><h3>Невидимка, PIN-код и мультиаккаунт</h3><p>Ghost Read, скрытие «печатает…», вход по SMS/2FA и QR-коду, переключение аккаунтов, Цифровой ID и активные сессии.</p></article>
+        <article class="feature-card"><div class="feature-icon">🔔</div><h3>Уведомления, бейдж и темы</h3><p>Системные PWA-уведомления на iPhone/Android/ПК, счётчик на иконке, темы Liquid Glass / OLED / Светлая и выбор акцента.</p></article>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== 2. STANDALONE PWA MESSENGER ==================== -->
+  <div id="pwaApp" class="pwa-shell hidden">
+    <header class="pwa-header">
+      <div class="brand-lockup">
+        <img src="/icons/icon-192.png" alt="flux" class="brand-icon" style="width:34px;height:34px;border-radius:10px;" />
+        <div>
+          <div class="brand-name" style="font-size:16px;">flux</div>
+          <div id="connectionChip" class="status-chip"><span class="status-dot"></span><span id="connectionLabel">Подключение…</span></div>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button id="newChatBtn" class="icon-btn hidden" type="button" title="Новая группа / канал" aria-label="Создать чат">➕</button>
+        <button id="openQrIdBtn" class="icon-btn hidden" type="button" title="Мой QR и Цифровой ID" aria-label="QR и Цифровой ID">🪪</button>
+        <button id="lockNowBtn" class="icon-btn hidden" type="button" title="Заблокировать PIN" aria-label="Заблокировать">🔒</button>
+      </div>
+    </header>
+
+    <!-- Auth View -->
+    <section id="authSection" class="auth-wrap">
+      <div class="auth-card">
+        <h2>Вход в MAX через flux</h2>
+        <p>Войдите по номеру телефона (SMS + 2FA) или отсканируйте QR-код из MAX.</p>
+
+        <div class="auth-tabs">
+          <button id="tabAuthPhone" class="platform-tab active" type="button">По телефону</button>
+          <button id="tabAuthQr" class="platform-tab" type="button">По QR-коду</button>
+        </div>
+
+        <div id="authError" class="error-banner hidden"></div>
+
+        <div id="phoneAuthPane">
+          <div id="stepPhone">
+            <div class="field-group">
+              <label class="field-label" for="phoneInput">Номер телефона</label>
+              <input id="phoneInput" class="text-input" type="tel" autocomplete="tel" placeholder="+7 999 123 45 67" />
+            </div>
+            <button id="sendCodeBtn" class="btn btn-primary" style="width:100%;" type="button">Получить SMS-код</button>
+          </div>
+
+          <div id="stepCode" class="hidden">
+            <div class="field-group">
+              <label class="field-label" for="codeInput">Код из SMS</label>
+              <input id="codeInput" class="text-input" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="6 цифр из SMS" />
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button id="backToPhoneBtn" class="btn" type="button">Назад</button>
+              <button id="verifyCodeBtn" class="btn btn-primary" style="flex:1;" type="button">Подтвердить</button>
+            </div>
+          </div>
+
+          <div id="stepPassword" class="hidden">
+            <div class="field-group">
+              <label class="field-label" for="passwordInput">Облачный пароль (2FA)</label>
+              <input id="passwordInput" class="text-input" type="password" autocomplete="current-password" placeholder="Введите пароль 2FA" />
+            </div>
+            <button id="verifyPasswordBtn" class="btn btn-primary" style="width:100%;" type="button">Войти</button>
+          </div>
+
+          <div id="stepRegister" class="hidden">
+            <div class="field-group">
+              <label class="field-label" for="regFirstName">Имя</label>
+              <input id="regFirstName" class="text-input" type="text" placeholder="Ваше имя" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="regLastName">Фамилия (необязательно)</label>
+              <input id="regLastName" class="text-input" type="text" placeholder="Фамилия" />
+            </div>
+            <button id="finishRegisterBtn" class="btn btn-primary" style="width:100%;" type="button">Завершить регистрацию</button>
+          </div>
+        </div>
+
+        <div id="qrAuthPane" class="hidden">
+          <div class="qr-box">
+            <div id="qrStatusText" style="font-size:13px;color:var(--text-muted);">Нажмите кнопку, чтобы создать QR-код MAX</div>
+            <div id="qrCanvasContainer" class="qr-canvas-wrap hidden">
+              <canvas id="qrAuthCanvas" width="210" height="210"></canvas>
+            </div>
+            <div id="qrLinkBox" class="hidden" style="width:100%;">
+              <input id="qrLinkInput" class="text-input" readonly style="font-size:11.5px;margin-bottom:8px;" />
+              <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+                <a id="qrOpenExternalLink" class="btn btn-primary btn-sm" target="_blank" rel="noopener noreferrer">Открыть в MAX</a>
+                <button id="qrCopyBtn" class="btn btn-sm" type="button">Копировать</button>
+              </div>
+            </div>
+            <button id="requestQrBtn" class="btn btn-primary" type="button">Получить QR-код MAX</button>
+          </div>
+        </div>
+
+        <div id="savedAccountsQuick" class="hidden" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
+          <div class="field-label" style="margin-bottom:6px;">Сохранённые аккаунты</div>
+          <div id="savedAccountsQuickList" style="display:flex;flex-direction:column;gap:6px;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Messenger Workspace -->
+    <section id="messengerWorkspace" class="workspace hidden">
+      <aside class="sidebar">
+        <!-- TAB 1: CHATS -->
+        <div id="tabPaneChats" style="display:flex;flex-direction:column;flex:1;min-height:0;">
+          <div id="storiesStrip" class="stories-strip"></div>
+          <div class="sidebar-tools">
+            <div style="display:flex;gap:6px;">
+              <input id="chatSearchInput" class="text-input" type="search" placeholder="Поиск чатов, @username, каналов…" style="min-height:38px;font-size:13.5px;" />
+              <button id="globalSearchBtn" class="icon-btn" style="min-width:38px;min-height:38px;" type="button" title="Глобальный поиск MAX">🌐</button>
+            </div>
+            <div class="filter-row" id="chatFilterRow">
+              <button class="filter-chip active" data-filter="ALL" type="button">Все</button>
+              <button class="filter-chip" data-filter="DIALOG" type="button">Личные</button>
+              <button class="filter-chip" data-filter="GROUP" type="button">Группы</button>
+              <button class="filter-chip" data-filter="CHANNEL" type="button">Каналы</button>
+              <button class="filter-chip" data-filter="UNREAD" type="button">Непрочитанные</button>
+              <button class="filter-chip" data-filter="ARCHIVED" type="button">Архив</button>
+            </div>
+          </div>
+          <div id="chatList" class="sidebar-scroll"></div>
+        </div>
+
+        <!-- TAB 2: CONTACTS -->
+        <div id="tabPaneContacts" class="hidden" style="display:flex;flex-direction:column;flex:1;min-height:0;">
+          <div class="sidebar-tools">
+            <div style="display:flex;gap:6px;">
+              <input id="contactPhoneInput" class="text-input" type="text" placeholder="Найти по номеру +7… или имени" style="min-height:38px;font-size:13.5px;" />
+              <button id="findByPhoneBtn" class="btn btn-primary btn-sm" type="button">Найти</button>
+            </div>
+          </div>
+          <div id="contactsList" class="sidebar-scroll"></div>
+        </div>
+
+        <!-- TAB 3: DELETED MESSAGES (3 DAYS) -->
+        <div id="tabPaneDeleted" class="hidden" style="display:flex;flex-direction:column;flex:1;min-height:0;">
+          <div class="sidebar-tools">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div>
+                <div style="font-weight:700;font-size:14px;">Удалённые сообщения (3 дня)</div>
+                <div id="vaultSyncStatus" style="font-size:11.5px;color:var(--text-muted);">Серверная синхронизация активна</div>
+              </div>
+              <button id="syncVaultBtn" class="btn btn-primary btn-sm" type="button">🔄 Сервер</button>
+            </div>
+          </div>
+          <div id="vaultList" class="sidebar-scroll" style="display:flex;flex-direction:column;gap:8px;"></div>
+        </div>
+
+        <!-- TAB 4: SETTINGS -->
+        <div id="tabPaneSettings" class="hidden" style="display:flex;flex-direction:column;flex:1;min-height:0;">
+          <div class="sidebar-scroll" style="display:flex;flex-direction:column;gap:9px;padding:10px;">
+            <div class="setting-row">
+              <div style="min-width:0;">
+                <strong id="settingsProfileName">Профиль MAX</strong>
+                <small id="accountSummary">Загрузка…</small>
+              </div>
+              <button id="editProfileBtn" class="btn btn-sm" type="button">Изменить</button>
+            </div>
+
+            <div class="setting-row">
+              <div><strong>Серверный перехват удалённых (офлайн)</strong><small id="serverSyncBadge">Ловит удалённые даже при выключенном iPhone (3 дня)</small></div>
+              <button id="toggleServerSync" class="toggle on" type="button"></button>
+            </div>
+
+            <div class="setting-row">
+              <div><strong>Системные уведомления PWA</strong><small id="notifPermStatus">Проверка разрешения…</small></div>
+              <div style="display:flex;gap:5px;">
+                <button id="enableNotifBtn" class="btn btn-primary btn-sm" type="button">Вкл</button>
+                <button id="testNotifBtn" class="btn btn-sm" type="button">Тест</button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div><strong>Режим невидимки (Ghost Read)</strong><small>Не отправлять статус «Прочитано»</small></div>
+              <button id="toggleGhostRead" class="toggle" type="button"></button>
+            </div>
+
+            <div class="setting-row">
+              <div><strong>Скрывать «печатает…»</strong><small>Не показывать собеседнику набор текста</small></div>
+              <button id="toggleGhostTyping" class="toggle" type="button"></button>
+            </div>
+
+            <div class="setting-row">
+              <div><strong>История редактирования</strong><small>Сохранять прошлые версии изменённых сообщений</small></div>
+              <button id="toggleEditHistory" class="toggle on" type="button"></button>
+            </div>
+
+            <div class="setting-row">
+              <div><strong>Счётчик на иконке (App Badge)</strong><small>Показывать число непрочитанных</small></div>
+              <button id="toggleAppBadge" class="toggle on" type="button"></button>
+            </div>
+
+            <div class="setting-row">
+              <div><strong>Оформление и тема</strong><small>Liquid Glass / OLED / Светлая + акцент</small></div>
+              <button id="openAppearanceBtn" class="btn btn-sm" type="button">Темы</button>
+            </div>
+
+            <div class="setting-row">
+              <div><strong>Код-пароль (PIN)</strong><small id="pinStatusLabel">Не установлен</small></div>
+              <button id="setupPinBtn" class="btn btn-sm" type="button">Настроить</button>
+            </div>
+
+            <div class="setting-row">
+              <div><strong>Активные сессии MAX</strong><small>Просмотр устройств и завершение чужих сессий</small></div>
+              <button id="openSessionsBtn" class="btn btn-sm" type="button">Сессии</button>
+            </div>
+
+            <div class="setting-row">
+              <div><strong>Мультиаккаунт</strong><small>Добавить или переключить аккаунт MAX</small></div>
+              <button id="openAccountsBtn" class="btn btn-sm" type="button">Аккаунты</button>
+            </div>
+
+            <button id="logoutBtn" class="btn btn-danger" type="button">Выйти из аккаунта</button>
+          </div>
+        </div>
+
+        <!-- Bottom Navigation -->
+        <nav class="bottom-nav" aria-label="Разделы">
+          <button class="nav-tab active" data-nav="chats" type="button"><span class="nav-ico">💬</span><span>Чаты</span></button>
+          <button class="nav-tab" data-nav="contacts" type="button"><span class="nav-ico">👥</span><span>Контакты</span></button>
+          <button class="nav-tab" data-nav="deleted" type="button" style="position:relative;">
+            <span class="nav-ico">🗑️</span><span>Удалённые</span>
+            <span id="deletedNavBadge" class="icon-badge hidden" style="top:2px;right:12px;">0</span>
+          </button>
+          <button class="nav-tab" data-nav="settings" type="button"><span class="nav-ico">⚙️</span><span>Настройки</span></button>
+        </nav>
+      </aside>
+
+      <!-- Active Chat Pane -->
+      <section class="chat-pane">
+        <div id="emptyChatState" class="empty-state">
+          <div style="font-size:40px;margin-bottom:10px;">✨</div>
+          <h3 style="margin:0 0 6px;color:var(--text);">flux Web • MAX</h3>
+          <p style="margin:0;max-width:320px;font-size:13.5px;">Выберите чат слева, посмотрите истории или откройте вкладку «Удалённые», чтобы проверить сообщения за последние 3 дня.</p>
+        </div>
+
+        <div id="activeChatView" class="hidden" style="display:flex;flex-direction:column;height:100%;min-height:0;">
+          <div class="chat-pane-head">
+            <button id="backToListBtn" class="icon-btn back-btn" type="button" aria-label="Назад">←</button>
+            <div id="activeChatAvatar" class="avatar" style="width:38px;height:38px;font-size:14px;cursor:pointer;">F</div>
+            <div id="activeChatHeaderInfo" style="min-width:0;flex:1;cursor:pointer;">
+              <div id="activeChatTitle" class="chat-title">Чат</div>
+              <div id="activeChatSub" style="font-size:11.5px;color:var(--text-muted);">MAX</div>
+            </div>
+            <button id="toggleChatSearchBtn" class="icon-btn" type="button" title="Поиск в чате">🔍</button>
+            <button id="openChatInfoBtn" class="icon-btn" type="button" title="Информация о чате">ℹ️</button>
+          </div>
+
+          <div id="pinnedBanner" class="pinned-banner hidden">
+            <span id="pinnedBannerText" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">📌 Закреплённое сообщение</span>
+            <button id="unpinBannerBtn" class="btn btn-sm" type="button" style="min-height:28px;padding:0 8px;">✕</button>
+          </div>
+
+          <div id="inChatSearchBar" class="inchat-search-bar hidden">
+            <input id="inChatSearchInput" class="text-input" type="search" placeholder="Найти сообщение в чате…" style="min-height:36px;font-size:13px;" />
+            <button id="runChatSearchBtn" class="btn btn-primary btn-sm" type="button">Найти</button>
+            <button id="closeChatSearchBtn" class="btn btn-sm" type="button">✕</button>
+          </div>
+
+          <div id="messagesList" class="messages-scroll"></div>
+
+          <div id="replyEditBar" class="reply-edit-bar hidden">
+            <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+              <strong id="replyEditTitle">Ответ:</strong>
+              <span id="replyEditPreview" style="color:var(--text-muted);margin-left:5px;"></span>
+            </div>
+            <button id="cancelReplyEditBtn" class="btn btn-sm" type="button" style="min-height:28px;padding:0 8px;">✕</button>
+          </div>
+
+          <form id="composerForm" class="composer">
+            <button id="attachMenuBtn" class="icon-btn" type="button" title="Прикрепить фото, файл, стикер">📎</button>
+            <button id="stickerPickerBtn" class="icon-btn" type="button" title="Стикеры и эмодзи">😊</button>
+            <input id="messageInput" class="text-input" type="text" placeholder="Сообщение…" autocomplete="off" />
+            <button id="voiceRecBtn" class="icon-btn" type="button" title="Записать голосовое">🎙</button>
+            <button class="btn btn-primary" type="submit" aria-label="Отправить" style="min-width:44px;padding:0 14px;">➤</button>
+          </form>
+        </div>
+      </section>
+    </section>
+  </div>
+
+  <!-- Hidden file pickers -->
+  <input id="photoFilePicker" type="file" accept="image/*" class="hidden" />
+  <input id="storyFilePicker" type="file" accept="image/*" class="hidden" />
+  <input id="avatarFilePicker" type="file" accept="image/*" class="hidden" />
+  <input id="stickerFilePicker" type="file" accept="image/*" class="hidden" />
+  <input id="anyFilePicker" type="file" class="hidden" />
+
+  <!-- ==================== MODALS & SHEETS ==================== -->
+
+  <!-- Dynamic Bottom Sheet Container (Message Actions, Chat Info, Forward, Stickers, Profile, Appearance, Sessions, Accounts, Digital ID/QR, Create Chat) -->
+  <div id="dynamicSheet" class="sheet-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="sheet">
+      <div class="sheet-head">
+        <h3 id="dynamicSheetTitle" style="margin:0;font-size:17px;">Меню</h3>
+        <button id="closeDynamicSheetBtn" class="icon-btn" type="button" aria-label="Закрыть">✕</button>
+      </div>
+      <div id="dynamicSheetBody" class="sheet-body"></div>
+    </div>
+  </div>
+
+  <!-- Fullscreen Story Viewer -->
+  <div id="storyViewerOverlay" class="fullscreen-overlay hidden">
+    <div id="storyProgressBars" class="story-progress-bars"></div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;">
+      <div style="display:flex;align-items:center;gap:9px;">
+        <div id="storyAuthorAvatar" class="avatar" style="width:36px;height:36px;font-size:13px;">S</div>
+        <div>
+          <div id="storyAuthorName" style="font-weight:700;font-size:14px;">История</div>
+          <div id="storyMetaLine" style="font-size:11.5px;color:#cbd5e1;"></div>
+        </div>
+      </div>
+      <div style="display:flex;gap:6px;">
+        <button id="storyStatsBtn" class="icon-btn hidden" type="button" title="Просмотры и реакции">👁️</button>
+        <button id="storyDownloadBtn" class="icon-btn" type="button" title="Скачать историю">⬇️</button>
+        <button id="storyDeleteBtn" class="icon-btn hidden" type="button" title="Удалить историю">🗑️</button>
+        <button id="closeStoryViewerBtn" class="icon-btn" type="button" aria-label="Закрыть">✕</button>
+      </div>
+    </div>
+    <div id="storyStage" class="story-stage"></div>
+    <div id="storyCaption" style="text-align:center;font-size:14px;margin:8px 0;color:#f8fafc;"></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+      <button id="storyPrevBtn" class="btn btn-sm" type="button">← Пред.</button>
+      <div class="emoji-bar" id="storyReactBar">
+        <button class="emoji-btn" data-emoji="❤️" type="button">❤️</button>
+        <button class="emoji-btn" data-emoji="🔥" type="button">🔥</button>
+        <button class="emoji-btn" data-emoji="😍" type="button">😍</button>
+        <button class="emoji-btn" data-emoji="😂" type="button">😂</button>
+        <button class="emoji-btn" data-emoji="👍" type="button">👍</button>
+      </div>
+      <button id="storyNextBtn" class="btn btn-sm" type="button">След. →</button>
+    </div>
+  </div>
+
+  <!-- Fullscreen Photo Lightbox -->
+  <div id="lightboxOverlay" class="fullscreen-overlay hidden">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <span style="font-weight:700;">Просмотр медиа</span>
+      <div style="display:flex;gap:8px;">
+        <a id="lightboxDownloadLink" class="btn btn-sm" download target="_blank" rel="noopener noreferrer">⬇️ Скачать</a>
+        <button id="closeLightboxBtn" class="icon-btn" type="button">✕</button>
+      </div>
+    </div>
+    <div class="story-stage"><img id="lightboxImg" alt="Фото" /></div>
+  </div>
+
+  <!-- Flux Canvas Media / Story / Avatar / Sticker Editor Sheet -->
+  <div id="mediaEditorSheet" class="sheet-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="sheet" style="max-height:94dvh;">
+      <div class="sheet-head">
+        <h3 id="mediaEditorTitle" style="margin:0;font-size:17px;">Редактор flux</h3>
+        <button id="closeMediaEditorBtn" class="icon-btn" type="button">✕</button>
+      </div>
+      <div class="sheet-body">
+        <div class="editor-canvas-wrap"><canvas id="mediaEditorCanvas"></canvas></div>
+        <div id="editorFiltersRow" class="filter-row"></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;font-size:11.5px;">
+          <label>Яркость <input id="edBrightness" type="range" min="50" max="150" value="100" style="width:100%;" /></label>
+          <label>Контраст <input id="edContrast" type="range" min="50" max="160" value="100" style="width:100%;" /></label>
+          <label>Насыщ. <input id="edSaturation" type="range" min="0" max="180" value="100" style="width:100%;" /></label>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button id="edRotateBtn" class="btn btn-sm" type="button">↻ Повернуть</button>
+          <button id="edFlipBtn" class="btn btn-sm" type="button">⇄ Отразить</button>
+          <button id="edDrawToggleBtn" class="btn btn-sm" type="button">✏️ Кисть</button>
+          <button id="edUndoBtn" class="btn btn-sm" type="button">↩️ Отмена</button>
+        </div>
+        <input id="edTextOverlay" class="text-input" type="text" placeholder="Текст поверх изображения / стикера…" style="min-height:38px;font-size:13.5px;" />
+        <input id="edCaptionInput" class="text-input" type="text" placeholder="Подпись к отправке…" style="min-height:38px;font-size:13.5px;" />
+        <button id="edSubmitBtn" class="btn btn-primary" type="button">Отправить</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PIN Passcode Lock Overlay -->
+  <div id="pinLockOverlay" class="pin-overlay hidden">
+    <img src="/icons/icon-192.png" alt="flux" class="brand-icon" style="width:56px;height:56px;margin-bottom:10px;" />
+    <h2 id="pinTitle" style="margin:0;">Введите PIN-код</h2>
+    <div id="pinSubtitle" style="font-size:13px;color:var(--text-muted);margin-top:4px;">Доступ к мессенджеру flux</div>
+    <div id="pinDots" class="pin-dots">
+      <span class="pin-dot"></span><span class="pin-dot"></span><span class="pin-dot"></span><span class="pin-dot"></span>
+    </div>
+    <div id="pinKeypad" class="pin-grid"></div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

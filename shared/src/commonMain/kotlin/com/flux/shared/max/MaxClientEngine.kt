@@ -1747,6 +1747,17 @@ class MaxClientEngine {
         }
     }
 
+    fun resolveAlertDisplayTitle(chatId: Long, senderId: Long, fallbackSenderName: String): String {
+        val chat = _chats.value.firstOrNull { it.id == chatId }
+        val cleanChatTitle = chat?.title?.takeIf { it.isNotBlank() && !it.startsWith("Чат #") }
+        if (cleanChatTitle != null) return cleanChatTitle
+        val peerId = chat?.peerUserId ?: senderId.takeIf { it > 0L }
+        val user = peerId?.let { usersById[it] } ?: _contacts.value.firstOrNull { it.id == peerId }
+        val userName = user?.fullName?.takeIf { it.isNotBlank() }
+        if (userName != null) return userName
+        return fallbackSenderName.takeIf { it.isNotBlank() && it != "Пользователь" } ?: "Новое сообщение"
+    }
+
     private fun saveNotificationBaselines() {
         val seenEntries = lastSeenChatMsgId.entries.toList().takeLast(250)
         storage.putString(
@@ -3425,7 +3436,7 @@ class MaxClientEngine {
                 val chatLastMs = it.lastMessageTimestampMs.takeIf { ms -> ms > 0L }
                     ?: (it.lastMessageTimestampSec * 1000L)
                 val nextUnread = when {
-                    chatId == openChatId && !privacyGhostRead -> 0
+                    isAppInForeground && chatId == openChatId && !privacyGhostRead -> 0
                     !isPeerRead && unread != null -> unread.coerceAtLeast(0)
                     !isPeerRead && markMs > 0L && chatLastMs <= markMs -> 0
                     else -> it.unreadCount
@@ -3697,7 +3708,7 @@ class MaxClientEngine {
                     }
                     syncPinnedMessageInChat(chatId)
                 }
-                if (chatId == openChatId && !privacyGhostRead && rawChat.unreadCount > 0) {
+                if (isAppInForeground && chatId == openChatId && !privacyGhostRead && rawChat.unreadCount > 0) {
                     markChatRead(chatId)
                 }
             }
@@ -5631,7 +5642,7 @@ class MaxClientEngine {
             (chat.isLastOutgoing && peerMark > 0L && lastMsgMs > 0L && lastMsgMs <= peerMark)
         val withRead = if (resolvedLastRead != chat.isLastRead) chat.copy(isLastRead = resolvedLastRead) else chat
         if (privacyGhostRead) return withRead
-        if (withRead.id == openChatId) {
+        if (isAppInForeground && withRead.id == openChatId) {
             if (withRead.unreadCount > 0 && !isPostLoginQuietWindow()) {
                 val now = platformEpochMillis()
                 val lastTry = lastServerReadResyncMs[withRead.id] ?: 0L
@@ -20234,7 +20245,7 @@ class MaxClientEngine {
                 lastMessageId = if (msg.id > 0L) maxOf(existing.lastMessageId, msg.id) else existing.lastMessageId,
                 isLastOutgoing = msg.isOutgoing,
                 isLastRead = msg.isRead,
-                unreadCount = if (!msg.isOutgoing && (openChatId != chatId || privacyGhostRead)) existing.unreadCount + 1 else if (openChatId == chatId && !privacyGhostRead) 0 else existing.unreadCount,
+                unreadCount = if (!msg.isOutgoing && (!(isAppInForeground && openChatId == chatId) || privacyGhostRead)) existing.unreadCount + 1 else if (isAppInForeground && openChatId == chatId && !privacyGhostRead) 0 else existing.unreadCount,
                 orderScore = maxOf(existing.orderScore, msg.timestampSec)
             )
         } else {
@@ -20254,7 +20265,7 @@ class MaxClientEngine {
                 lastMessageTimestampSec = msg.timestampSec,
                 lastMessageTimestampMs = msgMs,
                 lastMessageId = msg.id.coerceAtLeast(0L),
-                unreadCount = if (msg.isOutgoing || (openChatId == chatId && !privacyGhostRead)) 0 else 1,
+                unreadCount = if (msg.isOutgoing || (isAppInForeground && openChatId == chatId && !privacyGhostRead)) 0 else 1,
                 isLastOutgoing = msg.isOutgoing,
                 orderScore = msg.timestampSec
             )

@@ -105,8 +105,17 @@ object FluxNotificationHelper {
         }
     }
 
+    private fun isDeviceUnlockedAndInteractive(context: Context): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+        val interactive = runCatching { pm?.isInteractive != false }.getOrDefault(true)
+        val locked = runCatching { km?.isKeyguardLocked == true }.getOrDefault(false)
+        return interactive && !locked
+    }
+
     suspend fun dispatchIncomingMessageAlert(app: FluxApp, msg: MaxMessage) {
-        if (app.isUiInForeground) return
+        // Only suppress system notification if UI is truly in foreground AND screen is unlocked & interactive.
+        if (app.isUiInForeground && isDeviceUnlockedAndInteractive(app)) return
         val dedupKey = if (msg.id != 0L) msg.id else (msg.chatId * 31L + msg.timestampSec)
         val shouldNotify = synchronized(notifiedMessageIds) {
             if (dedupKey in notifiedMessageIds) {
@@ -156,10 +165,15 @@ object FluxNotificationHelper {
         } else {
             "Новое сообщение"
         }
+        val resolvedTitle = app.maxEngine.resolveAlertDisplayTitle(
+            chatId = msg.chatId,
+            senderId = msg.senderId,
+            fallbackSenderName = msg.senderName
+        )
         showIncomingMessage(
             context = app.applicationContext,
             chatId = msg.chatId,
-            chatTitle = chat?.title ?: msg.senderName,
+            chatTitle = resolvedTitle,
             senderName = msg.senderName,
             messageText = previewText,
             isGroupOrChannel = isGroupOrChannel,
@@ -360,10 +374,24 @@ object FluxNotificationHelper {
 
         ensureChannels(context)
 
-        val channelId = when {
+        val preferredChannelId = when {
             playSound -> CHANNEL_MESSAGES
             vibrate -> CHANNEL_MESSAGES_VIBRATE
             else -> CHANNEL_MESSAGES_SILENT
+        }
+        val channelId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val mgr = context.getSystemService(NotificationManager::class.java)
+            val preferred = mgr?.getNotificationChannel(preferredChannelId)
+            if (preferred != null && preferred.importance == NotificationManager.IMPORTANCE_NONE) {
+                listOf(CHANNEL_MESSAGES, CHANNEL_MESSAGES_VIBRATE, CHANNEL_MESSAGES_SILENT)
+                    .firstOrNull { id ->
+                        (mgr.getNotificationChannel(id)?.importance ?: NotificationManager.IMPORTANCE_NONE) != NotificationManager.IMPORTANCE_NONE
+                    } ?: preferredChannelId
+            } else {
+                preferredChannelId
+            }
+        } else {
+            preferredChannelId
         }
 
         val openIntent = Intent(context, MainActivity::class.java).apply {

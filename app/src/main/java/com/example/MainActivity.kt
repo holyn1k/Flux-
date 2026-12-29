@@ -151,13 +151,41 @@ class MainActivity : ComponentActivity() {
     private var lifecycleResumeTick = mutableStateOf(0)
     private var lifecycleBackgroundTick = mutableStateOf(0)
 
+    private fun isActivityVisiblyInteractive(): Boolean {
+        val pm = getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+        val km = getSystemService(android.content.Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+        val interactive = runCatching { pm?.isInteractive != false }.getOrDefault(true)
+        val locked = runCatching { km?.isKeyguardLocked == true }.getOrDefault(false)
+        return interactive && !locked
+    }
+
     override fun onStart() {
         super.onStart()
+        val visiblyActive = isActivityVisiblyInteractive()
         (applicationContext as? FluxApp)?.let { fluxApp ->
-            fluxApp.isUiInForeground = true
-            fluxApp.maxEngine.setAppInForeground(true)
+            fluxApp.isUiInForeground = visiblyActive
+            fluxApp.maxEngine.setAppInForeground(visiblyActive)
         }
         lifecycleResumeTick.value++
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val visiblyActive = isActivityVisiblyInteractive()
+        (applicationContext as? FluxApp)?.let { fluxApp ->
+            fluxApp.isUiInForeground = visiblyActive
+            fluxApp.maxEngine.setAppInForeground(visiblyActive)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (!isActivityVisiblyInteractive()) {
+            (applicationContext as? FluxApp)?.let { fluxApp ->
+                fluxApp.isUiInForeground = false
+                fluxApp.maxEngine.setAppInForeground(false)
+            }
+        }
     }
 
     override fun onStop() {

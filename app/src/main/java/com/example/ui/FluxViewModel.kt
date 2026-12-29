@@ -382,52 +382,8 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-        viewModelScope.launch {
-            max.incomingMessageAlerts.collect { msg ->
-                val curPrefs = prefsRepo.preferencesFlow.first()
-                if (!curPrefs.notificationsMasterEnabled) return@collect
-                // Only skip posting here if UI is in foreground OR MaxBackgroundService is actually running
-                if (app.isUiInForeground || com.example.notifications.MaxBackgroundService.isRunning.value) return@collect
-                val chat = max.chats.value.firstOrNull { it.id == msg.chatId }
-                if (chat?.isMuted == true) return@collect
-                val isGroupOrChannel = chat?.kind == MaxChatKind.GROUP || chat?.kind == MaxChatKind.CHANNEL
-                val scopeEnabled = when (chat?.kind) {
-                    MaxChatKind.CHANNEL -> !curPrefs.notifChannelMuted
-                    MaxChatKind.GROUP -> !curPrefs.notifGroupMuted
-                    else -> !curPrefs.notifPrivateMuted
-                }
-                if (!scopeEnabled) return@collect
-                val showPreview = when (chat?.kind) {
-                    MaxChatKind.CHANNEL -> curPrefs.notifChannelPreview
-                    MaxChatKind.GROUP -> curPrefs.notifGroupPreview
-                    else -> curPrefs.notifPrivatePreview
-                }
-                val playSound = when (chat?.kind) {
-                    MaxChatKind.CHANNEL -> curPrefs.notifChannelSound
-                    MaxChatKind.GROUP -> curPrefs.notifGroupSound
-                    else -> curPrefs.notifPrivateSound
-                }
-                val vibrate = when (chat?.kind) {
-                    MaxChatKind.CHANNEL -> curPrefs.notifChannelVibrate
-                    MaxChatKind.GROUP -> curPrefs.notifGroupVibrate
-                    else -> curPrefs.notifPrivateVibrate
-                }
-                val rawNotificationText = com.flux.shared.max.MaxMappers.formatMessagePreview(msg)
-                    .ifBlank { "Новое сообщение" }
-                FluxNotificationHelper.showIncomingMessage(
-                    context = app,
-                    chatId = msg.chatId,
-                    chatTitle = chat?.title ?: msg.senderName,
-                    senderName = msg.senderName,
-                    messageText = if (showPreview) rawNotificationText else "Новое сообщение",
-                    isGroupOrChannel = isGroupOrChannel,
-                    hideLockScreenPreview = curPrefs.privacyLockScreenHidePreview,
-                    playSound = playSound,
-                    vibrate = vibrate,
-                    showBadge = curPrefs.notifBadgeCount
-                )
-            }
-        }
+        // Incoming message system notifications are dispatched centrally by FluxApp + MaxBackgroundService
+        // via FluxNotificationHelper.dispatchIncomingMessageAlert (deduplicated & lockscreen-aware).
         viewModelScope.launch {
             max.currentUser.collect { u ->
                 if (u != null) {
