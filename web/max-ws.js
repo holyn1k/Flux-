@@ -95,22 +95,33 @@ function generateDeviceId() {
 
 function buildWebHelloPayload(deviceId) {
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Moscow';
-  const dpr = Math.min(3, Math.max(1, Math.round(window.devicePixelRatio || 2)));
-  const screenStr = `${window.screen?.width || 390}x${window.screen?.height || 844} ${dpr}.0x`;
   return {
     userAgent: {
       deviceType: 'WEB',
       locale: 'ru',
       deviceLocale: 'ru',
-      osVersion: navigator.platform || 'iOS',
-      deviceName: 'flux Web PWA',
-      headerUserAgent: navigator.userAgent || 'Mozilla/5.0',
+      osVersion: 'Linux',
+      deviceName: 'Chrome',
+      headerUserAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36',
       appVersion: '26.28.0',
-      screen: screenStr,
+      screen: '1080x1920 1.0x',
       timezone: tz
     },
     deviceId
   };
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const str = String(reader.result || '');
+      const idx = str.indexOf(',');
+      resolve(idx >= 0 ? str.slice(idx + 1) : str);
+    };
+    reader.onerror = () => reject(new Error('Не удалось прочитать файл'));
+    reader.readAsDataURL(blob);
+  });
 }
 
 export function extractSafeUrl(url) {
@@ -202,15 +213,15 @@ export function extractAttachmentSummary(msgObj) {
   if (!parsed.length) return '';
   const first = parsed[0];
   switch (first.kind) {
-    case 'PHOTO': return '📷 Фото';
-    case 'VIDEO': return '🎬 Видео';
-    case 'AUDIO': return '🎙 Голосовое сообщение';
-    case 'STICKER': return '✨ Стикер';
-    case 'FILE': return `📎 ${first.name}`;
-    case 'POLL': return `📊 Опрос: ${first.question}`;
-    case 'CALL': return '📞 Звонок';
+    case 'PHOTO': return 'Фото';
+    case 'VIDEO': return 'Видео';
+    case 'AUDIO': return 'Голосовое сообщение';
+    case 'STICKER': return 'Стикер';
+    case 'FILE': return first.name;
+    case 'POLL': return `Опрос: ${first.question}`;
+    case 'CALL': return 'Звонок';
     case 'CONTROL': return 'Системное событие';
-    default: return '📎 Вложение';
+    default: return 'Вложение';
   }
 }
 
@@ -231,6 +242,8 @@ export function parseReactions(msgObj) {
 export class MaxWebSocketClient {
   constructor() {
     this.deviceId = generateDeviceId();
+    this.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Moscow';
+    this.transport = 'bridge'; // 'bridge' (Vercel /api/max-bridge with Origin: https://web.max.ru) | 'ws'
     this.ws = null;
     this.endpointIndex = 0;
     this.seq = 1;
@@ -241,9 +254,19 @@ export class MaxWebSocketClient {
     this.sessionToken = null;
     this.currentUser = null;
     this.pingTimer = null;
+    this.pollTimer = null;
+    this.pollInFlight = false;
     this.reconnectTimer = null;
     this.reconnectAttempt = 0;
     this.manualClose = false;
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && this.transport === 'bridge' && this.authenticated && !this.manualClose) {
+          this._pollBridgeOnce().catch(() => {});
+        }
+      });
+    }
   }
 
   on(event, handler) {
@@ -264,14 +287,129 @@ export class MaxWebSocketClient {
     this.sessionToken = token || null;
   }
 
+  async _bridgeFetch(body, timeoutMs = 18_000) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch('/api/max-bridge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: this.deviceId,
+          token: this.sessionToken || '',
+          timezone: this.timezone,
+          ...body
+        }),
+        signal: ctrl.signal
+      });
+      if (res.status === 404) {
+        const err = new Error('BRIDGE_UNAVAILABLE');
+        err.code = 'BRIDGE_UNAVAILABLE';
+        throw err;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `Ошибка сервера MAX (${res.status})`);
+      }
+      if (Array.isArray(data.pushes)) {
+        for (const p of data.pushes) {
+          if (p && typeof p === 'object') {
+            this.emit('push', { opcode: Number(p.opcode), payload: p.payload || {} });
+          }
+        }
+      }
+      return data;
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        throw new Error('Таймаут подключения к серверу MAX');
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async connect() {
     this.manualClose = false;
-    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
-      return;
-    }
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+    this.emit('status', { state: 'connecting', url: '/api/max-bridge' });
+
+    // Primary path: Vercel Serverless MAX Bridge (sends Origin: https://web.max.ru + IP fallback)
+    if (this.transport === 'bridge') {
+      try {
+        const res = await this._bridgeFetch({ action: 'ping' }, 18_000);
+        this.handshakeDone = true;
+        this.reconnectAttempt = 0;
+        this.emit('status', { state: 'connected', url: res.endpoint || 'ws-api.oneme.ru' });
+
+        if (this.sessionToken) {
+          if (res.loginPayload) {
+            this.authenticated = true;
+            const profileContact = res.loginPayload?.profile?.contact || res.loginPayload?.profile || null;
+            if (profileContact) this.currentUser = profileContact;
+            this.emit('login', res.loginPayload);
+            this._startBridgePoll();
+            return res.loginPayload;
+          }
+          const loginData = await this.loginWithToken(this.sessionToken);
+          this._startBridgePoll();
+          return loginData;
+        }
+        return { connected: true };
+      } catch (err) {
+        if (err?.code === 'BRIDGE_UNAVAILABLE') {
+          this.transport = 'ws';
+          return this._connectDirectWs();
+        }
+        this.handshakeDone = false;
+        this.authenticated = false;
+        this.emit('status', { state: 'disconnected' });
+        if (!this.manualClose) this.scheduleReconnect();
+        throw err;
+      }
+    }
+
+    return this._connectDirectWs();
+  }
+
+  _startBridgePoll() {
+    this._stopBridgePoll();
+    this.pollTimer = setInterval(() => {
+      if (this.manualClose || this.transport !== 'bridge' || !this.authenticated) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      this._pollBridgeOnce().catch(() => {});
+    }, 3000);
+  }
+
+  _stopBridgePoll() {
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+  }
+
+  async _pollBridgeOnce() {
+    if (this.pollInFlight || !this.sessionToken) return;
+    this.pollInFlight = true;
+    try {
+      const data = await this._bridgeFetch({ action: 'poll' }, 14_000);
+      if (data.loginPayload) {
+        this.emit('login', data.loginPayload);
+      }
+      this.emit('status', { state: this.authenticated ? 'connected' : 'disconnected' });
+    } catch {
+      // Transient poll error — keep UI steady, next poll retries automatically
+    } finally {
+      this.pollInFlight = false;
+    }
+  }
+
+  _connectDirectWs() {
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+      return Promise.resolve({ connected: true });
     }
     const url = MAX_WS_ENDPOINTS[this.endpointIndex % MAX_WS_ENDPOINTS.length];
     this.emit('status', { state: 'connecting', url });
@@ -357,6 +495,7 @@ export class MaxWebSocketClient {
   disconnect() {
     this.manualClose = true;
     this.stopPing();
+    this._stopBridgePoll();
     if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
     if (this.ws) { try { this.ws.close(); } catch { /* noop */ } this.ws = null; }
     this.handshakeDone = false;
@@ -366,7 +505,7 @@ export class MaxWebSocketClient {
   scheduleReconnect() {
     if (this.reconnectTimer) return;
     this.endpointIndex = (this.endpointIndex + 1) % MAX_WS_ENDPOINTS.length;
-    const delayMs = Math.min(25_000, 1500 * Math.pow(1.6, Math.min(this.reconnectAttempt, 6)));
+    const delayMs = Math.min(25_000, 1800 * Math.pow(1.6, Math.min(this.reconnectAttempt, 5)));
     this.reconnectAttempt++;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
@@ -395,7 +534,11 @@ export class MaxWebSocketClient {
     this.pending.clear();
   }
 
-  sendRequest(opcode, payload = {}, timeoutMs = 15_000) {
+  async sendRequest(opcode, payload = {}, timeoutMs = 15_000) {
+    if (this.transport === 'bridge') {
+      const res = await this._bridgeFetch({ action: 'rpc', opcode, payload, timeoutMs }, timeoutMs + 5000);
+      return res.payload || {};
+    }
     return new Promise((resolve, reject) => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
         reject(new Error('Нет активного соединения с MAX'));
@@ -418,6 +561,10 @@ export class MaxWebSocketClient {
   }
 
   async ensureConnected() {
+    if (this.transport === 'bridge') {
+      if (!this.handshakeDone) await this.connect();
+      return;
+    }
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.handshakeDone) {
       await this.connect();
     }
@@ -482,6 +629,7 @@ export class MaxWebSocketClient {
     const profileContact = payload?.profile?.contact || payload?.profile || null;
     if (profileContact) this.currentUser = profileContact;
     this.emit('login', payload);
+    if (this.transport === 'bridge') this._startBridgePoll();
     return payload;
   }
 
@@ -662,16 +810,32 @@ export class MaxWebSocketClient {
     });
   }
 
+  async _uploadViaBridgeOrDirect(uploadUrl, fieldName, blob, filename) {
+    if (this.transport === 'bridge') {
+      const base64Data = await blobToBase64(blob);
+      const res = await this._bridgeFetch({
+        action: 'upload',
+        uploadUrl,
+        fieldName,
+        filename,
+        mimeType: blob.type || 'application/octet-stream',
+        base64Data
+      }, 30_000);
+      return res.data || {};
+    }
+    const fd = new FormData();
+    fd.append(fieldName, blob, filename);
+    const upRes = await fetch(uploadUrl, { method: 'POST', body: fd });
+    if (!upRes.ok) throw new Error(`Ошибка загрузки (${upRes.status})`);
+    return upRes.json().catch(() => ({}));
+  }
+
   // ---- Media Upload & Playback & Transcription ----
   async uploadPhotoBlob(blob, filename = 'photo.jpg') {
     const init = await this.sendRequest(OP.PHOTO_UPLOAD, { count: 1 });
     const uploadUrl = extractSafeUrl(init?.url || '');
     if (!uploadUrl) throw new Error('MAX не вернул URL загрузки фото');
-    const fd = new FormData();
-    fd.append('data', blob, filename);
-    const upRes = await fetch(uploadUrl, { method: 'POST', body: fd });
-    if (!upRes.ok) throw new Error(`Ошибка загрузки фото (${upRes.status})`);
-    const json = await upRes.json();
+    const json = await this._uploadViaBridgeOrDirect(uploadUrl, 'data', blob, filename);
     const photos = json?.photos || {};
     const firstKey = Object.keys(photos)[0];
     const token = photos[firstKey]?.token || json?.token || '';
@@ -684,10 +848,7 @@ export class MaxWebSocketClient {
     const info = Array.isArray(init?.info) ? init.info[0] : init;
     const uploadUrl = extractSafeUrl(info?.url || '');
     if (!uploadUrl) throw new Error('MAX не вернул URL загрузки файла');
-    const fd = new FormData();
-    fd.append('file', blob, filename);
-    const upRes = await fetch(uploadUrl, { method: 'POST', body: fd });
-    if (!upRes.ok) throw new Error(`Ошибка загрузки файла (${upRes.status})`);
+    await this._uploadViaBridgeOrDirect(uploadUrl, 'file', blob, filename);
     return { fileId: info?.fileId || null, token: info?.token || null };
   }
 

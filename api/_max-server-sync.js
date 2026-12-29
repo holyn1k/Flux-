@@ -1,4 +1,4 @@
-import crypto from 'node:crypto';
+import { openMaxServerSession } from './_max-raw-ws.js';
 import {
   THREE_DAYS_MS,
   THREE_DAYS_SEC,
@@ -11,11 +11,6 @@ import {
   storeSetJson,
   storeSetRemove
 } from './_store.js';
-
-const WS_ENDPOINTS = [
-  'wss://ws-api.oneme.ru/websocket',
-  'wss://api.oneme.ru/websocket'
-];
 
 export const DELETED_INDEX_KEY = 'flux:deleted:accounts';
 export const SYNC_INDEX_KEY = 'flux:serversync:accounts';
@@ -37,12 +32,12 @@ function summarizeAttach(mObj) {
   if (!attaches.length) return '';
   const first = attaches[0] || {};
   const t = String(first._type || first.type || '').toUpperCase();
-  if (t.includes('PHOTO') || t.includes('IMAGE')) return '📷 Фото';
-  if (t.includes('VIDEO')) return '🎬 Видео';
-  if (t.includes('AUDIO') || t.includes('VOICE')) return '🎙 Голосовое';
-  if (t.includes('STICKER')) return '✨ Стикер';
-  if (t.includes('FILE')) return `📎 ${first.name || 'Файл'}`;
-  return '📎 Вложение';
+  if (t.includes('PHOTO') || t.includes('IMAGE')) return 'Фото';
+  if (t.includes('VIDEO')) return 'Видео';
+  if (t.includes('AUDIO') || t.includes('VOICE')) return 'Голосовое';
+  if (t.includes('STICKER')) return 'Стикер';
+  if (t.includes('FILE')) return String(first.name || 'Файл');
+  return 'Вложение';
 }
 
 function extractUserName(u) {
@@ -56,139 +51,16 @@ function extractUserName(u) {
 }
 
 async function openMaxSession(token, deviceId) {
-  let lastErr = null;
-  for (const url of WS_ENDPOINTS) {
-    try {
-      const conn = await connectSingleEndpoint(url, token, deviceId);
-      return conn;
-    } catch (err) {
-      lastErr = err;
-    }
-  }
-  throw lastErr || new Error('MAX WebSocket unreachable from server');
-}
-
-function connectSingleEndpoint(url, token, deviceId) {
-  return new Promise((resolve, reject) => {
-    if (typeof WebSocket === 'undefined') {
-      reject(new Error('Runtime WebSocket unavailable'));
-      return;
-    }
-    let seq = 1;
-    const pending = new Map();
-    const ws = new WebSocket(url);
-    let finished = false;
-
-    const sendReq = (opcode, payload, timeoutMs = 8000) => new Promise((res, rej) => {
-      if (ws.readyState !== 1) {
-        rej(new Error('Socket not open'));
-        return;
-      }
-      const id = seq++;
-      const timer = setTimeout(() => {
-        pending.delete(id);
-        rej(new Error(`Timeout op=${opcode}`));
-      }, timeoutMs);
-      pending.set(id, { res, rej, timer });
-      ws.send(JSON.stringify({ ver: 11, cmd: 0, seq: id, opcode, payload }));
-    });
-
-    const closeSafe = () => {
-      for (const [, p] of pending) {
-        clearTimeout(p.timer);
-        p.rej(new Error('Closed'));
-      }
-      pending.clear();
-      try { ws.close(); } catch { /* noop */ }
-    };
-
-    const connectTimer = setTimeout(() => {
-      if (!finished) {
-        finished = true;
-        closeSafe();
-        reject(new Error('Connect timeout'));
-      }
-    }, 9000);
-
-    ws.onopen = async () => {
-      try {
-        await sendReq(6, {
-          userAgent: {
-            deviceType: 'WEB',
-            locale: 'ru',
-            deviceLocale: 'ru',
-            osVersion: 'Linux',
-            deviceName: 'flux Cloud Sync',
-            headerUserAgent: 'Mozilla/5.0 (compatible; FluxSync/2.0)',
-            appVersion: '26.28.0',
-            screen: '1280x800 2.0x',
-            timezone: 'Europe/Moscow'
-          },
-          deviceId: deviceId || crypto.randomUUID()
-        });
-        const loginPayload = await sendReq(19, {
-          interactive: false,
-          token,
-          chatsSync: 0,
-          contactsSync: 0,
-          presenceSync: 0,
-          draftsSync: 0,
-          chatsCount: 30
-        }, 10000);
-        clearTimeout(connectTimer);
-        if (!finished) {
-          finished = true;
-          resolve({ sendReq, close: closeSafe, loginPayload });
-        }
-      } catch (err) {
-        clearTimeout(connectTimer);
-        if (!finished) {
-          finished = true;
-          closeSafe();
-          reject(err);
-        }
-      }
-    };
-
-    ws.onmessage = (ev) => {
-      let frame;
-      try {
-        frame = JSON.parse(String(ev.data || ''));
-      } catch {
-        return;
-      }
-      const cmd = Number(frame?.cmd);
-      const id = Number(frame?.seq);
-      if ((cmd === 1 || cmd === 3) && pending.has(id)) {
-        const entry = pending.get(id);
-        pending.delete(id);
-        clearTimeout(entry.timer);
-        const payload = frame.payload || {};
-        if (cmd === 3 || payload.error) {
-          entry.rej(new Error(String(payload.localizedMessage || payload.message || payload.error || 'MAX error')));
-        } else {
-          entry.res(payload);
-        }
-      }
-    };
-
-    ws.onerror = () => {
-      clearTimeout(connectTimer);
-      if (!finished) {
-        finished = true;
-        closeSafe();
-        reject(new Error('WebSocket error'));
-      }
-    };
-
-    ws.onclose = () => {
-      clearTimeout(connectTimer);
-      if (!finished) {
-        finished = true;
-        reject(new Error('WebSocket closed early'));
-      }
-    };
+  const session = await openMaxServerSession({
+    deviceId,
+    token,
+    interactive: false
   });
+  return {
+    sendReq: (op, payload, timeoutMs) => session.sendReq(op, payload, timeoutMs),
+    close: () => session.close(),
+    loginPayload: session.loginPayload || {}
+  };
 }
 
 /**

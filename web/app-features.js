@@ -4,13 +4,22 @@ import { MEDIA_FILTERS } from './media-editor.js';
 
 export const QUICK_REACTIONS = ['❤️', '👍', '🔥', '😂', '😮', '😢', '👎'];
 export const ACCENT_PRESETS = [
-  { id: 'indigo', label: 'Индиго', hex: '#6c7bff' },
-  { id: 'cyan', label: 'Неон', hex: '#06b6d4' },
-  { id: 'emerald', label: 'Изумруд', hex: '#10b981' },
-  { id: 'rose', label: 'Рубин', hex: '#f43f5e' },
-  { id: 'violet', label: 'Фиолет', hex: '#8b5cf6' },
-  { id: 'amber', label: 'Янтарь', hex: '#f59e0b' }
+  { id: 'flux_pastel', label: 'flux Пастель', hex: '#83C7E8', lightHex: '#1A73E8' },
+  { id: 'm3_expressive', label: 'M3 Expressive', hex: '#C5B8FF', lightHex: '#5B4BDB' },
+  { id: 'meadow_mint', label: 'Морской бриз', hex: '#82E2AE', lightHex: '#1E8E68' },
+  { id: 'sunset_peach', label: 'Персик', hex: '#F3A683', lightHex: '#D2623D' },
+  { id: 'lavender_sky', label: 'Лаванда', hex: '#ABA9FF', lightHex: '#5A58E8' },
+  { id: 'rose_quartz', label: 'Кварц', hex: '#F49AB9', lightHex: '#D0467A' }
 ];
+
+function isLightHex(hex) {
+  const clean = String(hex || '').replace('#', '');
+  if (clean.length !== 6) return false;
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  return (0.299 * r + 0.587 * g + 0.114 * b) > 0.56;
+}
 
 export function showToast(msg) {
   const el = document.getElementById('toast');
@@ -23,10 +32,23 @@ export function showToast(msg) {
 
 export function applyThemePrefs(prefs) {
   document.body.classList.remove('theme-oled', 'theme-light');
+  const isLight = prefs.theme === 'light';
   if (prefs.theme === 'oled') document.body.classList.add('theme-oled');
-  else if (prefs.theme === 'light') document.body.classList.add('theme-light');
-  document.documentElement.style.setProperty('--accent', prefs.accent || '#6c7bff');
+  else if (isLight) document.body.classList.add('theme-light');
+
+  const preset = ACCENT_PRESETS.find((p) => p.hex.toLowerCase() === String(prefs.accent || '').toLowerCase() || p.lightHex.toLowerCase() === String(prefs.accent || '').toLowerCase());
+  const primary = preset ? (isLight ? preset.lightHex : preset.hex) : (prefs.accent || (isLight ? '#1A73E8' : '#83C7E8'));
+  const onPrimary = isLightHex(primary) ? '#082947' : '#FFFFFF';
+  document.documentElement.style.setProperty('--primary', primary);
+  document.documentElement.style.setProperty('--accent', primary);
+  document.documentElement.style.setProperty('--on-primary', onPrimary);
+  document.documentElement.style.setProperty('--primary-container', isLight ? `color-mix(in srgb, ${primary} 15%, transparent)` : `color-mix(in srgb, ${primary} 22%, transparent)`);
   document.documentElement.style.setProperty('--msg-font-size', `${Number(prefs.fontSize) || 14.5}px`);
+
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) {
+    metaTheme.setAttribute('content', isLight ? '#EBEEF7' : (prefs.theme === 'oled' ? '#000000' : '#0F1218'));
+  }
 }
 
 export function openDynamicSheet(title, buildBodyFn) {
@@ -145,7 +167,7 @@ export function openAppearanceSheet(prefs, onSave) {
     tl.appendChild(ts);
     const tabs = document.createElement('div');
     tabs.className = 'platform-tabs';
-    for (const [id, label] of [['dark', 'Glass'], ['oled', 'OLED'], ['light', 'Светлая']]) {
+    for (const [id, label] of [['dark', 'Тёмная'], ['oled', 'OLED'], ['light', 'Светлая']]) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = `platform-tab${(prefs.theme || 'dark') === id ? ' active' : ''}`;
@@ -171,8 +193,9 @@ export function openAppearanceSheet(prefs, onSave) {
     for (const preset of ACCENT_PRESETS) {
       const s = document.createElement('button');
       s.type = 'button';
-      s.className = `swatch${(prefs.accent || '#6c7bff') === preset.hex ? ' active' : ''}`;
-      s.style.background = preset.hex;
+      const curAccent = String(prefs.accent || '#83C7E8').toLowerCase();
+      s.className = `swatch${curAccent === preset.hex.toLowerCase() || curAccent === preset.lightHex.toLowerCase() ? ' active' : ''}`;
+      s.style.background = prefs.theme === 'light' ? preset.lightHex : preset.hex;
       s.title = preset.label;
       s.addEventListener('click', () => {
         prefs.accent = preset.hex;

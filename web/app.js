@@ -155,7 +155,7 @@ async function initStandaloneMessenger() {
     editHistory: true,
     appBadge: true,
     theme: 'dark',
-    accent: '#6c7bff',
+    accent: '#83C7E8',
     fontSize: 14.5,
     pin: '',
     ...readJson(STORAGE.PREFS, {})
