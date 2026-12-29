@@ -4,28 +4,7 @@
   "buildCommand": "",
   "outputDirectory": "web",
   "cleanUrls": true,
-  "crons": [
-    {
-      "path": "/api/cron/cleanup-deleted",
-      "schedule": "0 3 * * *"
-    }
-  ],
   "headers": [
-    {
-      "source": "/sw.js",
-      "headers": [
-        { "key": "Service-Worker-Allowed", "value": "/" },
-        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" },
-        { "key": "Content-Type", "value": "application/javascript; charset=utf-8" }
-      ]
-    },
-    {
-      "source": "/manifest.webmanifest",
-      "headers": [
-        { "key": "Content-Type", "value": "application/manifest+json; charset=utf-8" },
-        { "key": "Cache-Control", "value": "public, max-age=3600" }
-      ]
-    },
     {
       "source": "/(.*)",
       "headers": [
@@ -35,7 +14,6 @@
     }
   ],
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/$1" },
-    { "source": "/((?!api/|icons/|sw\\.js|manifest\\.webmanifest|styles\\.css|app\\.js|app-features\\.js|max-ws\\.js|deleted-db\\.js|qr-gen\\.js|media-editor\\.js).*)", "destination": "/index.html" }
+    { "source": "/((?!icons/|styles\\.css).*)", "destination": "/index.html" }
   ]
 }
