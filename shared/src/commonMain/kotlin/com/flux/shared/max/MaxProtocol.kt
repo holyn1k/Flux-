@@ -418,7 +418,7 @@ object MaxOpcode {
     const val CHAT_PIN_SET_VISIBILITY = 86
     const val CHAT_PIN = CHAT_UPDATE // 55: MAX pins/unpins messages via CHAT_UPDATE (pinMessageId)
 
-    // Calls & Video (verified from Komet opcode_map)
+    // Calls & Video opcodes
     const val VIDEO_CHAT_START = 76
     const val VIDEO_CHAT_START_ACTIVE = 78
     const val VIDEO_CHAT_HISTORY = 79
@@ -492,7 +492,7 @@ object MaxOpcode {
     const val POLL_RETRACT = 307
     const val POLL_CANCEL_VOTE = 308
 
-    // Stories (verified from Komet opcode_map)
+    // Stories opcodes
     const val STORIES_LIST = 208
     const val STORIES_LIST_BY_OWNER = 209
     const val STORIES_GET_BY_OWNER = 210

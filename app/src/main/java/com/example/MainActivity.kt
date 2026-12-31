@@ -1127,6 +1127,12 @@ fun FluxRootApp(
                     val chat = liveChat ?: lastKnownChat
                     val msgs = activeMessages[chatId].orEmpty()
 
+                    val animojiIndex = remember(animojiSets) {
+                        com.example.ui.components.FluxAnimojiIndex.fromSets(animojiSets)
+                    }
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        com.example.ui.components.LocalFluxAnimojiIndex provides animojiIndex
+                    ) {
                     ChatDetailScreen(
                         chatId = chatId,
                         chat = chat,
@@ -1308,6 +1314,7 @@ fun FluxRootApp(
                         onRetryFailedMessage = { cid, mid -> viewModel.retryFailedMessage(cid, mid) },
                         onCancelFailedMessage = { cid, mid -> viewModel.cancelFailedMessage(cid, mid) }
                     )
+                    }
                 }
 
                 composable(

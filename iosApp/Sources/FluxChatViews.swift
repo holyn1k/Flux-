@@ -36,8 +36,7 @@ struct ChatDetailScreen: View {
     @AppStorage("flux_bubble_radius") private var bubbleRadius: Double = 20
     @AppStorage("flux_glass_header") private var glassHeader: Bool = true
     @AppStorage("flux_anim_speed") private var animSpeed: String = "slow"
-    @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "modern"
-    @AppStorage("flux_glass_interface") private var glassInterfaceEnabled: Bool = false
+    @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "new"
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
@@ -2274,16 +2273,25 @@ private struct MessageBubble: View {
         )
     }
 
-    @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "modern"
-    @AppStorage("flux_glass_interface") private var glassInterfaceEnabled: Bool = false
+    @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "new"
     @AppStorage("flux_ultra_optimization") private var ultraOptimization: Bool = false
 
-    private var isGlassDesign: Bool {
-        !ultraOptimization && (glassInterfaceEnabled || chatDesignStyle == "glass")
+    private var isNewDesign: Bool {
+        FluxDesignHelper.isNewDesign(chatDesignStyle)
+    }
+
+    private var jumboEmojis: [String]? {
+        guard !msg.isSticker, !msg.isVideo, !msg.isVideoNote, !msg.isAudio,
+              msg.photoUrl == nil, msg.photoLocalPath == nil,
+              msg.mediaItems.isEmpty, msg.replySnippet == nil,
+              !msg.isDeletedByPeer, msg.entities.isEmpty else {
+            return nil
+        }
+        return FluxDesignHelper.extractJumboEmojis(msg.text)
     }
 
     private var effectiveBubbleRadius: Double {
-        cornerRadius
+        isNewDesign ? max(18, min(24, cornerRadius)) : cornerRadius
     }
 
     private var bubbleBorderColor: Color {
@@ -2293,38 +2301,34 @@ private struct MessageBubble: View {
         if !isFramelessMedia && msg.isDeletedByPeer {
             return Color.red.opacity(0.50)
         }
-        if !isFramelessMedia && isGlassDesign {
-            return msg.isOutgoing ? Color.white.opacity(0.32) : Color.white.opacity(0.55)
-        }
         return Color.clear
     }
 
     private var bubbleBorderWidth: CGFloat {
         if !isFramelessMedia && (msg.isFailed || msg.isDeletedByPeer) { return 1.2 }
-        if !isFramelessMedia && isGlassDesign { return 1.0 }
         return 0
     }
 
     private var bubbleShadowColor: Color {
-        if isFramelessMedia || ultraOptimization { return Color.clear }
+        if isFramelessMedia || ultraOptimization || isNewDesign || jumboEmojis != nil { return Color.clear }
         return Color.black.opacity(msg.isOutgoing ? 0.14 : 0.06)
     }
 
     private var bubbleShadowRadius: CGFloat {
-        (isFramelessMedia || ultraOptimization) ? 0 : 7
+        (isFramelessMedia || ultraOptimization || isNewDesign || jumboEmojis != nil) ? 0 : 7
     }
 
     private var bubbleShadowY: CGFloat {
-        (isFramelessMedia || ultraOptimization) ? 0 : 3
+        (isFramelessMedia || ultraOptimization || isNewDesign || jumboEmojis != nil) ? 0 : 3
     }
 
     private var bubbleBackground: AnyShapeStyle {
+        if jumboEmojis != nil {
+            return AnyShapeStyle(Color.clear)
+        }
         if msg.isOutgoing {
-            if ultraOptimization {
-                return AnyShapeStyle(palette.outgoingBubble)
-            }
-            if isGlassDesign {
-                return AnyShapeStyle(palette.outgoingBubble.opacity(0.72))
+            if ultraOptimization || isNewDesign {
+                return AnyShapeStyle(palette.primary)
             }
             return AnyShapeStyle(
                 LinearGradient(
@@ -2334,9 +2338,6 @@ private struct MessageBubble: View {
                 )
             )
         } else {
-            if isGlassDesign {
-                return AnyShapeStyle(.ultraThinMaterial)
-            }
             return AnyShapeStyle(palette.incomingBubble)
         }
     }
@@ -2651,6 +2652,14 @@ private struct MessageBubble: View {
         let scaledSize = max(13, min(24, 16.0 * fontScale))
         if let gifUrl = FluxGifProtocol.shared.extractGifUrl(text: msg.text) {
             FluxGifBubbleView(urlString: gifUrl)
+        } else if let emojis = jumboEmojis {
+            let glyphSize: CGFloat = emojis.count == 1 ? 62 : (emojis.count == 2 ? 48 : 40)
+            HStack(spacing: 4) {
+                ForEach(Array(emojis.enumerated()), id: \.offset) { _, em in
+                    FluxAnimatedEmojiView(emoji: em, size: glyphSize)
+                }
+            }
+            .padding(.vertical, 2)
         } else {
             let hasSpoiler = msg.entities.contains { $0.kind == .spoiler } || msg.text.contains("||")
             Text(
@@ -2678,12 +2687,16 @@ private struct MessageBubble: View {
                 Button {
                     onReaction(r.emoji)
                 } label: {
-                    Text("\(r.emoji) \(r.count)")
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(r.isChosen ? Color.white.opacity(0.28) : Color.primary.opacity(0.08), in: Capsule())
+                    HStack(spacing: 4) {
+                        FluxAnimatedEmojiView(emoji: r.emoji, size: 17)
+                        Text("\(r.count)")
+                            .font(.caption2.bold())
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(r.isChosen ? Color.white.opacity(0.28) : Color.primary.opacity(0.08), in: Capsule())
                 }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -4292,12 +4305,12 @@ private struct EmojiQuickPickerSheet: View {
 
             if activeTab == 0 {
                 ScrollView {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 8), spacing: 12) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 6), spacing: 12) {
                         ForEach(emojis, id: \.self) { emoji in
                             Button {
                                 onSelectEmoji(emoji)
                             } label: {
-                                Text(emoji).font(.title)
+                                FluxAnimatedEmojiView(emoji: emoji, size: 36)
                             }
                             .buttonStyle(.plain)
                         }

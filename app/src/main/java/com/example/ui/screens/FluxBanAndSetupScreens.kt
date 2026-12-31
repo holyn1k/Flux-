@@ -319,7 +319,7 @@ fun FluxBannedScreen(
 /**
  * Mandatory post-login onboarding setup wizard (unskippable):
  *  Step 0: Notifications & Background Sync
- *  Step 1: Chat Design (Обычный / Новый дизайн / Стеклянный) with live preview
+ *  Step 1: Chat Design (Новый / Старый) with live preview
  *  Step 2: Navigation Style (С полоской / Без полоски (снизу)) with visual preview
  */
 @Composable
@@ -451,7 +451,7 @@ fun PostLoginSetupWizardScreen(
                         )
                         else -> SetupNavigationStep(
                             selectedNavStyle = currentNavStyle,
-                            isGlass = currentDesign == ChatDesignStyle.GLASS,
+                            isNewDesign = currentDesign == ChatDesignStyle.NEW,
                             onSelectNavStyle = onSelectNavStyle
                         )
                     }
@@ -661,14 +661,14 @@ private fun SetupDesignStep(
         // Live interactive chat preview card
         DesignMiniPreviewCard(design = selectedDesign)
 
-        // 2 design buttons: Обычный | Стеклянный
+        // 2 design buttons: Новый | Старый
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             listOf(
-                Triple(ChatDesignStyle.MODERN, "Обычный", "Чистый стиль Flux"),
-                Triple(ChatDesignStyle.GLASS, "Стеклянный", "Лёгкое стекло")
+                Triple(ChatDesignStyle.NEW, "Новый", "Основной стиль flux"),
+                Triple(ChatDesignStyle.OLD, "Старый", "Классический стиль")
             ).forEach { (style, title, subtitle) ->
                 val isSelected = selectedDesign == style
                 val borderColor by animateColorAsState(
@@ -692,8 +692,8 @@ private fun SetupDesignStep(
                     ) {
                         Icon(
                             imageVector = when (style) {
-                                ChatDesignStyle.MODERN -> Icons.Rounded.CheckCircle
-                                ChatDesignStyle.GLASS -> Icons.Rounded.AutoAwesome
+                                ChatDesignStyle.NEW -> Icons.Rounded.AutoAwesome
+                                ChatDesignStyle.OLD -> Icons.Rounded.CheckCircle
                             },
                             contentDescription = title,
                             tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -725,39 +725,41 @@ private fun SetupDesignStep(
 fun DesignMiniPreviewCard(design: ChatDesignStyle) {
     val fluxColors = LocalFluxColors.current
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.45f
+    val isNew = design == ChatDesignStyle.NEW
+    val primary = MaterialTheme.colorScheme.primary
     val bgBrush = when (design) {
-        ChatDesignStyle.GLASS -> Brush.linearGradient(
-            if (isDark) listOf(Color(0xFF131B2E), Color(0xFF1D1730), Color(0xFF10222E))
-            else listOf(Color(0xFFDCEBFF), Color(0xFFECE2FF), Color(0xFFD9F3F7))
+        ChatDesignStyle.NEW -> Brush.verticalGradient(
+            if (isDark) listOf(Color(0xFF0E1016), Color(0xFF12151E))
+            else listOf(Color(0xFFF5F7FB), Color(0xFFEEF2F8))
         )
-        ChatDesignStyle.MODERN -> Brush.verticalGradient(
+        ChatDesignStyle.OLD -> Brush.verticalGradient(
             if (isDark) listOf(Color(0xFF11161F), Color(0xFF151C28))
             else listOf(Color(0xFFEAF2FA), Color(0xFFF3F7FC))
         )
     }
 
     val headerColor = when (design) {
-        ChatDesignStyle.GLASS -> if (isDark) Color.White.copy(alpha = 0.11f) else Color.White.copy(alpha = 0.65f)
-        ChatDesignStyle.MODERN -> MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
+        ChatDesignStyle.NEW -> MaterialTheme.colorScheme.surfaceContainerHigh
+        ChatDesignStyle.OLD -> MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
     }
 
     val inBubbleColor = when (design) {
-        ChatDesignStyle.GLASS -> if (isDark) Color.White.copy(alpha = 0.13f) else Color.White.copy(alpha = 0.72f)
-        ChatDesignStyle.MODERN -> if (isDark) Color(0xFF202938) else Color.White
+        ChatDesignStyle.NEW -> MaterialTheme.colorScheme.surfaceContainerHigh
+        ChatDesignStyle.OLD -> if (isDark) Color(0xFF202938) else Color.White
     }
 
     val outBubbleColor = when (design) {
-        ChatDesignStyle.GLASS -> MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.42f else 0.24f)
-        ChatDesignStyle.MODERN -> if (isDark) MaterialTheme.colorScheme.primary.copy(alpha = 0.36f) else Color(0xFFD7ECFF)
+        ChatDesignStyle.NEW -> primary
+        ChatDesignStyle.OLD -> if (isDark) primary.copy(alpha = 0.36f) else Color(0xFFD7ECFF)
     }
-
-    val glassBorder = if (design == ChatDesignStyle.GLASS) {
-        BorderStroke(0.85.dp, Color.White.copy(alpha = if (isDark) 0.24f else 0.75f))
-    } else null
+    val outBubbleTextColor = when (design) {
+        ChatDesignStyle.NEW -> MaterialTheme.colorScheme.onPrimary
+        ChatDesignStyle.OLD -> MaterialTheme.colorScheme.onSurface
+    }
 
     Surface(
         shape = RoundedCornerShape(24.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -769,9 +771,8 @@ fun DesignMiniPreviewCard(design: ChatDesignStyle) {
         ) {
             // Preview header
             Surface(
-                shape = if (design == ChatDesignStyle.GLASS) RoundedCornerShape(18.dp) else RoundedCornerShape(14.dp),
+                shape = if (isNew) RoundedCornerShape(18.dp) else RoundedCornerShape(14.dp),
                 color = headerColor,
-                border = glassBorder,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -783,10 +784,17 @@ fun DesignMiniPreviewCard(design: ChatDesignStyle) {
                         modifier = Modifier
                             .size(30.dp)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                            .background(
+                                if (isNew) com.example.ui.components.fluxAvatarGradientBrush("Алексей")
+                                else Brush.linearGradient(listOf(primary.copy(alpha = 0.25f), primary.copy(alpha = 0.25f)))
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("А", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                        Text(
+                            "А",
+                            fontWeight = FontWeight.Bold,
+                            color = if (isNew) Color.White else primary
+                        )
                     }
                     Column {
                         Text("Алексей", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
@@ -798,17 +806,16 @@ fun DesignMiniPreviewCard(design: ChatDesignStyle) {
             // Incoming bubble
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
                 Surface(
-                    shape = if (design == ChatDesignStyle.MODERN) {
-                        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 5.dp)
+                    shape = if (isNew) {
+                        RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 6.dp)
                     } else {
-                        RoundedCornerShape(18.dp)
+                        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 5.dp)
                     },
-                    color = inBubbleColor,
-                    border = glassBorder
+                    color = inBubbleColor
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                         Text(
-                            text = "Привет! Как тебе новый интерфейс?",
+                            text = "Привет! Как тебе новый дизайн?",
                             style = MaterialTheme.typography.bodySmall
                         )
                         Text(
@@ -825,13 +832,12 @@ fun DesignMiniPreviewCard(design: ChatDesignStyle) {
             // Outgoing bubble
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Surface(
-                    shape = if (design == ChatDesignStyle.MODERN) {
-                        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 5.dp)
+                    shape = if (isNew) {
+                        RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
                     } else {
-                        RoundedCornerShape(18.dp)
+                        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 5.dp)
                     },
-                    color = outBubbleColor,
-                    border = glassBorder
+                    color = outBubbleColor
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -840,7 +846,8 @@ fun DesignMiniPreviewCard(design: ChatDesignStyle) {
                     ) {
                         Text(
                             text = "Очень плавно и красиво ✨",
-                            style = MaterialTheme.typography.bodySmall
+                            style = MaterialTheme.typography.bodySmall,
+                            color = outBubbleTextColor
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -850,14 +857,22 @@ fun DesignMiniPreviewCard(design: ChatDesignStyle) {
                                 text = "12:42",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontSize = 10.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (isNew) outBubbleTextColor.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Icon(
-                                imageVector = Icons.Rounded.DoneAll,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(13.dp)
-                            )
+                            if (isNew) {
+                                com.example.ui.components.FluxStatusTicks(
+                                    isRead = true,
+                                    tint = outBubbleTextColor,
+                                    size = 12.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.DoneAll,
+                                    contentDescription = null,
+                                    tint = primary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -867,7 +882,6 @@ fun DesignMiniPreviewCard(design: ChatDesignStyle) {
             Surface(
                 shape = CircleShape,
                 color = headerColor,
-                border = glassBorder,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(34.dp)
@@ -892,7 +906,7 @@ fun DesignMiniPreviewCard(design: ChatDesignStyle) {
 @Composable
 private fun SetupNavigationStep(
     selectedNavStyle: NavigationBarStyle,
-    isGlass: Boolean,
+    isNewDesign: Boolean,
     onSelectNavStyle: (NavigationBarStyle) -> Unit
 ) {
     Column(
@@ -924,7 +938,7 @@ private fun SetupNavigationStep(
                 subtitle = "Боковая полоса Flux",
                 selected = selectedNavStyle == NavigationBarStyle.RAIL,
                 isBottomBar = false,
-                isGlass = isGlass,
+                isNewDesign = isNewDesign,
                 testTag = "setup_nav_rail",
                 onClick = { onSelectNavStyle(NavigationBarStyle.RAIL) },
                 modifier = Modifier.weight(1f)
@@ -934,7 +948,7 @@ private fun SetupNavigationStep(
                 subtitle = "Нижний ползунок",
                 selected = selectedNavStyle == NavigationBarStyle.BOTTOM_BAR,
                 isBottomBar = true,
-                isGlass = isGlass,
+                isNewDesign = isNewDesign,
                 testTag = "setup_nav_bottom",
                 onClick = { onSelectNavStyle(NavigationBarStyle.BOTTOM_BAR) },
                 modifier = Modifier.weight(1f)
@@ -949,7 +963,7 @@ private fun NavStylePreviewOptionCard(
     subtitle: String,
     selected: Boolean,
     isBottomBar: Boolean,
-    isGlass: Boolean,
+    isNewDesign: Boolean,
     testTag: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -1035,9 +1049,8 @@ private fun NavStylePreviewOptionCard(
                         }
                         Surface(
                             shape = CircleShape,
-                            color = if (isGlass) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                            color = if (isNewDesign) MaterialTheme.colorScheme.surfaceContainerHigh
                             else MaterialTheme.colorScheme.primaryContainer,
-                            border = if (isGlass) BorderStroke(0.75.dp, Color.White.copy(alpha = 0.55f)) else null,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(24.dp)
@@ -1098,30 +1111,27 @@ fun FluxBottomNavigationPill(
 ) {
     val visual = LocalFluxVisualConfig.current
     val haptic = LocalHapticFeedback.current
-    val isGlass = visual.isGlassActive
+    val isNew = visual.isNewDesign
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.45f
 
     val containerColor = when {
-        isGlass && isDark -> Color(0xFF141B29).copy(alpha = 0.88f)
-        isGlass -> Color(0xFFFFFFFF).copy(alpha = 0.88f)
+        isNew -> MaterialTheme.colorScheme.surfaceContainerHigh
         isDark -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
         else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.98f)
     }
-    val borderStroke = if (isGlass) {
-        BorderStroke(1.dp, Color.White.copy(alpha = if (isDark) 0.24f else 0.85f))
+    val borderStroke = if (isNew) {
+        BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.28f else 0.42f))
     } else {
         BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.6f))
     }
     val thumbColor = when {
-        isGlass && isDark -> MaterialTheme.colorScheme.primary.copy(alpha = 0.34f)
-        isGlass -> MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+        isNew -> MaterialTheme.colorScheme.primary
         isDark -> MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
         else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f)
     }
-    val thumbBorder = BorderStroke(
+    val thumbBorder = if (isNew) null else BorderStroke(
         1.dp,
-        if (isGlass) Color.White.copy(alpha = if (isDark) 0.34f else 0.9f)
-        else MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.45f else 0.25f)
+        MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.45f else 0.25f)
     )
 
     val items = remember {
@@ -1131,12 +1141,20 @@ fun FluxBottomNavigationPill(
             Triple(2, "Настройки", FluxIcons.Settings)
         )
     }
+    val lottieAssets = remember {
+        listOf(
+            "lottie/ic_chat.json",
+            "lottie/ic_contacts.json",
+            "lottie/ic_settings.json"
+        )
+    }
 
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
     var lastHapticIdx by remember { mutableIntStateOf(0) }
     var trackWidthPx by remember { mutableIntStateOf(0) }
     val currentOnSelect by rememberUpdatedState(onSelectPage)
+    val playTriggers = remember { androidx.compose.runtime.mutableStateListOf(0, 0, 0) }
 
     // Only recomposes tab labels/icons when crossing a tab midpoint (1-2x per swipe, NOT 120fps)
     val highlightedPage by remember(pagerState) {
@@ -1150,8 +1168,14 @@ fun FluxBottomNavigationPill(
         }
     }
 
-    val activeTint = MaterialTheme.colorScheme.primary
-    val inactiveTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f)
+    LaunchedEffect(highlightedPage) {
+        if (highlightedPage in playTriggers.indices) {
+            playTriggers[highlightedPage] = playTriggers[highlightedPage] + 1
+        }
+    }
+
+    val activeTint = if (isNew) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
+    val inactiveTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.84f)
 
     Box(
         modifier = modifier
@@ -1164,11 +1188,11 @@ fun FluxBottomNavigationPill(
             shape = CircleShape,
             color = containerColor,
             border = borderStroke,
-            shadowElevation = if (visual.isUltraLite) 0.dp else 4.dp,
+            shadowElevation = if (visual.isUltraLite) 0.dp else if (isNew) 6.dp else 4.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 396.dp)
-                .height(64.dp)
+                .height(if (isNew) 68.dp else 64.dp)
                 .testTag("flux_bottom_nav_pill")
         ) {
             Box(
@@ -1264,18 +1288,27 @@ fun FluxBottomNavigationPill(
                                 verticalArrangement = Arrangement.Center
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    val resolvedIcon = if (idx == 0 && selected) FluxIcons.ChatBubbleFilled else icon
-                                    Icon(
-                                        imageVector = resolvedIcon,
-                                        contentDescription = label,
-                                        tint = contentColor,
-                                        modifier = Modifier.size(if (selected) 23.dp else 22.dp)
-                                    )
+                                    if (isNew && !visual.isUltraLite) {
+                                        com.example.ui.components.FluxAnimatedLottieIcon(
+                                            assetPath = lottieAssets[idx],
+                                            tint = contentColor,
+                                            playTrigger = playTriggers[idx],
+                                            size = if (selected) 24.dp else 22.dp
+                                        )
+                                    } else {
+                                        val resolvedIcon = if (idx == 0 && selected) FluxIcons.ChatBubbleFilled else icon
+                                        Icon(
+                                            imageVector = resolvedIcon,
+                                            contentDescription = label,
+                                            tint = contentColor,
+                                            modifier = Modifier.size(if (selected) 23.dp else 22.dp)
+                                        )
+                                    }
                                     if (idx == 0 && unreadCount > 0) {
                                         Surface(
                                             shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            border = BorderStroke(1.5.dp, containerColor.copy(alpha = 0.95f)),
+                                            color = if (isNew && selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                                            border = BorderStroke(1.5.dp, if (isNew && selected) MaterialTheme.colorScheme.primary else containerColor.copy(alpha = 0.95f)),
                                             modifier = Modifier
                                                 .align(Alignment.TopEnd)
                                                 .offset(x = 9.dp, y = (-5).dp)
@@ -1291,7 +1324,7 @@ fun FluxBottomNavigationPill(
                                                     fontSize = 9.sp,
                                                     lineHeight = 10.sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onPrimary,
+                                                    color = if (isNew && selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onPrimary,
                                                     maxLines = 1,
                                                     softWrap = false
                                                 )

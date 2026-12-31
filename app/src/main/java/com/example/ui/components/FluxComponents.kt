@@ -259,6 +259,45 @@ fun FluxWallpaperBackground(modifier: Modifier = Modifier) {
 
     val lowPerf = visualConfig.lowPerformanceMode
     val ultraLite = visualConfig.isUltraLite
+    val newBgColor = MaterialTheme.colorScheme.background
+    val primaryGlow = MaterialTheme.colorScheme.primary
+    if (visualConfig.isNewDesign && !visualConfig.customColorsEnabled) {
+        if (ultraLite || lowPerf) {
+            Box(
+                modifier = modifier
+                    .fillMaxSize()
+                    .background(newBgColor)
+            )
+        } else {
+            Box(
+                modifier = modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val w = size.width
+                        val h = size.height
+                        if (w <= 0f || h <= 0f) {
+                            onDrawBehind { }
+                        } else {
+                            val topGlowCenter = Offset(w * 0.22f, h * 0.12f)
+                            val topGlowRadius = (w * 0.85f).coerceAtLeast(1f)
+                            val topGlow = Brush.radialGradient(
+                                colors = listOf(
+                                    primaryGlow.copy(alpha = if (dark) 0.08f else 0.06f),
+                                    Color.Transparent
+                                ),
+                                center = topGlowCenter,
+                                radius = topGlowRadius
+                            )
+                            onDrawBehind {
+                                drawRect(color = newBgColor)
+                                drawCircle(brush = topGlow, radius = topGlowRadius, center = topGlowCenter)
+                            }
+                        }
+                    }
+            )
+        }
+        return
+    }
     if (ultraLite) {
         Box(
             modifier = modifier
@@ -329,6 +368,33 @@ fun FluxPastelBanner(
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.45f
     val glassEnabled = visualConfig.effectiveGlassHeader
     val expressive = visualConfig.material3Expressive && !visualConfig.isUltraLite
+    if (visualConfig.isNewDesign) {
+        val newHeaderBg = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+        val newLineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (dark) 0.32f else 0.50f)
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .clipToBounds()
+                .drawWithCache {
+                    val w = size.width
+                    val h = size.height
+                    val lineY = h - 0.6.dp.toPx()
+                    val strokePx = 0.75.dp.toPx()
+                    onDrawBehind {
+                        drawRect(color = newHeaderBg)
+                        drawLine(
+                            color = newLineColor,
+                            start = Offset(0f, lineY),
+                            end = Offset(w, lineY),
+                            strokeWidth = strokePx
+                        )
+                    }
+                }
+        ) {
+            content()
+        }
+        return
+    }
 
     Box(
         modifier = modifier
@@ -543,12 +609,16 @@ fun FluxAvatar(
                 listOf(Color(0xFF4CA8F5), Color(0xFF2481CC))
             )
         }
-        val baseModifier = if (isSavedMessages) {
-            ringModifier
+        val isNewDesign = LocalFluxVisualConfig.current.isNewDesign
+        val gradientBrush = remember(title) { fluxAvatarGradientBrush(title) }
+        val baseModifier = when {
+            isSavedMessages -> ringModifier
                 .clip(CircleShape)
                 .background(savedTelegramBlueBrush)
-        } else {
-            ringModifier
+            isNewDesign -> ringModifier
+                .clip(CircleShape)
+                .background(gradientBrush)
+            else -> ringModifier
                 .clip(CircleShape)
                 .background(fallbackBg)
         }

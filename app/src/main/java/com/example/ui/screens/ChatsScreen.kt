@@ -1150,7 +1150,7 @@ fun ChatsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(
-                            if (visual.isGlassActive) Color.Transparent
+                            if (visual.isNewDesign) MaterialTheme.colorScheme.background.copy(alpha = 0.96f)
                             else MaterialTheme.colorScheme.background.copy(alpha = 0.94f)
                         )
                         .then(
@@ -1687,24 +1687,27 @@ private fun ChatRowItem(
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.45f
     var menuExpanded by remember { mutableStateOf(false) }
 
-    val rowSurfaceColor = if (visual.isGlassActive) {
-        if (isDark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.68f)
+    val rowSurfaceColor = if (visual.isNewDesign) {
+        MaterialTheme.colorScheme.surfaceContainerLow
     } else {
         MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
     }
-    val rowBorderColor = if (visual.isGlassActive) {
-        Color.White.copy(alpha = if (isDark) 0.18f else 0.72f)
+    val rowBorderColor = if (visual.isNewDesign) {
+        Color.Transparent
     } else {
         MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
     }
 
     Box(
-        modifier = modifier.padding(horizontal = 10.dp, vertical = if (compactMode) 2.5.dp else 4.dp)
+        modifier = modifier.padding(
+            horizontal = if (visual.isNewDesign) 12.dp else 10.dp,
+            vertical = if (compactMode) 2.5.dp else if (visual.isNewDesign) 3.dp else 4.dp
+        )
     ) {
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(if (visual.isNewDesign) 20.dp else 18.dp),
             color = rowSurfaceColor,
-            border = BorderStroke(0.8.dp, rowBorderColor),
+            border = if (visual.isNewDesign) null else BorderStroke(0.8.dp, rowBorderColor),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(

@@ -1317,7 +1317,7 @@ actual suspend fun platformHttpUpload(
                 if (bestFallback == null) bestFallback = raw ?: rawNoRange ?: rawMime ?: mp1 ?: mp2
             } else {
                 // vu.mycdn.me / vu.okcdn.ru (voice, video notes, videos):
-                // raw binary with Content-Range FIRST (matching Komet/kolibri), then raw with mimeType, then multipart
+                // raw binary with Content-Range FIRST, then raw with mimeType, then multipart
                 val raw = tryRawBinary(client, contentTypeOverride = "application/octet-stream", includeContentRange = true)
                 if (isUploadBodyValid(raw, expectPhotoToken = false)) {
                     if (boundNet != null) MaxNetworkRouter.markWorkingDirectNetwork(boundNet)

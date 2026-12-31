@@ -1377,7 +1377,7 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
                 downloadToTarget(source)?.let { return@withContext it }
             }
 
-            // If direct URL was empty or expired (403/404), resolve fresh URL via Komet AUDIO_PLAY (301)
+            // If direct URL was empty or expired (403/404), resolve fresh URL via AUDIO_PLAY (301)
             val located = max.messagesByChat.value.entries.firstNotNullOfOrNull { (cid, msgs) ->
                 msgs.firstOrNull { it.id == messageId }?.let { cid to it }
             }

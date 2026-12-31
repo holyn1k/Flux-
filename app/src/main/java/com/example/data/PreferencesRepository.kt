@@ -39,8 +39,8 @@ data class UserAppPreferences(
     val animationsEnabled: Boolean = true,
     val animationSpeed: AnimationSpeedMode = AnimationSpeedMode.SLOW_SMOOTH,
     val glassHeaderEnabled: Boolean = true,
-    val chatDesignStyle: ChatDesignStyle = ChatDesignStyle.MODERN,
-    val navigationBarStyle: NavigationBarStyle = NavigationBarStyle.RAIL,
+    val chatDesignStyle: ChatDesignStyle = ChatDesignStyle.NEW,
+    val navigationBarStyle: NavigationBarStyle = NavigationBarStyle.BOTTOM_BAR,
     val glassInterfaceEnabled: Boolean = false,
     val postLoginSetupCompleted: Boolean = false,
     val backgroundSyncEnabled: Boolean = true,
@@ -237,13 +237,15 @@ class PreferencesRepository(private val context: Context) {
             AnimationSpeedMode.entries.firstOrNull { it.id == id }
         } ?: AnimationSpeedMode.SLOW_SMOOTH
 
-        val chatDesign = prefs[Keys.CHAT_DESIGN_STYLE]?.let { id ->
-            ChatDesignStyle.entries.firstOrNull { it.id == id }
-        } ?: ChatDesignStyle.MODERN
+        val chatDesign = when (prefs[Keys.CHAT_DESIGN_STYLE]) {
+            ChatDesignStyle.OLD.id, "modern" -> ChatDesignStyle.OLD
+            ChatDesignStyle.NEW.id, "glass", null -> ChatDesignStyle.NEW
+            else -> ChatDesignStyle.NEW
+        }
 
         val navStyle = prefs[Keys.NAV_BAR_STYLE]?.let { id ->
             NavigationBarStyle.entries.firstOrNull { it.id == id }
-        } ?: NavigationBarStyle.RAIL
+        } ?: NavigationBarStyle.BOTTOM_BAR
 
         UserAppPreferences(
             acceptedTerms = prefs[Keys.ACCEPTED_TERMS] ?: false,
@@ -257,7 +259,7 @@ class PreferencesRepository(private val context: Context) {
             glassHeaderEnabled = prefs[Keys.GLASS_HEADER_ENABLED] ?: true,
             chatDesignStyle = chatDesign,
             navigationBarStyle = navStyle,
-            glassInterfaceEnabled = prefs[Keys.GLASS_INTERFACE_ENABLED] ?: (chatDesign == ChatDesignStyle.GLASS),
+            glassInterfaceEnabled = false,
             postLoginSetupCompleted = prefs[Keys.POST_LOGIN_SETUP_DONE] ?: false,
             backgroundSyncEnabled = prefs[Keys.BACKGROUND_SYNC_ENABLED] ?: true,
             showBackgroundNotification = prefs[Keys.SHOW_BG_NOTIFICATION] ?: true,
@@ -361,18 +363,14 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setChatDesignStyle(style: ChatDesignStyle) {
         context.fluxDataStore.edit {
             it[Keys.CHAT_DESIGN_STYLE] = style.id
-            it[Keys.GLASS_INTERFACE_ENABLED] = (style == ChatDesignStyle.GLASS)
+            it[Keys.GLASS_INTERFACE_ENABLED] = false
         }
     }
 
     suspend fun setGlassInterfaceEnabled(enabled: Boolean) {
         context.fluxDataStore.edit {
-            it[Keys.GLASS_INTERFACE_ENABLED] = enabled
-            if (enabled) {
-                it[Keys.CHAT_DESIGN_STYLE] = ChatDesignStyle.GLASS.id
-            } else if (it[Keys.CHAT_DESIGN_STYLE] == ChatDesignStyle.GLASS.id) {
-                it[Keys.CHAT_DESIGN_STYLE] = ChatDesignStyle.MODERN.id
-            }
+            it[Keys.GLASS_INTERFACE_ENABLED] = false
+            it[Keys.CHAT_DESIGN_STYLE] = if (enabled) ChatDesignStyle.NEW.id else ChatDesignStyle.OLD.id
         }
     }
 

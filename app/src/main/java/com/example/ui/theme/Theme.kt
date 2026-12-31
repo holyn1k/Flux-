@@ -61,8 +61,8 @@ val FluxExpressiveShapes = Shapes(
 )
 
 enum class ChatDesignStyle(val id: String, val label: String) {
-    MODERN("modern", "Обычный"),
-    GLASS("glass", "Стеклянный")
+    NEW("new", "Новый"),
+    OLD("old", "Старый")
 }
 
 enum class NavigationBarStyle(val id: String, val label: String) {
@@ -77,7 +77,7 @@ data class FluxVisualConfig(
     val compactMode: Boolean = false,
     val animationsEnabled: Boolean = true,
     val glassHeaderEnabled: Boolean = true,
-    val chatDesignStyle: ChatDesignStyle = ChatDesignStyle.MODERN,
+    val chatDesignStyle: ChatDesignStyle = ChatDesignStyle.NEW,
     val glassInterfaceEnabled: Boolean = false,
     val animationSpeed: AnimationSpeedMode = AnimationSpeedMode.SLOW_SMOOTH,
     val material3Expressive: Boolean = false,
@@ -92,8 +92,8 @@ data class FluxVisualConfig(
 ) {
     val isUltraLite: Boolean
         get() = ultraOptimizationEnabled
-    val isGlassActive: Boolean
-        get() = !ultraOptimizationEnabled && (glassInterfaceEnabled || chatDesignStyle == ChatDesignStyle.GLASS)
+    val isNewDesign: Boolean
+        get() = chatDesignStyle == ChatDesignStyle.NEW
     val effectiveGlassHeader: Boolean
         get() = !ultraOptimizationEnabled && glassHeaderEnabled
     val effectiveAnimationSpeed: AnimationSpeedMode
@@ -122,6 +122,20 @@ enum class ThemeMode {
 private fun contrastingTextFor(bg: Color): Color =
     if (bg.luminance() > 0.54f) Color(0xFF121722) else Color(0xFFFFFFFF)
 
+/**
+ * Alpha-composites this accent color at [amount] over [base] to build rich tonal surfaces
+ * matching the new Flux design system.
+ */
+fun Color.blendOver(base: Color, amount: Float): Color {
+    val a = amount.coerceIn(0f, 1f)
+    return Color(
+        red = base.red * (1f - a) + this.red * a,
+        green = base.green * (1f - a) + this.green * a,
+        blue = base.blue * (1f - a) + this.blue * a,
+        alpha = 1f
+    )
+}
+
 @Composable
 fun FluxTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -135,6 +149,7 @@ fun FluxTheme(
         ThemeMode.DARK -> true
     }
 
+    val isNewDesign = visualConfig.isNewDesign
     val isExpressive = visualConfig.material3Expressive || accentPreset == FluxAccentPreset.M3_EXPRESSIVE
     val customPrimary = if (visualConfig.customColorsEnabled) {
         visualConfig.customPrimaryHex?.let { Color(it.toInt()) }
@@ -142,17 +157,26 @@ fun FluxTheme(
 
     val effectivePrimary = customPrimary ?: if (darkTheme) accentPreset.primaryDark else accentPreset.primaryLight
     val effectiveOnPrimary = contrastingTextFor(effectivePrimary)
-    val effectivePrimaryContainer = if (darkTheme) {
+    val effectivePrimaryContainer = if (isNewDesign) {
+        if (darkTheme) effectivePrimary.blendOver(Color(0xFF12121C), 0.30f)
+        else effectivePrimary.blendOver(Color(0xFFFFFFFF), 0.16f)
+    } else if (darkTheme) {
         effectivePrimary.copy(alpha = 0.24f)
     } else if (isExpressive) {
         effectivePrimary.copy(alpha = 0.16f)
     } else {
         effectivePrimary.copy(alpha = 0.14f)
     }
-    val effectiveOnPrimaryContainer = if (darkTheme) Color(0xFFEDF4FF) else Color(0xFF102444)
+    val effectiveOnPrimaryContainer = if (isNewDesign) {
+        if (darkTheme) effectivePrimary.blendOver(Color(0xFFFFFFFF), 0.24f)
+        else effectivePrimary.blendOver(Color(0xFF0A0D18), 0.45f)
+    } else {
+        if (darkTheme) Color(0xFFEDF4FF) else Color(0xFF102444)
+    }
 
     val colorScheme = remember(
         darkTheme,
+        isNewDesign,
         accentPreset,
         isExpressive,
         effectivePrimary,
@@ -160,7 +184,75 @@ fun FluxTheme(
         effectivePrimaryContainer,
         effectiveOnPrimaryContainer
     ) {
-        if (darkTheme) {
+        if (isNewDesign) {
+            if (darkTheme) {
+                val baseBg = effectivePrimary.blendOver(Color(0xFF0D0D14), 0.05f)
+                val surfLow = effectivePrimary.blendOver(Color(0xFF13131E), 0.06f)
+                val surfContainer = effectivePrimary.blendOver(Color(0xFF171723), 0.07f)
+                val surfHigh = effectivePrimary.blendOver(Color(0xFF1A1A26), 0.08f)
+                val surfHighest = effectivePrimary.blendOver(Color(0xFF262636), 0.12f)
+                darkColorScheme(
+                    primary = effectivePrimary,
+                    onPrimary = effectiveOnPrimary,
+                    primaryContainer = effectivePrimaryContainer,
+                    onPrimaryContainer = effectiveOnPrimaryContainer,
+                    secondary = accentPreset.secondaryDark,
+                    onSecondary = FluxDarkOnSecondary,
+                    secondaryContainer = effectivePrimary.blendOver(Color(0xFF1B1E2E), 0.18f),
+                    onSecondaryContainer = Color(0xFFE4E7F5),
+                    tertiary = if (isExpressive) Color(0xFFFFB4DC) else FluxDarkTertiary,
+                    onTertiary = FluxDarkOnTertiary,
+                    tertiaryContainer = if (isExpressive) Color(0xFF472546) else FluxDarkTertiaryContainer,
+                    onTertiaryContainer = FluxDarkOnTertiaryContainer,
+                    background = baseBg,
+                    onBackground = Color(0xFFF0F2FA),
+                    surface = baseBg,
+                    onSurface = Color(0xFFF0F2FA),
+                    surfaceVariant = surfHighest,
+                    onSurfaceVariant = Color(0xFFA0A6BD),
+                    surfaceContainerLowest = Color(0xFF090910),
+                    surfaceContainerLow = surfLow,
+                    surfaceContainer = surfContainer,
+                    surfaceContainerHigh = surfHigh,
+                    surfaceContainerHighest = surfHighest,
+                    outline = Color(0xFF393B4E),
+                    outlineVariant = Color(0xFF272939)
+                )
+            } else {
+                val baseBg = effectivePrimary.blendOver(Color(0xFFF5F5FA), 0.06f)
+                val surfLow = effectivePrimary.blendOver(Color(0xFFF0F0F7), 0.06f)
+                val surfContainer = effectivePrimary.blendOver(Color(0xFFECECF4), 0.07f)
+                val surfHigh = effectivePrimary.blendOver(Color(0xFFEAEAF2), 0.08f)
+                val surfHighest = effectivePrimary.blendOver(Color(0xFFDEDEE8), 0.11f)
+                lightColorScheme(
+                    primary = effectivePrimary,
+                    onPrimary = effectiveOnPrimary,
+                    primaryContainer = effectivePrimaryContainer,
+                    onPrimaryContainer = effectiveOnPrimaryContainer,
+                    secondary = accentPreset.secondaryLight,
+                    onSecondary = FluxLightOnSecondary,
+                    secondaryContainer = effectivePrimary.blendOver(Color(0xFFEAEBF5), 0.12f),
+                    onSecondaryContainer = Color(0xFF161A2A),
+                    tertiary = if (isExpressive) Color(0xFFA03D8C) else FluxLightTertiary,
+                    onTertiary = FluxLightOnTertiary,
+                    tertiaryContainer = if (isExpressive) Color(0xFFFFE1F4) else FluxLightTertiaryContainer,
+                    onTertiaryContainer = FluxLightOnTertiaryContainer,
+                    background = baseBg,
+                    onBackground = Color(0xFF11131E),
+                    surface = baseBg,
+                    onSurface = Color(0xFF11131E),
+                    surfaceVariant = surfHighest,
+                    onSurfaceVariant = Color(0xFF565B70),
+                    surfaceContainerLowest = Color(0xFFFFFFFF),
+                    surfaceContainerLow = surfLow,
+                    surfaceContainer = surfContainer,
+                    surfaceContainerHigh = surfHigh,
+                    surfaceContainerHighest = surfHighest,
+                    outline = Color(0xFFBEC1D4),
+                    outlineVariant = Color(0xFFD5D7E6)
+                )
+            }
+        } else if (darkTheme) {
             darkColorScheme(
                 primary = effectivePrimary,
                 onPrimary = effectiveOnPrimary,
@@ -207,12 +299,18 @@ fun FluxTheme(
         }
     }
 
-    val defaultOutBubble = if (darkTheme) {
+    val defaultOutBubble = if (isNewDesign) {
+        if (darkTheme) effectivePrimary.blendOver(Color(0xFF151824), 0.34f)
+        else effectivePrimary
+    } else if (darkTheme) {
         if (isExpressive) Color(0xFF2B2752) else Color(0xFF1F3854)
     } else {
         if (isExpressive) Color(0xFFE2DBFF) else Color(0xFFD3E9FF)
     }
-    val defaultInBubble = if (darkTheme) {
+    val defaultInBubble = if (isNewDesign) {
+        if (darkTheme) effectivePrimary.blendOver(Color(0xFF1A1A26), 0.08f)
+        else Color(0xFFFFFFFF)
+    } else if (darkTheme) {
         if (isExpressive) Color(0xFF1F1E2F) else Color(0xFF1E232D)
     } else {
         Color(0xFFFFFFFF)
@@ -228,6 +326,7 @@ fun FluxTheme(
 
     val extendedColors = remember(
         darkTheme,
+        isNewDesign,
         accentPreset,
         outBubble,
         inBubble,
@@ -256,7 +355,7 @@ fun FluxTheme(
         MaterialTheme(
             colorScheme = colorScheme,
             typography = FluxTypography,
-            shapes = if (isExpressive) FluxExpressiveShapes else FluxShapes,
+            shapes = if (isExpressive || isNewDesign) FluxExpressiveShapes else FluxShapes,
             content = content
         )
     }

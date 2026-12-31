@@ -1456,7 +1456,7 @@ object MaxMappers {
                         val pct = if (total > 0) ((opt.votes * 100) / total).coerceIn(0, 100) else 0
                         opt.copy(percent = pct)
                     }
-                    // MAX poll settings bitmask (verified against Komet):
+                    // MAX poll settings bitmask:
                     // bit 0 (1) = multiple choice, bit 2 (4) = anonymous
                     val settingsFlags = obj.intOrNull("settings") ?: 0
                     val isMulti = obj.boolOrNull("multiple")
@@ -1878,7 +1878,7 @@ object MaxMappers {
             ?: mediaObj?.obj("video")
             ?: firstAttach?.obj("video")
         val mediaType = (mediaObj?.str("_type") ?: mediaObj?.str("type") ?: "").uppercase()
-        val mediaFromKometObj = when (mediaType) {
+        val mediaFromPayloadObj = when (mediaType) {
             "PHOTO" -> mediaObj?.str("photoUrl")
                 ?: mediaObj?.str("baseUrl")
                 ?: mediaObj?.str("baseRawUrl")
@@ -1906,7 +1906,7 @@ object MaxMappers {
                 ?: mediaObj?.str("url")
                 ?: mediaObj?.str("previewUrl")
         }
-        val mediaUrl = mediaFromKometObj
+        val mediaUrl = mediaFromPayloadObj
             ?: obj.str("url")
             ?: obj.str("mediaUrl")
             ?: obj.str("photoUrl")

@@ -687,7 +687,7 @@ struct FluxRemoteImageView: View {
     }
 }
 
-// MARK: - Voice Message Player (AVAudioPlayer + AVPlayer Fallback + Komet AUDIO_PLAY 301 Resolution)
+// MARK: - Voice Message Player (AVAudioPlayer + AVPlayer Fallback + AUDIO_PLAY 301 Resolution)
 
 @MainActor
 final class FluxVoicePlayerManager: NSObject, ObservableObject, AVAudioPlayerDelegate {
@@ -933,7 +933,7 @@ final class FluxVoicePlayerManager: NSObject, ObservableObject, AVAudioPlayerDel
                     return downloaded
                 }
             }
-            // Resolve fresh audio URL via Komet AUDIO_PLAY (301) / FILE_DOWNLOAD_URL (88) / VIDEO_PLAY_URL (83)
+            // Resolve fresh audio URL via AUDIO_PLAY (301) / FILE_DOWNLOAD_URL (88) / VIDEO_PLAY_URL (83)
             if let fresh = await maxClient.resolveAudioUrl(
                 chatId: msg.chatId,
                 messageId: msg.id,

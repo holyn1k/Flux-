@@ -14,7 +14,7 @@ struct FluxRootView: View {
     @AppStorage("flux_accepted_terms") private var acceptedTerms: Bool = false
     @AppStorage("flux_ios_bg_agreement_v11") private var acceptedBgAgreement: Bool = false
     @AppStorage("flux_v12_setup_completed") private var postLoginSetupCompleted: Bool = false
-    @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "modern"
+    @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "new"
     @AppStorage("flux_nav_bar_style") private var navBarStyle: String = "bottom_bar"
     @AppStorage("flux_m3_expressive") private var m3Expressive: Bool = false
     @AppStorage("flux_anim_speed") private var animSpeed: String = "slow"
@@ -990,6 +990,7 @@ private struct FluxEdgeRailView: View {
 private struct FluxFloatingPillTabBar: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("flux_theme_mode") private var themeMode: String = "system"
+    @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "new"
     @Namespace private var pillNamespace
 
     @Binding var selectedTab: Int
@@ -999,24 +1000,25 @@ private struct FluxFloatingPillTabBar: View {
 
     var body: some View {
         let dark = (themeMode == "dark") || (themeMode != "light" && colorScheme == .dark)
-        let activeColor = dark
-            ? Color(red: 0.54, green: 0.78, blue: 0.94)
-            : palette.primary
+        let isNew = FluxDesignHelper.isNewDesign(chatDesignStyle)
+        let activeColor: Color = isNew
+            ? .white
+            : (dark ? Color(red: 0.54, green: 0.78, blue: 0.94) : palette.primary)
         let inactiveColor = dark
-            ? Color(red: 0.56, green: 0.62, blue: 0.72)
+            ? Color(red: 0.58, green: 0.64, blue: 0.74)
             : Color.secondary
-        let outerFill = dark
-            ? Color(red: 0.085, green: 0.115, blue: 0.165).opacity(0.92)
-            : Color(.systemBackground).opacity(0.88)
+        let outerFill: Color = isNew
+            ? FluxDesignHelper.tonalSurface(primary: palette.primary, dark: dark, level: 2)
+            : (dark ? Color(red: 0.085, green: 0.115, blue: 0.165).opacity(0.92) : Color(.systemBackground).opacity(0.88))
         let outerStroke = dark
-            ? Color.white.opacity(0.20)
-            : Color.black.opacity(0.10)
-        let activePillFill = dark
-            ? Color(red: 0.25, green: 0.39, blue: 0.49).opacity(0.62)
-            : palette.primary.opacity(0.16)
-        let activePillStroke = dark
-            ? Color.white.opacity(0.32)
-            : palette.primary.opacity(0.40)
+            ? Color.white.opacity(isNew ? 0.10 : 0.20)
+            : Color.black.opacity(isNew ? 0.06 : 0.10)
+        let activePillFill: Color = isNew
+            ? palette.primary
+            : (dark ? Color(red: 0.25, green: 0.39, blue: 0.49).opacity(0.62) : palette.primary.opacity(0.16))
+        let activePillStroke: Color = isNew
+            ? Color.clear
+            : (dark ? Color.white.opacity(0.32) : palette.primary.opacity(0.40))
 
         HStack(spacing: 4) {
             pillTabItem(
@@ -1055,12 +1057,18 @@ private struct FluxFloatingPillTabBar: View {
         }
         .padding(5)
         .background {
-            Capsule(style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(Capsule(style: .continuous).fill(outerFill))
-                .overlay(Capsule(style: .continuous).strokeBorder(outerStroke, lineWidth: 1))
+            if isNew {
+                Capsule(style: .continuous)
+                    .fill(outerFill)
+                    .overlay(Capsule(style: .continuous).strokeBorder(outerStroke, lineWidth: 0.8))
+            } else {
+                Capsule(style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .overlay(Capsule(style: .continuous).fill(outerFill))
+                    .overlay(Capsule(style: .continuous).strokeBorder(outerStroke, lineWidth: 1))
+            }
         }
-        .shadow(color: Color.black.opacity(dark ? 0.38 : 0.14), radius: 16, x: 0, y: 6)
+        .shadow(color: Color.black.opacity(dark ? 0.36 : 0.12), radius: isNew ? 14 : 16, x: 0, y: 5)
         .padding(.horizontal, 16)
         .padding(.top, 4)
         .padding(.bottom, 6)
@@ -1200,7 +1208,7 @@ private struct MainShellScreen: View {
                     }
                     .tabViewStyle(.page(indexDisplayMode: .never))
                 } else if bottomBarVariant == "pill" {
-                    // Android-style floating glass capsule pill bottom bar (3 tabs: Чаты, Контакты, Настройки)
+                    // Floating pill bottom bar (3 tabs: Чаты, Контакты, Настройки)
                     Group {
                         switch pillTab {
                         case 1:
@@ -1331,8 +1339,7 @@ private struct ChatsTabView: View {
     @EnvironmentObject private var maxClient: FluxMaxClient
     @AppStorage("flux_compact_mode") private var compactMode: Bool = false
     @AppStorage("flux_glass_header") private var glassHeader: Bool = true
-    @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "modern"
-    @AppStorage("flux_glass_interface") private var glassInterfaceEnabled: Bool = false
+    @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "new"
     @AppStorage("flux_wallpaper_id") private var wallpaperId: String = "pastel_breeze"
     let strings: FluxStrings
     let palette: FluxPalette
@@ -1378,9 +1385,9 @@ private struct ChatsTabView: View {
     }
 
     var body: some View {
-        let isGlassMode = glassInterfaceEnabled || chatDesignStyle == "glass"
+        let isNewDesign = FluxDesignHelper.isNewDesign(chatDesignStyle)
         ZStack {
-            if isGlassMode {
+            if isNewDesign {
                 FluxWallpaperBackground(wallpaperId: wallpaperId, palette: palette)
             } else {
                 Color(.systemGroupedBackground).ignoresSafeArea()
@@ -3185,8 +3192,7 @@ private struct FluxAppearanceSettingsView: View {
     @AppStorage("flux_glass_header") private var glassHeader: Bool = true
     @AppStorage("flux_m3_expressive") private var m3Expressive: Bool = false
     @AppStorage("flux_anim_speed") private var animSpeed: String = "slow"
-    @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "modern"
-    @AppStorage("flux_glass_interface") private var glassInterfaceEnabled: Bool = false
+    @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "new"
     @AppStorage("flux_nav_bar_style") private var navBarStyle: String = "bottom_bar"
     @AppStorage("flux_bottom_bar_variant") private var bottomBarVariant: String = "pill"
     @AppStorage("flux_custom_colors_enabled") private var customColorsEnabled: Bool = false
@@ -3216,8 +3222,8 @@ private struct FluxAppearanceSettingsView: View {
                             .font(.subheadline.bold())
                         Text(
                             langCode == "ru"
-                                ? "Отключает стекло, градиенты, тени, анимации и авто-воспроизведение стикеров для максимальной скорости"
-                                : "Disables glass, gradients, shadows, animations and sticker auto-play for maximum speed"
+                                ? "Отключает градиенты, тени, анимации и авто-воспроизведение стикеров для максимальной скорости"
+                                : "Disables gradients, shadows, animations and sticker auto-play for maximum speed"
                         )
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -3229,39 +3235,32 @@ private struct FluxAppearanceSettingsView: View {
             }
 
             Section {
-                let isGlassPreview = !ultraOptimization && (glassInterfaceEnabled || chatDesignStyle == "glass")
+                let isNewPreview = FluxDesignHelper.isNewDesign(chatDesignStyle)
                 let previewRadius: CGFloat = bubbleRadius
                 VStack(spacing: 8) {
                     HStack {
-                        Text("Привет! Обновлённый Flux просто космос")
+                        Text("Привет! Обновлённый flux просто космос")
                             .font(.caption)
                             .foregroundStyle(.primary)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
-                            .background {
-                                if isGlassPreview {
-                                    RoundedRectangle(cornerRadius: previewRadius, style: .continuous)
-                                        .fill(.ultraThinMaterial)
-                                        .overlay(RoundedRectangle(cornerRadius: previewRadius, style: .continuous).strokeBorder(Color.white.opacity(0.45), lineWidth: 1))
-                                } else {
-                                    RoundedRectangle(cornerRadius: previewRadius, style: .continuous)
-                                        .fill(palette.incomingBubble)
-                                }
-                            }
+                            .background(
+                                RoundedRectangle(cornerRadius: previewRadius, style: .continuous)
+                                    .fill(palette.incomingBubble)
+                            )
                         Spacer()
                     }
                     HStack {
                         Spacer()
-                        Text("flux • \(isGlassPreview ? "Стеклянный" : "Обычный") ✨")
+                        Text("flux • \(isNewPreview ? "Новый" : "Старый") ✨")
                             .font(.subheadline)
                             .foregroundStyle(.white)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 9)
                             .background {
-                                if isGlassPreview {
+                                if isNewPreview {
                                     RoundedRectangle(cornerRadius: previewRadius, style: .continuous)
-                                        .fill(palette.outgoingBubble.opacity(0.72))
-                                        .overlay(RoundedRectangle(cornerRadius: previewRadius, style: .continuous).strokeBorder(Color.white.opacity(0.35), lineWidth: 1))
+                                        .fill(palette.primary)
                                 } else {
                                     RoundedRectangle(cornerRadius: previewRadius, style: .continuous)
                                         .fill(
@@ -3330,24 +3329,19 @@ private struct FluxAppearanceSettingsView: View {
             }
 
             Section("Дизайн и навигация") {
-                Toggle(
-                    "Стеклянный интерфейс",
-                    isOn: Binding(
-                        get: { glassInterfaceEnabled || chatDesignStyle == "glass" },
-                        set: { enabled in
-                            glassInterfaceEnabled = enabled
-                            chatDesignStyle = enabled ? "glass" : "modern"
-                        }
+                Picker(
+                    "Дизайн приложения",
+                    selection: Binding(
+                        get: { FluxDesignHelper.normalizedStyle(chatDesignStyle) },
+                        set: { chatDesignStyle = $0 }
                     )
-                )
-                .tint(palette.primary)
+                ) {
+                    Text("Новый").tag("new")
+                    Text("Старый").tag("old")
+                }
+                .pickerStyle(.segmented)
                 .onAppear {
-                    if chatDesignStyle == "classic" {
-                        chatDesignStyle = "modern"
-                    }
-                    let synced = glassInterfaceEnabled || chatDesignStyle == "glass"
-                    glassInterfaceEnabled = synced
-                    chatDesignStyle = synced ? "glass" : "modern"
+                    chatDesignStyle = FluxDesignHelper.normalizedStyle(chatDesignStyle)
                 }
 
                 Picker("Панель навигации", selection: $navBarStyle) {
@@ -4055,16 +4049,17 @@ private struct FluxIosPostLoginSetupWizard: View {
                     .tint(palette.primary)
                 }
             } else if step == 1 {
+                let isNewSel = FluxDesignHelper.isNewDesign(selectedDesign)
                 VStack(spacing: 14) {
-                    Text("Выберите дизайн чатов")
+                    Text("Выберите дизайн")
                         .font(.title2.bold())
                     VStack(spacing: 8) {
                         HStack {
-                            Text("Привет! Обновлённый Flux!")
+                            Text("Привет! Обновлённый flux!")
                                 .font(.caption)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
-                                .background(palette.incomingBubble, in: RoundedRectangle(cornerRadius: selectedDesign == "modern" ? 16 : 20))
+                                .background(palette.incomingBubble, in: RoundedRectangle(cornerRadius: isNewSel ? 20 : 16))
                             Spacer()
                         }
                         HStack {
@@ -4075,8 +4070,8 @@ private struct FluxIosPostLoginSetupWizard: View {
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
                                 .background(
-                                    selectedDesign == "glass" ? palette.primary.opacity(0.76) : palette.primary,
-                                    in: RoundedRectangle(cornerRadius: selectedDesign == "modern" ? 16 : 20)
+                                    palette.primary,
+                                    in: RoundedRectangle(cornerRadius: isNewSel ? 20 : 16)
                                 )
                         }
                     }
@@ -4085,7 +4080,8 @@ private struct FluxIosPostLoginSetupWizard: View {
                     .padding(.horizontal, 20)
 
                     HStack(spacing: 10) {
-                        ForEach([("modern", "Обычный"), ("glass", "Стеклянный")], id: \.0) { id, title in
+                        ForEach([("new", "Новый"), ("old", "Старый")], id: \.0) { id, title in
+                            let sel = FluxDesignHelper.normalizedStyle(selectedDesign) == id
                             Button {
                                 selectedDesign = id
                             } label: {
@@ -4094,10 +4090,10 @@ private struct FluxIosPostLoginSetupWizard: View {
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 10)
                                     .background(
-                                        selectedDesign == id ? palette.primary : Color(.secondarySystemBackground),
+                                        sel ? palette.primary : Color(.secondarySystemBackground),
                                         in: RoundedRectangle(cornerRadius: 12)
                                     )
-                                    .foregroundStyle(selectedDesign == id ? .white : .primary)
+                                    .foregroundStyle(sel ? .white : .primary)
                             }
                         }
                     }
@@ -4184,7 +4180,7 @@ private struct FluxIosAboutChangelogView: View {
                 Label("Центр «Разрешения» для быстрого запроса камеры, микрофона и др.", systemImage: "checkmark.shield")
                 Label("Убрана зеркальность фронтальной камеры в кружках и видеозвонках", systemImage: "video")
                 Label("Исправлена отправка фото, сохранение удалённых сообщений и форматирование текста", systemImage: "sparkles")
-                Label("Единый переключатель стеклянного интерфейса + глубокая оптимизация", systemImage: "paintbrush")
+                Label("Новый дизайн и глубокая оптимизация интерфейса", systemImage: "paintbrush")
             }
             Section("v1.2 — Большое обновление") {
                 Label("Переход в профиль автора из заголовка пересланного сообщения", systemImage: "person.crop.circle")

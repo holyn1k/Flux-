@@ -6592,7 +6592,7 @@ class MaxClientEngine {
     }
 
     /**
-     * Komet-verified retry wrapper: MAX transcodes newly uploaded voice, video-note, video, and photo
+     * Retry wrapper: MAX transcodes newly uploaded voice, video-note, video, and photo
      * attachments asynchronously and rejects MSG_SEND / STORIES_SEND with "attach.not.ready" for 1-5s.
      */
     private suspend fun sendRequestWithNotReadyRetry(
@@ -7808,7 +7808,7 @@ class MaxClientEngine {
 
     /**
      * Resolves a fresh download/stream URL for MAX files & voice/audio messages.
-     * For audio/voice, tries Komet-verified AUDIO_PLAY (301) FIRST, then FILE_DOWNLOAD_URL (88), then VIDEO_PLAY_URL (83).
+     * For audio/voice, tries AUDIO_PLAY (301) FIRST, then FILE_DOWNLOAD_URL (88), then VIDEO_PLAY_URL (83).
      */
     suspend fun resolveFileOrAudioUrl(
         chatId: Long,
@@ -8212,7 +8212,7 @@ class MaxClientEngine {
         upsertMessage(chatId, optimistic)
 
         scope.launch {
-            // MAX poll settings bitmask (verified against Komet):
+            // MAX poll settings bitmask:
             // bit 0 (1) = multiple choice, bit 2 (4) = anonymous
             var flags = 0
             if (allowMultiple) flags = flags or 1
@@ -8719,7 +8719,7 @@ class MaxClientEngine {
                 return@launch
             }
             val opcode = if (alreadyChosen) MaxOpcode.MSG_REACTION_REMOVE else MaxOpcode.MSG_REACTION_SET
-            // MAX protocol expects numeric Long messageId (verified against Komet)
+            // MAX protocol expects numeric Long messageId
             val reqLongId = buildJsonObject {
                 put("chatId", JsonPrimitive(chatId))
                 put("messageId", JsonPrimitive(messageId))
@@ -9058,7 +9058,7 @@ class MaxClientEngine {
                 }
                 return@launch
             }
-            // Exact MAX forward payload (verified against Komet):
+            // Exact MAX forward payload:
             // numeric messageId, no empty text, isLive=false, detectShare=false
             val payloadLong = buildJsonObject {
                 put("chatId", JsonPrimitive(toChatId))
@@ -10655,7 +10655,7 @@ class MaxClientEngine {
             if (it.id == storyId) it.copy(isViewed = true) else it
         }
         saveLocalStories(_stories.value)
-        // Komet Anti Story View: never send STORIES_MARK (214) when Anti Story View or Ghost Read is enabled
+        // Anti Story View: never send STORIES_MARK (214) when Anti Story View or Ghost Read is enabled
         if (privacyAntiStoryView || privacyGhostRead) {
             return
         }
@@ -10839,7 +10839,7 @@ class MaxClientEngine {
                     }
                 ),
                 StoryUploadPlan(
-                    "video_komet",
+                    "video_flux",
                     MaxOpcode.VIDEO_UPLOAD,
                     buildJsonObject {
                         put("uploaderType", JsonPrimitive(0))
@@ -13481,7 +13481,7 @@ class MaxClientEngine {
             }
             ?.substringAfter("=")
             .orEmpty()
-        // Komet Digital ID fix: MAX WebApp & Digital ID verify canonical (decoded) initDataRaw
+        // Digital ID fix: MAX WebApp & Digital ID verify canonical (decoded) initDataRaw
         // and require the exact opcode-6 handshake device_id to avoid device_mismatch errors.
         val canonicalInitData = percentDecodeUrl(rawWebAppDataEncoded)
         val sessionDeviceId = deviceId()
@@ -14189,7 +14189,7 @@ class MaxClientEngine {
             var joinLink = ""
             var iceServers = emptyList<MaxIceServerConfig>()
 
-            // 1. Primary (Komet/kolibri verified!): VIDEO_CHAT_START_ACTIVE (opcode 78)
+            // 1. Primary: VIDEO_CHAT_START_ACTIVE (opcode 78)
             val vchatRes = sendRequest(
                 MaxOpcode.VIDEO_CHAT_START_ACTIVE,
                 buildJsonObject {
@@ -14619,7 +14619,7 @@ class MaxClientEngine {
                 override fun onMessage(text: String) {
                     scope.launch {
                         if (callSignalingWs !== ws) return@launch
-                        // Komet/kolibri ws2 keepalive: server sends plain text "ping", expects plain text "pong"
+                        // ws2 keepalive: server sends plain text "ping", expects plain text "pong"
                         if (text.trim() == "ping") {
                             ws.send("pong")
                             return@launch
@@ -14847,7 +14847,7 @@ class MaxClientEngine {
 
     /**
      * Sends WebRTC SDP/ICE/Hangup strictly over the dedicated MAX ws2 Signaling WebSocket
-     * using exact Komet/kolibri command formats. NEVER sends hidden or visible messages into any chat!
+     * using standard ws2 command formats. NEVER sends hidden or visible messages into any chat!
      */
     fun sendCallSignal(peerUserId: Long, signal: MaxCallSignal) {
         if (signal.callId.isBlank()) return
@@ -15392,7 +15392,7 @@ class MaxClientEngine {
         obj.arr("iceServers")?.forEach { addServerBlock(it.asObjOrNull()) }
         obj.arr("turn_servers")?.forEach { addServerBlock(it.asObjOrNull()) }
         obj.arr("stun_servers")?.forEach { addServerBlock(it.asObjOrNull()) }
-        // Komet/kolibri compact VCP keys: stne, trne (CSV), trnu, trnp
+        // Compact VCP keys: stne, trne (CSV), trnu, trnp
         obj.str("stne")?.trim()?.takeIf { it.isNotEmpty() }?.let { stunUrl ->
             out.add(MaxIceServerConfig(urls = listOf(stunUrl)))
         }
@@ -15414,14 +15414,14 @@ class MaxClientEngine {
 
     /**
      * Decodes MAX `vcp` call connection params.
-     * Supports Komet/kolibri wire format `<rawLen>:<base64(LZ4-block(JSON))>` as well as plain JSON / raw base64.
+     * Supports compact wire format `<rawLen>:<base64(LZ4-block(JSON))>` as well as plain JSON / raw base64.
      */
     private fun decodeVcpPayload(raw: String?): JsonObject? {
         val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         if (trimmed.startsWith("{")) {
             return runCatching { MaxPacketCodec.json.parseToJsonElement(trimmed).asObjOrNull() }.getOrNull()
         }
-        // Komet/kolibri format: "<rawLen>:<base64(lz4_block(json))>"
+        // Compact wire format: "<rawLen>:<base64(lz4_block(json))>"
         val colonIdx = trimmed.indexOf(':')
         if (colonIdx > 0) {
             val rawLen = trimmed.substring(0, colonIdx).toIntOrNull()
@@ -16314,7 +16314,7 @@ class MaxClientEngine {
         }
 
         if (isSocketOpen && handshakeCompleted) {
-            // 1. Primary (Komet-verified!): Official MAX CONTACT_PHOTOS (opcode 39) with pagination
+            // 1. Primary: Official MAX CONTACT_PHOTOS (opcode 39) with pagination
             runCatching {
                 var from = 0
                 val pageSize = 50

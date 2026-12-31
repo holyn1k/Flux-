@@ -59,8 +59,7 @@ data class AnimatedEmojiEntry(
 )
 
 /**
- * Curated catalog of real Google Noto Animated Emojis (matching Komet's animated emoji sheet
- * & quick-reaction picker), with Russian & English search keywords.
+ * Curated catalog of real animated emojis with Russian & English search keywords.
  */
 val FLUX_ANIMATED_EMOJIS: List<AnimatedEmojiEntry> = listOf(
     AnimatedEmojiEntry("👍", "лайк класс палец вверх да ок like thumbs up ok"),
@@ -612,19 +611,22 @@ internal fun animatedEmojiCandidateUrls(emoji: String): List<String> {
 }
 
 /**
- * Renders crisp Apple-style emoji (Noto animated emojis intentionally disabled per user preference).
+ * Renders real animated Lottie emoji via [FluxAnimojiGlyph] (server animoji or Noto Lottie)
+ * with instant fallback to crisp Apple-style emoji.
  */
 @Composable
 fun AnimatedEmojiIcon(
     emoji: String,
     size: Dp,
     modifier: Modifier = Modifier,
+    mode: FluxAnimojiMode = FluxAnimojiMode.Loop,
     contentDescription: String? = null
 ) {
-    AppleEmojiIcon(
+    FluxAnimojiGlyph(
         emoji = emoji,
         size = size,
         modifier = modifier,
+        mode = mode,
         contentDescription = contentDescription
     )
 }

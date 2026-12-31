@@ -257,15 +257,11 @@ fun FluxInAppNotificationBanner(
                 FluxInAppNoticeTone.WARNING -> Icons.Rounded.WarningAmber
                 FluxInAppNoticeTone.INFO -> Icons.Rounded.NotificationsActive
             }
-            val containerColor = if (visual.isGlassActive) {
-                cs.surfaceContainerHigh.copy(alpha = 0.90f)
-            } else {
-                cs.surfaceContainerHigh
-            }
+            val containerColor = cs.surfaceContainerHigh
             val borderBrush = Brush.horizontalGradient(
                 listOf(
-                    accentColor.copy(alpha = if (visual.isGlassActive) 0.52f else 0.34f),
-                    cs.outlineVariant.copy(alpha = if (visual.isGlassActive) 0.40f else 0.26f)
+                    accentColor.copy(alpha = if (visual.isNewDesign) 0.28f else 0.34f),
+                    cs.outlineVariant.copy(alpha = if (visual.isNewDesign) 0.18f else 0.26f)
                 )
             )
             val shape = RoundedCornerShape(22.dp)
@@ -273,8 +269,8 @@ fun FluxInAppNotificationBanner(
             Surface(
                 shape = shape,
                 color = containerColor,
-                tonalElevation = if (visual.isGlassActive) 6.dp else 10.dp,
-                shadowElevation = if (visual.isGlassActive) 10.dp else 14.dp,
+                tonalElevation = if (visual.isNewDesign) 4.dp else 10.dp,
+                shadowElevation = if (visual.isNewDesign) 8.dp else 14.dp,
                 border = BorderStroke(1.dp, borderBrush),
                 modifier = Modifier
                     .fillMaxWidth()

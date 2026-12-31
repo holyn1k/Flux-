@@ -1535,7 +1535,7 @@ fun EmojiStickersGifSheet(
                             .fillMaxWidth()
                             .height(352.dp)
                     ) {
-                        // Komet-style search bar + quick category strip
+                        // Search bar + quick category strip
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1570,7 +1570,10 @@ fun EmojiStickersGifSheet(
                             )
                         }
 
+                        val emojiGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+                        com.example.ui.components.FluxPauseAnimationsWhile(paused = emojiGridState.isScrollInProgress) {
                         LazyVerticalGrid(
+                            state = emojiGridState,
                             columns = GridCells.Fixed(6),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1612,9 +1615,10 @@ fun EmojiStickersGifSheet(
                                             },
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        com.example.ui.components.AppleEmojiIcon(
+                                        com.example.ui.components.FluxAnimojiGlyph(
                                             emoji = emoji,
-                                            size = 34.dp
+                                            size = 34.dp,
+                                            mode = com.example.ui.components.FluxAnimojiMode.Loop
                                         )
                                     }
                                 }
@@ -1633,7 +1637,7 @@ fun EmojiStickersGifSheet(
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Text(
-                                        text = if (emojiSearchQuery.isBlank()) "Эмодзи" else "Результаты поиска",
+                                        text = if (emojiSearchQuery.isBlank()) "Анимированные эмодзи" else "Результаты поиска",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1653,12 +1657,14 @@ fun EmojiStickersGifSheet(
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    com.example.ui.components.AppleEmojiIcon(
+                                    com.example.ui.components.FluxAnimojiGlyph(
                                         emoji = entry.emoji,
-                                        size = 36.dp
+                                        size = 36.dp,
+                                        mode = com.example.ui.components.FluxAnimojiMode.Loop
                                     )
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -1933,7 +1939,7 @@ fun EmojiStickersGifSheet(
                 }
             }
 
-            // Komet Video 2 floating liquid-glass bottom pill switcher ([Эмодзи | Стикеры | GIF] + catalog)
+            // Floating bottom pill switcher ([Эмодзи | Стикеры | GIF] + catalog)
             Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier
@@ -2113,28 +2119,36 @@ fun MorphingRecordActionButton(
             .testTag(if (isVideoNoteMode) "videonote_hold_button" else "voice_record_button"),
         contentAlignment = Alignment.Center
     ) {
-        AnimatedContent(
-            targetState = isVideoNoteMode,
-            transitionSpec = {
-                (scaleIn(
-                    spring(
-                        dampingRatio = visual.springDamping,
-                        stiffness = visual.springStiffness
-                    )
-                ) + fadeIn(tween((animMs * 0.75f).toInt().coerceAtLeast(1), easing = FastOutSlowInEasing)))
-                    .togetherWith(
-                        scaleOut(tween((animMs * 0.55f).toInt().coerceAtLeast(1), easing = FastOutSlowInEasing)) +
-                            fadeOut(tween((animMs * 0.55f).toInt().coerceAtLeast(1), easing = FastOutSlowInEasing))
-                    )
-            },
-            label = "morph_voice_videonote"
-        ) { videoMode ->
-            Icon(
-                imageVector = if (videoMode) FluxIcons.Camera else FluxIcons.Mic,
-                contentDescription = if (videoMode) videoNoteContentDescription else voiceContentDescription,
+        if (visual.isNewDesign && !visual.isUltraLite) {
+            com.example.ui.components.FluxComposerMorphIcon(
+                mode = if (isVideoNoteMode) com.example.ui.components.FluxComposerActionMode.VIDEOCAM else com.example.ui.components.FluxComposerActionMode.MIC,
                 tint = if (isRecording) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.size(22.dp)
+                size = 24.dp
             )
+        } else {
+            AnimatedContent(
+                targetState = isVideoNoteMode,
+                transitionSpec = {
+                    (scaleIn(
+                        spring(
+                            dampingRatio = visual.springDamping,
+                            stiffness = visual.springStiffness
+                        )
+                    ) + fadeIn(tween((animMs * 0.75f).toInt().coerceAtLeast(1), easing = FastOutSlowInEasing)))
+                        .togetherWith(
+                            scaleOut(tween((animMs * 0.55f).toInt().coerceAtLeast(1), easing = FastOutSlowInEasing)) +
+                                fadeOut(tween((animMs * 0.55f).toInt().coerceAtLeast(1), easing = FastOutSlowInEasing))
+                        )
+                },
+                label = "morph_voice_videonote"
+            ) { videoMode ->
+                Icon(
+                    imageVector = if (videoMode) FluxIcons.Camera else FluxIcons.Mic,
+                    contentDescription = if (videoMode) videoNoteContentDescription else voiceContentDescription,
+                    tint = if (isRecording) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
         }
     }
 }

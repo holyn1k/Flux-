@@ -44,6 +44,128 @@ extension Color {
         let bi = Int(round(max(0, min(1, b)) * 255))
         return String(format: "#%02X%02X%02X", ri, gi, bi)
     }
+
+    func blended(over base: Color, amount: Double) -> Color {
+        let a = max(0.0, min(1.0, amount))
+        let fg = UIColor(self)
+        let bg = UIColor(base)
+        var fr: CGFloat = 0, fgG: CGFloat = 0, fb: CGFloat = 0, fa: CGFloat = 0
+        var br: CGFloat = 0, bgG: CGFloat = 0, bb: CGFloat = 0, ba: CGFloat = 0
+        fg.getRed(&fr, green: &fgG, blue: &fb, alpha: &fa)
+        bg.getRed(&br, green: &bgG, blue: &bb, alpha: &ba)
+        let r = Double(br) * (1.0 - a) + Double(fr) * a
+        let g = Double(bgG) * (1.0 - a) + Double(fgG) * a
+        let b = Double(bb) * (1.0 - a) + Double(fb) * a
+        return Color(.sRGB, red: r, green: g, blue: b, opacity: 1.0)
+    }
+}
+
+enum FluxDesignHelper {
+    static func normalizedStyle(_ raw: String) -> String {
+        switch raw {
+        case "old", "modern", "classic":
+            return "old"
+        default:
+            return "new"
+        }
+    }
+
+    static func isNewDesign(_ raw: String) -> Bool {
+        normalizedStyle(raw) == "new"
+    }
+
+    static func tonalBackground(primary: Color, dark: Bool) -> Color {
+        if dark {
+            return primary.blended(over: Color(red: 0.055, green: 0.063, blue: 0.086), amount: 0.05)
+        } else {
+            return primary.blended(over: Color(red: 0.961, green: 0.969, blue: 0.984), amount: 0.04)
+        }
+    }
+
+    static func tonalSurface(primary: Color, dark: Bool, level: Int = 1) -> Color {
+        if dark {
+            let base = Color(red: 0.090, green: 0.102, blue: 0.133)
+            let lift = min(0.18, 0.07 + Double(level) * 0.03)
+            return primary.blended(over: base, amount: lift)
+        } else {
+            let base = Color.white
+            let tint = min(0.12, 0.03 + Double(level) * 0.025)
+            return primary.blended(over: base, amount: tint)
+        }
+    }
+
+    static func avatarGradient(seed: String) -> LinearGradient {
+        let pairs: [(Color, Color)] = [
+            (Color(red: 1.00, green: 0.42, blue: 0.42), Color(red: 0.93, green: 0.32, blue: 0.33)),
+            (Color(red: 1.00, green: 0.62, blue: 0.26), Color(red: 0.93, green: 0.35, blue: 0.14)),
+            (Color(red: 0.61, green: 0.35, blue: 0.71), Color(red: 0.44, green: 0.35, blue: 0.89)),
+            (Color(red: 0.18, green: 0.84, blue: 0.45), Color(red: 0.12, green: 0.56, blue: 1.00)),
+            (Color(red: 0.00, green: 0.82, blue: 0.83), Color(red: 0.04, green: 0.74, blue: 0.89)),
+            (Color(red: 0.33, green: 0.63, blue: 1.00), Color(red: 0.18, green: 0.53, blue: 0.87)),
+            (Color(red: 1.00, green: 0.42, blue: 0.51), Color(red: 0.77, green: 0.27, blue: 0.41))
+        ]
+        var hash: UInt64 = 5381
+        for b in seed.utf8 {
+            hash = ((hash << 5) &+ hash) &+ UInt64(b)
+        }
+        let pair = pairs[Int(hash % UInt64(pairs.count))]
+        return LinearGradient(colors: [pair.0, pair.1], startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+
+    static func notoAnimatedEmojiUrl(for emoji: String) -> String? {
+        let trimmed = emoji.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let scalars = trimmed.unicodeScalars.filter { $0.value != 0xFE0F && $0.value != 0xFE0E }
+        let target = scalars.isEmpty ? Array(trimmed.unicodeScalars) : scalars
+        let slug = target.map { String($0.value, radix: 16).lowercased() }.joined(separator: "_")
+        guard !slug.isEmpty else { return nil }
+        return "https://fonts.gstatic.com/s/e/notoemoji/latest/\(slug)/lottie.json"
+    }
+
+    static func extractJumboEmojis(_ raw: String) -> [String]? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 12 else { return nil }
+        var result: [String] = []
+        for ch in trimmed {
+            if ch.isWhitespace { continue }
+            let isEmoji = ch.unicodeScalars.contains { s in
+                (0x1F300...0x1FAFF).contains(s.value) ||
+                (0x2600...0x27BF).contains(s.value) ||
+                (0x2300...0x23FF).contains(s.value) ||
+                s.value == 0x2764 || s.value == 0x2B50
+            }
+            if !isEmoji { return nil }
+            result.append(String(ch))
+            if result.count > 3 { return nil }
+        }
+        return result.isEmpty ? nil : result
+    }
+}
+
+struct FluxAnimatedEmojiView: View {
+    let emoji: String
+    let size: CGFloat
+    @AppStorage("flux_ultra_optimization") private var ultraOptimization: Bool = false
+
+    var body: some View {
+        if ultraOptimization {
+            Text(emoji)
+                .font(.system(size: size * 0.82))
+                .frame(width: size, height: size)
+        } else if let lottieUrl = FluxDesignHelper.notoAnimatedEmojiUrl(for: emoji) {
+            FluxLottieTgsStickerView(
+                lottieUrl: lottieUrl,
+                fallbackImageUrl: nil,
+                emoji: emoji,
+                size: size
+            )
+            .frame(width: size, height: size)
+        } else {
+            Text(emoji)
+                .font(.system(size: size * 0.82))
+                .frame(width: size, height: size)
+        }
+    }
 }
 
 enum FluxMotion {
@@ -136,13 +258,38 @@ struct FluxWallpaperBackground: View {
     var ignoreSafeArea: Bool = true
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("flux_ultra_optimization") private var ultraOptimization: Bool = false
+    @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "new"
 
     var body: some View {
         let isDark = colorScheme == .dark
         let presets = SharedThemeTokens.shared.wallpapers
         let wp = presets.first(where: { $0.id == wallpaperId }) ?? presets.first!
 
-        if ultraOptimization {
+        if FluxDesignHelper.isNewDesign(chatDesignStyle) && !palette.isCustom {
+            let tonalBg = FluxDesignHelper.tonalBackground(primary: palette.primary, dark: isDark)
+            if ultraOptimization {
+                if ignoreSafeArea {
+                    tonalBg.ignoresSafeArea()
+                } else {
+                    tonalBg
+                }
+            } else {
+                let bg = ZStack {
+                    tonalBg
+                    RadialGradient(
+                        colors: [palette.primary.opacity(isDark ? 0.08 : 0.06), Color.clear],
+                        center: UnitPoint(x: 0.22, y: 0.14),
+                        startRadius: 10,
+                        endRadius: 340
+                    )
+                }
+                if ignoreSafeArea {
+                    bg.ignoresSafeArea()
+                } else {
+                    bg
+                }
+            }
+        } else if ultraOptimization {
             let solid = isDark ? Color(.systemGroupedBackground) : Color(argbHex: wp.topHex)
             if ignoreSafeArea {
                 solid.ignoresSafeArea()
@@ -236,14 +383,14 @@ struct FluxTranslucentHeader<Content: View>: View {
     let palette: FluxPalette
     var useGlass: Bool = true
     @Environment(\.colorScheme) private var colorScheme
-    @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "modern"
-    @AppStorage("flux_glass_interface") private var glassInterfaceEnabled: Bool = false
+    @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "new"
     @AppStorage("flux_ultra_optimization") private var ultraOptimization: Bool = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         let isDark = colorScheme == .dark
-        let effectiveGlass = !ultraOptimization && (glassInterfaceEnabled || chatDesignStyle == "glass" || useGlass)
+        let isNew = FluxDesignHelper.isNewDesign(chatDesignStyle)
+        let effectiveBlur = !ultraOptimization && !isNew && useGlass
         VStack(spacing: 0) {
             content()
                 .padding(.horizontal, 16)
@@ -252,13 +399,15 @@ struct FluxTranslucentHeader<Content: View>: View {
         }
         .background(
             ZStack {
-                if effectiveGlass {
+                if isNew {
+                    Rectangle().fill(FluxDesignHelper.tonalBackground(primary: palette.primary, dark: isDark).opacity(0.96))
+                } else if effectiveBlur {
                     Rectangle().fill(.ultraThinMaterial)
                     if isDark {
                         LinearGradient(
                             colors: [
-                                Color.black.opacity(chatDesignStyle == "glass" ? 0.18 : 0.28),
-                                palette.primary.opacity(chatDesignStyle == "glass" ? 0.16 : 0.08)
+                                Color.black.opacity(0.28),
+                                palette.primary.opacity(0.08)
                             ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
@@ -266,8 +415,8 @@ struct FluxTranslucentHeader<Content: View>: View {
                     } else {
                         LinearGradient(
                             colors: [
-                                Color.white.opacity(chatDesignStyle == "glass" ? 0.62 : 0.80),
-                                palette.primary.opacity(chatDesignStyle == "glass" ? 0.10 : 0.03)
+                                Color.white.opacity(0.80),
+                                palette.primary.opacity(0.03)
                             ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
@@ -279,17 +428,14 @@ struct FluxTranslucentHeader<Content: View>: View {
             }
         )
         .overlay(
-            dividerLine(isDark: isDark),
+            dividerLine(isDark: isDark, isNew: isNew),
             alignment: .bottom
         )
     }
 
-    private func dividerLine(isDark: Bool) -> some View {
-        let isGlass = !ultraOptimization && chatDesignStyle == "glass"
-        let lineHeight: CGFloat = isGlass ? 0.75 : 0.33
-        let lineColor: Color = isGlass
-            ? palette.primary.opacity(isDark ? 0.32 : 0.22)
-            : (isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.10))
+    private func dividerLine(isDark: Bool, isNew: Bool) -> some View {
+        let lineHeight: CGFloat = isNew ? 0.5 : 0.33
+        let lineColor: Color = isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.08)
         return Rectangle()
             .frame(height: lineHeight)
             .foregroundStyle(lineColor)
@@ -299,28 +445,24 @@ struct FluxTranslucentHeader<Content: View>: View {
 struct FluxCardModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("flux_m3_expressive") private var m3Expressive: Bool = false
-    @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "modern"
-    @AppStorage("flux_glass_interface") private var glassInterfaceEnabled: Bool = false
+    @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "new"
     @AppStorage("flux_ultra_optimization") private var ultraOptimization: Bool = false
     var cornerRadius: CGFloat = 18
 
     func body(content: Content) -> some View {
         let isDark: Bool = colorScheme == .dark
-        let isGlass: Bool = !ultraOptimization && (glassInterfaceEnabled || chatDesignStyle == "glass")
-        let radius: CGFloat = m3Expressive ? max(cornerRadius, 24) : cornerRadius
-        let borderColor: Color = {
-            if isGlass {
-                return isDark ? Color.white.opacity(0.22) : Color.white.opacity(0.75)
-            }
-            return isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.04)
-        }()
-        let borderWidth: CGFloat = isGlass ? 1.0 : 0.5
-        let shadowColor: Color = ultraOptimization ? Color.clear : Color.black.opacity(isDark ? 0.16 : 0.04)
-        let shadowRadius: CGFloat = ultraOptimization ? 0 : (m3Expressive ? 12 : 6)
-        let shadowY: CGFloat = ultraOptimization ? 0 : (m3Expressive ? 5 : 2)
+        let isNew: Bool = FluxDesignHelper.isNewDesign(chatDesignStyle)
+        let radius: CGFloat = isNew ? max(cornerRadius, 20) : (m3Expressive ? max(cornerRadius, 24) : cornerRadius)
+        let borderColor: Color = isNew
+            ? Color.clear
+            : (isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.04))
+        let borderWidth: CGFloat = isNew ? 0 : 0.5
+        let shadowColor: Color = (ultraOptimization || isNew) ? Color.clear : Color.black.opacity(isDark ? 0.16 : 0.04)
+        let shadowRadius: CGFloat = (ultraOptimization || isNew) ? 0 : (m3Expressive ? 12 : 6)
+        let shadowY: CGFloat = (ultraOptimization || isNew) ? 0 : (m3Expressive ? 5 : 2)
 
         content
-            .background(cardBackground(isDark: isDark, isGlass: isGlass, radius: radius))
+            .background(cardBackground(isDark: isDark, isNew: isNew, radius: radius))
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .strokeBorder(borderColor, lineWidth: borderWidth)
@@ -329,20 +471,12 @@ struct FluxCardModifier: ViewModifier {
     }
 
     @ViewBuilder
-    private func cardBackground(isDark: Bool, isGlass: Bool, radius: CGFloat) -> some View {
-        if isGlass {
-            let tint: Color = isDark ? Color.white.opacity(0.05) : Color.white.opacity(0.45)
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .fill(tint)
-                )
-        } else {
-            let bg: Color = isDark ? Color(.secondarySystemGroupedBackground) : Color(.systemBackground)
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .fill(bg)
-        }
+    private func cardBackground(isDark: Bool, isNew: Bool, radius: CGFloat) -> some View {
+        let bg: Color = isNew
+            ? (isDark ? Color(red: 0.106, green: 0.118, blue: 0.153) : Color.white)
+            : (isDark ? Color(.secondarySystemGroupedBackground) : Color(.systemBackground))
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .fill(bg)
     }
 }
 

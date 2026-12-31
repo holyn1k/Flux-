@@ -92,6 +92,7 @@ import com.example.ui.components.FluxEdgeRail
 import com.example.ui.components.FluxIcons
 import com.example.ui.components.FluxQrCodeView
 import com.example.ui.components.FluxVerifiedBadge
+import com.example.ui.components.fluxSpoiler
 import com.example.ui.theme.LocalFluxColors
 import com.example.ui.theme.RubikFontFamily
 
@@ -136,9 +137,22 @@ fun SettingsScreen(
     var phoneRevealed by remember { mutableStateOf(false) }
     var showAvatarZoomDialog by remember { mutableStateOf(false) }
 
-    val glassSurface = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.80f)
-    val glassCard = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
-    val glassBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+    val isNewDesign = com.example.ui.theme.LocalFluxVisualConfig.current.isNewDesign
+    val cardSurface = if (isNewDesign) {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.80f)
+    }
+    val cardContainer = if (isNewDesign) {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+    }
+    val cardBorderColor = if (isNewDesign) {
+        Color.Transparent
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+    }
 
     val displayName = listOfNotNull(
         currentUser?.firstName?.takeIf { it.isNotBlank() },
@@ -211,9 +225,9 @@ fun SettingsScreen(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = glassSurface,
-                    border = BorderStroke(1.dp, glassBorder),
-                    shadowElevation = 3.dp
+                    color = cardSurface,
+                    border = if (isNewDesign) null else BorderStroke(1.dp, cardBorderColor),
+                    shadowElevation = if (isNewDesign) 0.dp else 3.dp
                 ) {
                     IconButton(
                         onClick = { showProfileQrDialog = true },
@@ -231,9 +245,9 @@ fun SettingsScreen(
                 Box {
                     Surface(
                         shape = CircleShape,
-                        color = glassSurface,
-                        border = BorderStroke(1.dp, glassBorder),
-                        shadowElevation = 3.dp
+                        color = cardSurface,
+                        border = if (isNewDesign) null else BorderStroke(1.dp, cardBorderColor),
+                        shadowElevation = if (isNewDesign) 0.dp else 3.dp
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -348,10 +362,10 @@ fun SettingsScreen(
                     },
                     shape = RoundedCornerShape(26.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = glassSurface,
-                        unfocusedContainerColor = glassCard,
+                        focusedContainerColor = cardSurface,
+                        unfocusedContainerColor = cardContainer,
                         focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
-                        unfocusedBorderColor = glassBorder
+                        unfocusedBorderColor = cardBorderColor
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -373,8 +387,17 @@ fun SettingsScreen(
                         FluxAvatar(
                             title = displayName,
                             localPath = currentUser?.avatarLocalPath,
-                            size = 96.dp,
+                            size = if (isNewDesign) 92.dp else 96.dp,
                             modifier = Modifier
+                                .then(
+                                    if (isNewDesign) {
+                                        Modifier
+                                            .border(2.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                                            .padding(3.dp)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .clip(CircleShape)
                                 .clickable {
                                     if (!currentUser?.avatarLocalPath.isNullOrBlank()) {
@@ -435,40 +458,83 @@ fun SettingsScreen(
 
                     if (profileSubtitle.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(6.dp))
-                        Surface(
-                            shape = CircleShape,
-                            color = if (rawPhone.isNotEmpty()) {
-                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
-                            } else {
-                                Color.Transparent
-                            },
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable(enabled = rawPhone.isNotEmpty()) {
-                                    phoneRevealed = !phoneRevealed
-                                }
-                                .testTag("settings_phone_privacy_pill")
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        if (isNewDesign && rawPhone.isNotEmpty()) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .testTag("settings_phone_privacy_pill")
                             ) {
-                                Text(
-                                    text = profileSubtitle,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center
-                                )
-                                if (rawPhone.isNotEmpty()) {
-                                    Icon(
-                                        imageVector = if (phoneRevealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                        contentDescription = if (phoneRevealed) "Скрыть номер" else "Показать номер",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                                        modifier = Modifier.size(15.dp)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .fluxSpoiler(
+                                                revealed = phoneRevealed,
+                                                particleColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                onRevealClick = { phoneRevealed = !phoneRevealed }
+                                            )
+                                    ) {
+                                        Text(
+                                            text = rawPhone,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    if (rawUsername.isNotEmpty()) {
+                                        Text(
+                                            text = "• $rawUsername",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (rawPhone.isNotEmpty()) {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
+                                } else {
+                                    Color.Transparent
+                                },
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable(enabled = rawPhone.isNotEmpty()) {
+                                        phoneRevealed = !phoneRevealed
+                                    }
+                                    .testTag("settings_phone_privacy_pill")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = profileSubtitle,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center
                                     )
+                                    if (rawPhone.isNotEmpty()) {
+                                        Icon(
+                                            imageVector = if (phoneRevealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                            contentDescription = if (phoneRevealed) "Скрыть номер" else "Показать номер",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -500,12 +566,12 @@ fun SettingsScreen(
             // Prominent quick-access Цифровой ID card (distinct Badge + QR icon, zero wrapping)
             if (matchesFilter("Цифровой ID", "цифровой", "id", "госуслуги", "документ", "qr", "возраст")) {
                 Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = glassCard,
+                    shape = RoundedCornerShape(if (isNewDesign) 20.dp else 22.dp),
+                    color = cardContainer,
                     border = BorderStroke(1.dp, Color(0xFF3B82F6).copy(alpha = 0.34f)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
+                        .clip(RoundedCornerShape(if (isNewDesign) 20.dp else 22.dp))
                         .clickable(onClick = onOpenDigitalId)
                         .testTag("settings_digital_id")
                 ) {
@@ -575,7 +641,7 @@ fun SettingsScreen(
             // Primary settings group
             val showAccounts = matchesFilter(strings.accountsLabel, "аккаунты", "accounts", "профиль")
             val showSecurity = matchesFilter(strings.security, "безопасность", "пароль", "сессии", "2fa")
-            val showAppearance = matchesFilter(strings.appearance, "оформление", "тема", "обои", "стекло", "шрифт")
+            val showAppearance = matchesFilter(strings.appearance, "оформление", "тема", "обои", "дизайн", "шрифт")
             val showNotifications = matchesFilter(strings.notifications, "уведомления", "звук", "звонки")
             val showPrivacy = matchesFilter(strings.privacy, "приватность", "конфиденциальность", "блокировка")
             val showPermissions = matchesFilter("разрешения", "камера", "микрофон", "геолокация")
@@ -587,9 +653,9 @@ fun SettingsScreen(
 
             if (anyPrimaryVisible) {
                 Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = glassCard,
-                    border = BorderStroke(0.9.dp, glassBorder),
+                    shape = RoundedCornerShape(if (isNewDesign) 20.dp else 22.dp),
+                    color = cardContainer,
+                    border = if (isNewDesign) null else BorderStroke(0.9.dp, cardBorderColor),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(vertical = 4.dp)) {
@@ -741,9 +807,9 @@ fun SettingsScreen(
 
             if (showHelp || showAbout || showInvite) {
                 Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = glassCard,
-                    border = BorderStroke(0.9.dp, glassBorder),
+                    shape = RoundedCornerShape(if (isNewDesign) 20.dp else 22.dp),
+                    color = cardContainer,
+                    border = if (isNewDesign) null else BorderStroke(0.9.dp, cardBorderColor),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(vertical = 4.dp)) {

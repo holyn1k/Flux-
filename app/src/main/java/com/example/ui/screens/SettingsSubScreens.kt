@@ -1393,9 +1393,9 @@ fun AppearanceSettingsScreen(
                         )
                         Text(
                             text = if (prefs.language == AppLanguage.RU) {
-                                "Отключает стекло, градиенты, анимации, авто-воспроизведение стикеров и видео, снижает расход ОЗУ"
+                                "Отключает градиенты, анимации, авто-воспроизведение стикеров и видео, снижает расход ОЗУ"
                             } else {
-                                "Disables glass, gradients, animations, sticker/video auto-play and reduces RAM usage"
+                                "Disables gradients, animations, sticker/video auto-play and reduces RAM usage"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1409,56 +1409,28 @@ fun AppearanceSettingsScreen(
                 }
             }
 
-            // Single unified Glass Interface switch + live preview + Navigation Bar
+            // 2-design switcher: Новый (default) / Старый + live preview + Navigation Bar
             FluxFlowEntrance(delayMs = 10, offsetYDp = 16f) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = "Дизайн чатов",
+                        text = "Дизайн приложения",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
-                    val isGlassOn = prefs.glassInterfaceEnabled || prefs.chatDesignStyle == com.example.ui.theme.ChatDesignStyle.GLASS
-                    DesignMiniPreviewCard(
-                        design = if (isGlassOn) com.example.ui.theme.ChatDesignStyle.GLASS else com.example.ui.theme.ChatDesignStyle.MODERN
-                    )
+                    DesignMiniPreviewCard(design = prefs.chatDesignStyle)
 
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Стеклянный интерфейс",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "Полупрозрачные панели и пузыри (оптимизировано для слабых устройств)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = isGlassOn,
-                                onCheckedChange = { enabled ->
-                                    onGlassInterfaceChange(enabled)
-                                    onChatDesignChange(
-                                        if (enabled) com.example.ui.theme.ChatDesignStyle.GLASS
-                                        else com.example.ui.theme.ChatDesignStyle.MODERN
-                                    )
-                                },
-                                modifier = Modifier.testTag("appearance_glass_toggle")
-                            )
-                        }
-                    }
+                    com.example.ui.components.FluxSegmentedPillToggle(
+                        options = listOf(
+                            com.example.ui.theme.ChatDesignStyle.NEW to "Новый",
+                            com.example.ui.theme.ChatDesignStyle.OLD to "Старый"
+                        ),
+                        selected = prefs.chatDesignStyle,
+                        onSelect = { style ->
+                            onGlassInterfaceChange(false)
+                            onChatDesignChange(style)
+                        },
+                        testTagPrefix = "appearance_design_toggle"
+                    )
 
                     Text(
                         text = "Панель навигации",
@@ -1704,6 +1676,19 @@ fun AppearanceSettingsScreen(
                                     ) {}
                                 }
                             }
+
+                            com.example.ui.components.FluxColorWheelPicker(
+                                color = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, value))),
+                                onColorChange = { picked ->
+                                    val hsv = FloatArray(3)
+                                    android.graphics.Color.colorToHSV(picked.toArgb(), hsv)
+                                    hue = hsv[0]
+                                    sat = hsv[1]
+                                    value = hsv[2].coerceAtLeast(0.12f)
+                                    onCustomColorHexChange(selectedColorSlot, picked.toArgb().toLong() and 0xFFFFFFFFL)
+                                },
+                                wheelSize = 172.dp
+                            )
 
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text("Оттенок (${hue.toInt()}°)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3443,7 +3428,7 @@ fun HelpAboutScreen(
                 text = if (isAbout) {
                     "Быстрый и плавный клиент MAX на базе общего ядра Kotlin Multiplatform (Android и iOS) с цифровым ID, поиском по ID, звонками, историями и расширенной приватностью."
                 } else {
-                    "• Для входа используйте номер телефона с СМС или QR-код MAX.\n• В Настройках под профилем доступен Цифровой ID с QR-кодом и быстрым поиском аккаунтов по ID.\n• В разделе «Разрешения» можно удобно выдать доступ к камере, микрофону, уведомлениям, контактам и геолокации.\n• Переключайте дизайн (Обычный / Стеклянный) и стиль навигации (С полоской / Без полоски) в Настройках → Внешний вид."
+                    "• Для входа используйте номер телефона с СМС или QR-код MAX.\n• В Настройках под профилем доступен Цифровой ID с QR-кодом и быстрым поиском аккаунтов по ID.\n• В разделе «Разрешения» можно удобно выдать доступ к камере, микрофону, уведомлениям, контактам и геолокации.\n• Переключайте дизайн (Новый / Старый) и стиль навигации (С полоской / Без полоски) в Настройках → Внешний вид."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant

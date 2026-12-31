@@ -2126,6 +2126,7 @@ fun ChatDetailScreen(
             }
 
             Box(modifier = Modifier.fillMaxSize()) {
+                com.example.ui.components.FluxPauseAnimationsWhile(paused = listState.isScrollInProgress) {
                 LazyColumn(
                     state = listState,
                     reverseLayout = true,
@@ -2650,26 +2651,38 @@ fun ChatDetailScreen(
                     }
                 }
             }
+            }
 
-            androidx.compose.animation.AnimatedVisibility(
-                visible = showScrollToBottom,
-                enter = fadeIn(tween(animMs, easing = FastOutSlowInEasing)) + scaleIn(
-                    spring(dampingRatio = visual.springDamping, stiffness = visual.springStiffness)
-                ),
-                exit = fadeOut(tween((animMs * 0.65f).toInt().coerceAtLeast(1))) + scaleOut(),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(14.dp)
-            ) {
-                FloatingActionButton(
+            if (visual.isNewDesign) {
+                com.example.ui.components.FluxPageDownButton(
+                    visible = showScrollToBottom,
+                    unreadCount = chat?.unreadCount ?: 0,
                     onClick = { scope.launch { listState.animateScrollToItem(0) } },
-                    shape = CircleShape,
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.primary,
-                    elevation = FloatingActionButtonDefaults.elevation(4.dp),
-                    modifier = Modifier.size(44.dp)
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(14.dp)
+                )
+            } else {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showScrollToBottom,
+                    enter = fadeIn(tween(animMs, easing = FastOutSlowInEasing)) + scaleIn(
+                        spring(dampingRatio = visual.springDamping, stiffness = visual.springStiffness)
+                    ),
+                    exit = fadeOut(tween((animMs * 0.65f).toInt().coerceAtLeast(1))) + scaleOut(),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(14.dp)
                 ) {
-                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Down")
+                    FloatingActionButton(
+                        onClick = { scope.launch { listState.animateScrollToItem(0) } },
+                        shape = CircleShape,
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        elevation = FloatingActionButtonDefaults.elevation(4.dp),
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Down")
+                    }
                 }
             }
         }
@@ -2701,7 +2714,7 @@ fun ChatDetailScreen(
                 }
                 val selBarShape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)
                 val selBarBg = MaterialTheme.colorScheme.surfaceContainerHigh.copy(
-                    alpha = if (visual.isGlassActive) 0.94f else 0.99f
+                    alpha = if (visual.isNewDesign) 0.98f else 0.99f
                 )
                 Surface(
                     shape = selBarShape,
@@ -4981,10 +4994,7 @@ private fun MessageBubbleRow(
 
     val visual = LocalFluxVisualConfig.current
     val baseBubbleBg = if (message.isOutgoing) fluxColors.outgoingBubble else fluxColors.incomingBubble
-    val bubbleBg = when {
-        visual.isGlassActive -> baseBubbleBg.copy(alpha = if (message.isOutgoing) 0.78f else 0.70f)
-        else -> baseBubbleBg
-    }
+    val bubbleBg = baseBubbleBg
     val bubbleText = if (message.isOutgoing) fluxColors.outgoingBubbleText else fluxColors.incomingBubbleText
     val highlightBg by animateColorAsState(
         targetValue = when {
@@ -5282,6 +5292,29 @@ private fun MessageBubbleRow(
                     }
                 }
             ) {
+                val jumboEmojis = remember(
+                    message.text,
+                    message.media,
+                    message.attachments.size,
+                    message.entities.size,
+                    message.isDeletedByPeer,
+                    message.replyTo,
+                    message.forwardedFrom
+                ) {
+                    if (message.media is MessageMediaUi.None &&
+                        message.attachments.isEmpty() &&
+                        message.entities.isEmpty() &&
+                        !message.isDeletedByPeer &&
+                        message.replyTo == null &&
+                        message.forwardedFrom.isNullOrBlank() &&
+                        message.inlineButtons.isEmpty() &&
+                        message.commentCount == 0
+                    ) {
+                        extractJumboEmojisOrNull(message.text)
+                    } else {
+                        null
+                    }
+                }
                 val isFramelessMedia = (message.media is MessageMediaUi.Sticker || message.media is MessageMediaUi.VideoNote) &&
                     message.text.isBlank() &&
                     message.replyTo == null &&
@@ -5289,11 +5322,12 @@ private fun MessageBubbleRow(
                     !message.isDeletedByPeer &&
                     message.inlineButtons.isEmpty() &&
                     message.commentCount == 0
+                val isJumboFrameless = !jumboEmojis.isNullOrEmpty()
                 val cornerDp = when (visual.chatDesignStyle) {
-                    ChatDesignStyle.MODERN -> visual.bubbleCornerDp.coerceIn(14f, 20f)
-                    ChatDesignStyle.GLASS -> visual.bubbleCornerDp.coerceIn(16f, 24f)
+                    ChatDesignStyle.NEW -> visual.bubbleCornerDp.coerceIn(16f, 22f)
+                    ChatDesignStyle.OLD -> visual.bubbleCornerDp.coerceIn(14f, 20f)
                 }
-                val tailDp = if (visual.chatDesignStyle == ChatDesignStyle.MODERN) 5f else (cornerDp * 0.3f).coerceAtLeast(4f)
+                val tailDp = if (visual.chatDesignStyle == ChatDesignStyle.NEW) 6f else 5f
                 val hasInlineButtons = message.inlineButtons.isNotEmpty()
                 val bubbleShape = RoundedCornerShape(
                     topStart = cornerDp.dp,
@@ -5314,16 +5348,14 @@ private fun MessageBubbleRow(
                 ) {
                 Surface(
                     shape = bubbleShape,
-                    color = if (isFramelessMedia) Color.Transparent else bubbleBg,
-                    shadowElevation = if (visual.chatDesignStyle == ChatDesignStyle.MODERN && !isFramelessMedia) 0.8.dp else 0.dp,
+                    color = if (isFramelessMedia || isJumboFrameless) Color.Transparent else bubbleBg,
+                    shadowElevation = if (visual.chatDesignStyle == ChatDesignStyle.OLD && !isFramelessMedia && !isJumboFrameless) 0.8.dp else 0.dp,
                     border = when {
-                        isFramelessMedia -> null
+                        isFramelessMedia || isJumboFrameless -> null
                         isSelected -> BorderStroke(1.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
                         message.sendingStateFailed -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.70f))
                         message.isDeletedByPeer -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f))
-                        visual.isGlassActive -> BorderStroke(0.85.dp, Color.White.copy(alpha = if (message.isOutgoing) 0.36f else 0.24f))
-                        visual.chatDesignStyle == ChatDesignStyle.MODERN && !message.isOutgoing -> BorderStroke(0.6.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
-                        !message.isOutgoing -> BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
+                        visual.chatDesignStyle == ChatDesignStyle.OLD && !message.isOutgoing -> BorderStroke(0.6.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
                         else -> null
                     },
                     modifier = Modifier
@@ -5347,14 +5379,14 @@ private fun MessageBubbleRow(
                 Column(
                     modifier = Modifier.padding(
                         horizontal = when {
-                            isFramelessMedia -> 2.dp
-                            visual.chatDesignStyle == ChatDesignStyle.MODERN -> 12.dp
-                            else -> 14.dp
+                            isFramelessMedia || isJumboFrameless -> 4.dp
+                            visual.chatDesignStyle == ChatDesignStyle.NEW -> 14.dp
+                            else -> 12.dp
                         },
                         vertical = when {
-                            isFramelessMedia -> 2.dp
-                            visual.chatDesignStyle == ChatDesignStyle.MODERN -> 7.dp
-                            else -> 10.dp
+                            isFramelessMedia || isJumboFrameless -> 4.dp
+                            visual.chatDesignStyle == ChatDesignStyle.NEW -> 9.dp
+                            else -> 7.dp
                         }
                     )
                 ) {
@@ -6202,13 +6234,32 @@ private fun MessageBubbleRow(
                             gifUrl = fluxGifUrl,
                             onClick = { if (isSelectionMode) onToggleSelect() else onPhotoClick(fluxGifUrl) }
                         )
+                    } else if (!jumboEmojis.isNullOrEmpty()) {
+                        val glyphSize = when (jumboEmojis.size) {
+                            1 -> 62.dp
+                            2 -> 48.dp
+                            else -> 40.dp
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(vertical = 2.dp)
+                        ) {
+                            jumboEmojis.forEach { em ->
+                                com.example.ui.components.FluxAnimojiGlyph(
+                                    emoji = em,
+                                    size = glyphSize,
+                                    mode = com.example.ui.components.FluxAnimojiMode.Loop
+                                )
+                            }
+                        }
                     } else if (message.text.isNotBlank()) {
                         RichFormattedMessageText(
                             text = message.text,
                             entities = message.entities,
                             baseStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = textSizeSp.sp),
                             color = bubbleText,
-                            linkColor = MaterialTheme.colorScheme.primary,
+                            linkColor = if (visual.isNewDesign && message.isOutgoing) bubbleText else MaterialTheme.colorScheme.primary,
                             strings = strings,
                             onOpenInAppLink = onOpenInAppLink,
                             onNonLinkTap = { if (isSelectionMode) onToggleSelect() else showMenu = true },
@@ -6299,9 +6350,10 @@ private fun MessageBubbleRow(
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                                     ) {
-                                        com.example.ui.components.AppleEmojiIcon(
+                                        com.example.ui.components.FluxAnimojiGlyph(
                                             emoji = reaction.emoji,
-                                            size = 15.dp
+                                            size = 16.dp,
+                                            mode = if (reaction.isChosen) com.example.ui.components.FluxAnimojiMode.PlayOnce else com.example.ui.components.FluxAnimojiMode.Still
                                         )
                                         Text(
                                             text = reaction.count.toString(),
@@ -6338,7 +6390,7 @@ private fun MessageBubbleRow(
                         }
                     }
 
-                    if (isFramelessMedia) {
+                    if (isFramelessMedia || isJumboFrameless) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = Color.Black.copy(alpha = 0.50f),
@@ -6370,18 +6422,33 @@ private fun MessageBubbleRow(
                                     color = Color.White.copy(alpha = 0.92f)
                                 )
                                 if (message.isOutgoing) {
-                                    Icon(
-                                        imageVector = when {
-                                            message.sendingStateFailed -> Icons.Rounded.ErrorOutline
-                                            message.isSending -> Icons.Rounded.Schedule
-                                            message.isRead -> Icons.Rounded.DoneAll
-                                            else -> Icons.Rounded.Done
-                                        },
-                                        contentDescription = null,
-                                        tint = if (message.sendingStateFailed) MaterialTheme.colorScheme.error
-                                        else Color.White,
-                                        modifier = Modifier.size(14.dp)
-                                    )
+                                    when {
+                                        message.sendingStateFailed -> Icon(
+                                            imageVector = Icons.Rounded.ErrorOutline,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        message.isSending && visual.isNewDesign -> com.example.ui.components.FluxSendingClock(
+                                            tint = Color.White,
+                                            size = 13.dp
+                                        )
+                                        visual.isNewDesign -> com.example.ui.components.FluxStatusTicks(
+                                            isRead = message.isRead,
+                                            tint = Color.White,
+                                            size = 13.dp
+                                        )
+                                        else -> Icon(
+                                            imageVector = when {
+                                                message.isSending -> Icons.Rounded.Schedule
+                                                message.isRead -> Icons.Rounded.DoneAll
+                                                else -> Icons.Rounded.Done
+                                            },
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -6417,21 +6484,41 @@ private fun MessageBubbleRow(
                             Text(
                                 text = MaxUiHelpers.formatMessageTime(message.timestamp),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = bubbleText.copy(alpha = 0.7f)
+                                color = bubbleText.copy(alpha = 0.75f)
                             )
                             if (message.isOutgoing) {
-                                Icon(
-                                    imageVector = when {
-                                        message.sendingStateFailed -> Icons.Rounded.ErrorOutline
-                                        message.isSending -> Icons.Rounded.Schedule
-                                        message.isRead -> FluxIcons.DoubleCheck
-                                        else -> FluxIcons.SingleCheck
-                                    },
-                                    contentDescription = null,
-                                    tint = if (message.sendingStateFailed) MaterialTheme.colorScheme.error
-                                    else MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(15.dp)
-                                )
+                                val tickTint = if (visual.isNewDesign) {
+                                    bubbleText.copy(alpha = 0.90f)
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                }
+                                when {
+                                    message.sendingStateFailed -> Icon(
+                                        imageVector = Icons.Rounded.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    message.isSending && visual.isNewDesign -> com.example.ui.components.FluxSendingClock(
+                                        tint = tickTint,
+                                        size = 13.dp
+                                    )
+                                    visual.isNewDesign -> com.example.ui.components.FluxStatusTicks(
+                                        isRead = message.isRead,
+                                        tint = tickTint,
+                                        size = 14.dp
+                                    )
+                                    else -> Icon(
+                                        imageVector = when {
+                                            message.isSending -> Icons.Rounded.Schedule
+                                            message.isRead -> FluxIcons.DoubleCheck
+                                            else -> FluxIcons.SingleCheck
+                                        },
+                                        contentDescription = null,
+                                        tint = tickTint,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -6546,9 +6633,10 @@ private fun MessageBubbleRow(
                                                 onToggleReaction(emoji, chosen)
                                             }
                                     ) {
-                                        com.example.ui.components.AppleEmojiIcon(
+                                        com.example.ui.components.FluxAnimojiGlyph(
                                             emoji = emoji,
-                                            size = 21.dp
+                                            size = 23.dp,
+                                            mode = com.example.ui.components.FluxAnimojiMode.Loop
                                         )
                                     }
                                 }
@@ -6607,9 +6695,10 @@ private fun MessageBubbleRow(
                                                         onToggleReaction(emoji, chosen)
                                                     }
                                             ) {
-                                                com.example.ui.components.AppleEmojiIcon(
+                                                com.example.ui.components.FluxAnimojiGlyph(
                                                     emoji = emoji,
-                                                    size = 21.dp
+                                                    size = 23.dp,
+                                                    mode = com.example.ui.components.FluxAnimojiMode.Loop
                                                 )
                                             }
                                         }
@@ -6817,11 +6906,9 @@ private fun ChatDateSeparatorPill(timestampSec: Int) {
         Surface(
             shape = CircleShape,
             color = when {
-                visual.isGlassActive -> MaterialTheme.colorScheme.surface.copy(alpha = 0.62f)
-                visual.chatDesignStyle == ChatDesignStyle.MODERN -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.76f)
-                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.82f)
+                visual.isNewDesign -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f)
+                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f)
             },
-            border = if (visual.isGlassActive) BorderStroke(0.75.dp, Color.White.copy(alpha = 0.28f)) else null,
             shadowElevation = 0.dp
         ) {
             Text(
@@ -6847,6 +6934,46 @@ private fun formatChannelViewsCount(count: Int): String = when {
         if (rounded % 1.0 == 0.0) "${rounded.toInt()}K" else "${rounded}K"
     }
     else -> count.toString()
+}
+
+private fun extractJumboEmojisOrNull(raw: String): List<String>? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.length > 36) return null
+    val result = mutableListOf<String>()
+    var i = 0
+    while (i < trimmed.length) {
+        val cp = trimmed.codePointAt(i)
+        if (Character.isWhitespace(cp)) {
+            i += Character.charCount(cp)
+            continue
+        }
+        val isEmojiStart = (cp in 0x1F300..0x1FAFF) ||
+            (cp in 0x2600..0x27BF) ||
+            (cp in 0x2300..0x23FF) ||
+            cp == 0x2764 || cp == 0x2665 || cp == 0x2B50
+        if (!isEmojiStart) return null
+        val start = i
+        i += Character.charCount(cp)
+        while (i < trimmed.length) {
+            val next = trimmed.codePointAt(i)
+            when {
+                next == 0xFE0F || next == 0xFE0E || next in 0x1F3FB..0x1F3FF -> {
+                    i += Character.charCount(next)
+                }
+                next == 0x200D -> {
+                    i += Character.charCount(next)
+                    if (i < trimmed.length) {
+                        val joined = trimmed.codePointAt(i)
+                        i += Character.charCount(joined)
+                    }
+                }
+                else -> break
+            }
+        }
+        result.add(trimmed.substring(start, i))
+        if (result.size > 3) return null
+    }
+    return result.takeIf { it.isNotEmpty() }
 }
 
 private fun isLegacySystemControlMessage(msg: MessageItemUi): Boolean {
@@ -6881,11 +7008,9 @@ private fun ChatSystemMessagePill(
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = when {
-                visual.isGlassActive -> MaterialTheme.colorScheme.surface.copy(alpha = 0.62f)
-                visual.chatDesignStyle == ChatDesignStyle.MODERN -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.76f)
-                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.82f)
+                visual.isNewDesign -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f)
+                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f)
             },
-            border = if (visual.isGlassActive) BorderStroke(0.75.dp, Color.White.copy(alpha = 0.28f)) else null,
             shadowElevation = 0.dp,
             modifier = Modifier
                 .clip(RoundedCornerShape(16.dp))
