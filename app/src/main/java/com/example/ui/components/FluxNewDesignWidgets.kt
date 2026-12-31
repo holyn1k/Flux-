@@ -119,6 +119,11 @@ import com.airbnb.lottie.compose.rememberLottieDynamicProperties
 import com.airbnb.lottie.compose.rememberLottieDynamicProperty
 import com.example.ui.theme.LocalFluxVisualConfig
 import com.example.ui.theme.RubikFontFamily
+import com.example.ui.theme.UnboundedFontFamily
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.atan2
@@ -132,21 +137,121 @@ import kotlin.math.sqrt
 val FluxNavEaseOutQuint = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 /**
- * 7 curated gradient fills for avatars without photos, ported from the new Flux design.
+ * Exact 7 vertical gradient fills for avatars without photos from AvatarFill.kt.
  */
 private val FLUX_AVATAR_GRADIENTS = listOf(
-    listOf(Color(0xFFFF6B6B), Color(0xFFEE5253)),
-    listOf(Color(0xFFFF9F43), Color(0xFFEE5A24)),
-    listOf(Color(0xFF9B59B6), Color(0xFF7158E2)),
-    listOf(Color(0xFF2ED573), Color(0xFF1E90FF)),
-    listOf(Color(0xFF00D2D3), Color(0xFF0ABDE3)),
-    listOf(Color(0xFF54A0FF), Color(0xFF2E86DE)),
-    listOf(Color(0xFFFF6B81), Color(0xFFC44569))
+    listOf(Color(0xFFFF845E), Color(0xFFD45246)),
+    listOf(Color(0xFFFEBB5B), Color(0xFFF68136)),
+    listOf(Color(0xFFB694F9), Color(0xFF6C61DF)),
+    listOf(Color(0xFF9AD164), Color(0xFF46BA43)),
+    listOf(Color(0xFF5BCBE3), Color(0xFF359AD4)),
+    listOf(Color(0xFF5CAFFA), Color(0xFF408ACF)),
+    listOf(Color(0xFFFF8AAC), Color(0xFFD95574))
 )
 
 fun fluxAvatarGradientBrush(seed: String): Brush {
     val idx = (seed.hashCode() and Int.MAX_VALUE) % FLUX_AVATAR_GRADIENTS.size
-    return Brush.linearGradient(FLUX_AVATAR_GRADIENTS[idx])
+    return Brush.verticalGradient(FLUX_AVATAR_GRADIENTS[idx])
+}
+
+/**
+ * Material 3 Expressive 8-lobed scalloped cookie shape used for the morphing Send action button.
+ */
+class FluxScallopCookieShape(
+    private val lobes: Int = 8,
+    private val amplitudeFraction: Float = 0.085f
+) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density
+    ): Outline {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val baseR = min(cx, cy) * (1f - amplitudeFraction)
+        val amp = min(cx, cy) * amplitudeFraction
+        val steps = 96
+        val path = Path()
+        for (i in 0..steps) {
+            val theta = (2.0 * PI * i) / steps
+            val r = baseR + amp * cos(lobes * theta).toFloat()
+            val x = cx + r * cos(theta).toFloat()
+            val y = cy + r * sin(theta).toFloat()
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        path.close()
+        return Outline.Generic(path)
+    }
+}
+
+/**
+ * Clean underline TabPill from the original Chats/Calls design (no heavy box background).
+ */
+@Composable
+fun FluxUnderlineTabPill(
+    label: String,
+    count: Int = 0,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    val cs = MaterialTheme.colorScheme
+    val textColor by animateColorAsState(
+        targetValue = if (selected) cs.primary else cs.onSurfaceVariant,
+        animationSpec = tween(180),
+        label = "tab_pill_text"
+    )
+    Column(
+        modifier = modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 12.dp)
+            .testTag(testTag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text(
+                text = label,
+                fontSize = 15.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = textColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (count > 0) {
+                Surface(
+                    shape = CircleShape,
+                    color = if (selected) cs.primary else cs.surfaceContainerHighest
+                ) {
+                    Text(
+                        text = if (count > 99) "99+" else count.toString(),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (selected) cs.onPrimary else cs.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Box(
+            modifier = Modifier
+                .width(if (selected) 28.dp else 0.dp)
+                .height(2.5.dp)
+                .clip(CircleShape)
+                .background(if (selected) cs.primary else Color.Transparent)
+        )
+    }
 }
 
 /**
@@ -208,9 +313,9 @@ fun FluxTopBar(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                fontFamily = RubikFontFamily,
+                fontFamily = UnboundedFontFamily,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 22.sp,
+                fontSize = 21.sp,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -370,9 +475,9 @@ fun FluxSettingsCard(
 @Composable
 fun FluxSettingsDivider() {
     HorizontalDivider(
-        modifier = Modifier.padding(start = 58.dp, end = 16.dp),
-        thickness = 0.6.dp,
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        modifier = Modifier.padding(start = 58.dp),
+        thickness = 1.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
     )
 }
 
@@ -382,7 +487,7 @@ fun FluxSettingsNavTile(
     title: String,
     subtitle: String? = null,
     badge: String? = null,
-    iconTint: Color = MaterialTheme.colorScheme.primary,
+    iconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onClick: () -> Unit,
     testTag: String? = null,
     extraSubtitle: (@Composable () -> Unit)? = null
@@ -393,29 +498,21 @@ fun FluxSettingsNavTile(
             .defaultMinSize(minHeight = 56.dp)
             .clickable(onClick = onClick)
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 20.dp, vertical = 17.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp)
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(11.dp))
-                .background(iconTint.copy(alpha = 0.14f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(20.dp)
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(22.dp)
+        )
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -432,23 +529,17 @@ fun FluxSettingsNavTile(
             extraSubtitle?.invoke()
         }
         if (!badge.isNullOrBlank()) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHighest
-            ) {
-                Text(
-                    text = badge,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-                )
-            }
+            Text(
+                text = badge,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
         Icon(
             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+            tint = MaterialTheme.colorScheme.outline,
             modifier = Modifier.size(20.dp)
         )
     }
@@ -461,7 +552,7 @@ fun FluxSettingsToggleTile(
     subtitle: String? = null,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    iconTint: Color = MaterialTheme.colorScheme.primary,
+    iconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     testTag: String? = null
 ) {
     Row(
@@ -470,29 +561,21 @@ fun FluxSettingsToggleTile(
             .defaultMinSize(minHeight = 56.dp)
             .clickable { onCheckedChange(!checked) }
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp)
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(11.dp))
-                .background(iconTint.copy(alpha = 0.14f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(20.dp)
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(22.dp)
+        )
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface
             )
             if (!subtitle.isNullOrBlank()) {

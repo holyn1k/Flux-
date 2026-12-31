@@ -63,6 +63,8 @@ import androidx.compose.material.icons.rounded.ViewSidebar
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -1114,26 +1116,6 @@ fun FluxBottomNavigationPill(
     val isNew = visual.isNewDesign
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.45f
 
-    val containerColor = when {
-        isNew -> MaterialTheme.colorScheme.surfaceContainerHigh
-        isDark -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
-        else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.98f)
-    }
-    val borderStroke = if (isNew) {
-        BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.28f else 0.42f))
-    } else {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.6f))
-    }
-    val thumbColor = when {
-        isNew -> MaterialTheme.colorScheme.primary
-        isDark -> MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
-        else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f)
-    }
-    val thumbBorder = if (isNew) null else BorderStroke(
-        1.dp,
-        MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.45f else 0.25f)
-    )
-
     val items = remember {
         listOf(
             Triple(0, "Чаты", FluxIcons.ChatBubble),
@@ -1174,7 +1156,223 @@ fun FluxBottomNavigationPill(
         }
     }
 
-    val activeTint = if (isNew) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
+    if (isNew) {
+        val cs = MaterialTheme.colorScheme
+        val activeWeight = 2.2f
+        val weightAnimSpec = androidx.compose.animation.core.tween<Float>(
+            durationMillis = if (visual.isUltraLite) 0 else 360,
+            easing = com.example.ui.components.FluxNavEaseOutQuint
+        )
+        val tabWeights = List(items.size) { idx ->
+            androidx.compose.animation.core.animateFloatAsState(
+                targetValue = if (highlightedPage == idx) activeWeight else 1f,
+                animationSpec = weightAnimSpec,
+                label = "pill_w_$idx"
+            ).value
+        }
+        val totalWeight = tabWeights.sum().coerceAtLeast(1f)
+        val pillLeftFrac = tabWeights.take(highlightedPage).sum() / totalWeight
+        val pillWidthFrac = tabWeights[highlightedPage] / totalWeight
+        val animatedPillLeft by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = pillLeftFrac,
+            animationSpec = weightAnimSpec,
+            label = "pill_left"
+        )
+        val animatedPillWidth by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = pillWidthFrac,
+            animationSpec = weightAnimSpec,
+            label = "pill_width"
+        )
+
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = RoundedCornerShape(34.dp),
+                color = cs.surfaceContainerHigh,
+                shadowElevation = if (visual.isUltraLite) 0.dp else 12.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 368.dp)
+                    .height(68.dp)
+                    .testTag("flux_bottom_nav_pill")
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 8.dp, vertical = 8.dp)
+                        .onSizeChanged { trackWidthPx = it.width }
+                        .pointerInput(items.size, tabWeights) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { startOffset ->
+                                    isDragging = true
+                                    val w = size.width.toFloat().coerceAtLeast(1f)
+                                    val frac = ((startOffset.x / w) * items.size - 0.5f).coerceIn(0f, items.lastIndex.toFloat())
+                                    dragFraction = frac
+                                    val idx = frac.roundToInt().coerceIn(0, items.lastIndex)
+                                    lastHapticIdx = idx
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                },
+                                onHorizontalDrag = { change, _ ->
+                                    change.consume()
+                                    val w = size.width.toFloat().coerceAtLeast(1f)
+                                    val frac = ((change.position.x / w) * items.size - 0.5f).coerceIn(0f, items.lastIndex.toFloat())
+                                    dragFraction = frac
+                                    val idx = frac.roundToInt().coerceIn(0, items.lastIndex)
+                                    if (idx != lastHapticIdx) {
+                                        lastHapticIdx = idx
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        currentOnSelect(idx)
+                                    }
+                                },
+                                onDragEnd = {
+                                    val targetIdx = dragFraction.roundToInt().coerceIn(0, items.lastIndex)
+                                    isDragging = false
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    currentOnSelect(targetIdx)
+                                },
+                                onDragCancel = { isDragging = false }
+                            )
+                        }
+                ) {
+                    // Sliding expanding primary pill (52.dp height, 26.dp radius)
+                    val density = LocalDensity.current
+                    if (trackWidthPx > 0) {
+                        val pillW = with(density) { (trackWidthPx * animatedPillWidth).toDp() }
+                        val pillX = trackWidthPx * animatedPillLeft
+                        Surface(
+                            shape = RoundedCornerShape(26.dp),
+                            color = cs.primary,
+                            shadowElevation = 0.dp,
+                            modifier = Modifier
+                                .width(pillW)
+                                .fillMaxHeight()
+                                .graphicsLayer { translationX = pillX }
+                        ) {}
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items.forEachIndexed { idx, (_, label, icon) ->
+                            val selected = highlightedPage == idx
+                            val contentColor = if (selected) cs.onPrimary else cs.onSurface
+                            Box(
+                                modifier = Modifier
+                                    .weight(tabWeights[idx].coerceAtLeast(0.5f))
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(26.dp))
+                                    .clickable(
+                                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                        indication = null
+                                    ) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        currentOnSelect(idx)
+                                    }
+                                    .testTag("bottom_nav_tab_$idx"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier.padding(horizontal = 6.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        if (!visual.isUltraLite) {
+                                            com.example.ui.components.FluxAnimatedLottieIcon(
+                                                assetPath = lottieAssets[idx],
+                                                tint = contentColor,
+                                                playTrigger = playTriggers[idx],
+                                                size = 20.dp
+                                            )
+                                        } else {
+                                            val resolvedIcon = if (idx == 0 && selected) FluxIcons.ChatBubbleFilled else icon
+                                            Icon(
+                                                imageVector = resolvedIcon,
+                                                contentDescription = label,
+                                                tint = contentColor,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                        if (idx == 0 && unreadCount > 0 && !selected) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .offset(x = 5.dp, y = (-3).dp)
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(cs.primary)
+                                            )
+                                        }
+                                    }
+                                    if (selected) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = label,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = contentColor,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Clip
+                                        )
+                                        if (idx == 0 && unreadCount > 0) {
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = cs.onPrimary.copy(alpha = 0.22f),
+                                                modifier = Modifier.height(17.dp)
+                                            ) {
+                                                Box(
+                                                    contentAlignment = Alignment.Center,
+                                                    modifier = Modifier.padding(horizontal = 5.dp)
+                                                ) {
+                                                    Text(
+                                                        text = if (unreadCount > 99) "99+" else unreadCount.toString(),
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = cs.onPrimary,
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    val containerColor = if (isDark) {
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
+    } else {
+        MaterialTheme.colorScheme.surface.copy(alpha = 0.98f)
+    }
+    val borderStroke = BorderStroke(
+        1.dp,
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.6f)
+    )
+    val thumbColor = if (isDark) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+    } else {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f)
+    }
+    val thumbBorder = BorderStroke(
+        1.dp,
+        MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.45f else 0.25f)
+    )
+    val activeTint = MaterialTheme.colorScheme.primary
     val inactiveTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.84f)
 
     Box(
@@ -1188,11 +1386,11 @@ fun FluxBottomNavigationPill(
             shape = CircleShape,
             color = containerColor,
             border = borderStroke,
-            shadowElevation = if (visual.isUltraLite) 0.dp else if (isNew) 6.dp else 4.dp,
+            shadowElevation = if (visual.isUltraLite) 0.dp else 4.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 396.dp)
-                .height(if (isNew) 68.dp else 64.dp)
+                .height(64.dp)
                 .testTag("flux_bottom_nav_pill")
         ) {
             Box(
@@ -1244,7 +1442,6 @@ fun FluxBottomNavigationPill(
                         )
                     }
             ) {
-                // Pure GPU-translated thumb: reads pagerState inside graphicsLayer -> ZERO recompositions while swiping!
                 Surface(
                     shape = CircleShape,
                     color = thumbColor,
@@ -1288,27 +1485,18 @@ fun FluxBottomNavigationPill(
                                 verticalArrangement = Arrangement.Center
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    if (isNew && !visual.isUltraLite) {
-                                        com.example.ui.components.FluxAnimatedLottieIcon(
-                                            assetPath = lottieAssets[idx],
-                                            tint = contentColor,
-                                            playTrigger = playTriggers[idx],
-                                            size = if (selected) 24.dp else 22.dp
-                                        )
-                                    } else {
-                                        val resolvedIcon = if (idx == 0 && selected) FluxIcons.ChatBubbleFilled else icon
-                                        Icon(
-                                            imageVector = resolvedIcon,
-                                            contentDescription = label,
-                                            tint = contentColor,
-                                            modifier = Modifier.size(if (selected) 23.dp else 22.dp)
-                                        )
-                                    }
+                                    val resolvedIcon = if (idx == 0 && selected) FluxIcons.ChatBubbleFilled else icon
+                                    Icon(
+                                        imageVector = resolvedIcon,
+                                        contentDescription = label,
+                                        tint = contentColor,
+                                        modifier = Modifier.size(if (selected) 23.dp else 22.dp)
+                                    )
                                     if (idx == 0 && unreadCount > 0) {
                                         Surface(
                                             shape = CircleShape,
-                                            color = if (isNew && selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-                                            border = BorderStroke(1.5.dp, if (isNew && selected) MaterialTheme.colorScheme.primary else containerColor.copy(alpha = 0.95f)),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            border = BorderStroke(1.5.dp, containerColor.copy(alpha = 0.95f)),
                                             modifier = Modifier
                                                 .align(Alignment.TopEnd)
                                                 .offset(x = 9.dp, y = (-5).dp)
@@ -1324,7 +1512,7 @@ fun FluxBottomNavigationPill(
                                                     fontSize = 9.sp,
                                                     lineHeight = 10.sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = if (isNew && selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onPrimary,
+                                                    color = MaterialTheme.colorScheme.onPrimary,
                                                     maxLines = 1,
                                                     softWrap = false
                                                 )
@@ -1514,6 +1702,7 @@ fun FluxContactsTabScreen(
             }
     }
 
+    val visual = LocalFluxVisualConfig.current
     Surface(
         color = MaterialTheme.colorScheme.background,
         contentColor = MaterialTheme.colorScheme.onBackground,
@@ -1525,7 +1714,10 @@ fun FluxContactsTabScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(
+                            horizontal = if (visual.isNewDesign) 20.dp else 16.dp,
+                            vertical = 12.dp
+                        ),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
@@ -1541,7 +1733,7 @@ fun FluxContactsTabScreen(
                                 IconButton(
                                     onClick = onBack,
                                     modifier = Modifier
-                                        .size(40.dp)
+                                        .minimumInteractiveComponentSize()
                                         .testTag("contacts_back_button")
                                 ) {
                                     Icon(
@@ -1553,6 +1745,8 @@ fun FluxContactsTabScreen(
                             }
                             Text(
                                 text = "Контакты",
+                                fontFamily = if (visual.isNewDesign) com.example.ui.theme.UnboundedFontFamily else null,
+                                fontSize = if (visual.isNewDesign) 24.sp else 22.sp,
                                 style = MaterialTheme.typography.headlineSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onBackground

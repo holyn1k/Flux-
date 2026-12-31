@@ -1121,7 +1121,7 @@ fun ChatDetailScreen(
                     .navigationBarsPadding()
                     .imePadding()
             ) {
-                if (!useTransparentBottomContainer) {
+                if (!useTransparentBottomContainer && !visual.isNewDesign) {
                     HorizontalDivider(
                         thickness = 0.75.dp,
                         color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)
@@ -1642,11 +1642,15 @@ fun ChatDetailScreen(
                             }
                         }
 
-                        // Telegram-style unified rounded dark-glass composer capsule (Reply/Edit strip + input row)
+                        // Unified composer capsule (flat surfaceContainerHighest pill in New design)
                         Surface(
-                            shape = RoundedCornerShape(26.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
-                            border = BorderStroke(
+                            shape = RoundedCornerShape(if (visual.isNewDesign) 24.dp else 26.dp),
+                            color = if (visual.isNewDesign) {
+                                MaterialTheme.colorScheme.surfaceContainerHighest
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f)
+                            },
+                            border = if (visual.isNewDesign) null else BorderStroke(
                                 0.75.dp,
                                 if (activeBanner != null) {
                                     MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
@@ -1654,7 +1658,7 @@ fun ChatDetailScreen(
                                     MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
                                 }
                             ),
-                            shadowElevation = 3.dp,
+                            shadowElevation = if (visual.isNewDesign) 0.dp else 3.dp,
                             modifier = Modifier
                                 .weight(1f)
                                 .animateContentSize(tween(animMs, easing = FastOutSlowInEasing))
@@ -2005,11 +2009,14 @@ fun ChatDetailScreen(
                             entitiesVersion++
                             scope.launch { listState.animateScrollToItem(0) }
                         }
+                        val sendShape = remember(visual.isNewDesign) {
+                            if (visual.isNewDesign) com.example.ui.components.FluxScallopCookieShape() else CircleShape
+                        }
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .size(48.dp)
-                                .clip(CircleShape)
+                                .clip(sendShape)
                                 .background(MaterialTheme.colorScheme.primary)
                                 .combinedClickable(
                                     onClick = sendAction,
@@ -2017,12 +2024,20 @@ fun ChatDetailScreen(
                                 )
                                 .testTag("send_message_button")
                         ) {
-                            Icon(
-                                imageVector = FluxIcons.Send,
-                                contentDescription = "Send",
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            if (visual.isNewDesign && !visual.isUltraLite) {
+                                com.example.ui.components.FluxComposerMorphIcon(
+                                    mode = com.example.ui.components.FluxComposerActionMode.SEND,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    size = 22.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = FluxIcons.Send,
+                                    contentDescription = "Send",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     } else if (!isRecordingLocked) {
                         MorphingRecordActionButton(

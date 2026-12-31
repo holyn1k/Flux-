@@ -1803,9 +1803,12 @@ struct ChatDetailScreen: View {
     private var composerBar: some View {
         let schedQueue = maxClient.scheduledMessagesByChat[chat.id] ?? []
         let activeHoldVoice = isHoldingRecord || audioRecorder.isRecording
+        let isNew = FluxDesignHelper.isNewDesign(chatDesignStyle)
+        let isDark = colorScheme == .dark
+        let composerFill = FluxDesignHelper.tonalSurface(primary: palette.primary, dark: isDark, level: 2)
         return HStack(spacing: 8) {
             if activeHoldVoice {
-                HStack(spacing: 10) {
+                let recRow = HStack(spacing: 10) {
                     Circle()
                         .fill(Color.red)
                         .frame(width: 10, height: 10)
@@ -1822,12 +1825,17 @@ struct ChatDetailScreen: View {
                         .offset(x: min(0, dragOffset.width * 0.4))
                 }
                 .padding(.horizontal, 14)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().stroke(Color.primary.opacity(0.10), lineWidth: 0.8))
+                .frame(maxWidth: .infinity, minHeight: 46)
+                if isNew {
+                    recRow
+                        .background(composerFill, in: Capsule())
+                } else {
+                    recRow
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().stroke(Color.primary.opacity(0.10), lineWidth: 0.8))
+                }
             } else {
-                // Sleek floating frosted composer capsule (voice-only, clean without / or video-circle icons)
-                HStack(spacing: 4) {
+                let inputCapsule = HStack(spacing: 4) {
                     Button {
                         showAttachSheet = true
                     } label: {
@@ -1852,7 +1860,7 @@ struct ChatDetailScreen: View {
 
                     TextField(strings.messagePlaceholder, text: $draftText, axis: .vertical)
                         .lineLimit(1...5)
-                        .padding(.vertical, 9)
+                        .padding(.vertical, 10)
 
                     Button {
                         showEmojiPopover = true
@@ -1865,21 +1873,40 @@ struct ChatDetailScreen: View {
                     .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 8)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .stroke(Color.primary.opacity(0.12), lineWidth: 0.8)
-                )
+
+                if isNew {
+                    inputCapsule
+                        .background(composerFill, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                } else {
+                    inputCapsule
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                .stroke(Color.primary.opacity(0.12), lineWidth: 0.8)
+                        )
+                }
             }
 
             if !activeHoldVoice && !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Button {
                     sendCurrentDraft()
                 } label: {
-                    Image(systemName: editingMessage != nil ? "checkmark.circle.fill" : "arrow.up.circle.fill")
-                        .font(.system(size: 36))
-                        .foregroundStyle(palette.primary)
+                    if isNew {
+                        ZStack {
+                            FluxScallopCookieShape()
+                                .fill(palette.primary)
+                                .frame(width: 48, height: 48)
+                            Image(systemName: editingMessage != nil ? "checkmark" : "paperplane.fill")
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundStyle(FluxDesignHelper.onPrimary(dark: isDark))
+                        }
+                    } else {
+                        Image(systemName: editingMessage != nil ? "checkmark.circle.fill" : "arrow.up.circle.fill")
+                            .font(.system(size: 36))
+                            .foregroundStyle(palette.primary)
+                    }
                 }
+                .buttonStyle(.plain)
                 .contextMenu {
                     if editingMessage == nil {
                         Button {
@@ -1926,18 +1953,32 @@ struct ChatDetailScreen: View {
     }
 
     private var morphingMicVideoButton: some View {
-        let iconName = (mediaMode == .voice) ? "mic" : "record.circle"
+        let iconName = (mediaMode == .voice) ? "mic.fill" : "record.circle"
+        let isNew = FluxDesignHelper.isNewDesign(chatDesignStyle)
+        let isDark = colorScheme == .dark
         return ZStack {
-            Circle()
-                .fill(.ultraThinMaterial)
-                .frame(width: 44, height: 44)
-                .overlay(Circle().stroke(Color.primary.opacity(0.12), lineWidth: 0.8))
-            Image(systemName: iconName)
-                .font(.system(size: 19, weight: .medium))
-                .foregroundStyle(isHoldingRecord ? palette.primary : .primary)
-                .scaleEffect(isHoldingRecord ? 1.24 : 1.0)
-                .animation(FluxMotion.spring(speed: animSpeed), value: mediaMode)
-                .animation(FluxMotion.spring(speed: animSpeed), value: isHoldingRecord)
+            if isNew {
+                RoundedRectangle(cornerRadius: isHoldingRecord ? 24 : 16, style: .continuous)
+                    .fill(isHoldingRecord ? Color.red : palette.primary)
+                    .frame(width: 48, height: 48)
+                Image(systemName: iconName)
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(isHoldingRecord ? Color.white : FluxDesignHelper.onPrimary(dark: isDark))
+                    .scaleEffect(isHoldingRecord ? 1.18 : 1.0)
+                    .animation(FluxMotion.spring(speed: animSpeed), value: mediaMode)
+                    .animation(FluxMotion.spring(speed: animSpeed), value: isHoldingRecord)
+            } else {
+                Circle()
+                    .fill(.ultraThinMaterial)
+                    .frame(width: 44, height: 44)
+                    .overlay(Circle().stroke(Color.primary.opacity(0.12), lineWidth: 0.8))
+                Image(systemName: (mediaMode == .voice) ? "mic" : "record.circle")
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(isHoldingRecord ? palette.primary : .primary)
+                    .scaleEffect(isHoldingRecord ? 1.24 : 1.0)
+                    .animation(FluxMotion.spring(speed: animSpeed), value: mediaMode)
+                    .animation(FluxMotion.spring(speed: animSpeed), value: isHoldingRecord)
+            }
         }
         .onTapGesture {
             let generator = UIImpactFeedbackGenerator(style: .light)

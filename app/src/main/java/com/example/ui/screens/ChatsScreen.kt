@@ -62,12 +62,15 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.People
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Unarchive
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -275,6 +278,8 @@ fun ChatsScreen(
     val badgesSnap by FluxBadgesService.snapshot.collectAsStateWithLifecycle()
     val animMs = visual.animationDurationMillis.coerceAtLeast(1)
     var showNewChatSheet by remember { mutableStateOf(false) }
+    var fabExpanded by remember { mutableStateOf(false) }
+    var newSearchExpanded by remember { mutableStateOf(false) }
     var wizardInitialIsChannel by remember { mutableStateOf<Boolean?>(null) }
     var wizardContacts by remember { mutableStateOf<List<UserProfileUi>>(emptyList()) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
@@ -467,7 +472,14 @@ fun ChatsScreen(
             Column(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
                     state = chatsListState,
-                    contentPadding = PaddingValues(top = topHeaderHeightDp, bottom = 4.dp),
+                    contentPadding = PaddingValues(
+                        top = topHeaderHeightDp,
+                        bottom = if (visual.isNewDesign) {
+                            if (showEdgeRail) 88.dp else 104.dp
+                        } else {
+                            4.dp
+                        }
+                    ),
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -1144,34 +1156,33 @@ fun ChatsScreen(
                     }
                 }
 
-                // Bottom global search bar
+                // Bottom global search bar (Old design keeps bottom search bar; New design places search cleanly in header)
                 val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            if (visual.isNewDesign) MaterialTheme.colorScheme.background.copy(alpha = 0.96f)
-                            else MaterialTheme.colorScheme.background.copy(alpha = 0.94f)
+                if (!visual.isNewDesign) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.94f))
+                            .then(
+                                when {
+                                    imeVisible -> Modifier
+                                    showEdgeRail -> Modifier.navigationBarsPadding()
+                                    else -> Modifier.padding(bottom = 84.dp).navigationBarsPadding()
+                                }
+                            )
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        FluxSearchBar(
+                            query = searchQuery,
+                            onQueryChange = onSearchQueryChange,
+                            placeholder = "Глобальный поиск",
+                            testTag = "chats_search_bar"
                         )
-                        .then(
-                            when {
-                                imeVisible -> Modifier
-                                showEdgeRail -> Modifier.navigationBarsPadding()
-                                else -> Modifier.padding(bottom = 84.dp).navigationBarsPadding()
-                            }
-                        )
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    FluxSearchBar(
-                        query = searchQuery,
-                        onQueryChange = onSearchQueryChange,
-                        placeholder = "Глобальный поиск",
-                        testTag = "chats_search_bar"
-                    )
+                    }
                 }
             }
 
-            // Floating translucent frosted Soft Cloud top header ("Чаты и сообщества")
+            // Floating top header
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -1179,68 +1190,66 @@ fun ChatsScreen(
                     .zIndex(2f)
                     .onSizeChanged { topHeaderHeightPx = it.height }
             ) {
-                FluxPastelBanner(alphaScale = 0.40f) {
-                    Row(
+                if (visual.isNewDesign) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surface)
                             .statusBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 20.dp, end = 8.dp, top = 10.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = strings.chatsAndCommunities,
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            var showProtocolDialog by remember { mutableStateOf(false) }
-                            var showStatusPill by remember { mutableStateOf(false) }
-                            val hasCachedChats = chats.isNotEmpty()
-                            val shouldDisplayStatus = when {
-                                connectionState == ConnectionUiState.READY -> false
-                                hasCachedChats && connectionState == ConnectionUiState.UPDATING -> false
-                                else -> true
-                            }
-                            LaunchedEffect(shouldDisplayStatus, hasCachedChats, connectionState) {
-                                if (!shouldDisplayStatus) {
-                                    showStatusPill = false
-                                } else if (!hasCachedChats) {
-                                    showStatusPill = true
-                                } else {
-                                    delay(4_000L)
-                                    showStatusPill = true
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "Чаты",
+                                    fontFamily = com.example.ui.theme.UnboundedFontFamily,
+                                    fontSize = 24.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                var showProtocolDialog by remember { mutableStateOf(false) }
+                                var showStatusPill by remember { mutableStateOf(false) }
+                                val hasCachedChats = chats.isNotEmpty()
+                                val shouldDisplayStatus = when {
+                                    connectionState == ConnectionUiState.READY -> false
+                                    hasCachedChats && connectionState == ConnectionUiState.UPDATING -> false
+                                    else -> true
                                 }
-                            }
-                            if (showStatusPill && shouldDisplayStatus) {
-                                val statusText = when (connectionState) {
-                                    ConnectionUiState.CONNECTING -> strings.connecting
-                                    ConnectionUiState.UPDATING -> strings.updating
-                                    ConnectionUiState.WAITING_FOR_NETWORK -> strings.waitingNetwork
-                                    ConnectionUiState.READY -> strings.connected
+                                LaunchedEffect(shouldDisplayStatus, hasCachedChats, connectionState) {
+                                    if (!shouldDisplayStatus) {
+                                        showStatusPill = false
+                                    } else if (!hasCachedChats) {
+                                        showStatusPill = true
+                                    } else {
+                                        delay(4_000L)
+                                        showStatusPill = true
+                                    }
                                 }
-                                val isWaiting = connectionState == ConnectionUiState.WAITING_FOR_NETWORK
-                                val pillTint = if (isWaiting) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                }
-                                Surface(
-                                    onClick = { showProtocolDialog = true },
-                                    shape = CircleShape,
-                                    color = pillTint.copy(alpha = 0.14f),
-                                    modifier = Modifier.testTag("chats_connection_status")
-                                ) {
+                                if (showStatusPill && shouldDisplayStatus) {
+                                    val statusText = when (connectionState) {
+                                        ConnectionUiState.CONNECTING -> strings.connecting
+                                        ConnectionUiState.UPDATING -> strings.updating
+                                        ConnectionUiState.WAITING_FOR_NETWORK -> strings.waitingNetwork
+                                        ConnectionUiState.READY -> strings.connected
+                                    }
+                                    val isWaiting = connectionState == ConnectionUiState.WAITING_FOR_NETWORK
+                                    val pillTint = if (isWaiting) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        modifier = Modifier
+                                            .clickable { showProtocolDialog = true }
+                                            .testTag("chats_connection_status")
                                     ) {
                                         if (isWaiting) {
                                             Icon(
@@ -1259,44 +1268,211 @@ fun ChatsScreen(
                                         Text(
                                             text = statusText,
                                             style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
+                                            fontWeight = FontWeight.Medium,
                                             color = pillTint,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
+                                if (showProtocolDialog) {
+                                    com.example.ui.components.ConnectionProtocolPickerDialog(
+                                        currentMode = connectionProtocolMode,
+                                        connectionDiagnostics = connectionDiagnostics,
+                                        onSelectMode = onSelectConnectionProtocol,
+                                        onRetryCurrent = onRetryConnection,
+                                        onDismiss = { showProtocolDialog = false }
+                                    )
+                                }
                             }
-                            if (showProtocolDialog) {
-                                com.example.ui.components.ConnectionProtocolPickerDialog(
-                                    currentMode = connectionProtocolMode,
-                                    connectionDiagnostics = connectionDiagnostics,
-                                    onSelectMode = onSelectConnectionProtocol,
-                                    onRetryCurrent = onRetryConnection,
-                                    onDismiss = { showProtocolDialog = false }
-                                )
+
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = {
+                                        if (newSearchExpanded || searchQuery.isNotBlank()) {
+                                            newSearchExpanded = false
+                                            onSearchQueryChange("")
+                                        } else {
+                                            newSearchExpanded = true
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("chats_search_toggle_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (newSearchExpanded || searchQuery.isNotBlank()) Icons.Rounded.Close else FluxIcons.Search,
+                                        contentDescription = "Поиск",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onOpenCalls,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("open_calls_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Call,
+                                        contentDescription = "Звонки",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onOpenContacts,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("open_contacts_button")
+                                ) {
+                                    Icon(
+                                        imageVector = FluxIcons.ContactsGroup,
+                                        contentDescription = "Контакты",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
                             }
                         }
 
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
-                            shadowElevation = 3.dp,
-                            modifier = Modifier.size(48.dp)
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = newSearchExpanded || searchQuery.isNotBlank()
                         ) {
-                            IconButton(
-                                onClick = onOpenContacts,
+                            Box(
                                 modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("open_contacts_button")
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp)
                             ) {
-                                Icon(
-                                    imageVector = FluxIcons.ContactsGroup,
-                                    contentDescription = "Контакты",
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(21.dp)
+                                FluxSearchBar(
+                                    query = searchQuery,
+                                    onQueryChange = onSearchQueryChange,
+                                    placeholder = "Поиск чатов, людей и каналов",
+                                    testTag = "chats_search_bar"
                                 )
+                            }
+                        }
+                    }
+                } else {
+                    FluxPastelBanner(alphaScale = 0.40f) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    text = strings.chatsAndCommunities,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                var showProtocolDialog by remember { mutableStateOf(false) }
+                                var showStatusPill by remember { mutableStateOf(false) }
+                                val hasCachedChats = chats.isNotEmpty()
+                                val shouldDisplayStatus = when {
+                                    connectionState == ConnectionUiState.READY -> false
+                                    hasCachedChats && connectionState == ConnectionUiState.UPDATING -> false
+                                    else -> true
+                                }
+                                LaunchedEffect(shouldDisplayStatus, hasCachedChats, connectionState) {
+                                    if (!shouldDisplayStatus) {
+                                        showStatusPill = false
+                                    } else if (!hasCachedChats) {
+                                        showStatusPill = true
+                                    } else {
+                                        delay(4_000L)
+                                        showStatusPill = true
+                                    }
+                                }
+                                if (showStatusPill && shouldDisplayStatus) {
+                                    val statusText = when (connectionState) {
+                                        ConnectionUiState.CONNECTING -> strings.connecting
+                                        ConnectionUiState.UPDATING -> strings.updating
+                                        ConnectionUiState.WAITING_FOR_NETWORK -> strings.waitingNetwork
+                                        ConnectionUiState.READY -> strings.connected
+                                    }
+                                    val isWaiting = connectionState == ConnectionUiState.WAITING_FOR_NETWORK
+                                    val pillTint = if (isWaiting) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    }
+                                    Surface(
+                                        onClick = { showProtocolDialog = true },
+                                        shape = CircleShape,
+                                        color = pillTint.copy(alpha = 0.14f),
+                                        modifier = Modifier.testTag("chats_connection_status")
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            if (isWaiting) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Refresh,
+                                                    contentDescription = strings.waitingNetwork,
+                                                    tint = pillTint,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                            } else {
+                                                CircularProgressIndicator(
+                                                    strokeWidth = 1.6.dp,
+                                                    color = pillTint,
+                                                    modifier = Modifier.size(11.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = statusText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = pillTint,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                                if (showProtocolDialog) {
+                                    com.example.ui.components.ConnectionProtocolPickerDialog(
+                                        currentMode = connectionProtocolMode,
+                                        connectionDiagnostics = connectionDiagnostics,
+                                        onSelectMode = onSelectConnectionProtocol,
+                                        onRetryCurrent = onRetryConnection,
+                                        onDismiss = { showProtocolDialog = false }
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
+                                shadowElevation = 3.dp,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                IconButton(
+                                    onClick = onOpenContacts,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("open_contacts_button")
+                                ) {
+                                    Icon(
+                                        imageVector = FluxIcons.ContactsGroup,
+                                        contentDescription = "Контакты",
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1317,6 +1493,124 @@ fun ChatsScreen(
                         onTogglePlayPause = onTogglePlayPauseAudio,
                         onClose = onStopAudioPlayer
                     )
+                }
+            }
+
+            // Signature New-design rotating '+' FAB + pill action menu (matches ChatsShell.kt 1:1)
+            if (visual.isNewDesign && searchQuery.isBlank()) {
+                val fabRotation by androidx.compose.animation.core.animateFloatAsState(
+                    targetValue = if (fabExpanded) 45f else 0f,
+                    animationSpec = tween(220, easing = com.example.ui.components.FluxNavEaseOutQuint),
+                    label = "fab_rot"
+                )
+                if (fabExpanded) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(3f)
+                            .background(Color.Black.copy(alpha = 0.24f))
+                            .clickable(
+                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                indication = null
+                            ) { fabExpanded = false }
+                    )
+                }
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .zIndex(4f)
+                        .navigationBarsPadding()
+                        .padding(
+                            end = 16.dp,
+                            bottom = if (showEdgeRail) 20.dp else 94.dp
+                        )
+                ) {
+                    androidx.compose.animation.AnimatedVisibility(visible = fabExpanded) {
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                Triple(Icons.Rounded.GroupAdd, "Создать группу") {
+                                    fabExpanded = false
+                                    wizardInitialIsChannel = false
+                                    scope.launch { wizardContacts = onFetchContacts() }
+                                    Unit
+                                },
+                                Triple(Icons.Rounded.Campaign, "Создать канал") {
+                                    fabExpanded = false
+                                    wizardInitialIsChannel = true
+                                    scope.launch { wizardContacts = onFetchContacts() }
+                                    Unit
+                                },
+                                Triple(Icons.Rounded.PersonAdd, "Новый чат") {
+                                    fabExpanded = false
+                                    showNewChatSheet = true
+                                },
+                                Triple(Icons.Rounded.Bookmark, strings.savedMessages) {
+                                    fabExpanded = false
+                                    scope.launch {
+                                        val cid = onOpenSavedMessages()
+                                        if (cid != null) onOpenChat(cid)
+                                    }
+                                    Unit
+                                }
+                            ).forEachIndexed { idx, (icon, label, action) ->
+                                Surface(
+                                    onClick = action,
+                                    shape = RoundedCornerShape(100),
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    shadowElevation = 4.dp,
+                                    modifier = Modifier
+                                        .widthIn(min = 196.dp)
+                                        .height(48.dp)
+                                        .testTag("chats_fab_menu_$idx")
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        modifier = Modifier.padding(horizontal = 18.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = icon,
+                                            contentDescription = label,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Text(
+                                            text = label,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Surface(
+                        onClick = { fabExpanded = !fabExpanded },
+                        shape = RoundedCornerShape(28.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shadowElevation = if (visual.isUltraLite) 0.dp else 4.dp,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .testTag("chats_new_fab")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = if (fabExpanded) "Закрыть меню" else "Новый чат",
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .graphicsLayer { rotationZ = fabRotation }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1603,6 +1897,17 @@ private fun ChatFilterTabItem(
     modifier: Modifier = Modifier
 ) {
     val visual = LocalFluxVisualConfig.current
+    if (visual.isNewDesign) {
+        com.example.ui.components.FluxUnderlineTabPill(
+            label = label,
+            count = count,
+            selected = selected,
+            onClick = onClick,
+            testTag = testTag,
+            modifier = modifier
+        )
+        return
+    }
     val animMs = visual.animationDurationMillis.coerceAtLeast(1)
     val bgColor by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f) else Color.Transparent,
@@ -1688,7 +1993,7 @@ private fun ChatRowItem(
     var menuExpanded by remember { mutableStateOf(false) }
 
     val rowSurfaceColor = if (visual.isNewDesign) {
-        MaterialTheme.colorScheme.surfaceContainerLow
+        Color.Transparent
     } else {
         MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
     }
@@ -1700,12 +2005,12 @@ private fun ChatRowItem(
 
     Box(
         modifier = modifier.padding(
-            horizontal = if (visual.isNewDesign) 12.dp else 10.dp,
-            vertical = if (compactMode) 2.5.dp else if (visual.isNewDesign) 3.dp else 4.dp
+            horizontal = if (visual.isNewDesign) 0.dp else 10.dp,
+            vertical = if (visual.isNewDesign) 0.dp else if (compactMode) 2.5.dp else 4.dp
         )
     ) {
         Surface(
-            shape = RoundedCornerShape(if (visual.isNewDesign) 20.dp else 18.dp),
+            shape = if (visual.isNewDesign) RoundedCornerShape(0.dp) else RoundedCornerShape(18.dp),
             color = rowSurfaceColor,
             border = if (visual.isNewDesign) null else BorderStroke(0.8.dp, rowBorderColor),
             modifier = Modifier.fillMaxWidth()
@@ -1717,7 +2022,10 @@ private fun ChatRowItem(
                         onClick = onClick,
                         onLongClick = { menuExpanded = true }
                     )
-                    .padding(horizontal = 14.dp, vertical = if (compactMode) 7.dp else 12.dp)
+                    .padding(
+                        horizontal = if (visual.isNewDesign) 16.dp else 14.dp,
+                        vertical = if (compactMode) 7.dp else if (visual.isNewDesign) 10.dp else 12.dp
+                    )
                     .testTag("chat_item_${chat.id}"),
                 verticalAlignment = Alignment.CenterVertically
             ) {

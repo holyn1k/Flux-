@@ -155,28 +155,40 @@ fun FluxTheme(
         visualConfig.customPrimaryHex?.let { Color(it.toInt()) }
     } else null
 
-    val effectivePrimary = customPrimary ?: if (darkTheme) accentPreset.primaryDark else accentPreset.primaryLight
-    val effectiveOnPrimary = contrastingTextFor(effectivePrimary)
-    val effectivePrimaryContainer = if (isNewDesign) {
-        if (darkTheme) effectivePrimary.blendOver(Color(0xFF12121C), 0.30f)
-        else effectivePrimary.blendOver(Color(0xFFFFFFFF), 0.16f)
-    } else if (darkTheme) {
-        effectivePrimary.copy(alpha = 0.24f)
-    } else if (isExpressive) {
-        effectivePrimary.copy(alpha = 0.16f)
-    } else {
-        effectivePrimary.copy(alpha = 0.14f)
+    val useOriginalPeriwinkleDefault = isNewDesign && customPrimary == null && accentPreset == FluxAccentPreset.FLUX_PASTEL
+    val effectivePrimary = customPrimary ?: when {
+        useOriginalPeriwinkleDefault && darkTheme -> Color(0xFFC1C4FF)
+        useOriginalPeriwinkleDefault && !darkTheme -> Color(0xFF5256A9)
+        darkTheme -> accentPreset.primaryDark
+        else -> accentPreset.primaryLight
     }
-    val effectiveOnPrimaryContainer = if (isNewDesign) {
-        if (darkTheme) effectivePrimary.blendOver(Color(0xFFFFFFFF), 0.24f)
-        else effectivePrimary.blendOver(Color(0xFF0A0D18), 0.45f)
-    } else {
-        if (darkTheme) Color(0xFFEDF4FF) else Color(0xFF102444)
+    val effectiveOnPrimary = when {
+        useOriginalPeriwinkleDefault && darkTheme -> Color(0xFF232559)
+        useOriginalPeriwinkleDefault && !darkTheme -> Color(0xFFFFFFFF)
+        else -> contrastingTextFor(effectivePrimary)
+    }
+    val effectivePrimaryContainer = when {
+        useOriginalPeriwinkleDefault && darkTheme -> Color(0xFF3A3D73)
+        useOriginalPeriwinkleDefault && !darkTheme -> Color(0xFFE1E0FF)
+        isNewDesign && darkTheme -> effectivePrimary.blendOver(Color(0xFF12121C), 0.30f)
+        isNewDesign && !darkTheme -> effectivePrimary.blendOver(Color(0xFFFFFFFF), 0.16f)
+        darkTheme -> effectivePrimary.copy(alpha = 0.24f)
+        isExpressive -> effectivePrimary.copy(alpha = 0.16f)
+        else -> effectivePrimary.copy(alpha = 0.14f)
+    }
+    val effectiveOnPrimaryContainer = when {
+        useOriginalPeriwinkleDefault && darkTheme -> Color(0xFFE1E0FF)
+        useOriginalPeriwinkleDefault && !darkTheme -> Color(0xFF0E1159)
+        isNewDesign && darkTheme -> effectivePrimary.blendOver(Color(0xFFFFFFFF), 0.24f)
+        isNewDesign && !darkTheme -> effectivePrimary.blendOver(Color(0xFF0A0D18), 0.45f)
+        darkTheme -> Color(0xFFEDF4FF)
+        else -> Color(0xFF102444)
     }
 
     val colorScheme = remember(
         darkTheme,
         isNewDesign,
+        useOriginalPeriwinkleDefault,
         accentPreset,
         isExpressive,
         effectivePrimary,
@@ -196,8 +208,8 @@ fun FluxTheme(
                     onPrimary = effectiveOnPrimary,
                     primaryContainer = effectivePrimaryContainer,
                     onPrimaryContainer = effectiveOnPrimaryContainer,
-                    secondary = accentPreset.secondaryDark,
-                    onSecondary = FluxDarkOnSecondary,
+                    secondary = if (useOriginalPeriwinkleDefault) Color(0xFFC5C4DD) else accentPreset.secondaryDark,
+                    onSecondary = if (useOriginalPeriwinkleDefault) Color(0xFF2E2F42) else FluxDarkOnSecondary,
                     secondaryContainer = effectivePrimary.blendOver(Color(0xFF1B1E2E), 0.18f),
                     onSecondaryContainer = Color(0xFFE4E7F5),
                     tertiary = if (isExpressive) Color(0xFFFFB4DC) else FluxDarkTertiary,
@@ -205,18 +217,18 @@ fun FluxTheme(
                     tertiaryContainer = if (isExpressive) Color(0xFF472546) else FluxDarkTertiaryContainer,
                     onTertiaryContainer = FluxDarkOnTertiaryContainer,
                     background = baseBg,
-                    onBackground = Color(0xFFF0F2FA),
+                    onBackground = Color(0xFFE5E1E9),
                     surface = baseBg,
-                    onSurface = Color(0xFFF0F2FA),
+                    onSurface = Color(0xFFE5E1E9),
                     surfaceVariant = surfHighest,
-                    onSurfaceVariant = Color(0xFFA0A6BD),
+                    onSurfaceVariant = Color(0xFFC7C5D0),
                     surfaceContainerLowest = Color(0xFF090910),
                     surfaceContainerLow = surfLow,
                     surfaceContainer = surfContainer,
                     surfaceContainerHigh = surfHigh,
                     surfaceContainerHighest = surfHighest,
-                    outline = Color(0xFF393B4E),
-                    outlineVariant = Color(0xFF272939)
+                    outline = Color(0xFF918F9A),
+                    outlineVariant = Color(0xFF46464F)
                 )
             } else {
                 val baseBg = effectivePrimary.blendOver(Color(0xFFF5F5FA), 0.06f)
@@ -229,8 +241,8 @@ fun FluxTheme(
                     onPrimary = effectiveOnPrimary,
                     primaryContainer = effectivePrimaryContainer,
                     onPrimaryContainer = effectiveOnPrimaryContainer,
-                    secondary = accentPreset.secondaryLight,
-                    onSecondary = FluxLightOnSecondary,
+                    secondary = if (useOriginalPeriwinkleDefault) Color(0xFF5C5D72) else accentPreset.secondaryLight,
+                    onSecondary = if (useOriginalPeriwinkleDefault) Color(0xFFFFFFFF) else FluxLightOnSecondary,
                     secondaryContainer = effectivePrimary.blendOver(Color(0xFFEAEBF5), 0.12f),
                     onSecondaryContainer = Color(0xFF161A2A),
                     tertiary = if (isExpressive) Color(0xFFA03D8C) else FluxLightTertiary,
@@ -238,18 +250,18 @@ fun FluxTheme(
                     tertiaryContainer = if (isExpressive) Color(0xFFFFE1F4) else FluxLightTertiaryContainer,
                     onTertiaryContainer = FluxLightOnTertiaryContainer,
                     background = baseBg,
-                    onBackground = Color(0xFF11131E),
+                    onBackground = Color(0xFF1B1B21),
                     surface = baseBg,
-                    onSurface = Color(0xFF11131E),
+                    onSurface = Color(0xFF1B1B21),
                     surfaceVariant = surfHighest,
-                    onSurfaceVariant = Color(0xFF565B70),
+                    onSurfaceVariant = Color(0xFF46464F),
                     surfaceContainerLowest = Color(0xFFFFFFFF),
                     surfaceContainerLow = surfLow,
                     surfaceContainer = surfContainer,
                     surfaceContainerHigh = surfHigh,
                     surfaceContainerHighest = surfHighest,
-                    outline = Color(0xFFBEC1D4),
-                    outlineVariant = Color(0xFFD5D7E6)
+                    outline = Color(0xFF777680),
+                    outlineVariant = Color(0xFFC7C5D0)
                 )
             }
         } else if (darkTheme) {
@@ -300,7 +312,7 @@ fun FluxTheme(
     }
 
     val defaultOutBubble = if (isNewDesign) {
-        if (darkTheme) effectivePrimary.blendOver(Color(0xFF151824), 0.34f)
+        if (darkTheme) effectivePrimaryContainer
         else effectivePrimary
     } else if (darkTheme) {
         if (isExpressive) Color(0xFF2B2752) else Color(0xFF1F3854)
@@ -309,7 +321,7 @@ fun FluxTheme(
     }
     val defaultInBubble = if (isNewDesign) {
         if (darkTheme) effectivePrimary.blendOver(Color(0xFF1A1A26), 0.08f)
-        else Color(0xFFFFFFFF)
+        else effectivePrimary.blendOver(Color(0xFFEAEAF2), 0.08f)
     } else if (darkTheme) {
         if (isExpressive) Color(0xFF1F1E2F) else Color(0xFF1E232D)
     } else {
@@ -338,7 +350,11 @@ fun FluxTheme(
             stripeLavender = if (darkTheme) accentPreset.stripeB.copy(alpha = 0.28f) else accentPreset.stripeB,
             stripeSky = if (darkTheme) FluxDarkSky else FluxSky,
             outgoingBubble = outBubble,
-            outgoingBubbleText = contrastingTextFor(outBubble),
+            outgoingBubbleText = if (isNewDesign && darkTheme && !visualConfig.customColorsEnabled) {
+                effectiveOnPrimaryContainer
+            } else {
+                contrastingTextFor(outBubble)
+            },
             incomingBubble = inBubble,
             incomingBubbleText = contrastingTextFor(inBubble),
             unreadBadge = effectivePrimary,
@@ -354,7 +370,7 @@ fun FluxTheme(
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = FluxTypography,
+            typography = if (isNewDesign) FluxNewTypography else FluxTypography,
             shapes = if (isExpressive || isNewDesign) FluxExpressiveShapes else FluxShapes,
             content = content
         )

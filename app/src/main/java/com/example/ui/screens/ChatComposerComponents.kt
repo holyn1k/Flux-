@@ -2058,15 +2058,28 @@ fun MorphingRecordActionButton(
         label = "rec_scale"
     )
 
+    val buttonShape = when {
+        !visual.isNewDesign -> CircleShape
+        isRecording -> CircleShape
+        else -> RoundedCornerShape(16.dp)
+    }
+    val buttonBg = when {
+        isRecording -> MaterialTheme.colorScheme.error
+        visual.isNewDesign -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.secondaryContainer
+    }
+    val buttonFg = when {
+        isRecording -> MaterialTheme.colorScheme.onError
+        visual.isNewDesign -> MaterialTheme.colorScheme.onPrimary
+        else -> MaterialTheme.colorScheme.onSecondaryContainer
+    }
+
     Box(
         modifier = Modifier
             .size(48.dp)
             .scale(recScale)
-            .clip(CircleShape)
-            .background(
-                if (isRecording) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.secondaryContainer
-            )
+            .clip(buttonShape)
+            .background(buttonBg)
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -2122,7 +2135,7 @@ fun MorphingRecordActionButton(
         if (visual.isNewDesign && !visual.isUltraLite) {
             com.example.ui.components.FluxComposerMorphIcon(
                 mode = if (isVideoNoteMode) com.example.ui.components.FluxComposerActionMode.VIDEOCAM else com.example.ui.components.FluxComposerActionMode.MIC,
-                tint = if (isRecording) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onSecondaryContainer,
+                tint = buttonFg,
                 size = 24.dp
             )
         } else {

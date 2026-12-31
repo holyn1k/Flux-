@@ -75,41 +75,45 @@ enum FluxDesignHelper {
     }
 
     static func tonalBackground(primary: Color, dark: Bool) -> Color {
-        if dark {
-            return primary.blended(over: Color(red: 0.055, green: 0.063, blue: 0.086), amount: 0.05)
-        } else {
-            return primary.blended(over: Color(red: 0.961, green: 0.969, blue: 0.984), amount: 0.04)
-        }
+        dark ? Color(argbHex: 0xFF0D0D14) : Color(argbHex: 0xFFF5F5FA)
     }
 
     static func tonalSurface(primary: Color, dark: Bool, level: Int = 1) -> Color {
         if dark {
-            let base = Color(red: 0.090, green: 0.102, blue: 0.133)
-            let lift = min(0.18, 0.07 + Double(level) * 0.03)
-            return primary.blended(over: base, amount: lift)
+            return level >= 2 ? Color(argbHex: 0xFF262636) : Color(argbHex: 0xFF1A1A26)
         } else {
-            let base = Color.white
-            let tint = min(0.12, 0.03 + Double(level) * 0.025)
-            return primary.blended(over: base, amount: tint)
+            return level >= 2 ? Color(argbHex: 0xFFDEDEE8) : Color(argbHex: 0xFFEAEAF2)
         }
+    }
+
+    static func onPrimary(dark: Bool) -> Color {
+        dark ? Color(argbHex: 0xFF232559) : .white
+    }
+
+    static func primaryContainer(dark: Bool) -> Color {
+        dark ? Color(argbHex: 0xFF3A3D73) : Color(argbHex: 0xFFE1E0FF)
+    }
+
+    static func onPrimaryContainer(dark: Bool) -> Color {
+        dark ? Color(argbHex: 0xFFE1E0FF) : Color(argbHex: 0xFF0E1159)
     }
 
     static func avatarGradient(seed: String) -> LinearGradient {
         let pairs: [(Color, Color)] = [
-            (Color(red: 1.00, green: 0.42, blue: 0.42), Color(red: 0.93, green: 0.32, blue: 0.33)),
-            (Color(red: 1.00, green: 0.62, blue: 0.26), Color(red: 0.93, green: 0.35, blue: 0.14)),
-            (Color(red: 0.61, green: 0.35, blue: 0.71), Color(red: 0.44, green: 0.35, blue: 0.89)),
-            (Color(red: 0.18, green: 0.84, blue: 0.45), Color(red: 0.12, green: 0.56, blue: 1.00)),
-            (Color(red: 0.00, green: 0.82, blue: 0.83), Color(red: 0.04, green: 0.74, blue: 0.89)),
-            (Color(red: 0.33, green: 0.63, blue: 1.00), Color(red: 0.18, green: 0.53, blue: 0.87)),
-            (Color(red: 1.00, green: 0.42, blue: 0.51), Color(red: 0.77, green: 0.27, blue: 0.41))
+            (Color(argbHex: 0xFFFF845E), Color(argbHex: 0xFFD45246)),
+            (Color(argbHex: 0xFFFEBB5B), Color(argbHex: 0xFFF68136)),
+            (Color(argbHex: 0xFFB694F9), Color(argbHex: 0xFF6C61DF)),
+            (Color(argbHex: 0xFF9AD164), Color(argbHex: 0xFF46BA43)),
+            (Color(argbHex: 0xFF5BCBE3), Color(argbHex: 0xFF359AD4)),
+            (Color(argbHex: 0xFF5CAFFA), Color(argbHex: 0xFF408ACF)),
+            (Color(argbHex: 0xFFFF8AAC), Color(argbHex: 0xFFD95574))
         ]
         var hash: UInt64 = 5381
         for b in seed.utf8 {
             hash = ((hash << 5) &+ hash) &+ UInt64(b)
         }
         let pair = pairs[Int(hash % UInt64(pairs.count))]
-        return LinearGradient(colors: [pair.0, pair.1], startPoint: .topLeading, endPoint: .bottomTrailing)
+        return LinearGradient(colors: [pair.0, pair.1], startPoint: .top, endPoint: .bottom)
     }
 
     static func notoAnimatedEmojiUrl(for emoji: String) -> String? {
@@ -220,18 +224,38 @@ struct FluxPalette {
         customIncomingHex: String = "#FFFFFF",
         customWallTopHex: String = "#F4F8FF",
         customWallBottomHex: String = "#E4EEFF",
-        m3Expressive: Bool = false
+        m3Expressive: Bool = false,
+        isNewDesign: Bool = true
     ) -> FluxPalette {
         let presets = SharedThemeTokens.shared.presets
         let match = presets.first(where: { $0.id == presetId }) ?? presets.first!
-        let basePrimary = Color(argbHex: dark ? match.primaryDarkHex : match.primaryLightHex)
-        let baseSecondary = Color(argbHex: dark ? match.secondaryDarkHex : match.secondaryLightHex)
+        let useOriginalFluxed = isNewDesign && !customEnabled && presetId == "flux_pastel"
+        let basePrimary = useOriginalFluxed
+            ? (dark ? Color(argbHex: 0xFFC1C4FF) : Color(argbHex: 0xFF5256A9))
+            : Color(argbHex: dark ? match.primaryDarkHex : match.primaryLightHex)
+        let baseSecondary = useOriginalFluxed
+            ? (dark ? Color(argbHex: 0xFFC6C5D9) : Color(argbHex: 0xFF5D5D72))
+            : Color(argbHex: dark ? match.secondaryDarkHex : match.secondaryLightHex)
 
         let resolvedPrimary = customEnabled ? (Color(hexString: customPrimaryHex) ?? basePrimary) : basePrimary
-        let resolvedOutgoing = customEnabled ? (Color(hexString: customOutgoingHex) ?? resolvedPrimary) : resolvedPrimary
-        let resolvedIncoming = customEnabled
-            ? (Color(hexString: customIncomingHex) ?? (dark ? Color(.secondarySystemBackground) : Color(.systemBackground)))
-            : (dark ? Color(.secondarySystemBackground) : Color(.systemBackground))
+        let resolvedOutgoing: Color = {
+            if customEnabled {
+                return Color(hexString: customOutgoingHex) ?? resolvedPrimary
+            }
+            if useOriginalFluxed {
+                return dark ? Color(argbHex: 0xFF3A3D73) : Color(argbHex: 0xFF5256A9)
+            }
+            return resolvedPrimary
+        }()
+        let resolvedIncoming: Color = {
+            if customEnabled {
+                return Color(hexString: customIncomingHex) ?? (dark ? Color(.secondarySystemBackground) : Color(.systemBackground))
+            }
+            if isNewDesign {
+                return FluxDesignHelper.tonalSurface(primary: resolvedPrimary, dark: dark, level: 1)
+            }
+            return dark ? Color(.secondarySystemBackground) : Color(.systemBackground)
+        }()
 
         let resolvedWallTop = customEnabled ? Color(hexString: customWallTopHex) : nil
         let resolvedWallBottom = customEnabled ? Color(hexString: customWallBottomHex) : nil
@@ -252,6 +276,32 @@ struct FluxPalette {
     }
 }
 
+struct FluxScallopCookieShape: Shape {
+    var lobes: Int = 8
+    var amplitude: CGFloat = 0.085
+
+    func path(in rect: CGRect) -> Path {
+        let cx = rect.midX
+        let cy = rect.midY
+        let baseRadius = min(rect.width, rect.height) * 0.5 * (1.0 - amplitude)
+        let steps = 120
+        var path = Path()
+        for i in 0...steps {
+            let theta = (CGFloat(i) / CGFloat(steps)) * .pi * 2.0
+            let r = baseRadius * (1.0 + amplitude * cos(CGFloat(lobes) * theta))
+            let x = cx + r * cos(theta)
+            let y = cy + r * sin(theta)
+            if i == 0 {
+                path.move(to: CGPoint(x: x, y: y))
+            } else {
+                path.addLine(to: CGPoint(x: x, y: y))
+            }
+        }
+        path.closeSubpath()
+        return path
+    }
+}
+
 struct FluxWallpaperBackground: View {
     let wallpaperId: String
     let palette: FluxPalette
@@ -267,27 +317,10 @@ struct FluxWallpaperBackground: View {
 
         if FluxDesignHelper.isNewDesign(chatDesignStyle) && !palette.isCustom {
             let tonalBg = FluxDesignHelper.tonalBackground(primary: palette.primary, dark: isDark)
-            if ultraOptimization {
-                if ignoreSafeArea {
-                    tonalBg.ignoresSafeArea()
-                } else {
-                    tonalBg
-                }
+            if ignoreSafeArea {
+                tonalBg.ignoresSafeArea()
             } else {
-                let bg = ZStack {
-                    tonalBg
-                    RadialGradient(
-                        colors: [palette.primary.opacity(isDark ? 0.08 : 0.06), Color.clear],
-                        center: UnitPoint(x: 0.22, y: 0.14),
-                        startRadius: 10,
-                        endRadius: 340
-                    )
-                }
-                if ignoreSafeArea {
-                    bg.ignoresSafeArea()
-                } else {
-                    bg
-                }
+                tonalBg
             }
         } else if ultraOptimization {
             let solid = isDark ? Color(.systemGroupedBackground) : Color(argbHex: wp.topHex)
@@ -400,7 +433,7 @@ struct FluxTranslucentHeader<Content: View>: View {
         .background(
             ZStack {
                 if isNew {
-                    Rectangle().fill(FluxDesignHelper.tonalBackground(primary: palette.primary, dark: isDark).opacity(0.96))
+                    Rectangle().fill(FluxDesignHelper.tonalBackground(primary: palette.primary, dark: isDark))
                 } else if effectiveBlur {
                     Rectangle().fill(.ultraThinMaterial)
                     if isDark {
@@ -433,12 +466,16 @@ struct FluxTranslucentHeader<Content: View>: View {
         )
     }
 
+    @ViewBuilder
     private func dividerLine(isDark: Bool, isNew: Bool) -> some View {
-        let lineHeight: CGFloat = isNew ? 0.5 : 0.33
-        let lineColor: Color = isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.08)
-        return Rectangle()
-            .frame(height: lineHeight)
-            .foregroundStyle(lineColor)
+        if isNew {
+            EmptyView()
+        } else {
+            let lineColor: Color = isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.08)
+            Rectangle()
+                .frame(height: 0.33)
+                .foregroundStyle(lineColor)
+        }
     }
 }
 
@@ -473,7 +510,7 @@ struct FluxCardModifier: ViewModifier {
     @ViewBuilder
     private func cardBackground(isDark: Bool, isNew: Bool, radius: CGFloat) -> some View {
         let bg: Color = isNew
-            ? (isDark ? Color(red: 0.106, green: 0.118, blue: 0.153) : Color.white)
+            ? FluxDesignHelper.tonalSurface(primary: .clear, dark: isDark, level: 1)
             : (isDark ? Color(.secondarySystemGroupedBackground) : Color(.systemBackground))
         RoundedRectangle(cornerRadius: radius, style: .continuous)
             .fill(bg)

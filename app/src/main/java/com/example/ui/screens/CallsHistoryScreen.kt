@@ -79,49 +79,82 @@ fun CallsHistoryScreen(
     var showJoinLinkDialog by remember { mutableStateOf(false) }
     var conferenceTitleInput by remember { mutableStateOf("") }
     var joinLinkInput by remember { mutableStateOf("") }
+    var showMissedOnly by remember { mutableStateOf(false) }
+    val visual = com.example.ui.theme.LocalFluxVisualConfig.current
+    val isNew = visual.isNewDesign
+    val displayedCalls = remember(callHistory, showMissedOnly) {
+        if (showMissedOnly) callHistory.filter { it.isMissed } else callHistory
+    }
+    val missedCount = remember(callHistory) { callHistory.count { it.isMissed } }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             FluxPastelBanner {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 8.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = onBack,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("calls_back_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = strings.close
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = onBack,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("calls_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = strings.close
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (isNew) "Звонки" else strings.callsHistoryTitle,
+                                fontFamily = if (isNew) com.example.ui.theme.UnboundedFontFamily else null,
+                                fontSize = if (isNew) androidx.compose.ui.unit.TextUnit(22f, androidx.compose.ui.unit.TextUnitType.Sp) else androidx.compose.ui.unit.TextUnit.Unspecified,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
                             )
                         }
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = strings.callsHistoryTitle,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
+                        if (callHistory.isNotEmpty()) {
+                            IconButton(
+                                onClick = { confirmClear = true },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("calls_clear_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteSweep,
+                                    contentDescription = strings.clearHistory,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
                     }
-                    if (callHistory.isNotEmpty()) {
-                        IconButton(
-                            onClick = { confirmClear = true },
+                    if (isNew) {
+                        Row(
                             modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("calls_clear_button")
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteSweep,
-                                contentDescription = strings.clearHistory,
-                                tint = MaterialTheme.colorScheme.error
+                            com.example.ui.components.FluxUnderlineTabPill(
+                                label = "Все",
+                                selected = !showMissedOnly,
+                                onClick = { showMissedOnly = false },
+                                testTag = "calls_tab_all"
+                            )
+                            com.example.ui.components.FluxUnderlineTabPill(
+                                label = "Пропущенные",
+                                count = missedCount,
+                                selected = showMissedOnly,
+                                onClick = { showMissedOnly = true },
+                                testTag = "calls_tab_missed"
                             )
                         }
                     }
@@ -138,21 +171,26 @@ fun CallsHistoryScreen(
             FluxWallpaperBackground()
 
             LazyColumn(
-                contentPadding = PaddingValues(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(
+                    horizontal = if (isNew) 0.dp else 14.dp,
+                    vertical = 12.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(if (isNew) 2.dp else 10.dp),
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("calls_history_list")
             ) {
                 item(key = "call_conference_actions") {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = if (isNew) 16.dp else 0.dp, vertical = if (isNew) 6.dp else 0.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
-                            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                            shape = RoundedCornerShape(if (isNew) 20.dp else 18.dp),
+                            color = if (isNew) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                            border = if (isNew) null else BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
                             modifier = Modifier
                                 .weight(1f)
                                 .clickable {
@@ -195,9 +233,9 @@ fun CallsHistoryScreen(
                         }
 
                         Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)),
+                            shape = RoundedCornerShape(if (isNew) 20.dp else 18.dp),
+                            color = if (isNew) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                            border = if (isNew) null else BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)),
                             modifier = Modifier
                                 .weight(1f)
                                 .clickable {
@@ -241,7 +279,7 @@ fun CallsHistoryScreen(
                     }
                 }
 
-                if (callHistory.isEmpty()) {
+                if (displayedCalls.isEmpty()) {
                     item(key = "empty_calls") {
                         Column(
                             modifier = Modifier
@@ -266,18 +304,18 @@ fun CallsHistoryScreen(
                             }
                             Spacer(modifier = Modifier.height(14.dp))
                             Text(
-                                text = strings.noCallsYet,
+                                text = if (showMissedOnly) "Нет пропущенных звонков" else strings.noCallsYet,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
                 } else {
-                    items(callHistory, key = { it.id }) { item ->
+                    items(displayedCalls, key = { it.id }) { item ->
                         Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)),
+                            shape = if (isNew) RoundedCornerShape(0.dp) else RoundedCornerShape(18.dp),
+                            color = if (isNew) androidx.compose.ui.graphics.Color.Transparent else MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                            border = if (isNew) null else BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .animateContentSize()
@@ -285,13 +323,13 @@ fun CallsHistoryScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    .padding(horizontal = if (isNew) 20.dp else 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 FluxAvatar(
                                     title = item.peerName,
                                     localPath = item.peerAvatarPath,
-                                    size = 46.dp
+                                    size = 48.dp
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {

@@ -33,7 +33,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudQueue
+import androidx.compose.material.icons.rounded.FolderCopy
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.School
@@ -59,6 +61,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -83,6 +86,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.AccountSlotUi
 import com.example.data.UserProfileUi
 import com.example.localization.FluxStrings
@@ -94,6 +98,7 @@ import com.example.ui.components.FluxQrCodeView
 import com.example.ui.components.FluxVerifiedBadge
 import com.example.ui.components.fluxSpoiler
 import com.example.ui.theme.LocalFluxColors
+import com.example.ui.theme.LocalFluxVisualConfig
 import com.example.ui.theme.RubikFontFamily
 
 enum class SettingsSection {
@@ -217,66 +222,129 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Floating Liquid-Glass Top Bar (Screenshot 1: left QR circle, right Search + More pill)
+            // Top action bar: frameless minimalist icons in New design, floating circles in Old design
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = cardSurface,
-                    border = if (isNewDesign) null else BorderStroke(1.dp, cardBorderColor),
-                    shadowElevation = if (isNewDesign) 0.dp else 3.dp
-                ) {
+                if (isNewDesign) {
                     IconButton(
                         onClick = { showProfileQrDialog = true },
-                        modifier = Modifier.testTag("settings_qr_button")
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("settings_qr_button")
                     ) {
                         Icon(
                             imageVector = FluxIcons.QrCode,
                             contentDescription = "QR-код профиля",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(22.dp)
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(24.dp)
                         )
+                    }
+                } else {
+                    Surface(
+                        shape = CircleShape,
+                        color = cardSurface,
+                        border = BorderStroke(1.dp, cardBorderColor),
+                        shadowElevation = 3.dp
+                    ) {
+                        IconButton(
+                            onClick = { showProfileQrDialog = true },
+                            modifier = Modifier.testTag("settings_qr_button")
+                        ) {
+                            Icon(
+                                imageVector = FluxIcons.QrCode,
+                                contentDescription = "QR-код профиля",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
                 }
 
                 Box {
-                    Surface(
-                        shape = CircleShape,
-                        color = cardSurface,
-                        border = if (isNewDesign) null else BorderStroke(1.dp, cardBorderColor),
-                        shadowElevation = if (isNewDesign) 0.dp else 3.dp
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 2.dp)
-                        ) {
+                    if (isNewDesign) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
                                 onClick = {
                                     isSearchActive = !isSearchActive
                                     if (!isSearchActive) filterQuery = ""
                                 },
-                                modifier = Modifier.testTag("settings_search_button")
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("settings_search_button")
                             ) {
                                 Icon(
                                     imageVector = if (isSearchActive) FluxIcons.Close else FluxIcons.Search,
                                     contentDescription = "Поиск",
-                                    tint = if (isSearchActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    tint = if (isSearchActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { onOpenSection(SettingsSection.PROFILE) },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("settings_edit_profile_button")
+                            ) {
+                                Icon(
+                                    imageVector = FluxIcons.Edit,
+                                    contentDescription = "Редактировать профиль",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(21.dp)
                                 )
                             }
                             IconButton(
                                 onClick = { showMoreMenu = true },
-                                modifier = Modifier.testTag("settings_more_button")
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("settings_more_button")
                             ) {
                                 Icon(
                                     imageVector = FluxIcons.MoreVert,
                                     contentDescription = strings.moreLabel,
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(21.dp)
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp)
                                 )
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = CircleShape,
+                            color = cardSurface,
+                            border = BorderStroke(1.dp, cardBorderColor),
+                            shadowElevation = 3.dp
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 2.dp)
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        isSearchActive = !isSearchActive
+                                        if (!isSearchActive) filterQuery = ""
+                                    },
+                                    modifier = Modifier.testTag("settings_search_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isSearchActive) FluxIcons.Close else FluxIcons.Search,
+                                        contentDescription = "Поиск",
+                                        tint = if (isSearchActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { showMoreMenu = true },
+                                    modifier = Modifier.testTag("settings_more_button")
+                                ) {
+                                    Icon(
+                                        imageVector = FluxIcons.MoreVert,
+                                        contentDescription = strings.moreLabel,
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -387,12 +455,12 @@ fun SettingsScreen(
                         FluxAvatar(
                             title = displayName,
                             localPath = currentUser?.avatarLocalPath,
-                            size = if (isNewDesign) 92.dp else 96.dp,
+                            size = if (isNewDesign) 88.dp else 96.dp,
                             modifier = Modifier
                                 .then(
                                     if (isNewDesign) {
                                         Modifier
-                                            .border(2.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                                            .border(2.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), CircleShape)
                                             .padding(3.dp)
                                     } else {
                                         Modifier
@@ -408,23 +476,25 @@ fun SettingsScreen(
                                 }
                                 .testTag("settings_profile_avatar")
                         )
-                        // Vibrant floating camera badge on bottom-right of avatar
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .offset(x = 2.dp, y = 2.dp)
-                                .size(34.dp)
-                                .background(MaterialTheme.colorScheme.primary, CircleShape)
-                                .border(3.dp, MaterialTheme.colorScheme.background, CircleShape)
-                                .clickable { onOpenSection(SettingsSection.PROFILE) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = FluxIcons.CameraFilled,
-                                contentDescription = "Изменить фото профиля",
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(17.dp)
-                            )
+                        if (!isNewDesign) {
+                            // Camera badge on bottom-right of avatar (Old design only)
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .offset(x = 2.dp, y = 2.dp)
+                                    .size(34.dp)
+                                    .background(MaterialTheme.colorScheme.primary, CircleShape)
+                                    .border(3.dp, MaterialTheme.colorScheme.background, CircleShape)
+                                    .clickable { onOpenSection(SettingsSection.PROFILE) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = FluxIcons.CameraFilled,
+                                    contentDescription = "Изменить фото профиля",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
                         }
                     }
 
@@ -436,7 +506,10 @@ fun SettingsScreen(
                     ) {
                         com.example.ui.components.AppleEmojiText(
                             text = displayName,
-                            style = MaterialTheme.typography.headlineSmall,
+                            style = if (isNewDesign) MaterialTheme.typography.titleLarge.copy(
+                                fontFamily = com.example.ui.theme.ManropeFontFamily,
+                                fontSize = 20.sp
+                            ) else MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onBackground,
                             maxLines = 1,
@@ -456,24 +529,38 @@ fun SettingsScreen(
                         )
                     }
 
-                    if (profileSubtitle.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        if (isNewDesign && rawPhone.isNotEmpty()) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    if (isNewDesign) {
+                        Spacer(modifier = Modifier.height(5.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = Color(0xFF4CAF50),
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "В сети",
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (rawPhone.isNotEmpty() || rawUsername.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(5.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier
-                                    .clip(CircleShape)
+                                    .clickable(enabled = rawPhone.isNotEmpty()) { phoneRevealed = !phoneRevealed }
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
                                     .testTag("settings_phone_privacy_pill")
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                                ) {
+                                if (rawPhone.isNotEmpty()) {
                                     Box(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
+                                            .clip(RoundedCornerShape(6.dp))
                                             .fluxSpoiler(
                                                 revealed = phoneRevealed,
                                                 particleColor = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -482,59 +569,65 @@ fun SettingsScreen(
                                     ) {
                                         Text(
                                             text = rawPhone,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            color = MaterialTheme.colorScheme.onSurface,
+                                            fontSize = 14.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1
                                         )
                                     }
-                                    if (rawUsername.isNotEmpty()) {
-                                        Text(
-                                            text = "• $rawUsername",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
+                                    Icon(
+                                        imageVector = if (phoneRevealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = if (phoneRevealed) "Скрыть номер" else "Показать номер",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                        modifier = Modifier.size(14.dp)
+                                    )
                                 }
-                            }
-                        } else {
-                            Surface(
-                                shape = CircleShape,
-                                color = if (rawPhone.isNotEmpty()) {
-                                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
-                                } else {
-                                    Color.Transparent
-                                },
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable(enabled = rawPhone.isNotEmpty()) {
-                                        phoneRevealed = !phoneRevealed
-                                    }
-                                    .testTag("settings_phone_privacy_pill")
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                                ) {
+                                if (rawUsername.isNotEmpty()) {
                                     Text(
-                                        text = profileSubtitle,
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        text = if (rawPhone.isNotEmpty()) "• $rawUsername" else rawUsername,
+                                        fontSize = 14.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        textAlign = TextAlign.Center
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                    if (rawPhone.isNotEmpty()) {
-                                        Icon(
-                                            imageVector = if (phoneRevealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                            contentDescription = if (phoneRevealed) "Скрыть номер" else "Показать номер",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
+                                }
+                            }
+                        }
+                    } else if (profileSubtitle.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Surface(
+                            shape = CircleShape,
+                            color = if (rawPhone.isNotEmpty()) {
+                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
+                            } else {
+                                Color.Transparent
+                            },
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(enabled = rawPhone.isNotEmpty()) {
+                                    phoneRevealed = !phoneRevealed
+                                }
+                                .testTag("settings_phone_privacy_pill")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = profileSubtitle,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
+                                )
+                                if (rawPhone.isNotEmpty()) {
+                                    Icon(
+                                        imageVector = if (phoneRevealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = if (phoneRevealed) "Скрыть номер" else "Показать номер",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                        modifier = Modifier.size(15.dp)
+                                    )
                                 }
                             }
                         }
@@ -563,76 +656,88 @@ fun SettingsScreen(
                 }
             }
 
-            // Prominent quick-access Цифровой ID card (distinct Badge + QR icon, zero wrapping)
+            // Quick-access Цифровой ID card
             if (matchesFilter("Цифровой ID", "цифровой", "id", "госуслуги", "документ", "qr", "возраст")) {
-                Surface(
-                    shape = RoundedCornerShape(if (isNewDesign) 20.dp else 22.dp),
-                    color = cardContainer,
-                    border = BorderStroke(1.dp, Color(0xFF3B82F6).copy(alpha = 0.34f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(if (isNewDesign) 20.dp else 22.dp))
-                        .clickable(onClick = onOpenDigitalId)
-                        .testTag("settings_digital_id")
-                ) {
-                    Row(
+                if (isNewDesign) {
+                    com.example.ui.components.FluxSettingsCard {
+                        com.example.ui.components.FluxSettingsNavTile(
+                            icon = Icons.Rounded.Badge,
+                            title = "Цифровой ID",
+                            subtitle = "Документы, возраст 18+ и QR-код MAX",
+                            onClick = onOpenDigitalId,
+                            testTag = "settings_digital_id"
+                        )
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = cardContainer,
+                        border = BorderStroke(1.dp, Color(0xFF3B82F6).copy(alpha = 0.34f)),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .clickable(onClick = onOpenDigitalId)
+                            .testTag("settings_digital_id")
                     ) {
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    androidx.compose.ui.graphics.Brush.linearGradient(
-                                        colors = listOf(Color(0xFF2563EB), Color(0xFF4F46E5))
-                                    )
-                                ),
-                            contentAlignment = Alignment.Center
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Badge,
-                                contentDescription = "Цифровой ID",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = "Цифровой ID",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "Документы, возраст 18+ и QR-код MAX",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = Color(0xFF2563EB).copy(alpha = 0.14f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.QrCode2,
-                                contentDescription = "Открыть QR Цифрового ID",
-                                tint = Color(0xFF3B82F6),
+                            Box(
                                 modifier = Modifier
-                                    .padding(7.dp)
-                                    .size(20.dp)
-                            )
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        androidx.compose.ui.graphics.Brush.linearGradient(
+                                            colors = listOf(Color(0xFF2563EB), Color(0xFF4F46E5))
+                                        )
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Badge,
+                                    contentDescription = "Цифровой ID",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "Цифровой ID",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Документы, возраст 18+ и QR-код MAX",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFF2563EB).copy(alpha = 0.14f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.QrCode2,
+                                    contentDescription = "Открыть QR Цифрового ID",
+                                    tint = Color(0xFF3B82F6),
+                                    modifier = Modifier
+                                        .padding(7.dp)
+                                        .size(20.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -767,35 +872,46 @@ fun SettingsScreen(
                 }
             }
 
-            // "flux: Папки и ответы" Highlight Card
+            // "flux: Папки и ответы" Card
             if (matchesFilter(strings.fluxForBusiness, "папки", "ответы", "бизнес")) {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenSection(SettingsSection.BUSINESS) }
-                        .testTag("settings_business")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                if (isNewDesign) {
+                    com.example.ui.components.FluxSettingsCard {
+                        com.example.ui.components.FluxSettingsNavTile(
+                            icon = Icons.Rounded.FolderCopy,
+                            title = strings.fluxForBusiness,
+                            onClick = { onOpenSection(SettingsSection.BUSINESS) },
+                            testTag = "settings_business"
+                        )
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenSection(SettingsSection.BUSINESS) }
+                            .testTag("settings_business")
                     ) {
-                        Text(
-                            text = strings.fluxForBusiness,
-                            fontFamily = RubikFontFamily,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        Icon(
-                            imageVector = FluxIcons.ChevronRight,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = strings.fluxForBusiness,
+                                fontFamily = RubikFontFamily,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Icon(
+                                imageVector = FluxIcons.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1029,10 +1145,11 @@ fun SettingsScreen(
 
 @Composable
 private fun SettingsGroupDivider() {
+    val visual = LocalFluxVisualConfig.current
     HorizontalDivider(
-        thickness = 0.75.dp,
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f),
-        modifier = Modifier.padding(start = 58.dp, end = 16.dp)
+        thickness = if (visual.isNewDesign) 1.dp else 0.75.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (visual.isNewDesign) 0.35f else 0.22f),
+        modifier = Modifier.padding(start = 58.dp, end = if (visual.isNewDesign) 0.dp else 16.dp)
     )
 }
 
@@ -1056,6 +1173,54 @@ private fun SettingsMenuRow(
     testTag: String,
     extraSubtitleContent: (@Composable () -> Unit)? = null
 ) {
+    val visual = LocalFluxVisualConfig.current
+    if (visual.isNewDesign) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 20.dp, vertical = 17.dp)
+                .testTag(testTag),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = title,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(modifier = Modifier.width(16.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                extraSubtitleContent?.invoke()
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (moreLabel.isNotBlank() && moreLabel != "•••") {
+                    Text(
+                        text = moreLabel,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Icon(
+                    imageVector = FluxIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        return
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()

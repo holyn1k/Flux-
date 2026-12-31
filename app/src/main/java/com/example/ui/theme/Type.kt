@@ -22,6 +22,13 @@ val ManropeFontFamily = FontFamily(
     Font(R.font.manrope, FontWeight.Bold)
 )
 
+val UnboundedFontFamily = FontFamily(
+    Font(R.font.unbounded, FontWeight.Normal),
+    Font(R.font.unbounded, FontWeight.Medium),
+    Font(R.font.unbounded, FontWeight.SemiBold),
+    Font(R.font.unbounded, FontWeight.Bold)
+)
+
 val FluxTypography = Typography(
     displaySmall = TextStyle(
         fontFamily = RubikFontFamily,
@@ -94,5 +101,32 @@ val FluxTypography = Typography(
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
         lineHeight = 14.sp
+    )
+)
+
+val FluxNewTypography = FluxTypography.copy(
+    displaySmall = TextStyle(
+        fontFamily = UnboundedFontFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 30.sp,
+        lineHeight = 36.sp
+    ),
+    headlineMedium = TextStyle(
+        fontFamily = UnboundedFontFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 24.sp,
+        lineHeight = 30.sp
+    ),
+    headlineSmall = TextStyle(
+        fontFamily = UnboundedFontFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 22.sp,
+        lineHeight = 28.sp
+    ),
+    titleLarge = TextStyle(
+        fontFamily = UnboundedFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 19.sp,
+        lineHeight = 25.sp
     )
 )
