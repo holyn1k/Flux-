@@ -1409,47 +1409,40 @@ private struct MainShellScreen: View {
                     }
                     .tabViewStyle(.page(indexDisplayMode: .never))
                 } else if bottomBarVariant == "pill" {
-                    // Persistent 4-tab ZStack: all 4 tabs stay pre-loaded in memory until app exit for instant 0ms switching!
-                    ZStack {
+                    // Smooth 1:1 interactive swipe paging across all 4 tabs paired with the floating bottom pill
+                    TabView(selection: $pillTab) {
                         ChatsTabView(
                             strings: strings,
                             palette: palette,
                             animSpeed: animSpeed,
                             showCallsAction: false,
-                            onOpenCalls: { pillTab = 1 }
+                            onOpenCalls: {
+                                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                                    pillTab = 1
+                                }
+                            }
                         ) { chat, msgId in
                             maxClient.pendingJumpMessageId = msgId
                             navPath.append(chat)
                         }
-                        .opacity(pillTab == 0 ? 1 : 0)
-                        .allowsHitTesting(pillTab == 0)
-                        .accessibilityHidden(pillTab != 0)
-                        .zIndex(pillTab == 0 ? 1 : 0)
+                        .tag(0)
 
                         CallsHistoryTabView(strings: strings, palette: palette)
-                            .opacity(pillTab == 1 ? 1 : 0)
-                            .allowsHitTesting(pillTab == 1)
-                            .accessibilityHidden(pillTab != 1)
-                            .zIndex(pillTab == 1 ? 1 : 0)
+                            .tag(1)
 
                         ContactsTabView(strings: strings, palette: palette) { chat in
                             pillTab = 0
                             navPath.append(chat)
                         }
-                        .opacity(pillTab == 2 ? 1 : 0)
-                        .allowsHitTesting(pillTab == 2)
-                        .accessibilityHidden(pillTab != 2)
-                        .zIndex(pillTab == 2 ? 1 : 0)
+                        .tag(2)
 
                         SettingsScreen(strings: strings, palette: palette) { chat in
                             pillTab = 0
                             navPath.append(chat)
                         }
-                        .opacity(pillTab == 3 ? 1 : 0)
-                        .allowsHitTesting(pillTab == 3)
-                        .accessibilityHidden(pillTab != 3)
-                        .zIndex(pillTab == 3 ? 1 : 0)
+                        .tag(3)
                     }
+                    .tabViewStyle(.page(indexDisplayMode: .never))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         FluxFloatingPillTabBar(
@@ -1798,6 +1791,29 @@ private struct ChatsTabView: View {
                             .buttonStyle(.plain)
                         }
                         .padding(.top, isNewDesign ? 10 : 8)
+                    }
+
+                    let unreadChatsCount = subscribedChats.filter { !$0.isArchived && $0.unreadCount > 0 }.count
+                    if unreadChatsCount > 0 {
+                        HStack {
+                            Spacer()
+                            Button {
+                                maxClient.markAllChatsRead()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.caption.weight(.semibold))
+                                    Text("Прочитать все")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .foregroundStyle(palette.primary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(palette.primary.opacity(0.14), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.top, 6)
                     }
                 }
 
@@ -2496,6 +2512,9 @@ private struct CallsHistoryTabView: View {
             }
         }
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        .onAppear {
+            maxClient.refreshCallHistory()
+        }
         .alert("Создать ссылку на звонок", isPresented: $showCreateLinkSheet) {
             TextField("Название встречи (необязательно)", text: $callTitleInput)
             Button("Создать") {
@@ -2884,7 +2903,7 @@ private struct SettingsScreen: View {
                             icon: "paintbrush.fill",
                             colors: [Color(red: 0.36, green: 0.35, blue: 0.91), Color(red: 0.56, green: 0.38, blue: 0.98)],
                             title: strings.appearance,
-                            subtitle: "Тема, дизайн, Liquid Glass, обои и шрифты"
+                            subtitle: ""
                         )
                     }
                     .buttonStyle(.plain)

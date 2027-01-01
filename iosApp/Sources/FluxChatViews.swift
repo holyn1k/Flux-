@@ -38,7 +38,6 @@ struct ChatDetailScreen: View {
     @AppStorage("flux_anim_speed") private var animSpeed: String = "slow"
     @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "new"
     @AppStorage("flux_liquid_glass_enabled") private var liquidGlassEnabled: Bool = true
-    @AppStorage("flux_ultra_optimization") private var ultraOptimization: Bool = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
@@ -98,6 +97,8 @@ struct ChatDetailScreen: View {
     @State private var isExportingFile: Bool = false
     @State private var swipeBackOffset: CGFloat = 0
     @State private var swipeBlockedByOwnBubble: Bool = false
+    @State private var initialUnreadSnapshot: Int = 0
+    @State private var hasAppliedInitialUnreadScroll: Bool = false
     @AppStorage("flux_ultra_optimization") private var ultraOptimization: Bool = false
 
     private func isExportableMessage(_ msg: FluxMessageItem) -> Bool {
@@ -1065,9 +1066,9 @@ struct ChatDetailScreen: View {
                                         .frame(width: 38, height: 42)
                                 }
                                 .buttonStyle(.plain)
-                            } else if let uid = chat.peerUserId {
+                            } else if let uid = liveChat.peerUserId, !liveChat.isBot && liveChat.canCall {
                                 Button {
-                                    Task { await maxClient.startCall(userId: uid, peerName: chat.title, isVideo: false) }
+                                    Task { await maxClient.startCall(userId: uid, peerName: liveChat.title, isVideo: false) }
                                 } label: {
                                     Image(systemName: "phone")
                                         .font(.system(size: 16, weight: .medium))
@@ -1076,7 +1077,7 @@ struct ChatDetailScreen: View {
                                 }
                                 .buttonStyle(.plain)
                                 Button {
-                                    Task { await maxClient.startCall(userId: uid, peerName: chat.title, isVideo: true) }
+                                    Task { await maxClient.startCall(userId: uid, peerName: liveChat.title, isVideo: true) }
                                 } label: {
                                     Image(systemName: "video")
                                         .font(.system(size: 16, weight: .medium))
@@ -1084,10 +1085,10 @@ struct ChatDetailScreen: View {
                                         .frame(width: 36, height: 42)
                                 }
                                 .buttonStyle(.plain)
-                            } else if chat.isGroup && !chat.isChannel {
+                            } else if liveChat.isGroup && !liveChat.isChannel && liveChat.isSubscribed && liveChat.canCall {
                                 Button {
                                     Task {
-                                        if let err = await maxClient.startGroupVideoCall(chatId: chat.id, title: chat.title, isVideo: true),
+                                        if let err = await maxClient.startGroupVideoCall(chatId: liveChat.id, title: liveChat.title, isVideo: true),
                                            !err.isEmpty {
                                             maxClient.pendingDeepLinkBanner = err
                                         }
@@ -1196,19 +1197,47 @@ struct ChatDetailScreen: View {
         return liveChat.isOnline ? strings.online : strings.connected
     }
 
+    private var firstUnreadMessageId: Int64? {
+        guard initialUnreadSnapshot > 0, !messages.isEmpty else { return nil }
+        let tail = Array(messages.suffix(min(initialUnreadSnapshot, messages.count)))
+        return tail.first(where: { !$0.isOutgoing })?.id ?? tail.first?.id
+    }
+
     private var messagesScrollArea: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 messagesLazyList
             }
             .onAppear {
-                scrollToLatest(proxy: proxy)
+                if initialUnreadSnapshot == 0 && liveChat.unreadCount > 0 {
+                    initialUnreadSnapshot = liveChat.unreadCount
+                }
+                if !hasAppliedInitialUnreadScroll {
+                    if let unreadId = firstUnreadMessageId {
+                        hasAppliedInitialUnreadScroll = true
+                        proxy.scrollTo(unreadId, anchor: .top)
+                    } else if !messages.isEmpty {
+                        hasAppliedInitialUnreadScroll = true
+                        scrollToLatest(proxy: proxy)
+                    }
+                }
             }
             .onChange(of: messages.count) { _ in
+                if !hasAppliedInitialUnreadScroll {
+                    if let unreadId = firstUnreadMessageId {
+                        hasAppliedInitialUnreadScroll = true
+                        proxy.scrollTo(unreadId, anchor: .top)
+                        return
+                    } else if !messages.isEmpty {
+                        hasAppliedInitialUnreadScroll = true
+                    }
+                }
                 scrollToLatest(proxy: proxy)
             }
             .onChange(of: messages.last?.id) { _ in
-                scrollToLatest(proxy: proxy)
+                if hasAppliedInitialUnreadScroll {
+                    scrollToLatest(proxy: proxy)
+                }
             }
             .onChange(of: jumpTargetMessageId) { targetId in
                 guard let targetId else { return }
@@ -1236,17 +1265,37 @@ struct ChatDetailScreen: View {
     }
 
     private var messagesLazyList: some View {
-        LazyVStack(spacing: 9) {
+        let unreadBoundaryId = firstUnreadMessageId
+        let lastMsgId = messages.last?.id
+        return LazyVStack(spacing: 9) {
             ForEach(Array(messages.enumerated()), id: \.element.id) { idx, msg in
                 let prevMsg: FluxMessageItem? = idx > 0 ? messages[idx - 1] : nil
                 let showDate = msg.date > 0 && (prevMsg == nil || prevMsg!.date <= 0 || fluxChatDayKey(msg.date) != fluxChatDayKey(prevMsg!.date))
                 if showDate {
                     FluxChatDateSeparatorPill(timestampSec: msg.date)
                 }
+                if let unreadBoundaryId, msg.id == unreadBoundaryId {
+                    HStack {
+                        Spacer()
+                        Text("Непрочитанные сообщения")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.primary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 5)
+                            .background(palette.primary.opacity(0.14), in: Capsule())
+                        Spacer()
+                    }
+                    .padding(.vertical, 4)
+                }
                 if msg.isSystem || isIosLegacySystemMessage(msg) {
                     FluxChatSystemMessagePill(text: msg.text.isEmpty ? "Системное событие" : msg.text)
                 } else {
                     messageRow(for: msg)
+                        .onAppear {
+                            if msg.id == lastMsgId && (hasAppliedInitialUnreadScroll || initialUnreadSnapshot == 0) {
+                                maxClient.markChatRead(chatId: chat.id)
+                            }
+                        }
                 }
             }
         }
@@ -2226,7 +2275,7 @@ private struct MessageBubble: View {
 
     private var bubbleCard: some View {
         VStack(alignment: .leading, spacing: 5) {
-            if msg.isDeletedByPeer {
+            if msg.isDeletedByPeer && !isNewDesign {
                 deletedBadge
             }
             if !isFramelessMedia && !msg.isOutgoing && !msg.senderName.isEmpty {
@@ -2317,6 +2366,10 @@ private struct MessageBubble: View {
             }
             if isFramelessMedia {
                 HStack(spacing: 4) {
+                    if isNewDesign && msg.isDeletedByPeer {
+                        Image(systemName: "trash")
+                            .font(.system(size: 10))
+                    }
                     if isChannelChat && msg.views > 0 {
                         Image(systemName: "eye.fill")
                             .font(.system(size: 9))
@@ -2341,22 +2394,25 @@ private struct MessageBubble: View {
                 footerRow
                 if isChannelChat && (channelCommentsEnabled || msg.replyCount > 0 || msg.commentChatId != nil || msg.commentThreadId != nil) {
                     Divider()
-                        .background(msg.isOutgoing ? Color.white.opacity(0.25) : Color.primary.opacity(0.10))
-                        .padding(.top, 2)
+                        .background(msg.isOutgoing ? Color.white.opacity(0.22) : Color.primary.opacity(0.12))
+                        .padding(.top, 4)
                     Button {
                         onOpenComments?()
                     } label: {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 7) {
                             Image(systemName: "bubble.left.and.bubble.right.fill")
                                 .font(.caption)
-                            Text(msg.replyCount > 0 ? "Комментарии (\(msg.replyCount))" : "Комментарии")
+                            Text(msg.replyCount > 0 ? "Комментарии · \(msg.replyCount)" : "Написать комментарий")
                                 .font(.caption.weight(.semibold))
+                                .lineLimit(1)
                             Spacer()
                             Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.bold))
+                                .font(.caption2.weight(.semibold))
+                                .opacity(0.78)
                         }
                         .foregroundStyle(msg.isOutgoing ? Color.white : palette.primary)
-                        .padding(.vertical, 4)
+                        .padding(.top, 6)
+                        .padding(.bottom, 2)
                     }
                     .buttonStyle(.plain)
                 }
@@ -2379,7 +2435,7 @@ private struct MessageBubble: View {
             y: bubbleShadowY
         )
         .foregroundStyle(msg.isOutgoing ? Color.white : Color.primary)
-        .opacity(msg.isDeletedByPeer ? 0.85 : 1.0)
+        .opacity(msg.isDeletedByPeer ? (isNewDesign ? 0.72 : 0.85) : 1.0)
     }
 
     private var deletedBadge: some View {
@@ -2472,14 +2528,14 @@ private struct MessageBubble: View {
         if !isFramelessMedia && msg.isFailed {
             return Color.red.opacity(0.65)
         }
-        if !isFramelessMedia && msg.isDeletedByPeer {
+        if !isFramelessMedia && msg.isDeletedByPeer && !isNewDesign {
             return Color.red.opacity(0.50)
         }
         return Color.clear
     }
 
     private var bubbleBorderWidth: CGFloat {
-        if !isFramelessMedia && (msg.isFailed || msg.isDeletedByPeer) { return 1.2 }
+        if !isFramelessMedia && (msg.isFailed || (msg.isDeletedByPeer && !isNewDesign)) { return 1.2 }
         return 0
     }
 
@@ -2889,6 +2945,10 @@ private struct MessageBubble: View {
 
     private var footerRow: some View {
         HStack(spacing: 4) {
+            if isNewDesign && msg.isDeletedByPeer {
+                Image(systemName: "trash")
+                    .font(.system(size: 10))
+            }
             if isChannelChat && msg.views > 0 {
                 Image(systemName: "eye.fill")
                     .font(.system(size: 10))

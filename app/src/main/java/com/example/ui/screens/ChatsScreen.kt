@@ -60,6 +60,8 @@ import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.PersonAdd
@@ -253,6 +255,7 @@ fun ChatsScreen(
     onToggleMute: (Long, Boolean) -> Unit,
     onToggleArchive: (Long, Boolean) -> Unit,
     onMarkRead: (Long) -> Unit,
+    onMarkAllRead: () -> Unit = {},
     onLeaveOrDelete: (Long) -> Unit,
     onLoadMoreChats: () -> Unit,
     onFetchContacts: suspend () -> List<UserProfileUi>,
@@ -813,6 +816,46 @@ fun ChatsScreen(
                     testTag = "tab_unread",
                     modifier = Modifier.weight(1.14f)
                 )
+            }
+
+            if (unreadChatsCount > 0) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        onClick = onMarkAllRead,
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("mark_all_read_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DoneAll,
+                                contentDescription = "Прочитать все",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Прочитать все",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
             }
 
             if (chatFolders.isNotEmpty()) {
@@ -3137,31 +3180,44 @@ private fun StoryViewerDialog(
                         textAlign = TextAlign.Center
                     )
                 }
-                if (onReact != null) {
-                    var chosenReaction by remember(story.storyId, story.myReaction) {
-                        mutableStateOf(story.myReaction.takeIf { it.isNotBlank() })
+                if (onReact != null && !isOwnStory) {
+                    var isLiked by remember(story.storyId, story.myReaction) {
+                        mutableStateOf(story.myReaction.isNotBlank())
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        listOf("❤️", "🔥", "😂", "😮", "👍").forEach { emoji ->
-                            val selected = chosenReaction == emoji
-                            Surface(
-                                shape = CircleShape,
-                                color = if (selected) Color.White.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.14f),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .size(44.dp)
-                                    .clickable {
-                                        chosenReaction = emoji
-                                        onReact(emoji)
-                                    }
+                        Surface(
+                            onClick = {
+                                val nextLiked = !isLiked
+                                isLiked = nextLiked
+                                onReact(if (nextLiked) "❤️" else "")
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isLiked) Color(0x45FF4D67) else Color.White.copy(alpha = 0.16f),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("story_like_toggle_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    com.example.ui.components.AppleEmojiIcon(emoji = emoji, size = 24.dp)
-                                }
+                                Icon(
+                                    imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    contentDescription = if (isLiked) "Убрать лайк" else "Нравится",
+                                    tint = if (isLiked) Color(0xFFFF4D67) else Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Text(
+                                    text = if (isLiked) "Понравилось" else "Нравится",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White
+                                )
                             }
                         }
                     }

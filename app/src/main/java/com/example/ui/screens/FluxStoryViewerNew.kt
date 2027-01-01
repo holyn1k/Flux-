@@ -659,8 +659,9 @@ fun FluxNewStoryViewerDialog(
                         } else {
                             Surface(
                                 onClick = {
-                                    liked = !liked
-                                    onReact?.invoke("❤️")
+                                    val nextLiked = !liked
+                                    liked = nextLiked
+                                    onReact?.invoke(if (nextLiked) "❤️" else "")
                                 },
                                 shape = CircleShape,
                                 color = if (liked) Color(0x38FF4D67) else Color.White.copy(alpha = 0.1f),
@@ -669,7 +670,7 @@ fun FluxNewStoryViewerDialog(
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                        contentDescription = "Нравится",
+                                        contentDescription = if (liked) "Убрать лайк" else "Нравится",
                                         tint = if (liked) Color(0xFFFF4D67) else Color.White,
                                         modifier = Modifier.size(22.dp)
                                     )

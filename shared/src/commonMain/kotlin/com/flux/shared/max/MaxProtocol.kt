@@ -422,6 +422,7 @@ object MaxOpcode {
     const val VIDEO_CHAT_START = 76
     const val VIDEO_CHAT_START_ACTIVE = 78
     const val VIDEO_CHAT_HISTORY = 79
+    const val VIDEO_CHAT_HISTORY_ALT = 163
     const val VIDEO_CHAT_CREATE_JOIN_LINK = 84
     const val GET_INBOUND_CALLS = 103
     const val VIDEO_CHAT_DELETE_HISTORY = 164

@@ -749,20 +749,10 @@ fun SettingsScreen(
                                 icon = Icons.Rounded.Brush,
                                 iconBg = Color(0xFF8B5CF6),
                                 title = strings.appearance,
-                                moreLabel = if (isNewDesign) "" else strings.moreLabel,
+                                moreLabel = if (isNewDesign) strings.moreLabel else strings.moreLabel,
                                 onClick = { onOpenSection(SettingsSection.APPEARANCE) },
                                 testTag = "settings_appearance",
-                                extraSubtitleContent = if (isNewDesign) {
-                                    {
-                                        Text(
-                                            text = "Тема, дизайн, обои, шрифты",
-                                            fontSize = 13.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                } else {
+                                extraSubtitleContent = if (isNewDesign) null else {
                                     {
                                         Row(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),

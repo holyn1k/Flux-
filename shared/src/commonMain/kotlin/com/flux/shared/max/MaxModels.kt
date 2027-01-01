@@ -123,6 +123,7 @@ data class MaxChat(
     val adminIds: Set<Long> = emptySet(),
     val isAdmin: Boolean = false,
     val canWrite: Boolean = true,
+    val canCall: Boolean = true,
     val lastSeenSeconds: Long = 0L,
     val noForwards: Boolean = false,
     val isSubscribed: Boolean = true,

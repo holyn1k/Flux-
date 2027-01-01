@@ -493,6 +493,22 @@ object MaxMappers {
             isReadOnly -> isAdmin
             else -> true
         }
+        val onlyAdminCanCall = "ONLY_ADMIN_CAN_CALL" in chatOptions ||
+            (obj.obj("options")?.boolOrNull("ONLY_ADMIN_CAN_CALL") == true) ||
+            (obj.boolOrNull("onlyAdminCanCall") == true)
+        val explicitCanCall = obj.boolOrNull("canCall")
+            ?: obj.obj("options")?.boolOrNull("CAN_CALL")
+        val hasActiveGroupCall = obj.obj("videoConversation")?.str("conversationId")?.isNotBlank() == true
+        val canCall = when (kind) {
+            MaxChatKind.DIALOG -> true
+            MaxChatKind.GROUP -> when {
+                explicitCanCall == false -> false
+                hasActiveGroupCall -> true
+                onlyAdminCanCall -> isAdmin
+                else -> isAdmin || canWrite
+            }
+            MaxChatKind.CHANNEL, MaxChatKind.BOT, MaxChatKind.SAVED -> false
+        }
 
         val resolvedInviteLink = listOfNotNull(
             obj.str("link"),
@@ -562,6 +578,7 @@ object MaxMappers {
             adminIds = adminIds,
             isAdmin = isAdmin,
             canWrite = canWrite,
+            canCall = canCall && isSubscribed,
             lastSeenSeconds = if (allowPresence) (peerUser?.lastSeenSeconds ?: 0L) else 0L,
             noForwards = noForwards,
             isSubscribed = isSubscribed,

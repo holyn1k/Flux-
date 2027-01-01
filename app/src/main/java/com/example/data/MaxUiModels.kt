@@ -148,7 +148,8 @@ data class ChatItemUi(
     val lastSeenSeconds: Int = 0,
     val noForwards: Boolean = false,
     val isSubscribed: Boolean = true,
-    val lastMessageThumbUrl: String? = null
+    val lastMessageThumbUrl: String? = null,
+    val canCall: Boolean = true
 )
 
 @Immutable
@@ -906,7 +907,8 @@ fun MaxChat.toUi(): ChatItemUi = ChatItemUi(
     lastSeenSeconds = if (kind == MaxChatKind.BOT) 0 else lastSeenSeconds.toInt(),
     noForwards = noForwards,
     isSubscribed = isSubscribed,
-    lastMessageThumbUrl = lastMessageThumbUrl
+    lastMessageThumbUrl = lastMessageThumbUrl,
+    canCall = canCall
 )
 
 fun MaxAttachment.toUi(): MessageMediaUi = when (this) {

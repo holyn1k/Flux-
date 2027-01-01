@@ -1541,7 +1541,7 @@ struct FluxStoryViewerSheet: View {
                             liked.toggle()
                             let gen = UIImpactFeedbackGenerator(style: .medium)
                             gen.impactOccurred()
-                            onReact?("❤️")
+                            onReact?(liked ? "❤️" : "")
                         } label: {
                             Image(systemName: liked ? "heart.fill" : "heart")
                                 .font(.system(size: 20, weight: .medium))

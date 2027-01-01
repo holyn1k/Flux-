@@ -1109,7 +1109,9 @@ fun FluxBottomNavigationPill(
     selectedPage: Int,
     unreadCount: Int,
     onSelectPage: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    pagePosition: Float = selectedPage.toFloat(),
+    onScrubPage: ((Float) -> Unit)? = null
 ) {
     val visual = LocalFluxVisualConfig.current
     val haptic = LocalHapticFeedback.current
@@ -1138,13 +1140,12 @@ fun FluxBottomNavigationPill(
     var lastHapticIdx by remember { mutableIntStateOf(selectedPage) }
     var trackWidthPx by remember { mutableIntStateOf(0) }
     val currentOnSelect by rememberUpdatedState(onSelectPage)
+    val currentOnScrub by rememberUpdatedState(onScrubPage)
     val playTriggers = remember { androidx.compose.runtime.mutableStateListOf(0, 0, 0, 0) }
 
-    val highlightedPage = if (isDragging) {
-        dragFraction.roundToInt().coerceIn(0, items.lastIndex)
-    } else {
-        selectedPage.coerceIn(0, items.lastIndex)
-    }
+    val livePosition = (if (isDragging) dragFraction else pagePosition)
+        .coerceIn(0f, items.lastIndex.toFloat())
+    val highlightedPage = livePosition.roundToInt().coerceIn(0, items.lastIndex)
 
     LaunchedEffect(highlightedPage) {
         if (highlightedPage in playTriggers.indices) {
@@ -1155,19 +1156,9 @@ fun FluxBottomNavigationPill(
     if (isNew) {
         val cs = MaterialTheme.colorScheme
         val activeWeight = 2.35f
-        val animDuration = if (visual.isUltraLite) 0 else 180
-        val pillAnimSpec = androidx.compose.animation.core.tween<Float>(
-            durationMillis = animDuration,
-            easing = androidx.compose.animation.core.FastOutSlowInEasing
-        )
         val totalWeight = activeWeight + (items.size - 1) * 1f
-        val targetPillLeftFrac = highlightedPage.toFloat() / totalWeight
+        val targetPillLeftFrac = livePosition / totalWeight
         val targetPillWidthFrac = activeWeight / totalWeight
-        val animatedPillLeft by androidx.compose.animation.core.animateFloatAsState(
-            targetValue = targetPillLeftFrac,
-            animationSpec = pillAnimSpec,
-            label = "pill_left"
-        )
 
         Box(
             modifier = modifier
@@ -1201,18 +1192,25 @@ fun FluxBottomNavigationPill(
                                     val idx = frac.roundToInt().coerceIn(0, items.lastIndex)
                                     lastHapticIdx = idx
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    currentOnSelect(idx)
+                                    if (currentOnScrub != null) {
+                                        currentOnScrub?.invoke(frac)
+                                    } else {
+                                        currentOnSelect(idx)
+                                    }
                                 },
                                 onHorizontalDrag = { change, _ ->
                                     change.consume()
                                     val w = size.width.toFloat().coerceAtLeast(1f)
                                     val frac = ((change.position.x / w) * items.size - 0.5f).coerceIn(0f, items.lastIndex.toFloat())
                                     dragFraction = frac
+                                    currentOnScrub?.invoke(frac)
                                     val idx = frac.roundToInt().coerceIn(0, items.lastIndex)
                                     if (idx != lastHapticIdx) {
                                         lastHapticIdx = idx
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        currentOnSelect(idx)
+                                        if (currentOnScrub == null) {
+                                            currentOnSelect(idx)
+                                        }
                                     }
                                 },
                                 onDragEnd = {
@@ -1221,14 +1219,18 @@ fun FluxBottomNavigationPill(
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     currentOnSelect(targetIdx)
                                 },
-                                onDragCancel = { isDragging = false }
+                                onDragCancel = {
+                                    val targetIdx = dragFraction.roundToInt().coerceIn(0, items.lastIndex)
+                                    isDragging = false
+                                    currentOnSelect(targetIdx)
+                                }
                             )
                         }
                 ) {
                     val density = LocalDensity.current
                     if (trackWidthPx > 0) {
                         val pillW = with(density) { (trackWidthPx * targetPillWidthFrac).toDp() }
-                        val pillX = trackWidthPx * animatedPillLeft
+                        val pillX = trackWidthPx * targetPillLeftFrac
                         Surface(
                             shape = RoundedCornerShape(26.dp),
                             color = cs.primaryContainer.copy(alpha = 0.94f),
@@ -1245,9 +1247,10 @@ fun FluxBottomNavigationPill(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         items.forEachIndexed { idx, (_, label, icon) ->
+                            val focus = (1f - kotlin.math.abs(livePosition - idx)).coerceIn(0f, 1f)
                             val selected = highlightedPage == idx
                             val contentColor = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant
-                            val slotWeight = if (selected) activeWeight else 1f
+                            val slotWeight = 1f + (activeWeight - 1f) * focus
                             Box(
                                 modifier = Modifier
                                     .weight(slotWeight)
@@ -1298,18 +1301,18 @@ fun FluxBottomNavigationPill(
                                             )
                                         }
                                     }
-                                    if (selected) {
+                                    if (focus > 0.55f) {
                                         Spacer(modifier = Modifier.width(5.dp))
                                         Text(
                                             text = label,
                                             fontSize = 12.5.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = contentColor,
+                                            color = contentColor.copy(alpha = ((focus - 0.55f) / 0.45f).coerceIn(0f, 1f)),
                                             maxLines = 1,
                                             softWrap = false,
-                                            overflow = TextOverflow.Visible
+                                            overflow = TextOverflow.Clip
                                         )
-                                        if (idx == 0 && unreadCount > 0) {
+                                        if (idx == 0 && unreadCount > 0 && focus > 0.72f) {
                                             Spacer(modifier = Modifier.width(4.dp))
                                             Surface(
                                                 shape = CircleShape,
@@ -1362,14 +1365,7 @@ fun FluxBottomNavigationPill(
     )
     val activeTint = MaterialTheme.colorScheme.primary
     val inactiveTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.84f)
-    val oldThumbFrac by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (isDragging) dragFraction else selectedPage.toFloat(),
-        animationSpec = androidx.compose.animation.core.tween(
-            durationMillis = if (visual.isUltraLite || isDragging) 0 else 180,
-            easing = androidx.compose.animation.core.FastOutSlowInEasing
-        ),
-        label = "old_pill_frac"
-    )
+    val oldThumbFrac = livePosition
 
     Box(
         modifier = modifier
@@ -1413,18 +1409,25 @@ fun FluxBottomNavigationPill(
                                 val idx = frac.roundToInt().coerceIn(0, items.lastIndex)
                                 lastHapticIdx = idx
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                currentOnSelect(idx)
+                                if (currentOnScrub != null) {
+                                    currentOnScrub?.invoke(frac)
+                                } else {
+                                    currentOnSelect(idx)
+                                }
                             },
                             onHorizontalDrag = { change, _ ->
                                 change.consume()
                                 val segWidth = (size.width / items.size.toFloat()).coerceAtLeast(1f)
                                 val frac = ((change.position.x / segWidth) - 0.5f).coerceIn(0f, items.lastIndex.toFloat())
                                 dragFraction = frac
+                                currentOnScrub?.invoke(frac)
                                 val idx = frac.roundToInt().coerceIn(0, items.lastIndex)
                                 if (idx != lastHapticIdx) {
                                     lastHapticIdx = idx
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    currentOnSelect(idx)
+                                    if (currentOnScrub == null) {
+                                        currentOnSelect(idx)
+                                    }
                                 }
                             },
                             onDragEnd = {
@@ -1434,7 +1437,9 @@ fun FluxBottomNavigationPill(
                                 currentOnSelect(targetIdx)
                             },
                             onDragCancel = {
+                                val targetIdx = dragFraction.roundToInt().coerceIn(0, items.lastIndex)
                                 isDragging = false
+                                currentOnSelect(targetIdx)
                             }
                         )
                     }

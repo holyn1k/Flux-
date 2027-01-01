@@ -72,8 +72,12 @@ fun CallsHistoryScreen(
     onStartCall: (Long, Boolean) -> Unit,
     onClearHistory: () -> Unit,
     onCreateCallLink: (title: String, isVideo: Boolean) -> Unit = { _, _ -> },
-    onJoinCallByLink: (link: String) -> Unit = {}
+    onJoinCallByLink: (link: String) -> Unit = {},
+    onRefreshCalls: () -> Unit = {}
 ) {
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        onRefreshCalls()
+    }
     var confirmClear by remember { mutableStateOf(false) }
     var showCreateLinkDialog by remember { mutableStateOf(false) }
     var showJoinLinkDialog by remember { mutableStateOf(false) }

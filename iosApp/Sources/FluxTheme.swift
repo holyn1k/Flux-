@@ -120,7 +120,7 @@ enum FluxDesignHelper {
         let trimmed = emoji.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let scalars = trimmed.unicodeScalars.filter { $0.value != 0xFE0F && $0.value != 0xFE0E }
-        let target = scalars.isEmpty ? Array(trimmed.unicodeScalars) : scalars
+        let target: [Unicode.Scalar] = scalars.isEmpty ? Array(trimmed.unicodeScalars) : Array(scalars)
         let slug = target.map { String($0.value, radix: 16).lowercased() }.joined(separator: "_")
         guard !slug.isEmpty else { return nil }
         return "https://fonts.gstatic.com/s/e/notoemoji/latest/\(slug)/lottie.json"

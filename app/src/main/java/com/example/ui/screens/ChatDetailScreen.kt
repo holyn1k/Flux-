@@ -86,6 +86,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Comment
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.automirrored.rounded.Forward
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.ui.graphics.SolidColor
@@ -976,6 +977,39 @@ fun ChatDetailScreen(
         }
     }
 
+    var initialUnreadSnapshot by remember(chatId) { mutableIntStateOf(chat?.unreadCount ?: 0) }
+    var hasAppliedInitialUnreadScroll by remember(chatId) { mutableStateOf(false) }
+    LaunchedEffect(chatId, chat?.unreadCount) {
+        val currentUnread = chat?.unreadCount ?: 0
+        if (!hasAppliedInitialUnreadScroll && initialUnreadSnapshot == 0 && currentUnread > 0) {
+            initialUnreadSnapshot = currentUnread
+        }
+    }
+    val firstUnreadMessageId = remember(effectiveMessages, initialUnreadSnapshot) {
+        if (initialUnreadSnapshot <= 0 || effectiveMessages.isEmpty()) {
+            null
+        } else {
+            val count = initialUnreadSnapshot.coerceAtMost(effectiveMessages.size)
+            val unreadTail = effectiveMessages.takeLast(count)
+            unreadTail.firstOrNull { !it.isOutgoing }?.id ?: unreadTail.firstOrNull()?.id
+        }
+    }
+
+    LaunchedEffect(chatId, reversedMessages.size, firstUnreadMessageId, initialJumpMessageId) {
+        if (!hasAppliedInitialUnreadScroll && initialJumpMessageId == 0L && reversedMessages.isNotEmpty()) {
+            val unreadId = firstUnreadMessageId
+            if (unreadId != null) {
+                val idx = reversedMessages.indexOfFirst { it.id == unreadId }
+                if (idx >= 0) {
+                    hasAppliedInitialUnreadScroll = true
+                    listState.scrollToItem(idx)
+                }
+            } else {
+                hasAppliedInitialUnreadScroll = true
+            }
+        }
+    }
+
     LaunchedEffect(reversedMessages.firstOrNull()?.id, reversedMessages.size) {
         val newest = reversedMessages.firstOrNull() ?: return@LaunchedEffect
         val prevId = lastSeenNewestMsgId
@@ -989,8 +1023,11 @@ fun ChatDetailScreen(
         }
     }
 
-    LaunchedEffect(messages.lastOrNull()?.id, messages.size) {
-        if (messages.isNotEmpty()) {
+    val isAtBottom by remember {
+        derivedStateOf { listState.firstVisibleItemIndex <= 1 }
+    }
+    LaunchedEffect(chatId, isAtBottom, hasAppliedInitialUnreadScroll, messages.lastOrNull()?.id, messages.size) {
+        if (messages.isNotEmpty() && isAtBottom && (hasAppliedInitialUnreadScroll || initialUnreadSnapshot == 0)) {
             onMarkVisible(chatId, messages.takeLast(10).map { it.id })
         }
     }
@@ -2269,6 +2306,29 @@ fun ChatDetailScreen(
                             if (showDateHeader) {
                                 ChatDateSeparatorPill(timestampSec = msg.timestamp)
                             }
+                            if (firstUnreadMessageId != null && msg.id == firstUnreadMessageId) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f),
+                                        tonalElevation = 1.dp,
+                                        modifier = Modifier.testTag("unread_messages_divider")
+                                    ) {
+                                        Text(
+                                            text = "Непрочитанные сообщения",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                            }
                             if (isRealSystemMsg) {
                                 ChatSystemMessagePill(
                                     text = msg.text.ifBlank { "Системное сообщение" },
@@ -3196,7 +3256,7 @@ fun ChatDetailScreen(
                                                 modifier = Modifier.size(20.dp)
                                             )
                                         }
-                                    } else if (chat?.kind == ChatKind.PRIVATE && chat.peerUserId != null) {
+                                    } else if (chat?.kind == ChatKind.PRIVATE && !chat.isBot && chat.canCall && chat.peerUserId != null) {
                                         IconButton(
                                             onClick = { startCallWithMicCheck(chat.peerUserId, false) },
                                             modifier = Modifier
@@ -3210,7 +3270,7 @@ fun ChatDetailScreen(
                                                 modifier = Modifier.size(20.dp)
                                             )
                                         }
-                                    } else if (chat?.kind == ChatKind.GROUP || chat?.kind == ChatKind.SUPERGROUP || chat?.kind == ChatKind.CHANNEL) {
+                                    } else if ((chat?.kind == ChatKind.GROUP || chat?.kind == ChatKind.SUPERGROUP) && chat.isSubscribed && chat.canCall) {
                                         IconButton(
                                             onClick = { onStartOrJoinVoiceChat(chatId, chat.title) },
                                             modifier = Modifier
@@ -5451,13 +5511,20 @@ private fun MessageBubbleRow(
                         isFramelessMedia || isJumboFrameless -> null
                         isSelected -> BorderStroke(1.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
                         message.sendingStateFailed -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.70f))
-                        message.isDeletedByPeer -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f))
+                        message.isDeletedByPeer && !visual.isNewDesign -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f))
                         visual.chatDesignStyle == ChatDesignStyle.OLD && !message.isOutgoing -> BorderStroke(0.6.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
                         else -> null
                     },
                     modifier = Modifier
                         .widthIn(min = 84.dp, max = 314.dp)
                         .defaultMinSize(minHeight = 46.dp)
+                        .then(
+                            if (visual.isNewDesign && message.isDeletedByPeer) {
+                                Modifier.graphicsLayer { alpha = 0.72f }
+                            } else {
+                                Modifier
+                            }
+                        )
                         .combinedClickable(
                             onClick = {
                                 if (isSelectionMode) {
@@ -5487,7 +5554,7 @@ private fun MessageBubbleRow(
                         }
                     )
                 ) {
-                    if (message.isDeletedByPeer) {
+                    if (message.isDeletedByPeer && !visual.isNewDesign) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = MaterialTheme.colorScheme.errorContainer,
@@ -6418,36 +6485,46 @@ private fun MessageBubbleRow(
                     }
 
                     if (message.commentCount > 0 || showChannelCommentsButton) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.58f),
+                        Spacer(modifier = Modifier.height(6.dp))
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = bubbleText.copy(alpha = 0.14f)
+                        )
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clip(RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp))
                                 .clickable(onClick = onOpenComments)
+                                .padding(top = 8.dp, bottom = 2.dp)
+                                .testTag("channel_post_comments_button_${message.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Comment,
-                                    contentDescription = strings.commentsLabel,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = if (message.commentCount > 0) {
-                                        "${strings.commentsLabel} (${message.commentCount})"
-                                    } else {
-                                        strings.commentsLabel
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Comment,
+                                contentDescription = strings.commentsLabel,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (message.commentCount > 0) {
+                                    "${strings.commentsLabel} · ${message.commentCount}"
+                                } else {
+                                    "Написать комментарий"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.78f),
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
 
@@ -6526,6 +6603,14 @@ private fun MessageBubbleRow(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
+                                if (visual.isNewDesign && message.isDeletedByPeer) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Удалено",
+                                        tint = Color.White.copy(alpha = 0.86f),
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
                                 if (isChannelChat && message.views > 0) {
                                     Icon(
                                         imageVector = Icons.Rounded.Visibility,
@@ -6583,6 +6668,14 @@ private fun MessageBubbleRow(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            if (visual.isNewDesign && message.isDeletedByPeer) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Удалено",
+                                    tint = bubbleText.copy(alpha = 0.65f),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
                             if (isChannelChat && message.views > 0) {
                                 Icon(
                                     imageVector = Icons.Rounded.Visibility,

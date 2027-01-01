@@ -78,6 +78,7 @@ struct FluxChatItem: Identifiable, Hashable {
     var linkedChatId: Int64? = nil
     var isSubscribed: Bool = true
     var lastMessageThumbUrl: String? = nil
+    var canCall: Bool = true
 
     var initials: String {
         let parts = title.split(separator: " ").prefix(2)
@@ -2129,6 +2130,12 @@ final class FluxMaxClient: ObservableObject {
         engine.markChatRead(chatId: chatId)
     }
 
+    @discardableResult
+    func markAllChatsRead() -> Int {
+        guard !ghostReadEnabled else { return 0 }
+        return Int(engine.markAllChatsRead())
+    }
+
     func deleteChat(chatId: Int64) {
         engine.deleteChat(chatId: chatId)
     }
@@ -2989,6 +2996,10 @@ final class FluxMaxClient: ObservableObject {
         engine.clearCallHistory()
     }
 
+    func refreshCallHistory() {
+        engine.refreshCallHistory()
+    }
+
     // MARK: - Group Video Calls & Call Join Links
 
     func createCallJoinLink(title: String, isVideo: Bool = true, chatId: Int64 = 0) async -> (FluxGroupCallItem?, String?) {
@@ -3370,7 +3381,8 @@ final class FluxMaxClient: ObservableObject {
             commentsEnabled: c.commentsEnabled,
             linkedChatId: c.linkedChatId?.int64Value,
             isSubscribed: c.isSubscribed,
-            lastMessageThumbUrl: c.lastMessageThumbUrl
+            lastMessageThumbUrl: c.lastMessageThumbUrl,
+            canCall: c.canCall
         )
     }
 

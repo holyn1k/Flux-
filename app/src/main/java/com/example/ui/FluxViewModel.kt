@@ -1412,6 +1412,15 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
         FluxNotificationHelper.cancelChatNotification(app, chatId)
     }
 
+    fun markAllChatsRead() {
+        val unreadIds = max.chats.value.filter { it.unreadCount > 0 }.map { it.id }
+        val count = max.markAllChatsRead()
+        unreadIds.forEach { FluxNotificationHelper.cancelChatNotification(app, it) }
+        if (count > 0) {
+            _toastMessage.tryEmit("Все чаты отмечены прочитанными")
+        }
+    }
+
     fun subscribeToChannel(chatId: Long, inviteLink: String = "") {
         viewModelScope.launch {
             max.subscribeToChannel(chatId, inviteLink)
@@ -1507,6 +1516,10 @@ class FluxViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearCallHistory() {
         max.clearCallHistory()
+    }
+
+    fun refreshCallHistory() {
+        max.refreshCallHistory()
     }
 
     suspend fun fetchContacts(): List<UserProfileUi> {

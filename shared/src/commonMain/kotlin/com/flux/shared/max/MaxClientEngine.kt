@@ -2203,6 +2203,187 @@ class MaxClientEngine {
     fun clearCallHistory() {
         _callHistory.value = emptyList()
         storage.remove(slotKey(KEY_CALL_HISTORY))
+        scope.launch {
+            if (isSocketOpen && handshakeCompleted && sessionAuthenticated) {
+                runCatching {
+                    sendRequest(MaxOpcode.VIDEO_CHAT_DELETE_HISTORY, buildJsonObject { put("all", JsonPrimitive(true)) })
+                }
+            }
+        }
+    }
+
+    fun refreshCallHistory() {
+        scope.launch {
+            fetchCallHistoryFromServer()
+        }
+    }
+
+    private suspend fun fetchCallHistoryFromServer() {
+        if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
+            if (!waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 6_000L)) return
+        }
+        val myId = _currentUser.value?.id ?: 0L
+        val parsed = LinkedHashMap<String, MaxCallRecord>()
+
+        fun parseCallPayload(resp: JsonObject) {
+            // Format A: VIDEO_CHAT_HISTORY (79) messages with CALL attachment
+            resp.arr("messages")?.forEach { el ->
+                val msg = el.asObjOrNull() ?: return@forEach
+                val attaches = msg.arr("attaches") ?: return@forEach
+                val callAttach = attaches.firstOrNull { att ->
+                    att.asObjOrNull()?.str("_type")?.equals("CALL", ignoreCase = true) == true ||
+                        att.asObjOrNull()?.str("type")?.equals("CALL", ignoreCase = true) == true
+                }?.asObjOrNull() ?: return@forEach
+                val id = msg.str("id") ?: msg.longOrNull("id")?.toString() ?: return@forEach
+                val sender = msg.longOrNull("sender") ?: 0L
+                val outgoing = myId > 0L && sender == myId
+                val contactIds = callAttach.arr("contactIds")?.mapNotNull { c ->
+                    runCatching { c.jsonPrimitive.longOrNull }.getOrNull()
+                }.orEmpty()
+                val peerId = if (outgoing) {
+                    contactIds.firstOrNull { it > 0L && it != myId } ?: 0L
+                } else {
+                    sender.takeIf { it > 0L } ?: contactIds.firstOrNull { it > 0L && it != myId } ?: 0L
+                }
+                val rawTime = msg.longOrNull("time") ?: 0L
+                val tsSec = if (rawTime > 10_000_000_000L) rawTime / 1000L else rawTime
+                val hangup = callAttach.str("hangupType")?.uppercase().orEmpty()
+                val durRaw = callAttach.longOrNull("duration") ?: 0L
+                val durSec = if (durRaw > 86_400L) (durRaw / 1000L).toInt() else durRaw.toInt()
+                val callType = callAttach.str("callType")?.uppercase().orEmpty()
+                val isVideo = callType == "VIDEO" || callAttach.boolOrNull("video") == true || callAttach.boolOrNull("isVideo") == true
+                val hasJoinLink = !callAttach.str("joinLink").isNullOrBlank()
+                val isMissed = !outgoing && (durSec <= 0 || hangup in setOf("MISSED", "CANCELED", "REJECTED"))
+                val peerUser = if (peerId > 0L) usersById[peerId] else null
+                val peerChat = if (peerId > 0L) _chats.value.firstOrNull { it.peerUserId == peerId } else null
+                val peerName = when {
+                    peerUser != null && peerUser.fullName.isNotBlank() -> peerUser.fullName
+                    peerChat != null && peerChat.title.isNotBlank() -> peerChat.title
+                    hasJoinLink -> "Групповой звонок MAX"
+                    peerId > 0L -> "Пользователь #$peerId"
+                    else -> "Звонок MAX"
+                }
+                parsed[id] = MaxCallRecord(
+                    id = id,
+                    peerUserId = peerId,
+                    peerName = peerName,
+                    peerAvatarUrl = peerUser?.avatarUrl ?: peerChat?.avatarUrl,
+                    isOutgoing = outgoing,
+                    isVideo = isVideo,
+                    durationSec = durSec.coerceAtLeast(0),
+                    timestampSec = tsSec,
+                    isMissed = isMissed
+                )
+            }
+
+            // Format B: Opcode 163 / items / calls / history rows
+            val rows = resp.arr("items") ?: resp.arr("calls") ?: resp.arr("history") ?: resp.arr("callHistory")
+            rows?.forEach { el ->
+                val item = el.asObjOrNull() ?: return@forEach
+                val id = item.str("historyId")
+                    ?: item.longOrNull("historyId")?.toString()
+                    ?: item.str("id")
+                    ?: item.longOrNull("id")?.toString()
+                    ?: return@forEach
+                val caller = item.longOrNull("callerId") ?: item.longOrNull("sender") ?: 0L
+                val chatId = item.longOrNull("chatId") ?: 0L
+                val outgoing = myId > 0L && caller == myId
+                val peerId = when {
+                    !outgoing && caller > 0L -> caller
+                    outgoing && chatId > 0L && myId > 0L -> chatId xor myId
+                    else -> item.longOrNull("peerId") ?: item.longOrNull("userId") ?: 0L
+                }
+                val rawTime = item.longOrNull("time") ?: item.longOrNull("timestamp") ?: item.longOrNull("createdAt") ?: 0L
+                val tsSec = if (rawTime > 10_000_000_000L) rawTime / 1000L else rawTime
+                val durMs = item.longOrNull("durationMs") ?: item.longOrNull("duration") ?: 0L
+                val durSec = if (durMs > 86_400L) (durMs / 1000L).toInt() else durMs.toInt()
+                val hangup = item.str("hangupType")?.uppercase().orEmpty()
+                val callType = item.str("callType")?.uppercase().orEmpty()
+                val isVideo = callType == "VIDEO" || item.boolOrNull("video") == true || item.boolOrNull("isVideo") == true
+                val hasJoinLink = !item.str("joinLink").isNullOrBlank()
+                val isMissed = !outgoing && (durSec <= 0 || hangup in setOf("MISSED", "CANCELED", "REJECTED"))
+                val peerUser = if (peerId > 0L) usersById[peerId] else null
+                val peerChat = _chats.value.firstOrNull { (chatId != 0L && it.id == chatId) || (peerId > 0L && it.peerUserId == peerId) }
+                val peerName = when {
+                    peerUser != null && peerUser.fullName.isNotBlank() -> peerUser.fullName
+                    peerChat != null && peerChat.title.isNotBlank() -> peerChat.title
+                    hasJoinLink -> "Групповой звонок MAX"
+                    peerId > 0L -> "Пользователь #$peerId"
+                    else -> "Звонок MAX"
+                }
+                parsed[id] = MaxCallRecord(
+                    id = id,
+                    peerUserId = peerId,
+                    peerName = peerName,
+                    peerAvatarUrl = peerUser?.avatarUrl ?: peerChat?.avatarUrl,
+                    isOutgoing = outgoing,
+                    isVideo = isVideo,
+                    durationSec = durSec.coerceAtLeast(0),
+                    timestampSec = tsSec,
+                    isMissed = isMissed
+                )
+            }
+        }
+
+        val probes = listOf(
+            MaxOpcode.VIDEO_CHAT_HISTORY to buildJsonObject {
+                put("fromTime", JsonPrimitive(0L))
+                put("count", JsonPrimitive(50))
+            },
+            MaxOpcode.VIDEO_CHAT_HISTORY to buildJsonObject {
+                put("forward", JsonPrimitive(false))
+                put("count", JsonPrimitive(50))
+            },
+            MaxOpcode.VIDEO_CHAT_HISTORY_ALT to buildJsonObject {
+                put("fromTime", JsonPrimitive(0L))
+                put("count", JsonPrimitive(50))
+            },
+            MaxOpcode.VIDEO_CHAT_HISTORY_ALT to buildJsonObject {
+                put("marker", JsonPrimitive(0L))
+            }
+        )
+
+        for ((op, payload) in probes) {
+            if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) break
+            val resp = runCatching { sendRequest(op, payload).getOrNull() }.getOrNull()
+            if (resp != null) {
+                val before = parsed.size
+                parseCallPayload(resp)
+                if (parsed.size > before) break
+            }
+        }
+
+        if (parsed.isEmpty()) return
+
+        val unknownPeers = parsed.values
+            .map { it.peerUserId }
+            .filter { it > 0L && usersById[it] == null }
+            .distinct()
+        if (unknownPeers.isNotEmpty()) {
+            runCatching { hydrateUsersByIds(unknownPeers) }
+        }
+
+        val hydratedServer = parsed.values.map { rec ->
+            val u = if (rec.peerUserId > 0L) usersById[rec.peerUserId] else null
+            val c = if (rec.peerUserId > 0L) _chats.value.firstOrNull { it.peerUserId == rec.peerUserId } else null
+            val resolvedName = u?.fullName?.takeIf { it.isNotBlank() }
+                ?: c?.title?.takeIf { it.isNotBlank() }
+                ?: rec.peerName
+            val resolvedAvatar = u?.avatarUrl ?: c?.avatarUrl ?: rec.peerAvatarUrl
+            rec.copy(peerName = resolvedName, peerAvatarUrl = resolvedAvatar)
+        }
+
+        val mergedById = LinkedHashMap<String, MaxCallRecord>()
+        hydratedServer.forEach { mergedById[it.id] = it }
+        _callHistory.value.forEach { localRec ->
+            if (!mergedById.containsKey(localRec.id)) {
+                mergedById[localRec.id] = localRec
+            }
+        }
+        _callHistory.value = mergedById.values
+            .sortedByDescending { it.timestampSec }
+            .take(100)
+        saveCallHistory()
     }
 
     private fun saveCachedSnapshot() {
@@ -3598,6 +3779,20 @@ class MaxClientEngine {
             MaxOpcode.NOTIF_MESSAGE -> {
                 val chatId = payload.longOrNull("chatId") ?: return
                 val msgObj = payload.obj("message") ?: return
+                val commentPostId = payload.longOrNull("postId") ?: 0L
+                if (commentPostId > 0L) {
+                    // Built-in MAX channel comment push: never insert into main channel message feed,
+                    // just increment the parent post's comment counter.
+                    val existing = _messagesByChat.value[chatId].orEmpty()
+                    if (existing.any { it.id == commentPostId }) {
+                        _messagesByChat.value = _messagesByChat.value + (
+                            chatId to existing.map { m ->
+                                if (m.id == commentPostId) m.copy(replyCount = m.replyCount + 1) else m
+                            }
+                        )
+                    }
+                    return
+                }
                 val rawText = msgObj.str("text").orEmpty()
                 // Passively hide any legacy FLUX_CALL chat packets left from older builds;
                 // never use chat messages for call signaling.
@@ -5028,6 +5223,12 @@ class MaxClientEngine {
                     delay(1_800L)
                     if (postLoginGen == connectionGeneration && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
                         runCatching { fetchAnimojiCatalog(forceRefresh = _animojiSets.value.isEmpty()) }
+                    }
+                }
+                scope.launch {
+                    delay(2_400L)
+                    if (postLoginGen == connectionGeneration && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
+                        runCatching { fetchCallHistoryFromServer() }
                     }
                 }
             }
@@ -9349,6 +9550,53 @@ class MaxClientEngine {
         }
     }
 
+    fun markAllChatsRead(): Int {
+        val unreadChats = _chats.value.filter { it.unreadCount > 0 }
+        if (unreadChats.isEmpty()) return 0
+        val nowMs = platformEpochMillis()
+        val tasks = mutableListOf<Triple<Long, Long, Long>>()
+        for (chat in unreadChats) {
+            val msgs = _messagesByChat.value[chat.id].orEmpty()
+            val lastServerMsg = msgs
+                .filter { it.id > 0L && !it.isDeletedByPeer }
+                .maxWithOrNull(compareBy<MaxMessage>({ it.timestampMs.takeIf { ms -> ms > 0L } ?: (it.timestampSec * 1000L) }, { it.id }))
+                ?: msgs.lastOrNull()
+            val lastId = maxOf(
+                lastServerMsg?.id?.takeIf { it > 0L } ?: 0L,
+                chat.lastMessageId.takeIf { it > 0L } ?: 0L
+            )
+            val chatLastMs = chat.lastMessageTimestampMs.takeIf { it > 0L }
+                ?: chat.lastMessageTimestampSec.takeIf { it > 0L }?.let { it * 1000L }
+                ?: 0L
+            val lastMsgMs = lastServerMsg?.let { m ->
+                m.timestampMs.takeIf { it > 0L } ?: (m.timestampSec * 1000L)
+            } ?: 0L
+            val readMarkMs = maxOf(lastMsgMs, chatLastMs).takeIf { it > 0L } ?: nowMs
+            val prevLocal = localReadMarkByChat[chat.id] ?: 0L
+            if (readMarkMs > prevLocal) localReadMarkByChat[chat.id] = readMarkMs
+            if (!privacyGhostRead) {
+                pendingServerReadMarks[chat.id] = readMarkMs to lastId
+                tasks.add(Triple(chat.id, readMarkMs, lastId))
+            }
+        }
+        _chats.value = _chats.value.map {
+            if (it.unreadCount > 0) it.copy(unreadCount = 0) else it
+        }
+        if (!privacyGhostRead) {
+            savePendingReadMarks()
+            scope.launch {
+                for ((cid, markMs, msgId) in tasks) {
+                    if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
+                        if (!waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 6_000L)) break
+                    }
+                    runCatching { sendServerChatMarkRead(cid, markMs, msgId) }
+                    delay(45L)
+                }
+            }
+        }
+        return unreadChats.size
+    }
+
     suspend fun fetchMessageReadStatus(
         chatId: Long,
         messageTimestampMs: Long,
@@ -10938,6 +11186,14 @@ class MaxClientEngine {
                     }
                 ),
                 StoryUploadPlan(
+                    "video_stories",
+                    MaxOpcode.VIDEO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
+                        put("stories", JsonPrimitive(true))
+                    }
+                ),
+                StoryUploadPlan(
                     "video_story",
                     MaxOpcode.VIDEO_UPLOAD,
                     buildJsonObject {
@@ -10960,15 +11216,39 @@ class MaxClientEngine {
                         put("count", JsonPrimitive(1))
                         put("type", JsonPrimitive(3))
                     }
+                ),
+                StoryUploadPlan(
+                    "video_type2",
+                    MaxOpcode.VIDEO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
+                        put("type", JsonPrimitive(2))
+                    }
+                ),
+                StoryUploadPlan(
+                    "video_uploadType_story",
+                    MaxOpcode.VIDEO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
+                        put("uploadType", JsonPrimitive("STORY"))
+                    }
+                ),
+                StoryUploadPlan(
+                    "video_plain",
+                    MaxOpcode.VIDEO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
+                    }
                 )
             )
         } else {
             listOf(
                 StoryUploadPlan(
-                    "photo_plain",
+                    "photo_stories",
                     MaxOpcode.PHOTO_UPLOAD,
                     buildJsonObject {
                         put("count", JsonPrimitive(1))
+                        put("stories", JsonPrimitive(true))
                     }
                 ),
                 StoryUploadPlan(
@@ -10977,6 +11257,61 @@ class MaxClientEngine {
                     buildJsonObject {
                         put("count", JsonPrimitive(1))
                         put("story", JsonPrimitive(true))
+                    }
+                ),
+                StoryUploadPlan(
+                    "photo_type_story",
+                    MaxOpcode.PHOTO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
+                        put("type", JsonPrimitive("STORY"))
+                    }
+                ),
+                StoryUploadPlan(
+                    "photo_type_stories",
+                    MaxOpcode.PHOTO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
+                        put("type", JsonPrimitive("STORIES"))
+                    }
+                ),
+                StoryUploadPlan(
+                    "photo_type3",
+                    MaxOpcode.PHOTO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
+                        put("type", JsonPrimitive(3))
+                    }
+                ),
+                StoryUploadPlan(
+                    "photo_type2",
+                    MaxOpcode.PHOTO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
+                        put("type", JsonPrimitive(2))
+                    }
+                ),
+                StoryUploadPlan(
+                    "photo_uploadType_story",
+                    MaxOpcode.PHOTO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
+                        put("uploadType", JsonPrimitive("STORY"))
+                    }
+                ),
+                StoryUploadPlan(
+                    "photo_isStory",
+                    MaxOpcode.PHOTO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
+                        put("isStory", JsonPrimitive(true))
+                    }
+                ),
+                StoryUploadPlan(
+                    "photo_plain",
+                    MaxOpcode.PHOTO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
                     }
                 ),
                 StoryUploadPlan(
@@ -11026,6 +11361,8 @@ class MaxClientEngine {
             return waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 12_000L)
         }
 
+        val seenUploadFingerprints = HashSet<String>()
+
         suspend fun uploadWithPlan(plan: StoryUploadPlan): Boolean {
             if (!ensureLiveSession()) {
                 uploadErrorDetail = "Нет подключения к серверу MAX"
@@ -11051,11 +11388,19 @@ class MaxClientEngine {
                 ?: initPayload.obj("info")
             var uploadUrl = initPayload.str("url")
                 ?: infoObj?.str("url")
+                ?: initPayload.str("uploadUrl")
+                ?: infoObj?.str("uploadUrl")
             if (uploadUrl.isNullOrBlank()) {
                 uploadErrorDetail = "Сервер MAX не вернул URL загрузки истории"
                 return false
             }
-            lastUploadUrlDiag = summarizeUploadUrl(uploadUrl)
+            val urlFp = summarizeUploadUrl(uploadUrl)
+            lastUploadUrlDiag = urlFp
+            // Skip duplicate upload buckets whose upload URL shape is identical to an already-rejected bucket
+            if (!seenUploadFingerprints.add(urlFp)) {
+                uploadErrorDetail = "duplicate bucket ($urlFp)"
+                return false
+            }
             var uploadedBody = platformHttpUpload(
                 uploadUrl = uploadUrl,
                 fieldName = "file",
@@ -12640,7 +12985,49 @@ class MaxClientEngine {
 
         val channelMessageIds = _messagesByChat.value[channelChatId].orEmpty().map { it.id }.toSet()
 
-        if (discussionChatId != null && discussionChatId != 0L) {
+        // 0. Native MAX built-in channel comments (CHAT_SUBSCRIBE + CHAT_HISTORY with `postId` on the channel itself!)
+        runCatching {
+            sendRequest(
+                MaxOpcode.CHAT_SUBSCRIBE,
+                buildJsonObject {
+                    put("chatId", JsonPrimitive(channelChatId))
+                    put("postId", JsonPrimitive(postMessageId))
+                    put("subscribe", JsonPrimitive(true))
+                }
+            )
+        }
+        val nativePostForward = queryHistory(
+            buildJsonObject {
+                put("chatId", JsonPrimitive(channelChatId))
+                put("postId", JsonPrimitive(postMessageId))
+                put("from", JsonPrimitive(0L))
+                put("forward", JsonPrimitive(60))
+                put("backward", JsonPrimitive(0))
+                put("getMessages", JsonPrimitive(true))
+            },
+            channelChatId
+        ).filter { m -> !m.isSystem && m.id != postMessageId && m.id !in channelMessageIds }
+
+        val nativePostBackward = if (nativePostForward.isEmpty()) {
+            queryHistory(
+                buildJsonObject {
+                    put("chatId", JsonPrimitive(channelChatId))
+                    put("postId", JsonPrimitive(postMessageId))
+                    put("from", JsonPrimitive(platformEpochMillis()))
+                    put("forward", JsonPrimitive(0))
+                    put("backward", JsonPrimitive(60))
+                    put("getMessages", JsonPrimitive(true))
+                },
+                channelChatId
+            ).filter { m -> !m.isSystem && m.id != postMessageId && m.id !in channelMessageIds }
+        } else emptyList()
+
+        val nativeInlineComments = (nativePostForward + nativePostBackward).distinctBy { it.id }
+        if (nativeInlineComments.isNotEmpty()) {
+            rawMessages.addAll(nativeInlineComments)
+        }
+
+        if (rawMessages.isEmpty() && discussionChatId != null && discussionChatId != 0L) {
             val postTextNorm = postMsg?.text?.trim()?.lowercase().orEmpty()
             val postTextPrefix = postTextNorm.take(40)
             fun matchesMirroredPost(m: MaxMessage): Boolean {
@@ -12751,13 +13138,12 @@ class MaxClientEngine {
             if (strictThreadReplies.isNotEmpty()) {
                 rawMessages.addAll(strictThreadReplies)
             } else if (byThreadLooksServerFiltered) {
-                // MAX returned thread-filtered messages directly: keep all non-root replies
                 rawMessages.addAll(byThread.filter { !it.isSystem && it.id != resolvedRootId && it.id != postMessageId })
             } else if (byThread.isNotEmpty()) {
                 rawMessages.addAll(byThread.filter { !it.isSystem && it.id != resolvedRootId && it.id != postMessageId && it.replyTo != null })
             }
-        } else {
-            // Channel has no separate linked discussion chat ID yet: query inline thread & replies
+        } else if (rawMessages.isEmpty()) {
+            // Fallback inline thread query via threadId
             val inlineThread = queryHistory(
                 buildJsonObject {
                     put("chatId", JsonPrimitive(channelChatId))
@@ -12807,7 +13193,8 @@ class MaxClientEngine {
         } else {
             sortedRaw
         }
-        return targetChatId to finalComments
+        val effectiveTarget = if (nativeInlineComments.isNotEmpty()) channelChatId else targetChatId
+        return effectiveTarget to finalComments
     }
 
     suspend fun sendChannelPostComment(
@@ -12827,6 +13214,41 @@ class MaxClientEngine {
             threadChatId != 0L && threadChatId != channelChatId -> threadChatId
             postMsg?.commentChatId != null && postMsg.commentChatId != 0L -> postMsg.commentChatId
             else -> _chats.value.firstOrNull { it.id == channelChatId }?.linkedChatId ?: 0L
+        }
+
+        // Native MAX built-in channel comment send via MSG_SEND with `postId` on the channel itself
+        suspend fun tryNativePostComment(cidOffset: Long): Boolean {
+            val messageObj = buildJsonObject {
+                put("text", JsonPrimitive(trimmed))
+                put("cid", JsonPrimitive(cid + cidOffset))
+                put("elements", JsonArray(emptyList()))
+                put("attaches", JsonArray(emptyList()))
+            }
+            val res = sendRequest(
+                MaxOpcode.MSG_SEND,
+                buildJsonObject {
+                    put("chatId", JsonPrimitive(channelChatId))
+                    put("postId", JsonPrimitive(postMessageId))
+                    put("message", messageObj)
+                    put("notify", JsonPrimitive(true))
+                }
+            )
+            if (res.isSuccess) {
+                val list = _messagesByChat.value[channelChatId].orEmpty()
+                if (list.any { it.id == postMessageId }) {
+                    _messagesByChat.value = _messagesByChat.value + (
+                        channelChatId to list.map { m ->
+                            if (m.id == postMessageId) m.copy(replyCount = m.replyCount + 1) else m
+                        }
+                    )
+                }
+            }
+            return res.isSuccess
+        }
+
+        // If this channel uses built-in comments (no separate discussion chat), try native `postId` first!
+        if (resolvedTargetChatId == 0L || resolvedTargetChatId == channelChatId) {
+            if (tryNativePostComment(0L)) return true
         }
 
         // If discussion chat or mirrored post root ID is not known yet, fetch comments once to resolve both!
@@ -12867,7 +13289,6 @@ class MaxClientEngine {
                 }
             )
             if (res.isSuccess) {
-                // Optimistically bump replyCount on the channel post
                 val list = _messagesByChat.value[channelChatId].orEmpty()
                 if (list.any { it.id == postMessageId }) {
                     _messagesByChat.value = _messagesByChat.value + (
@@ -12880,8 +13301,8 @@ class MaxClientEngine {
             return res.isSuccess
         }
 
-        if (trySendCommentOnce(includeThreadId = false, includeReplyLink = true, cidOffset = 0L)) return true
-        if (trySendCommentOnce(includeThreadId = true, includeReplyLink = true, cidOffset = 1L)) return true
+        if (trySendCommentOnce(includeThreadId = false, includeReplyLink = true, cidOffset = 1L)) return true
+        if (trySendCommentOnce(includeThreadId = true, includeReplyLink = true, cidOffset = 2L)) return true
 
         // If the user hasn't joined the discussion group yet, join/subscribe and retry once
         if (resolvedTargetChatId != 0L && resolvedTargetChatId != channelChatId) {
@@ -12900,12 +13321,12 @@ class MaxClientEngine {
                     }
                 )
             }
-            if (trySendCommentOnce(includeThreadId = false, includeReplyLink = true, cidOffset = 2L)) return true
-            if (trySendCommentOnce(includeThreadId = true, includeReplyLink = true, cidOffset = 3L)) return true
-            return trySendCommentOnce(includeThreadId = false, includeReplyLink = false, cidOffset = 4L)
+            if (trySendCommentOnce(includeThreadId = false, includeReplyLink = true, cidOffset = 3L)) return true
+            if (trySendCommentOnce(includeThreadId = true, includeReplyLink = true, cidOffset = 4L)) return true
+            if (trySendCommentOnce(includeThreadId = false, includeReplyLink = false, cidOffset = 5L)) return true
         }
 
-        return false
+        return tryNativePostComment(6L)
     }
 
     private fun parseStickerObj(obj: JsonObject): MaxSticker? {
@@ -15422,45 +15843,59 @@ class MaxClientEngine {
                 ?: "Видеовстреча MAX"
         }
 
-        // Primary: VIDEO_CHAT_CREATE_JOIN_LINK (opcode 84)
-        val createRes = sendRequest(
-            MaxOpcode.VIDEO_CHAT_CREATE_JOIN_LINK,
-            buildJsonObject {
-                put("isVideo", JsonPrimitive(isVideo))
-                if (chatId != null && chatId != 0L) put("chatId", JsonPrimitive(chatId))
-                if (resolvedTitle.isNotBlank()) put("title", JsonPrimitive(resolvedTitle))
-                put("internalParams", JsonPrimitive(buildWs2InternalParamsJson()))
-            }
-        )
-        var payload = createRes.getOrNull()
-        var errMsg = createRes.exceptionOrNull()?.message
-
-        // Fallback: VIDEO_CHAT_START (opcode 76) or VIDEO_CHAT_START_ACTIVE (opcode 78)
-        if (payload == null) {
-            val startRes = sendRequest(
-                MaxOpcode.VIDEO_CHAT_START,
-                buildJsonObject {
+        // Primary: VIDEO_CHAT_CREATE_JOIN_LINK (opcode 84) with clean MAX wire schemas
+        // (MAX rejects unknown fields like title/internalParams on op=84; empty {} is canonical for standalone links)
+        val createCandidates = buildList<Pair<Int, JsonObject>> {
+            if (chatId != null && chatId != 0L) {
+                add(MaxOpcode.VIDEO_CHAT_CREATE_JOIN_LINK to buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
+                    put("isVideo", JsonPrimitive(isVideo))
+                })
+                add(MaxOpcode.VIDEO_CHAT_START to buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
                     put("conversationId", JsonPrimitive(callUuid))
-                    if (chatId != null && chatId != 0L) put("chatId", JsonPrimitive(chatId))
                     put("isVideo", JsonPrimitive(isVideo))
                     put("internalParams", JsonPrimitive(buildWs2InternalParamsJson()))
-                }
-            )
-            payload = startRes.getOrNull()
-            if (payload == null) {
-                errMsg = startRes.exceptionOrNull()?.message ?: errMsg
-                val activeRes = sendRequest(
-                    MaxOpcode.VIDEO_CHAT_START_ACTIVE,
-                    buildJsonObject {
-                        put("conversationId", JsonPrimitive(callUuid))
-                        if (chatId != null && chatId != 0L) put("chatId", JsonPrimitive(chatId))
-                        put("isVideo", JsonPrimitive(isVideo))
-                        put("internalParams", JsonPrimitive(buildWs2InternalParamsJson()))
-                    }
-                )
-                payload = activeRes.getOrNull()
-                if (payload == null) errMsg = activeRes.exceptionOrNull()?.message ?: errMsg
+                })
+                add(MaxOpcode.VIDEO_CHAT_START_ACTIVE to buildJsonObject {
+                    put("chatId", JsonPrimitive(chatId))
+                    put("conversationId", JsonPrimitive(callUuid))
+                    put("isVideo", JsonPrimitive(isVideo))
+                })
+            } else {
+                add(MaxOpcode.VIDEO_CHAT_CREATE_JOIN_LINK to buildJsonObject {})
+                add(MaxOpcode.VIDEO_CHAT_CREATE_JOIN_LINK to buildJsonObject {
+                    put("isVideo", JsonPrimitive(isVideo))
+                })
+                add(MaxOpcode.VIDEO_CHAT_CREATE_JOIN_LINK to buildJsonObject {
+                    put("isVideo", JsonPrimitive(isVideo))
+                    if (resolvedTitle.isNotBlank()) put("title", JsonPrimitive(resolvedTitle))
+                })
+                add(MaxOpcode.VIDEO_CHAT_START to buildJsonObject {
+                    put("conversationId", JsonPrimitive(callUuid))
+                    put("isVideo", JsonPrimitive(isVideo))
+                    put("internalParams", JsonPrimitive(buildWs2InternalParamsJson()))
+                })
+                add(MaxOpcode.VIDEO_CHAT_START_ACTIVE to buildJsonObject {
+                    put("conversationId", JsonPrimitive(callUuid))
+                    put("isVideo", JsonPrimitive(isVideo))
+                })
             }
+        }
+
+        var payload: JsonObject? = null
+        var errMsg: String? = null
+        for ((op, body) in createCandidates) {
+            if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
+                if (!waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 5_000L)) break
+            }
+            val res = sendRequest(op, body)
+            val ok = res.getOrNull()
+            if (ok != null) {
+                payload = ok
+                break
+            }
+            errMsg = res.exceptionOrNull()?.message ?: errMsg
         }
 
         if (payload == null) {
@@ -18316,23 +18751,32 @@ class MaxClientEngine {
     }
 
     fun reactToStory(storyId: Long, ownerId: Long, ownerType: Int = 0, emoji: String) {
-        if (storyId <= 0L || emoji.isBlank()) return
+        if (storyId <= 0L) return
         val existing = _stories.value.firstOrNull { it.id == storyId }
         val resolvedOwner = ownerId.takeIf { it > 0L }
             ?: existing?.authorId?.takeIf { it > 0L }
             ?: _currentUser.value?.id?.takeIf { it > 0L }
             ?: 0L
         val resolvedType = existing?.ownerType ?: ownerType
+        val isUnlike = emoji.isBlank()
+        val normalizedLike = if (isUnlike) "" else "❤️"
 
-        // Optimistic UI update
+        // Optimistic UI update (MAX stories only support Like ❤️ / Unlike toggle)
         _stories.value = _stories.value.map { st ->
             if (st.id != storyId) st
             else {
                 val hadReaction = st.myReaction.isNotBlank()
-                st.copy(
-                    myReaction = emoji,
-                    reactionsCount = if (hadReaction) st.reactionsCount.coerceAtLeast(1) else st.reactionsCount + 1
-                )
+                if (isUnlike) {
+                    st.copy(
+                        myReaction = "",
+                        reactionsCount = if (hadReaction) (st.reactionsCount - 1).coerceAtLeast(0) else st.reactionsCount
+                    )
+                } else {
+                    st.copy(
+                        myReaction = normalizedLike,
+                        reactionsCount = if (hadReaction) st.reactionsCount.coerceAtLeast(1) else st.reactionsCount + 1
+                    )
+                }
             }
         }
         saveLocalStories(_stories.value)
@@ -18345,25 +18789,52 @@ class MaxClientEngine {
                     put("type", JsonPrimitive(resolvedType))
                 }
             } else null
-            val reactionObj = buildJsonObject {
-                put("reactionType", JsonPrimitive("EMOJI"))
-                put("id", JsonPrimitive(emoji))
-            }
-            val variants = buildList<JsonObject> {
-                add(buildJsonObject {
-                    if (ownerObj != null) put("owner", ownerObj)
-                    put("storyId", JsonPrimitive(storyId))
-                    put("reaction", reactionObj)
-                })
-                add(buildJsonObject {
-                    if (ownerObj != null) put("owner", ownerObj)
-                    put("storyId", JsonPrimitive(storyId))
-                    put("reaction", JsonPrimitive(emoji))
-                })
-                add(buildJsonObject {
-                    put("storyId", JsonPrimitive(storyId))
-                    put("reaction", reactionObj)
-                })
+
+            val variants = if (isUnlike) {
+                buildList<JsonObject> {
+                    add(buildJsonObject {
+                        if (ownerObj != null) put("owner", ownerObj)
+                        put("storyId", JsonPrimitive(storyId))
+                    })
+                    add(buildJsonObject {
+                        if (ownerObj != null) put("owner", ownerObj)
+                        put("storyId", JsonPrimitive(storyId))
+                        put("reaction", kotlinx.serialization.json.JsonNull)
+                    })
+                    add(buildJsonObject {
+                        if (ownerObj != null) put("owner", ownerObj)
+                        put("storyId", JsonPrimitive(storyId))
+                        put("reaction", buildJsonObject {
+                            put("reactionType", JsonPrimitive(-1))
+                        })
+                    })
+                }
+            } else {
+                val intReactionObj = buildJsonObject {
+                    put("reactionType", JsonPrimitive(0))
+                    put("id", JsonPrimitive(normalizedLike))
+                }
+                val strReactionObj = buildJsonObject {
+                    put("reactionType", JsonPrimitive("EMOJI"))
+                    put("id", JsonPrimitive(normalizedLike))
+                }
+                buildList<JsonObject> {
+                    // Canonical MAX STORIES_REACT (213): reactionType = 0 (EMOJI), id = "❤️"
+                    add(buildJsonObject {
+                        if (ownerObj != null) put("owner", ownerObj)
+                        put("storyId", JsonPrimitive(storyId))
+                        put("reaction", intReactionObj)
+                    })
+                    add(buildJsonObject {
+                        if (ownerObj != null) put("owner", ownerObj)
+                        put("storyId", JsonPrimitive(storyId))
+                        put("reaction", strReactionObj)
+                    })
+                    add(buildJsonObject {
+                        put("storyId", JsonPrimitive(storyId))
+                        put("reaction", intReactionObj)
+                    })
+                }
             }
             var lastErr: Throwable? = null
             var ok = false
@@ -18376,7 +18847,7 @@ class MaxClientEngine {
                 lastErr = res.exceptionOrNull()
             }
             if (!ok) {
-                _errors.tryEmit(lastErr?.message ?: "Не удалось отправить реакцию на историю")
+                _errors.tryEmit(lastErr?.message ?: "Не удалось обновить лайк истории")
             }
         }
     }
