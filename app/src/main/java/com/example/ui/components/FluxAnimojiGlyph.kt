@@ -12,7 +12,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
+import coil.compose.AsyncImage
 import com.example.data.StickerItemUi
 import com.example.data.StickerSetUi
 import com.example.ui.theme.LocalFluxVisualConfig
@@ -24,32 +26,56 @@ enum class FluxAnimojiMode {
 }
 
 /**
- * Maps normalized emoji glyphs to server-provided MAX animoji Lottie URLs when available.
+ * Index of real MAX server animojis (fetched via ASSETS_UPDATE/ASSETS_GET/ASSETS_GET_BY_IDS type="ANIMOJI"),
+ * indexed by both entityId and normalized emoji glyph, preserving the exact server order.
  */
 class FluxAnimojiIndex(
-    private val byEmoji: Map<String, StickerItemUi>
+    val all: List<StickerItemUi>,
+    private val byEmoji: Map<String, StickerItemUi>,
+    private val byId: Map<Long, StickerItemUi>
 ) {
+    val quick: List<StickerItemUi> get() = all.take(6)
+
     fun lookup(emoji: String): StickerItemUi? {
         if (byEmoji.isEmpty() || emoji.isBlank()) return null
         return byEmoji[emoji] ?: byEmoji[normalizeEmojiKey(emoji)]
     }
 
+    fun lookupById(entityId: Long): StickerItemUi? {
+        if (entityId <= 0L || byId.isEmpty()) return null
+        return byId[entityId]
+    }
+
     companion object {
-        val EMPTY = FluxAnimojiIndex(emptyMap())
+        val EMPTY = FluxAnimojiIndex(emptyList(), emptyMap(), emptyMap())
 
         fun fromSets(sets: List<StickerSetUi>): FluxAnimojiIndex {
             if (sets.isEmpty()) return EMPTY
-            val map = LinkedHashMap<String, StickerItemUi>(sets.sumOf { it.stickers.size } * 2)
+            val ordered = ArrayList<StickerItemUi>()
+            val seenIds = HashSet<Long>()
+            val mapEmoji = LinkedHashMap<String, StickerItemUi>()
+            val mapId = LinkedHashMap<Long, StickerItemUi>()
             for (set in sets) {
                 for (st in set.stickers) {
                     val key = st.emoji.trim()
-                    if (key.isEmpty()) continue
-                    if (st.lottieUrl.isNullOrBlank() && st.remoteUrl.isNullOrBlank()) continue
-                    map.putIfAbsent(key, st)
-                    map.putIfAbsent(normalizeEmojiKey(key), st)
+                    val hasVisual = !st.lottieUrl.isNullOrBlank() ||
+                        !st.lottiePlayUrl.isNullOrBlank() ||
+                        !st.iconUrl.isNullOrBlank() ||
+                        !st.remoteUrl.isNullOrBlank()
+                    if (!hasVisual) continue
+                    if (st.stickerId > 0L) {
+                        mapId.putIfAbsent(st.stickerId, st)
+                        if (seenIds.add(st.stickerId)) ordered.add(st)
+                    } else if (key.isNotEmpty()) {
+                        ordered.add(st)
+                    }
+                    if (key.isNotEmpty()) {
+                        mapEmoji.putIfAbsent(key, st)
+                        mapEmoji.putIfAbsent(normalizeEmojiKey(key), st)
+                    }
                 }
             }
-            return FluxAnimojiIndex(map)
+            return FluxAnimojiIndex(ordered, mapEmoji, mapId)
         }
 
         private fun normalizeEmojiKey(raw: String): String =
@@ -62,8 +88,7 @@ val LocalFluxAnimojiIndex = compositionLocalOf { FluxAnimojiIndex.EMPTY }
 private const val NOTO_LOTTIE_BASE = "https://fonts.gstatic.com/s/e/notoemoji/latest/"
 
 /**
- * Builds candidate Lottie JSON URLs for Google Noto Animated Emojis
- * (e.g. https://fonts.gstatic.com/s/e/notoemoji/latest/1f525/lottie.json).
+ * Fallback Lottie URL builder for standard Unicode emoji when MAX server has no animoji entry for it.
  */
 fun notoAnimatedLottieUrls(emoji: String): List<String> {
     if (emoji.isBlank()) return emptyList()
@@ -89,10 +114,10 @@ fun notoAnimatedLottieUrls(emoji: String): List<String> {
 }
 
 /**
- * Renders a real animated Lottie emoji (Animoji) with seamless instant fallback:
- * 1. Uses MAX server animoji `lottieUrl` if available in [LocalFluxAnimojiIndex] (or passed directly).
- * 2. Otherwise loads real Google Noto Animated Emoji Lottie JSON via [FluxContentLottie] (background-rendered & frame-cached).
- * 3. Falls back cleanly to crisp [AppleEmojiIcon] while loading, on Ultra-Optimization mode, or if no Lottie exists.
+ * Renders a real MAX server Animoji following the exact server asset priority:
+ * - [FluxAnimojiMode.Still]: server `iconUrl` bitmap -> server `lottieUrl` first frame -> AppleEmoji fallback.
+ * - [FluxAnimojiMode.PlayOnce]: server `lottiePlayUrl` (one-shot, then settles on still `iconUrl`) -> server `lottieUrl`.
+ * - [FluxAnimojiMode.Loop]: explicit message `animojiLottieUrl` -> server `lottieUrl` -> fallback.
  */
 @Composable
 fun FluxAnimojiGlyph(
@@ -101,6 +126,7 @@ fun FluxAnimojiGlyph(
     modifier: Modifier = Modifier,
     mode: FluxAnimojiMode = FluxAnimojiMode.Loop,
     explicitLottieUrl: String? = null,
+    entityId: Long = 0L,
     targetFps: Float = FLUX_GRID_LOTTIE_FPS,
     contentDescription: String? = null,
     onFinished: (() -> Unit)? = null
@@ -108,43 +134,88 @@ fun FluxAnimojiGlyph(
     val visual = LocalFluxVisualConfig.current
     val animojiIndex = LocalFluxAnimojiIndex.current
 
-    if (visual.isUltraLite || !visual.animationsEnabled) {
-        AppleEmojiIcon(
-            emoji = emoji,
-            size = size,
-            modifier = modifier,
-            contentDescription = contentDescription
-        )
-        return
+    val serverItem = remember(emoji, entityId, animojiIndex) {
+        animojiIndex.lookupById(entityId) ?: animojiIndex.lookup(emoji)
+    }
+    val serverIconUrl = serverItem?.iconUrl?.takeIf { it.isNotBlank() }
+        ?: serverItem?.remoteUrl?.takeIf {
+            it.isNotBlank() && !it.substringBefore("?").lowercase().endsWith(".json")
+        }
+
+    // Still or ultra-lite mode: display the server's crisp static animoji icon if available
+    if (visual.isUltraLite || !visual.animationsEnabled || (mode == FluxAnimojiMode.Still && !serverIconUrl.isNullOrBlank())) {
+        if (!serverIconUrl.isNullOrBlank()) {
+            var iconFailed by remember(serverIconUrl) { mutableStateOf(false) }
+            Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
+                if (iconFailed) {
+                    AppleEmojiIcon(emoji = emoji, size = size, contentDescription = contentDescription)
+                } else {
+                    AsyncImage(
+                        model = serverIconUrl,
+                        contentDescription = contentDescription,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                        onError = { iconFailed = true }
+                    )
+                }
+            }
+            return
+        }
+        if (visual.isUltraLite || !visual.animationsEnabled) {
+            AppleEmojiIcon(
+                emoji = emoji,
+                size = size,
+                modifier = modifier,
+                contentDescription = contentDescription
+            )
+            return
+        }
     }
 
-    val serverLottie = remember(emoji, explicitLottieUrl, animojiIndex) {
-        explicitLottieUrl?.takeIf { it.isNotBlank() }
-            ?: animojiIndex.lookup(emoji)?.lottieUrl?.takeIf { it.isNotBlank() }
-    }
-    val candidates = remember(emoji, serverLottie) {
+    val candidates = remember(emoji, explicitLottieUrl, serverItem, mode) {
         buildList {
-            if (!serverLottie.isNullOrBlank()) add(serverLottie)
-            addAll(notoAnimatedLottieUrls(emoji))
+            if (mode == FluxAnimojiMode.PlayOnce) {
+                serverItem?.lottiePlayUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+            }
+            explicitLottieUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+            serverItem?.lottieUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+            if (mode != FluxAnimojiMode.PlayOnce) {
+                serverItem?.lottiePlayUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+            }
+            // Only use Noto Lottie fallback if MAX server returned no animoji URL for this emoji
+            if (isEmpty()) {
+                addAll(notoAnimatedLottieUrls(emoji))
+            }
         }.distinct().filterNot { FluxLottieFrameCache.hasFailed(it) }
     }
 
-    var candidateIdx by remember(emoji, serverLottie) { mutableIntStateOf(0) }
-    var lottieLoaded by remember(emoji, serverLottie) { mutableStateOf(false) }
+    var candidateIdx by remember(emoji, explicitLottieUrl, serverItem, mode) { mutableIntStateOf(0) }
+    var lottieLoaded by remember(emoji, explicitLottieUrl, serverItem, mode) { mutableStateOf(false) }
+    var finishedPlayOnce by remember(emoji, explicitLottieUrl, serverItem, mode) { mutableStateOf(false) }
     val activeUrl = candidates.getOrNull(candidateIdx)
 
     Box(
         modifier = modifier.size(size),
         contentAlignment = Alignment.Center
     ) {
-        if (!lottieLoaded || activeUrl == null) {
-            AppleEmojiIcon(
-                emoji = emoji,
-                size = size,
-                contentDescription = contentDescription
-            )
+        // Show server still icon (or AppleEmoji) underneath while Lottie loads or after PlayOnce finishes
+        if (!lottieLoaded || activeUrl == null || (mode == FluxAnimojiMode.PlayOnce && finishedPlayOnce)) {
+            if (!serverIconUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = serverIconUrl,
+                    contentDescription = contentDescription,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                AppleEmojiIcon(
+                    emoji = emoji,
+                    size = size,
+                    contentDescription = contentDescription
+                )
+            }
         }
-        if (activeUrl != null) {
+        if (activeUrl != null && !(mode == FluxAnimojiMode.PlayOnce && finishedPlayOnce)) {
             FluxContentLottie(
                 url = activeUrl,
                 modifier = Modifier.fillMaxSize(),
@@ -156,7 +227,12 @@ fun FluxAnimojiGlyph(
                     lottieLoaded = false
                     candidateIdx += 1
                 },
-                onFinished = onFinished
+                onFinished = {
+                    if (mode == FluxAnimojiMode.PlayOnce) {
+                        finishedPlayOnce = true
+                    }
+                    onFinished?.invoke()
+                }
             )
         }
     }

@@ -704,70 +704,66 @@ struct FluxStoryStripView: View {
 
     private var addStoryBubble: some View {
         Button(action: onAddStory) {
-            VStack(spacing: 4) {
+            VStack(spacing: 6) {
                 ZStack(alignment: .bottomTrailing) {
-                    Circle()
-                        .fill(palette.primary.opacity(0.16))
-                        .frame(width: 56, height: 56)
-                        .overlay(
-                            Image(systemName: "camera.fill")
-                                .font(.title3)
-                                .foregroundStyle(palette.primary)
+                    ZStack {
+                        FluxAvatarView(
+                            urlString: nil,
+                            initials: String(meName.prefix(1)).uppercased(),
+                            size: 52,
+                            palette: palette
                         )
-                    Circle()
+                    }
+                    .frame(width: 62, height: 62)
+
+                    // Original 24pt rounded-square '+' badge with 2pt surface border
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(palette.primary)
-                        .frame(width: 20, height: 20)
+                        .frame(width: 24, height: 24)
                         .overlay(
                             Image(systemName: "plus")
-                                .font(.system(size: 11, weight: .bold))
+                                .font(.system(size: 13, weight: .bold))
                                 .foregroundStyle(.white)
                         )
-                        .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 2))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(Color(.systemBackground), lineWidth: 2)
+                        )
                 }
-                Text("История")
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.primary)
+                Text("Добавить")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.primary)
                     .lineLimit(1)
-                    .frame(width: 64)
+                    .frame(width: 66)
             }
         }
         .buttonStyle(.plain)
     }
 
     private func storyGroupBubble(_ group: FluxAuthorStoryGroup) -> some View {
-        Button {
+        let hasUnread = group.stories.contains(where: { !$0.isViewed })
+        return Button {
             onSelectStory(group.firstToOpen)
         } label: {
-            VStack(spacing: 4) {
-                ZStack(alignment: .bottomTrailing) {
-                    ZStack {
-                        segmentedRing(stories: group.stories)
-                            .frame(width: 62, height: 62)
+            VStack(spacing: 6) {
+                ZStack {
+                    segmentedRing(stories: group.stories)
+                        .frame(width: 62, height: 62)
 
-                        FluxAvatarView(
-                            urlString: group.authorAvatarUrl,
-                            initials: String(group.authorName.prefix(1)).uppercased(),
-                            size: 52,
-                            palette: palette
-                        )
-                        .frame(width: 52, height: 52)
-                        .clipShape(Circle())
-                    }
-                    if group.stories.count > 1 {
-                        Text("\(group.stories.count)")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(palette.primary, in: Capsule())
-                            .overlay(Capsule().stroke(Color(.systemBackground), lineWidth: 1.5))
-                    }
+                    FluxAvatarView(
+                        urlString: group.authorAvatarUrl,
+                        initials: String(group.authorName.prefix(1)).uppercased(),
+                        size: 52,
+                        palette: palette
+                    )
+                    .frame(width: 52, height: 52)
+                    .clipShape(Circle())
                 }
-                Text(group.authorName.isEmpty ? meName : group.authorName)
-                    .font(.caption2)
-                    .foregroundStyle(.primary)
+                Text(group.authorName.isEmpty ? meName : group.authorName.components(separatedBy: " ").first ?? group.authorName)
+                    .font(.caption.weight(hasUnread ? .medium : .regular))
+                    .foregroundStyle(hasUnread ? .primary : .secondary)
                     .lineLimit(1)
-                    .frame(width: 64)
+                    .frame(width: 66)
             }
         }
         .buttonStyle(.plain)
@@ -776,20 +772,14 @@ struct FluxStoryStripView: View {
     @ViewBuilder
     private func segmentedRing(stories: [FluxStoryItem]) -> some View {
         let count = max(1, stories.count)
-        let activeGradient = LinearGradient(
-            colors: [palette.primary, palette.secondary],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
+        let unreadStyle = AnyShapeStyle(palette.primary)
+        let readStyle = AnyShapeStyle(Color.secondary.opacity(0.32))
         if count == 1 {
             let viewed = stories.first?.isViewed ?? false
             Circle()
-                .strokeBorder(
-                    viewed ? AnyShapeStyle(Color.secondary.opacity(0.35)) : AnyShapeStyle(activeGradient),
-                    lineWidth: 2.5
-                )
+                .strokeBorder(viewed ? readStyle : unreadStyle, lineWidth: 2.5)
         } else {
-            let gap: CGFloat = min(0.032, 0.25 / CGFloat(count))
+            let gap: CGFloat = min(0.045, 0.28 / CGFloat(count))
             let segLen = max(0.02, (1.0 / CGFloat(count)) - gap)
             ZStack {
                 ForEach(Array(stories.enumerated()), id: \.element.id) { idx, st in
@@ -798,8 +788,8 @@ struct FluxStoryStripView: View {
                     Circle()
                         .trim(from: start, to: end)
                         .stroke(
-                            st.isViewed ? AnyShapeStyle(Color.secondary.opacity(0.35)) : AnyShapeStyle(activeGradient),
-                            style: StrokeStyle(lineWidth: 2.6, lineCap: .round)
+                            st.isViewed ? readStyle : unreadStyle,
+                            style: StrokeStyle(lineWidth: 2.5, lineCap: .round)
                         )
                         .rotationEffect(.degrees(-90))
                 }
@@ -834,15 +824,116 @@ struct FluxStoryComposerSheet: View {
     @State private var selectedImageData: Data? = nil
     @State private var selectedVideoData: Data? = nil
     @State private var caption = ""
+    @State private var audience = "everyone"
+    @State private var lifetimeHours = 24
+    @State private var showPublishSheet = false
+    @State private var captureMode = 0 // 0 = Фото, 1 = Видео
     @State private var isPublishing = false
     @State private var statusMessage: String? = nil
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 16) {
-                PhotosPicker(selection: $selectedItem, matching: .any(of: [.images, .videos])) {
-                    previewArea
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            VStack(spacing: 10) {
+                // 14pt rounded viewfinder / 9:16 story editor stage
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color(red: 0.09, green: 0.10, blue: 0.13))
+
+                    if let data = selectedImageData, let uiImage = UIImage(data: data) {
+                        Image(uiImage: uiImage)
+                            .resizable()
+                            .scaledToFill()
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    } else if selectedVideoData != nil {
+                        VStack(spacing: 10) {
+                            Image(systemName: "video.circle.fill")
+                                .font(.system(size: 56))
+                                .foregroundStyle(palette.primary)
+                            Text("Видео готово к публикации")
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                        }
+                    } else {
+                        VStack(spacing: 12) {
+                            Circle()
+                                .fill(Color.white.opacity(0.10))
+                                .frame(width: 72, height: 72)
+                                .overlay(
+                                    Image(systemName: captureMode == 1 ? "video.fill" : "photo.on.rectangle.angled")
+                                        .font(.system(size: 28, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                )
+                            Text(captureMode == 1 ? "Выберите видео для истории" : "Выберите фото для истории")
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                            Text("Нажмите на затвор или иконку галереи внизу")
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.6))
+                        }
+                    }
+
+                    // Top Controls (Close + Replace)
+                    VStack {
+                        HStack {
+                            Button { dismiss() } label: {
+                                Image(systemName: "xmark")
+                                    .font(.headline)
+                                    .foregroundStyle(.white)
+                                    .frame(width: 40, height: 40)
+                                    .background(Color.black.opacity(0.45), in: Circle())
+                            }
+                            Spacer()
+                            if canPublish {
+                                PhotosPicker(selection: $selectedItem, matching: .any(of: [.images, .videos])) {
+                                    Image(systemName: "photo.on.rectangle")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 40, height: 40)
+                                        .background(Color.black.opacity(0.45), in: Circle())
+                                }
+                            }
+                        }
+                        .padding(12)
+                        Spacer()
+
+                        // Bottom shutter row when no media picked yet
+                        if !canPublish {
+                            HStack {
+                                PhotosPicker(selection: $selectedItem, matching: .any(of: [.images, .videos])) {
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(Color.white.opacity(0.16))
+                                        .frame(width: 48, height: 48)
+                                        .overlay(
+                                            Image(systemName: "photo.on.rectangle.angled")
+                                                .foregroundStyle(.white)
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .stroke(Color.white.opacity(0.65), lineWidth: 1.5)
+                                        )
+                                }
+                                Spacer()
+                                PhotosPicker(selection: $selectedItem, matching: captureMode == 1 ? .videos : .images) {
+                                    ZStack {
+                                        Circle()
+                                            .stroke(Color.white, lineWidth: 3)
+                                            .frame(width: 72, height: 72)
+                                        Circle()
+                                            .fill(captureMode == 1 ? Color(red: 1.0, green: 0.27, blue: 0.29) : Color.white)
+                                            .frame(width: 54, height: 54)
+                                    }
+                                }
+                                Spacer()
+                                Spacer().frame(width: 48)
+                            }
+                            .padding(.horizontal, 24)
+                            .padding(.bottom, 22)
+                        }
+                    }
                 }
+                .clipped()
                 .onChange(of: selectedItem) { item in
                     guard let item else { return }
                     Task {
@@ -863,82 +954,136 @@ struct FluxStoryComposerSheet: View {
                     }
                 }
 
-                TextField("Подпись к истории…", text: $caption)
-                    .padding(12)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+                // Bottom bar: Photo/Video tabs OR StoryEditor "Далее ->" bar
+                if canPublish {
+                    HStack {
+                        TextField("Подпись к истории…", text: $caption)
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .frame(height: 46)
+                            .background(Color.white.opacity(0.10), in: Capsule())
+
+                        Button {
+                            showPublishSheet = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text("Далее")
+                                    .font(.subheadline.weight(.semibold))
+                                Image(systemName: "arrow.right")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 20)
+                            .frame(height: 46)
+                            .background(palette.primary, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+                } else {
+                    HStack(spacing: 24) {
+                        ForEach([(0, "Фото"), (1, "Видео")], id: \.0) { idx, label in
+                            Button {
+                                captureMode = idx
+                            } label: {
+                                Text(label)
+                                    .font(.subheadline.weight(captureMode == idx ? .semibold : .regular))
+                                    .foregroundStyle(captureMode == idx ? .white : .white.opacity(0.5))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 10)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.top, 8)
+        }
+        .sheet(isPresented: $showPublishSheet) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("Поделиться историей")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Button { showPublishSheet = false } label: {
+                        Image(systemName: "xmark")
+                            .foregroundStyle(.white.opacity(0.7))
+                    }
+                }
+
+                Text("Кто может видеть историю")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.6))
+
+                ForEach([("everyone", "globe", "Все", "Любой пользователь"), ("contacts", "person.2.fill", "Контакты", "Только ваши контакты")], id: \.0) { id, icon, title, sub in
+                    Button {
+                        audience = id
+                    } label: {
+                        HStack(spacing: 12) {
+                            Circle()
+                                .fill(palette.primary.opacity(0.22))
+                                .frame(width: 40, height: 40)
+                                .overlay(Image(systemName: icon).foregroundStyle(palette.primary))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                                Text(sub).font(.caption).foregroundStyle(.white.opacity(0.6))
+                            }
+                            Spacer()
+                            Image(systemName: audience == id ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(audience == id ? palette.primary : .white.opacity(0.4))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Divider().overlay(Color.white.opacity(0.12))
+
+                HStack(spacing: 8) {
+                    ForEach([6, 12, 24, 48], id: \.self) { hrs in
+                        Button {
+                            lifetimeHours = hrs
+                        } label: {
+                            Text("\(hrs) ч")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 40)
+                                .background(lifetimeHours == hrs ? palette.primary : Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
 
                 if let statusMessage {
-                    Text(statusMessage)
-                        .font(.caption)
-                        .foregroundStyle(.red)
+                    Text(statusMessage).font(.caption).foregroundStyle(.red)
                 }
 
-                Button {
-                    publishStory()
-                } label: {
+                Button(action: publishStory) {
                     HStack(spacing: 8) {
-                        if isPublishing {
-                            ProgressView().tint(.white)
-                        }
-                        Text(isPublishing ? "Публикация…" : "Опубликовать историю")
+                        if isPublishing { ProgressView().tint(.white) }
+                        Text(isPublishing ? "Публикация…" : "Опубликовать")
                             .font(.headline)
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
-                    .background(canPublish ? palette.primary : Color.secondary.opacity(0.35), in: RoundedRectangle(cornerRadius: 16))
                     .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 48)
+                    .background(palette.primary, in: Capsule())
                 }
-                .disabled(!canPublish || isPublishing)
-
-                Spacer()
+                .disabled(isPublishing)
+                .buttonStyle(.plain)
             }
             .padding(20)
-            .navigationTitle("Новая история")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button("Отмена") { dismiss() }
-                }
-            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(Color(red: 0.10, green: 0.11, blue: 0.13).ignoresSafeArea())
+            .presentationDetents([.medium])
+            .presentationDragIndicator(.visible)
         }
     }
 
     private var canPublish: Bool {
         selectedImageData != nil || selectedVideoData != nil
-    }
-
-    @ViewBuilder
-    private var previewArea: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color(.secondarySystemBackground))
-                .frame(height: 260)
-
-            if let data = selectedImageData, let uiImage = UIImage(data: data) {
-                Image(uiImage: uiImage)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(height: 260)
-                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-            } else if selectedVideoData != nil {
-                VStack(spacing: 10) {
-                    Image(systemName: "video.circle.fill")
-                        .font(.system(size: 56))
-                        .foregroundStyle(palette.primary)
-                    Text("Видео готово к публикации")
-                        .font(.subheadline.bold())
-                }
-            } else {
-                VStack(spacing: 10) {
-                    Image(systemName: "photo.on.rectangle.angled")
-                        .font(.system(size: 46))
-                        .foregroundStyle(palette.primary)
-                    Text("Выбрать фото или видео")
-                        .font(.subheadline.bold())
-                        .foregroundStyle(.primary)
-                }
-            }
-        }
     }
 
     private func publishStory() {
@@ -956,9 +1101,10 @@ struct FluxStoryComposerSheet: View {
             }
             isPublishing = false
             if ok {
+                showPublishSheet = false
                 dismiss()
             } else {
-                statusMessage = maxClient.authError ?? "Не удалось опубликовать историю — проверьте подключение и формат файла"
+                statusMessage = maxClient.authError ?? "Не удалось опубликовать историю"
             }
         }
     }
@@ -981,186 +1127,234 @@ struct FluxStoryViewerSheet: View {
 
     @State private var progress: CGFloat = 0.0
     @State private var videoPlayer: AVPlayer? = nil
-    @State private var sentReaction: String? = nil
+    @State private var liked: Bool = false
+    @State private var replyText: String = ""
+    @State private var dragOffsetY: CGFloat = 0
     @State private var showStatsSheet: Bool = false
     @State private var showEditSheet: Bool = false
     @State private var liveCaption: String = ""
 
     var body: some View {
-        ZStack(alignment: .top) {
-            Color.black.ignoresSafeArea()
+        VStack(spacing: 0) {
+            // 9:16 Rounded Story Card (16pt corners) with vertical drag-down dismiss
+            ZStack(alignment: .top) {
+                Color(red: 0.06, green: 0.06, blue: 0.08)
 
-            storyMediaContent
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                storyMediaContent
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            HStack(spacing: 0) {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        if let onPrev { onPrev() }
+                HStack(spacing: 0) {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if let onPrev { onPrev() }
+                        }
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if let onNext { onNext() } else { dismiss() }
+                        }
+                }
+                .padding(.top, 96)
+
+                // Top dark gradient scrim + 4pt pill progress bars + 36pt avatar header
+                VStack(spacing: 10) {
+                    HStack(spacing: 4) {
+                        ForEach(0..<max(1, totalStories), id: \.self) { segIdx in
+                            GeometryReader { geo in
+                                let fillFraction: CGFloat = segIdx < storyIndex ? 1.0 : (segIdx == storyIndex ? min(max(progress, 0), 1) : 0.0)
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(Color.white.opacity(0.35))
+                                    Capsule()
+                                        .fill(Color.white)
+                                        .frame(width: geo.size.width * fillFraction)
+                                }
+                            }
+                            .frame(height: 4)
+                        }
                     }
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        if let onNext { onNext() } else { dismiss() }
-                    }
-            }
-            .padding(.top, 90)
+                    .frame(height: 4)
 
-            VStack(spacing: 10) {
-                HStack(spacing: 4) {
-                    ForEach(0..<max(1, totalStories), id: \.self) { segIdx in
-                        GeometryReader { geo in
-                            let fillFraction: CGFloat = segIdx < storyIndex ? 1.0 : (segIdx == storyIndex ? min(max(progress, 0), 1) : 0.0)
-                            ZStack(alignment: .leading) {
-                                Capsule()
-                                    .fill(Color.white.opacity(0.28))
-                                Capsule()
-                                    .fill(Color.white)
-                                    .frame(width: geo.size.width * fillFraction)
+                    HStack(spacing: 10) {
+                        FluxAvatarView(
+                            urlString: story.authorAvatarUrl,
+                            initials: String(story.authorName.prefix(1)).uppercased(),
+                            size: 36,
+                            palette: palette
+                        )
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Text(story.authorName)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                FluxBadgeView(
+                                    userId: story.chatId > 0 ? story.chatId : nil,
+                                    displayName: story.authorName,
+                                    size: 16,
+                                    palette: palette
+                                )
+                            }
+                            if story.createdAtSec > 0 {
+                                Text(formatUnixTime(story.createdAtSec))
+                                    .font(.caption2)
+                                    .foregroundStyle(.white.opacity(0.72))
                             }
                         }
-                        .frame(height: 3)
+                        Spacer()
+                        if isOwnStory, onEditCaption != nil {
+                            Button {
+                                videoPlayer?.pause()
+                                showEditSheet = true
+                            } label: {
+                                Image(systemName: "pencil")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.white)
+                                    .frame(width: 36, height: 36)
+                                    .background(Color.black.opacity(0.42), in: Circle())
+                            }
+                        }
+                        if let onDelete {
+                            Button {
+                                onDelete()
+                                dismiss()
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.white)
+                                    .frame(width: 36, height: 36)
+                                    .background(Color.black.opacity(0.42), in: Circle())
+                            }
+                        }
+                        Button { dismiss() } label: {
+                            Image(systemName: "xmark")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 36, height: 36)
+                                .background(Color.black.opacity(0.42), in: Circle())
+                        }
                     }
                 }
-                .frame(height: 3)
-
-                HStack(spacing: 10) {
-                    FluxAvatarView(
-                        urlString: story.authorAvatarUrl,
-                        initials: String(story.authorName.prefix(1)).uppercased(),
-                        size: 34,
-                        palette: palette
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+                .padding(.bottom, 22)
+                .background(
+                    LinearGradient(
+                        colors: [Color.black.opacity(0.84), Color.black.opacity(0.48), .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
                     )
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 5) {
-                            Text(story.authorName)
-                                .font(.subheadline.bold())
-                                .foregroundStyle(.white)
-                            FluxBadgeView(
-                                userId: story.chatId > 0 ? story.chatId : nil,
-                                displayName: story.authorName,
-                                size: 16,
-                                palette: palette
-                            )
-                        }
-                        if story.createdAtSec > 0 {
-                            Text(formatUnixTime(story.createdAtSec))
-                                .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.75))
-                        }
-                    }
-                    Spacer()
-                    if isOwnStory, onEditCaption != nil {
-                        Button {
-                            videoPlayer?.pause()
-                            showEditSheet = true
-                        } label: {
-                            Image(systemName: "pencil")
-                                .font(.subheadline)
-                                .foregroundStyle(.white)
-                                .padding(8)
-                                .background(Color.white.opacity(0.18), in: Circle())
-                        }
-                    }
-                    if let onDelete {
-                        Button {
-                            onDelete()
-                            dismiss()
-                        } label: {
-                            Image(systemName: "trash")
-                                .font(.subheadline)
-                                .foregroundStyle(.white)
-                                .padding(8)
-                                .background(Color.white.opacity(0.18), in: Circle())
-                        }
-                    }
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.headline)
-                            .foregroundStyle(.white)
-                            .padding(8)
-                            .background(Color.white.opacity(0.18), in: Circle())
-                    }
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
+                )
 
-            VStack(spacing: 12) {
-                Spacer()
+                // Caption overlay at bottom of 9:16 card
                 let shownCaption = liveCaption.isEmpty ? story.caption : liveCaption
                 if !shownCaption.isEmpty {
-                    Text(shownCaption)
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
-                        .padding(.horizontal, 18)
-                }
-                if isOwnStory, onLoadStats != nil {
-                    Button {
-                        videoPlayer?.pause()
-                        showStatsSheet = true
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "eye.fill")
-                            Text("Просмотры и реакции")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 11)
-                        .background(palette.primary.opacity(0.85), in: Capsule())
+                    VStack {
+                        Spacer()
+                        Text(shownCaption)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.white)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 14)
+                            .frame(maxWidth: .infinity)
+                            .background(
+                                LinearGradient(
+                                    colors: [.clear, Color.black.opacity(0.78)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
                     }
-                    .buttonStyle(.plain)
-                    .padding(.bottom, 26)
-                } else if let onReact {
-                    HStack(spacing: 10) {
-                        ForEach(["❤️", "🔥", "😂", "😮", "👍"], id: \.self) { emoji in
-                            let chosen = sentReaction == emoji
-                            Button {
-                                sentReaction = emoji
-                                let gen = UIImpactFeedbackGenerator(style: .medium)
-                                gen.impactOccurred()
-                                onReact(emoji)
-                            } label: {
-                                Text(emoji)
-                                    .font(.title2)
-                                    .scaleEffect(chosen ? 1.2 : 1.0)
-                                    .frame(width: 44, height: 44)
-                                    .background(
-                                        chosen ? palette.primary.opacity(0.65) : Color.black.opacity(0.45),
-                                        in: Circle()
-                                    )
-                                    .overlay(
-                                        Circle().strokeBorder(
-                                            chosen ? Color.white : Color.white.opacity(0.18),
-                                            lineWidth: chosen ? 2 : 1
-                                        )
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.bottom, 26)
-                } else {
-                    Spacer().frame(height: 20)
                 }
             }
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(.horizontal, 4)
+            .padding(.top, 4)
+            .offset(y: dragOffsetY)
+            .scaleEffect(max(0.86, 1.0 - dragOffsetY / 1600.0))
+            .gesture(
+                DragGesture()
+                    .onChanged { val in
+                        if val.translation.height > 0 { dragOffsetY = val.translation.height }
+                    }
+                    .onEnded { val in
+                        if val.translation.height > 140 {
+                            dismiss()
+                        } else {
+                            withAnimation(.spring()) { dragOffsetY = 0 }
+                        }
+                    }
+            )
+
+            // Bottom Bar below 9:16 card: Own StoryStatsBar OR Reply Pill + Heart
+            Group {
+                if isOwnStory, onLoadStats != nil {
+                    HStack(spacing: 10) {
+                        Button {
+                            videoPlayer?.pause()
+                            showStatsSheet = true
+                        } label: {
+                            Label("Просмотры", systemImage: "eye.fill")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 46)
+                                .background(palette.primary.opacity(0.24), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            videoPlayer?.pause()
+                            showStatsSheet = true
+                        } label: {
+                            Label("Реакции", systemImage: "heart.fill")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 46)
+                                .background(palette.primary.opacity(0.24), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        TextField("Ответить…", text: $replyText)
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .frame(height: 46)
+                            .background(Color.white.opacity(0.11), in: Capsule())
+
+                        Button {
+                            liked.toggle()
+                            let gen = UIImpactFeedbackGenerator(style: .medium)
+                            gen.impactOccurred()
+                            onReact?("❤️")
+                        } label: {
+                            Image(systemName: liked ? "heart.fill" : "heart")
+                                .font(.system(size: 20, weight: .medium))
+                                .foregroundStyle(liked ? Color(red: 1.0, green: 0.30, blue: 0.40) : .white)
+                                .frame(width: 46, height: 46)
+                                .background(liked ? Color(red: 1.0, green: 0.30, blue: 0.40).opacity(0.22) : Color.white.opacity(0.11), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(Color(red: 0.06, green: 0.06, blue: 0.08))
         }
+        .background(Color.black.ignoresSafeArea())
         .id(story.id)
         .onAppear {
-            sentReaction = nil
+            liked = false
+            replyText = ""
             liveCaption = story.caption
             startStoryPlayback()
         }
         .onChange(of: story.id) { _ in
-            sentReaction = nil
+            liked = false
+            replyText = ""
             liveCaption = story.caption
             startStoryPlayback()
         }
@@ -1284,9 +1478,10 @@ func fluxFormatAttributedText(
                 case .code: k = .code
                 case .spoiler: k = .spoiler
                 case .url: k = .url
+                case .animoji: k = .animoji
                 default: k = .bold
                 }
-                return FluxTextEntityItem(offset: Int(e.offset), length: Int(e.length), kind: k, url: e.url)
+                return FluxTextEntityItem(offset: Int(e.offset), length: Int(e.length), kind: k, url: e.url, entityId: e.entityId)
             }
         }
     }

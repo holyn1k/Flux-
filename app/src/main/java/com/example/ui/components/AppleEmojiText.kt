@@ -729,16 +729,22 @@ fun AppleEmojiAnnotatedText(
         return
     }
 
+    val animojiIndex = LocalFluxAnimojiIndex.current
     val effectiveFontSize = if (style.fontSize.isSpecified) style.fontSize else 15.sp
     val emojiPlaceholderSp = (effectiveFontSize.value * 1.18f).sp
     val emojiDp = (effectiveFontSize.value * 1.16f).dp
+    val animojiPlaceholderSp = (effectiveFontSize.value * 1.45f).sp
+    val animojiDp = (effectiveFontSize.value * 1.42f).dp
 
     val (rebuilt, inlineContent) = remember(
         annotated,
         runs,
+        animojiIndex,
         hideEmojisInsideSpoiler,
         emojiPlaceholderSp,
-        emojiDp
+        emojiDp,
+        animojiPlaceholderSp,
+        animojiDp
     ) {
         val map = HashMap<String, InlineTextContent>(runs.size)
         val result = buildAnnotatedString {
@@ -749,19 +755,34 @@ fun AppleEmojiAnnotatedText(
                 }
                 val isInsideHiddenSpoiler = hideEmojisInsideSpoiler &&
                     annotated.getStringAnnotations("SPOILER", run.start, run.end).isNotEmpty()
-                val key = "ae_$idx"
+                val animojiAnn = annotated.getStringAnnotations("ANIMOJI", run.start, run.end).firstOrNull()
+                val animojiParts = animojiAnn?.item?.split('|', limit = 2)
+                val animojiId = animojiParts?.getOrNull(0)?.toLongOrNull() ?: 0L
+                val animojiUrl = animojiParts?.getOrNull(1)?.takeIf { it.isNotBlank() }
+                val isExplicitAnimoji = animojiAnn != null
+                val key = if (isExplicitAnimoji) "an_$idx" else "ae_$idx"
                 appendInlineContent(key, run.emoji)
+                val placeSp = if (isExplicitAnimoji) animojiPlaceholderSp else emojiPlaceholderSp
+                val drawDp = if (isExplicitAnimoji) animojiDp else emojiDp
                 map[key] = InlineTextContent(
                     placeholder = Placeholder(
-                        width = emojiPlaceholderSp,
-                        height = emojiPlaceholderSp,
+                        width = placeSp,
+                        height = placeSp,
                         placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
                     )
                 ) {
                     if (isInsideHiddenSpoiler) {
-                        Box(modifier = Modifier.size(emojiDp))
+                        Box(modifier = Modifier.size(drawDp))
+                    } else if (isExplicitAnimoji) {
+                        FluxAnimojiGlyph(
+                            emoji = run.emoji,
+                            size = drawDp,
+                            mode = FluxAnimojiMode.Loop,
+                            explicitLottieUrl = animojiUrl,
+                            entityId = animojiId
+                        )
                     } else {
-                        AppleEmojiIcon(emoji = run.emoji, size = emojiDp)
+                        AppleEmojiIcon(emoji = run.emoji, size = drawDp)
                     }
                 }
                 cursor = run.end

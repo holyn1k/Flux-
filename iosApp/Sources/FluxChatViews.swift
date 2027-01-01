@@ -50,6 +50,7 @@ struct ChatDetailScreen: View {
 
     @State private var draftText = ""
     @State private var activeDraftStyles: Set<FluxTextEntityKind> = []
+    @State private var pendingAnimojiEntities: [FluxTextEntityItem] = []
     @State private var replyingTo: FluxMessageItem? = nil
     @State private var editingMessage: FluxMessageItem? = nil
     @State private var forwardingMessages: [FluxMessageItem] = []
@@ -630,7 +631,36 @@ struct ChatDetailScreen: View {
                 strings: strings,
                 palette: palette,
                 onSelectEmoji: { emoji in
+                    let startOffset = draftText.utf16.count
                     draftText += emoji
+                    if let serverAnimoji = maxClient.lookupServerAnimoji(emoji: emoji) {
+                        let url = serverAnimoji.lottieUrl ?? serverAnimoji.lottiePlayUrl ?? serverAnimoji.iconUrl ?? ""
+                        pendingAnimojiEntities.append(
+                            FluxTextEntityItem(
+                                offset: startOffset,
+                                length: emoji.utf16.count,
+                                kind: .animoji,
+                                url: url,
+                                entityId: serverAnimoji.id
+                            )
+                        )
+                    }
+                    showEmojiPopover = false
+                },
+                onSelectAnimoji: { item in
+                    let glyph = item.emoji.isEmpty ? "✨" : item.emoji
+                    let startOffset = draftText.utf16.count
+                    draftText += glyph
+                    let url = item.lottieUrl ?? item.lottiePlayUrl ?? item.iconUrl ?? ""
+                    pendingAnimojiEntities.append(
+                        FluxTextEntityItem(
+                            offset: startOffset,
+                            length: glyph.utf16.count,
+                            kind: .animoji,
+                            url: url,
+                            entityId: item.id
+                        )
+                    )
                     showEmojiPopover = false
                 },
                 onSelectSticker: { sticker in
@@ -648,6 +678,16 @@ struct ChatDetailScreen: View {
             )
             .environmentObject(maxClient)
             .presentationDetents([.medium, .large])
+        }
+        .onChange(of: draftText) { newText in
+            if newText.isEmpty && !pendingAnimojiEntities.isEmpty {
+                pendingAnimojiEntities.removeAll()
+            }
+        }
+        .task(id: chat.id) {
+            if maxClient.animojiSets.isEmpty {
+                await maxClient.loadAnimojiCatalog()
+            }
         }
         .sheet(isPresented: $showStickerCatalog) {
             FluxStickerCatalogSheet(palette: palette) { sticker in
@@ -1378,7 +1418,11 @@ struct ChatDetailScreen: View {
             }
             Divider()
         }
-        ForEach(["👍", "❤️", "🔥", "😂", "😮", "😢"], id: \.self) { emoji in
+        let quickEmojis: [String] = {
+            let serverQuick = maxClient.allServerAnimojis.prefix(6).compactMap { $0.emoji.isEmpty ? nil : $0.emoji }
+            return serverQuick.isEmpty ? ["👍", "❤️", "🔥", "😂", "😮", "😢"] : Array(serverQuick)
+        }()
+        ForEach(quickEmojis, id: \.self) { emoji in
             Button {
                 maxClient.toggleReaction(chatId: chat.id, messageId: msg.id, emoji: emoji)
             } label: {
@@ -1673,14 +1717,34 @@ struct ChatDetailScreen: View {
     }
 
     private func buildActiveDraftEntities(for text: String) -> [FluxTextEntityItem] {
-        guard !activeDraftStyles.isEmpty else { return [] }
         let utf16Len = text.utf16.count
         guard utf16Len > 0 else { return [] }
-        let orderedKinds: [FluxTextEntityKind] = [.bold, .italic, .underline, .strikethrough, .code, .spoiler]
-        return orderedKinds.compactMap { kind in
-            guard activeDraftStyles.contains(kind) else { return nil }
-            return FluxTextEntityItem(offset: 0, length: utf16Len, kind: kind, url: "")
+        var result: [FluxTextEntityItem] = []
+        if !activeDraftStyles.isEmpty {
+            let orderedKinds: [FluxTextEntityKind] = [.bold, .italic, .underline, .strikethrough, .code, .spoiler]
+            for kind in orderedKinds where activeDraftStyles.contains(kind) {
+                result.append(FluxTextEntityItem(offset: 0, length: utf16Len, kind: kind, url: ""))
+            }
         }
+        let validAnimoji = pendingAnimojiEntities.filter {
+            $0.offset >= 0 && $0.length > 0 && ($0.offset + $0.length) <= utf16Len
+        }
+        if !validAnimoji.isEmpty {
+            result.append(contentsOf: validAnimoji)
+        } else if let standalone = FluxDesignHelper.extractJumboEmojis(text), !maxClient.animojiSets.isEmpty {
+            var cursor = 0
+            for ch in text {
+                let s = String(ch)
+                let len = s.utf16.count
+                if !ch.isWhitespace, let match = maxClient.lookupServerAnimoji(emoji: s) {
+                    let url = match.lottieUrl ?? match.lottiePlayUrl ?? match.iconUrl ?? ""
+                    result.append(FluxTextEntityItem(offset: cursor, length: len, kind: .animoji, url: url, entityId: match.id))
+                }
+                cursor += len
+            }
+            _ = standalone
+        }
+        return result
     }
 
     private func sendCurrentDraft(silent: Bool = false, scheduledTimeMs: Int64 = 0) {
@@ -1691,6 +1755,7 @@ struct ChatDetailScreen: View {
         let editTarget = editingMessage
         draftText = ""
         activeDraftStyles.removeAll()
+        pendingAnimojiEntities.removeAll()
         replyingTo = nil
         editingMessage = nil
         draftSaveTask?.cancel()
@@ -2321,14 +2386,63 @@ private struct MessageBubble: View {
         FluxDesignHelper.isNewDesign(chatDesignStyle)
     }
 
-    private var jumboEmojis: [String]? {
+    private struct JumboAnimojiRun: Identifiable {
+        let id: String
+        let emoji: String
+        let lottieUrl: String?
+        let entityId: Int64
+    }
+
+    private var jumboAnimojiRuns: [JumboAnimojiRun]? {
         guard !msg.isSticker, !msg.isVideo, !msg.isVideoNote, !msg.isAudio,
               msg.photoUrl == nil, msg.photoLocalPath == nil,
               msg.mediaItems.isEmpty, msg.replySnippet == nil,
-              !msg.isDeletedByPeer, msg.entities.isEmpty else {
+              !msg.isDeletedByPeer else {
             return nil
         }
-        return FluxDesignHelper.extractJumboEmojis(msg.text)
+        let animojiEntities = msg.entities
+            .filter { $0.kind == .animoji && $0.length > 0 }
+            .sorted { $0.offset < $1.offset }
+        if !animojiEntities.isEmpty && animojiEntities.count <= 4 {
+            let utf16 = msg.text.utf16
+            var covered = Set<Int>()
+            var runs: [JumboAnimojiRun] = []
+            for (idx, ent) in animojiEntities.enumerated() {
+                let start = max(0, min(ent.offset, utf16.count))
+                let end = max(start, min(ent.offset + ent.length, utf16.count))
+                guard end > start,
+                      let sIdx = utf16.index(utf16.startIndex, offsetBy: start, limitedBy: utf16.endIndex),
+                      let eIdx = utf16.index(utf16.startIndex, offsetBy: end, limitedBy: utf16.endIndex) else { continue }
+                for p in start..<end { covered.insert(p) }
+                let glyph = String(utf16[sIdx..<eIdx]) ?? "✨"
+                runs.append(JumboAnimojiRun(
+                    id: "\(idx)_\(ent.entityId)_\(start)",
+                    emoji: glyph,
+                    lottieUrl: ent.url.isEmpty ? nil : ent.url,
+                    entityId: ent.entityId
+                ))
+            }
+            var onlyWhitespaceOutside = true
+            for (pos, codeUnit) in utf16.enumerated() where !covered.contains(pos) {
+                if let scalar = UnicodeScalar(codeUnit), !CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                    onlyWhitespaceOutside = false
+                    break
+                }
+            }
+            if onlyWhitespaceOutside && !runs.isEmpty {
+                return runs
+            }
+        }
+        guard msg.entities.isEmpty, let emojis = FluxDesignHelper.extractJumboEmojis(msg.text) else {
+            return nil
+        }
+        return emojis.enumerated().map { idx, em in
+            JumboAnimojiRun(id: "e_\(idx)_\(em)", emoji: em, lottieUrl: nil, entityId: 0)
+        }
+    }
+
+    private var jumboEmojis: [String]? {
+        jumboAnimojiRuns?.map(\.emoji)
     }
 
     private var effectiveBubbleRadius: Double {
@@ -2693,11 +2807,23 @@ private struct MessageBubble: View {
         let scaledSize = max(13, min(24, 16.0 * fontScale))
         if let gifUrl = FluxGifProtocol.shared.extractGifUrl(text: msg.text) {
             FluxGifBubbleView(urlString: gifUrl)
-        } else if let emojis = jumboEmojis {
-            let glyphSize: CGFloat = emojis.count == 1 ? 62 : (emojis.count == 2 ? 48 : 40)
-            HStack(spacing: 4) {
-                ForEach(Array(emojis.enumerated()), id: \.offset) { _, em in
-                    FluxAnimatedEmojiView(emoji: em, size: glyphSize)
+        } else if let runs = jumboAnimojiRuns {
+            let glyphSize: CGFloat = {
+                switch runs.count {
+                case 1: return 96
+                case 2: return 76
+                case 3: return 64
+                default: return 56
+                }
+            }()
+            HStack(spacing: 2) {
+                ForEach(runs) { run in
+                    FluxAnimatedEmojiView(
+                        emoji: run.emoji,
+                        size: glyphSize,
+                        explicitLottieUrl: run.lottieUrl,
+                        entityId: run.entityId
+                    )
                 }
             }
             .padding(.vertical, 2)
@@ -3713,6 +3839,9 @@ private struct ChatAttachmentSheet: View {
     @State private var photoAuthStatus: PHAuthorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     @State private var pollQuestion = ""
     @State private var pollOptions: [String] = ["", ""]
+    @State private var pollAnonymous = true
+    @State private var pollMultiple = false
+    @State private var showPollComposer = false
     @State private var contactSearch = ""
 
     private func loadRecentLibraryAssets() {
@@ -3756,48 +3885,84 @@ private struct ChatAttachmentSheet: View {
         }
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            // Sheet Header
-            HStack {
-                Text(activeTab.title)
-                    .font(.headline.bold())
-                Spacer()
-                Button("Закрыть") { dismiss() }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(palette.primary)
+    private func sendSelectedAssets() {
+        guard !isSendingGallery, !selectedAssetIds.isEmpty else { return }
+        isSendingGallery = true
+        let chosenAssets = selectedAssetIds.compactMap { id in
+            recentAssets.first(where: { $0.localIdentifier == id })
+        }
+        let cap = galleryCaption.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            var payload: [(kind: String, fileName: String, mimeType: String, data: Data)] = []
+            let ts = Int(Date().timeIntervalSince1970)
+            for (idx, asset) in chosenAssets.enumerated() {
+                if asset.mediaType == .video {
+                    if let url = await fluxLoadVideoURL(for: asset),
+                       let data = try? Data(contentsOf: url), !data.isEmpty {
+                        payload.append((kind: "VIDEO", fileName: "vid_\(ts)_\(idx).mp4", mimeType: "video/mp4", data: data))
+                    }
+                } else if let data = await fluxLoadPhotoData(for: asset), !data.isEmpty {
+                    payload.append((kind: "PHOTO", fileName: "img_\(ts)_\(idx).jpg", mimeType: "image/jpeg", data: data))
+                }
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 14)
-            .padding(.bottom, 10)
+            if payload.count == 1, let first = payload.first {
+                await maxClient.sendAttachment(
+                    chatId: chatId,
+                    kind: first.kind,
+                    fileName: first.fileName,
+                    mimeType: first.mimeType,
+                    data: first.data,
+                    caption: cap
+                )
+            } else if payload.count > 1 {
+                await maxClient.sendMediaAlbum(chatId: chatId, items: payload, caption: cap)
+            }
+            isSendingGallery = false
+            selectedAssetIds = []
+            galleryCaption = ""
+            dismiss()
+        }
+    }
 
-            Divider()
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            VStack(spacing: 0) {
+                // Original 40x4 centered grabber pill
+                Capsule()
+                    .fill(Color.secondary.opacity(0.35))
+                    .frame(width: 40, height: 4)
+                    .padding(.top, 10)
+                    .padding(.bottom, 8)
 
-            // In-place content switcher (Telegram single-window attachment sheet)
-            Group {
-                switch activeTab {
-                case .gallery:
-                    VStack(spacing: 0) {
+                // In-place content switcher matching original 5-page AttachmentSheet
+                Group {
+                    switch activeTab {
+                    case .gallery:
                         ScrollView {
                             let gridCols = [
-                                GridItem(.flexible(), spacing: 4),
-                                GridItem(.flexible(), spacing: 4),
-                                GridItem(.flexible(), spacing: 4)
+                                GridItem(.flexible(), spacing: 2),
+                                GridItem(.flexible(), spacing: 2),
+                                GridItem(.flexible(), spacing: 2)
                             ]
-                            LazyVGrid(columns: gridCols, spacing: 4) {
+                            LazyVGrid(columns: gridCols, spacing: 2) {
                                 PhotosPicker(selection: $pickedPhotos, maxSelectionCount: 10, matching: .any(of: [.images, .videos])) {
-                                    VStack(spacing: 6) {
-                                        Image(systemName: "photo.on.rectangle.angled")
-                                            .font(.system(size: 24, weight: .semibold))
-                                            .foregroundStyle(palette.primary)
-                                        Text("Галерея")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(.primary)
+                                    VStack(spacing: 8) {
+                                        Circle()
+                                            .fill(Color.white.opacity(0.14))
+                                            .frame(width: 46, height: 46)
+                                            .overlay(
+                                                Image(systemName: "camera.fill")
+                                                    .font(.system(size: 20, weight: .semibold))
+                                                    .foregroundStyle(.white)
+                                            )
+                                        Text("Все фото")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(.white.opacity(0.9))
                                     }
                                     .frame(maxWidth: .infinity)
-                                    .frame(height: 112)
-                                    .background(palette.primary.opacity(0.12))
-                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .frame(height: 118)
+                                    .background(Color(red: 0.10, green: 0.11, blue: 0.13))
+                                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
                                 .onChange(of: pickedPhotos) { items in
@@ -3851,19 +4016,23 @@ private struct ChatAttachmentSheet: View {
                                         selectionIndex: selIdx,
                                         accent: palette.primary
                                     ) {
-                                        if let idx = selIdx {
-                                            selectedAssetIds.remove(at: idx)
-                                        } else if selectedAssetIds.count < 10 {
-                                            selectedAssetIds.append(asset.localIdentifier)
+                                        withAnimation(.easeInOut(duration: 0.15)) {
+                                            if let idx = selIdx {
+                                                selectedAssetIds.remove(at: idx)
+                                            } else if selectedAssetIds.count < 10 {
+                                                selectedAssetIds.append(asset.localIdentifier)
+                                            }
                                         }
                                     }
+                                    .scaleEffect(selIdx != nil ? 0.88 : 1.0)
                                 }
                             }
-                            .padding(10)
+                            .padding(.horizontal, 2)
+                            .padding(.bottom, 96)
 
                             if recentAssets.isEmpty && (photoAuthStatus == .denied || photoAuthStatus == .restricted) {
                                 VStack(spacing: 8) {
-                                    Text("Разрешите доступ к Фото для мгновенного просмотра галереи в скрепке или нажмите «Галерея» выше.")
+                                    Text("Разрешите доступ к Фото для просмотра галереи в скрепке или нажмите «Все фото».")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                         .multilineTextAlignment(.center)
@@ -3881,298 +4050,293 @@ private struct ChatAttachmentSheet: View {
                         }
                         .onAppear { loadRecentLibraryAssets() }
 
-                        if !selectedAssetIds.isEmpty {
-                            Divider()
-                            HStack(spacing: 8) {
-                                TextField("Добавить подпись...", text: $galleryCaption)
-                                    .textFieldStyle(.roundedBorder)
-                                Button {
-                                    guard !isSendingGallery else { return }
-                                    isSendingGallery = true
-                                    let chosenAssets = selectedAssetIds.compactMap { id in
-                                        recentAssets.first(where: { $0.localIdentifier == id })
+                    case .file:
+                        attachActionPage(
+                            icon: "doc.fill",
+                            title: "Отправить файл",
+                            subtitle: "Документ, архив, фото без сжатия или любой файл из iCloud Drive",
+                            buttonLabel: "Выбрать файл",
+                            action: onOpenFile
+                        )
+
+                    case .location:
+                        attachActionPage(
+                            icon: "location.fill",
+                            title: "Геопозиция",
+                            subtitle: "Отправьте текущее местоположение или выберите точку на карте",
+                            buttonLabel: "Выбрать на карте",
+                            action: onOpenLocation
+                        )
+
+                    case .poll:
+                        if showPollComposer {
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    HStack {
+                                        Button {
+                                            withAnimation { showPollComposer = false }
+                                        } label: {
+                                            Image(systemName: "xmark")
+                                                .font(.headline)
+                                                .foregroundStyle(.primary)
+                                                .frame(width: 36, height: 36)
+                                        }
+                                        Spacer()
+                                        Text("Создать опрос")
+                                            .font(.headline.weight(.semibold))
+                                        Spacer()
+                                        let validOpts = pollOptions.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                                        let canSend = !pollQuestion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && validOpts.count >= 2
+                                        Button("Создать") {
+                                            maxClient.createPoll(
+                                                chatId: chatId,
+                                                question: pollQuestion.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                options: validOpts,
+                                                isAnonymous: pollAnonymous,
+                                                allowMultiple: pollMultiple
+                                            )
+                                            dismiss()
+                                        }
+                                        .font(.subheadline.weight(.semibold))
+                                        .disabled(!canSend)
                                     }
-                                    let cap = galleryCaption.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    Task {
-                                        var payload: [(kind: String, fileName: String, mimeType: String, data: Data)] = []
-                                        let ts = Int(Date().timeIntervalSince1970)
-                                        for (idx, asset) in chosenAssets.enumerated() {
-                                            if asset.mediaType == .video {
-                                                if let url = await fluxLoadVideoURL(for: asset),
-                                                   let data = try? Data(contentsOf: url), !data.isEmpty {
-                                                    payload.append((kind: "VIDEO", fileName: "vid_\(ts)_\(idx).mp4", mimeType: "video/mp4", data: data))
+
+                                    Text("ВОПРОС")
+                                        .font(.caption.bold())
+                                        .foregroundStyle(palette.primary)
+                                    TextField("Задайте вопрос…", text: $pollQuestion)
+                                        .padding(13)
+                                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                                    Text("ВАРИАНТЫ ОТВЕТА")
+                                        .font(.caption.bold())
+                                        .foregroundStyle(palette.primary)
+                                        .padding(.top, 4)
+
+                                    ForEach(pollOptions.indices, id: \.self) { idx in
+                                        HStack(spacing: 8) {
+                                            TextField("Вариант \(idx + 1)", text: $pollOptions[idx])
+                                                .padding(12)
+                                                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                            if pollOptions.count > 2 {
+                                                Button {
+                                                    pollOptions.remove(at: idx)
+                                                } label: {
+                                                    Image(systemName: "xmark")
+                                                        .font(.caption.bold())
+                                                        .foregroundStyle(.secondary)
+                                                        .frame(width: 32, height: 32)
                                                 }
-                                            } else if let data = await fluxLoadPhotoData(for: asset), !data.isEmpty {
-                                                payload.append((kind: "PHOTO", fileName: "img_\(ts)_\(idx).jpg", mimeType: "image/jpeg", data: data))
+                                                .buttonStyle(.plain)
                                             }
                                         }
-                                        if payload.count == 1, let first = payload.first {
-                                            await maxClient.sendAttachment(
-                                                chatId: chatId,
-                                                kind: first.kind,
-                                                fileName: first.fileName,
-                                                mimeType: first.mimeType,
-                                                data: first.data,
-                                                caption: cap
-                                            )
-                                        } else if payload.count > 1 {
-                                            await maxClient.sendMediaAlbum(chatId: chatId, items: payload, caption: cap)
-                                        }
-                                        isSendingGallery = false
-                                        selectedAssetIds = []
-                                        galleryCaption = ""
-                                        dismiss()
                                     }
-                                } label: {
-                                    if isSendingGallery {
-                                        ProgressView().tint(.white)
-                                            .padding(.horizontal, 14)
-                                            .padding(.vertical, 8)
-                                    } else {
-                                        Text("Отправить (\(selectedAssetIds.count))")
-                                            .font(.subheadline.bold())
-                                            .foregroundStyle(.white)
-                                            .padding(.horizontal, 14)
-                                            .padding(.vertical, 8)
-                                    }
-                                }
-                                .background(palette.primary, in: Capsule())
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                        }
-                    }
 
-                case .file:
-                    VStack(spacing: 16) {
-                        Spacer(minLength: 16)
-                        ZStack {
-                            Circle()
-                                .fill(LinearGradient(
-                                    colors: [Color(red: 0.16, green: 0.72, blue: 0.94), Color(red: 0.12, green: 0.52, blue: 0.90)],
-                                    startPoint: .topLeading, endPoint: .bottomTrailing
-                                ))
-                                .frame(width: 68, height: 68)
-                            Image(systemName: "doc.fill")
-                                .font(.system(size: 28, weight: .semibold))
-                                .foregroundStyle(.white)
-                        }
-                        Text("Отправить документ или архив")
-                            .font(.headline.bold())
-                        Text("PDF, ZIP, фото без сжатия и любые файлы из iCloud Drive")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 24)
-                        Button { onOpenFile() } label: {
-                            Text("Выбрать файл")
-                                .font(.subheadline.bold())
-                                .foregroundStyle(.white)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 13)
-                                .background(palette.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal, 24)
-                        Spacer()
-                    }
-
-                case .location:
-                    VStack(spacing: 16) {
-                        Spacer(minLength: 16)
-                        ZStack {
-                            Circle()
-                                .fill(LinearGradient(
-                                    colors: [Color(red: 0.18, green: 0.76, blue: 0.45), Color(red: 0.10, green: 0.60, blue: 0.38)],
-                                    startPoint: .topLeading, endPoint: .bottomTrailing
-                                ))
-                                .frame(width: 68, height: 68)
-                            Image(systemName: "location.fill")
-                                .font(.system(size: 28, weight: .semibold))
-                                .foregroundStyle(.white)
-                        }
-                        Text("Поделиться геопозицией")
-                            .font(.headline.bold())
-                        Text("Отправьте текущую точку на карте или трансляцию в реальном времени")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 24)
-                        Button { onOpenLocation() } label: {
-                            Text("Открыть карту")
-                                .font(.subheadline.bold())
-                                .foregroundStyle(.white)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 13)
-                                .background(palette.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal, 24)
-                        Spacer()
-                    }
-
-                case .poll:
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text("Вопрос")
-                                .font(.caption.bold())
-                                .foregroundStyle(.secondary)
-                            TextField("Задайте вопрос…", text: $pollQuestion)
-                                .padding(12)
-                                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                            Text("Варианты ответа")
-                                .font(.caption.bold())
-                                .foregroundStyle(.secondary)
-                                .padding(.top, 4)
-
-                            ForEach(pollOptions.indices, id: \.self) { idx in
-                                HStack(spacing: 8) {
-                                    TextField("Вариант \(idx + 1)", text: $pollOptions[idx])
-                                        .padding(11)
-                                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                    if pollOptions.count > 2 {
+                                    if pollOptions.count < 10 {
                                         Button {
-                                            pollOptions.remove(at: idx)
+                                            pollOptions.append("")
                                         } label: {
-                                            Image(systemName: "minus.circle.fill")
-                                                .foregroundStyle(.red)
+                                            Label("Добавить вариант", systemImage: "plus")
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(palette.primary)
                                         }
                                         .buttonStyle(.plain)
                                     }
-                                }
-                            }
 
-                            if pollOptions.count < 8 {
-                                Button {
-                                    pollOptions.append("")
-                                } label: {
-                                    Label("Добавить вариант", systemImage: "plus.circle.fill")
-                                        .font(.subheadline.weight(.semibold))
+                                    Divider().padding(.vertical, 4)
+                                    Toggle("Несколько ответов", isOn: $pollMultiple).tint(palette.primary)
+                                    Toggle("Анонимное голосование", isOn: $pollAnonymous).tint(palette.primary)
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.bottom, 96)
+                            }
+                        } else {
+                            attachActionPage(
+                                icon: "chart.bar.fill",
+                                title: "Создать опрос",
+                                subtitle: "Задайте вопрос и добавьте варианты ответа для участников",
+                                buttonLabel: "Создать опрос"
+                            ) {
+                                withAnimation { showPollComposer = true }
+                            }
+                        }
+
+                    case .contact:
+                        VStack(spacing: 8) {
+                            HStack(spacing: 10) {
+                                Image(systemName: "magnifyingglass")
+                                    .foregroundStyle(.secondary)
+                                TextField("Поиск контактов…", text: $contactSearch)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 11)
+                            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .padding(.horizontal, 16)
+                            .padding(.top, 6)
+
+                            if filteredContacts.isEmpty {
+                                Spacer()
+                                VStack(spacing: 8) {
+                                    Text("Контакты не найдены")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                    Button("Открыть список контактов") { onOpenContact() }
+                                        .font(.caption.bold())
                                         .foregroundStyle(palette.primary)
                                 }
-                                .buttonStyle(.plain)
-                            }
-
-                            let validOptions = pollOptions.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-                            let canSendPoll = !pollQuestion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && validOptions.count >= 2
-                            Button {
-                                guard canSendPoll else { return }
-                                maxClient.createPoll(
-                                    chatId: chatId,
-                                    question: pollQuestion.trimmingCharacters(in: .whitespacesAndNewlines),
-                                    options: validOptions,
-                                    isAnonymous: true,
-                                    allowMultiple: false
-                                )
-                                dismiss()
-                            } label: {
-                                Text("Создать опрос")
-                                    .font(.subheadline.bold())
-                                    .foregroundStyle(.white)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 13)
-                                    .background(canSendPoll ? palette.primary : Color.secondary.opacity(0.35), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            }
-                            .disabled(!canSendPoll)
-                            .buttonStyle(.plain)
-                            .padding(.top, 6)
-                        }
-                        .padding(16)
-                    }
-
-                case .contact:
-                    VStack(spacing: 8) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "magnifyingglass")
-                                .foregroundStyle(.secondary)
-                            TextField("Поиск контакта…", text: $contactSearch)
-                        }
-                        .padding(10)
-                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .padding(.horizontal, 16)
-                        .padding(.top, 10)
-
-                        if filteredContacts.isEmpty {
-                            Spacer()
-                            VStack(spacing: 8) {
-                                Text("Контакты не найдены")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                Button("Открыть список контактов") { onOpenContact() }
-                                    .font(.caption.bold())
-                                    .foregroundStyle(palette.primary)
-                            }
-                            Spacer()
-                        } else {
-                            List(filteredContacts) { user in
-                                Button {
-                                    maxClient.sendContact(
-                                        chatId: chatId,
-                                        userId: user.id,
-                                        firstName: user.firstName,
-                                        lastName: user.lastName,
-                                        phone: user.phone
-                                    )
-                                    dismiss()
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        FluxAvatarView(urlString: user.avatarUrl, initials: String(user.fullName.prefix(1)), size: 38, palette: palette)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(user.fullName)
-                                                .font(.subheadline.bold())
-                                                .foregroundStyle(.primary)
-                                            if !user.phone.isEmpty {
-                                                Text(user.phone)
-                                                    .font(.caption)
-                                                    .foregroundStyle(.secondary)
+                                Spacer(minLength: 90)
+                            } else {
+                                List(filteredContacts) { user in
+                                    Button {
+                                        maxClient.sendContact(
+                                            chatId: chatId,
+                                            userId: user.id,
+                                            firstName: user.firstName,
+                                            lastName: user.lastName,
+                                            phone: user.phone
+                                        )
+                                        dismiss()
+                                    } label: {
+                                        HStack(spacing: 12) {
+                                            FluxAvatarView(urlString: user.avatarUrl, initials: String(user.fullName.prefix(1)), size: 44, palette: palette)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(user.fullName)
+                                                    .font(.body.weight(.medium))
+                                                    .foregroundStyle(.primary)
+                                                if !user.phone.isEmpty {
+                                                    Text(user.phone)
+                                                        .font(.caption)
+                                                        .foregroundStyle(.secondary)
+                                                }
                                             }
+                                            Spacer()
                                         }
-                                        Spacer()
-                                        Image(systemName: "paperplane.fill")
-                                            .font(.caption)
-                                            .foregroundStyle(palette.primary)
+                                        .padding(.vertical, 3)
                                     }
                                 }
+                                .listStyle(.plain)
+                                .safeAreaInset(edge: .bottom) { Spacer().frame(height: 82) }
                             }
-                            .listStyle(.plain)
                         }
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            // Bottom Telegram floating glass tab switcher
-            HStack(spacing: 4) {
-                ForEach(AttachTab.allCases, id: \.rawValue) { tab in
-                    let selected = activeTab == tab
-                    Button {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                            activeTab = tab
+            // Floating bottom bar: SlidingPillNav <-> Selection CaptionBar + circular 52pt SendButton
+            if activeTab == .gallery && !selectedAssetIds.isEmpty {
+                HStack(spacing: 10) {
+                    TextField("Добавить подпись…", text: $galleryCaption)
+                        .padding(.horizontal, 18)
+                        .frame(height: 52)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                                .stroke(Color.primary.opacity(0.12), lineWidth: 0.6)
+                        )
+
+                    Button(action: sendSelectedAssets) {
+                        ZStack(alignment: .topTrailing) {
+                            Circle()
+                                .fill(palette.primary)
+                                .frame(width: 52, height: 52)
+                                .overlay(
+                                    Group {
+                                        if isSendingGallery {
+                                            ProgressView().tint(.white)
+                                        } else {
+                                            Image(systemName: "paperplane.fill")
+                                                .font(.system(size: 19, weight: .semibold))
+                                                .foregroundStyle(.white)
+                                        }
+                                    }
+                                )
+                            if selectedAssetIds.count > 1 {
+                                Text("\(selectedAssetIds.count)")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(palette.primary)
+                                    .frame(width: 18, height: 18)
+                                    .background(Color.white, in: Circle())
+                                    .offset(x: 2, y: -2)
+                            }
                         }
-                    } label: {
-                        VStack(spacing: 3) {
-                            Image(systemName: tab.icon)
-                                .font(.system(size: 16, weight: .semibold))
-                            Text(tab.title)
-                                .font(.system(size: 10, weight: selected ? .bold : .medium))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(selected ? palette.primary : .secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(selected ? palette.primary.opacity(0.14) : Color.clear, in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+            } else {
+                HStack(spacing: 2) {
+                    ForEach(AttachTab.allCases, id: \.rawValue) { tab in
+                        let selected = activeTab == tab
+                        Button {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                                activeTab = tab
+                            }
+                        } label: {
+                            VStack(spacing: 3) {
+                                Image(systemName: tab.icon)
+                                    .font(.system(size: 17, weight: .semibold))
+                                Text(tab.title)
+                                    .font(.system(size: 10, weight: selected ? .semibold : .medium))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(selected ? palette.primary : .secondary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 56)
+                            .background(selected ? palette.primary.opacity(0.16) : Color.clear, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(4)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().stroke(Color.primary.opacity(0.10), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
             }
-            .padding(5)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().stroke(Color.primary.opacity(0.12), lineWidth: 0.8))
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
         }
-        .background(Color(.systemBackground))
+    }
+
+    private func attachActionPage(
+        icon: String,
+        title: String,
+        subtitle: String,
+        buttonLabel: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        VStack(spacing: 14) {
+            Spacer()
+            Circle()
+                .fill(palette.primary.opacity(0.16))
+                .frame(width: 72, height: 72)
+                .overlay(
+                    Image(systemName: icon)
+                        .font(.system(size: 30, weight: .semibold))
+                        .foregroundStyle(palette.primary)
+                )
+            Text(title)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.primary)
+            Text(subtitle)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+            Button(action: action) {
+                Text(buttonLabel)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 26)
+                    .frame(height: 46)
+                    .background(palette.primary, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 6)
+            Spacer(minLength: 96)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -4318,6 +4482,7 @@ private struct EmojiQuickPickerSheet: View {
     let strings: FluxStrings
     let palette: FluxPalette
     let onSelectEmoji: (String) -> Void
+    var onSelectAnimoji: ((FluxStickerItem) -> Void)? = nil
     let onSelectSticker: (FluxStickerItem) -> Void
     let onSelectGif: (FluxGifItem) -> Void
     var onOpenStickerCatalog: (() -> Void)? = nil
@@ -4325,8 +4490,9 @@ private struct EmojiQuickPickerSheet: View {
     @State private var activeTab = 0
     @State private var selectedPackId: Int64 = 0
     @State private var isLoadingStickers = false
+    @State private var isLoadingAnimoji = false
 
-    private let emojis = [
+    private let fallbackEmojis = [
         "😀", "😂", "❤️", "🔥", "👍", "👏", "🎉", "😍",
         "🤔", "🙏", "😢", "👌", "✨", "🚀", "💯", "🥳",
         "😎", "🤩", "🥰", "🤝", "⚡", "🎵", "🌙", "💎",
@@ -4345,24 +4511,82 @@ private struct EmojiQuickPickerSheet: View {
             .padding(.top, 14)
 
             if activeTab == 0 {
+                let serverAnimojis = maxClient.allServerAnimojis
                 ScrollView {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 6), spacing: 12) {
-                        ForEach(emojis, id: \.self) { emoji in
-                            Button {
-                                onSelectEmoji(emoji)
-                            } label: {
-                                FluxAnimatedEmojiView(emoji: emoji, size: 36)
+                    VStack(alignment: .leading, spacing: 10) {
+                        if !serverAnimojis.isEmpty {
+                            Text("Анимированные (\(serverAnimojis.count))")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 16)
+
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 48), spacing: 10)], spacing: 10) {
+                                ForEach(serverAnimojis) { item in
+                                    Button {
+                                        if let onSelectAnimoji {
+                                            onSelectAnimoji(item)
+                                        } else {
+                                            onSelectEmoji(item.emoji.isEmpty ? "✨" : item.emoji)
+                                        }
+                                    } label: {
+                                        FluxAnimatedEmojiView(
+                                            emoji: item.emoji.isEmpty ? "✨" : item.emoji,
+                                            size: 38,
+                                            explicitLottieUrl: item.lottieUrl ?? item.lottiePlayUrl,
+                                            entityId: item.id
+                                        )
+                                        .frame(width: 48, height: 48)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
                             }
-                            .buttonStyle(.plain)
+                            .padding(.horizontal, 14)
+                        } else if isLoadingAnimoji {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                Text("Загрузка анимированных эмодзи MAX…")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.top, 4)
                         }
+
+                        Text("Базовые эмодзи")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 16)
+                            .padding(.top, serverAnimojis.isEmpty ? 0 : 6)
+
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 48), spacing: 10)], spacing: 10) {
+                            ForEach(fallbackEmojis, id: \.self) { emoji in
+                                Button {
+                                    onSelectEmoji(emoji)
+                                } label: {
+                                    FluxAnimatedEmojiView(emoji: emoji, size: 36)
+                                        .frame(width: 48, height: 48)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 8)
                     }
-                    .padding(.horizontal, 16)
                     .padding(.vertical, 6)
                 }
             } else if activeTab == 1 {
                 stickersTabView
             } else {
                 FluxGifPickerView(palette: palette, onSelect: onSelectGif)
+            }
+        }
+        .onAppear {
+            if maxClient.animojiSets.isEmpty && !isLoadingAnimoji {
+                isLoadingAnimoji = true
+                Task {
+                    await maxClient.loadAnimojiCatalog()
+                    isLoadingAnimoji = false
+                }
             }
         }
         .onChange(of: activeTab) { tab in

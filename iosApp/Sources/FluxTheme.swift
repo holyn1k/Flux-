@@ -140,29 +140,124 @@ enum FluxDesignHelper {
             }
             if !isEmoji { return nil }
             result.append(String(ch))
-            if result.count > 3 { return nil }
+            if result.count > 4 { return nil }
         }
         return result.isEmpty ? nil : result
+    }
+}
+
+final class FluxAnimojiCache {
+    static let shared = FluxAnimojiCache()
+
+    struct Entry {
+        let id: Int64
+        let emoji: String
+        let lottieUrl: String?
+        let lottiePlayUrl: String?
+        let iconUrl: String?
+    }
+
+    private let lock = NSLock()
+    private var byId: [Int64: Entry] = [:]
+    private var byEmoji: [String: Entry] = [:]
+
+    private init() {}
+
+    static func normalizeEmoji(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered = trimmed.unicodeScalars.filter { $0.value != 0xFE0F && $0.value != 0xFE0E }
+        return filtered.isEmpty ? trimmed : String(String.UnicodeScalarView(filtered))
+    }
+
+    func update(from sets: [FluxStickerSetItem]) {
+        var nextById: [Int64: Entry] = [:]
+        var nextByEmoji: [String: Entry] = [:]
+        for set in sets {
+            for item in set.stickers {
+                let entry = Entry(
+                    id: item.id,
+                    emoji: item.emoji,
+                    lottieUrl: item.lottieUrl,
+                    lottiePlayUrl: item.lottiePlayUrl,
+                    iconUrl: item.iconUrl ?? item.url
+                )
+                if item.id != 0 {
+                    nextById[item.id] = entry
+                }
+                let norm = Self.normalizeEmoji(item.emoji)
+                if !norm.isEmpty && nextByEmoji[norm] == nil {
+                    nextByEmoji[norm] = entry
+                }
+            }
+        }
+        lock.lock()
+        byId = nextById
+        byEmoji = nextByEmoji
+        lock.unlock()
+    }
+
+    func resolve(emoji: String, entityId: Int64 = 0) -> Entry? {
+        lock.lock()
+        defer { lock.unlock() }
+        if entityId != 0, let found = byId[entityId] {
+            return found
+        }
+        let norm = Self.normalizeEmoji(emoji)
+        if !norm.isEmpty, let found = byEmoji[norm] {
+            return found
+        }
+        return nil
     }
 }
 
 struct FluxAnimatedEmojiView: View {
     let emoji: String
     let size: CGFloat
+    var explicitLottieUrl: String? = nil
+    var entityId: Int64 = 0
     @AppStorage("flux_ultra_optimization") private var ultraOptimization: Bool = false
 
     var body: some View {
+        let serverEntry = FluxAnimojiCache.shared.resolve(emoji: emoji, entityId: entityId)
+        let primaryLottie: String? = {
+            if let explicit = explicitLottieUrl, !explicit.isEmpty { return explicit }
+            if let sLottie = serverEntry?.lottieUrl, !sLottie.isEmpty { return sLottie }
+            if let sPlay = serverEntry?.lottiePlayUrl, !sPlay.isEmpty { return sPlay }
+            return FluxDesignHelper.notoAnimatedEmojiUrl(for: emoji)
+        }()
+        let fallbackIcon: String? = serverEntry?.iconUrl
+
         if ultraOptimization {
-            Text(emoji)
-                .font(.system(size: size * 0.82))
+            if let fallbackIcon, let iconUrl = URL(string: fallbackIcon) {
+                AsyncImage(url: iconUrl) { phase in
+                    if case .success(let img) = phase {
+                        img.resizable().scaledToFit()
+                    } else {
+                        Text(emoji).font(.system(size: size * 0.82))
+                    }
+                }
                 .frame(width: size, height: size)
-        } else if let lottieUrl = FluxDesignHelper.notoAnimatedEmojiUrl(for: emoji) {
+            } else {
+                Text(emoji)
+                    .font(.system(size: size * 0.82))
+                    .frame(width: size, height: size)
+            }
+        } else if let lottieUrl = primaryLottie {
             FluxLottieTgsStickerView(
                 lottieUrl: lottieUrl,
-                fallbackImageUrl: nil,
+                fallbackImageUrl: fallbackIcon,
                 emoji: emoji,
                 size: size
             )
+            .frame(width: size, height: size)
+        } else if let fallbackIcon, let iconUrl = URL(string: fallbackIcon) {
+            AsyncImage(url: iconUrl) { phase in
+                if case .success(let img) = phase {
+                    img.resizable().scaledToFit()
+                } else {
+                    Text(emoji).font(.system(size: size * 0.82))
+                }
+            }
             .frame(width: size, height: size)
         } else {
             Text(emoji)

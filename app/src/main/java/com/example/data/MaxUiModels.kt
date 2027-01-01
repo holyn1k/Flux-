@@ -78,7 +78,7 @@ enum class UserStatusUi {
 }
 
 enum class TextEntityKind {
-    BOLD, ITALIC, STRIKETHROUGH, UNDERLINE, CODE, SPOILER, URL, MENTION
+    BOLD, ITALIC, STRIKETHROUGH, UNDERLINE, CODE, SPOILER, URL, MENTION, ANIMOJI
 }
 
 @Immutable
@@ -587,7 +587,9 @@ data class StickerItemUi(
     val stickerId: Long = 0L,
     val remoteUrl: String? = null,
     val lottieUrl: String? = null,
-    val isAnimated: Boolean = false
+    val isAnimated: Boolean = false,
+    val iconUrl: String? = null,
+    val lottiePlayUrl: String? = null
 )
 
 data class StickerSetUi(
@@ -630,6 +632,7 @@ fun TextEntityUi.toMax(): MaxTextEntity = MaxTextEntity(
         TextEntityKind.SPOILER -> MaxTextEntityKind.SPOILER
         TextEntityKind.URL -> MaxTextEntityKind.URL
         TextEntityKind.MENTION -> MaxTextEntityKind.MENTION
+        TextEntityKind.ANIMOJI -> MaxTextEntityKind.ANIMOJI
     },
     url = url,
     entityId = entityId
@@ -647,6 +650,7 @@ fun MaxTextEntity.toUi(): TextEntityUi = TextEntityUi(
         MaxTextEntityKind.SPOILER -> TextEntityKind.SPOILER
         MaxTextEntityKind.URL -> TextEntityKind.URL
         MaxTextEntityKind.MENTION -> TextEntityKind.MENTION
+        MaxTextEntityKind.ANIMOJI -> TextEntityKind.ANIMOJI
     },
     url = url,
     entityId = entityId
@@ -1096,7 +1100,9 @@ fun MaxStickerSet.toUi(): StickerSetUi = StickerSetUi(
             stickerId = st.id,
             remoteUrl = st.url,
             lottieUrl = st.lottieUrl,
-            isAnimated = animated
+            isAnimated = animated,
+            iconUrl = st.iconUrl,
+            lottiePlayUrl = st.lottiePlayUrl
         )
     },
     isAnimated = isAnimated || stickers.any { it.isAnimated || !it.lottieUrl.isNullOrBlank() },

@@ -1966,17 +1966,49 @@ fun ChatDetailScreen(
                     }
 
                     if (inputField.text.isNotBlank() && !isRecording) {
+                        val animojiIdx = com.example.ui.components.LocalFluxAnimojiIndex.current
                         val sendAction: () -> Unit = {
                             val msgToEdit = editingMessage
                             val rawText = inputField.text
                             val trimmedText = rawText.trim()
                             val leadingTrim = rawText.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
-                            val trimmedEntities = pendingEntities.mapNotNull { e ->
+                            val baseEntities = pendingEntities.mapNotNull { e ->
                                 val newOffset = (e.offset - leadingTrim).coerceAtLeast(0)
                                 val maxLen = (trimmedText.length - newOffset).coerceAtLeast(0)
                                 val newLen = e.length.coerceAtMost(maxLen)
                                 if (newLen > 0) e.copy(offset = newOffset, length = newLen) else null
+                            }.toMutableList()
+                            // Auto-attach real MAX server ANIMOJI entities for standalone emoji-only messages when server has them
+                            if (baseEntities.none { it.kind == TextEntityKind.ANIMOJI } && animojiIdx.all.isNotEmpty()) {
+                                val emojiRuns = com.example.ui.components.findAppleEmojiRuns(trimmedText)
+                                if (emojiRuns.isNotEmpty() && emojiRuns.size <= 4) {
+                                    val onlyEmoji = buildString {
+                                        var c = 0
+                                        emojiRuns.forEach { r ->
+                                            if (r.start > c) append(trimmedText.substring(c, r.start))
+                                            c = r.end
+                                        }
+                                        if (c < trimmedText.length) append(trimmedText.substring(c))
+                                    }.isBlank()
+                                    if (onlyEmoji) {
+                                        emojiRuns.forEach { r ->
+                                            val srv = animojiIdx.lookup(r.emoji)
+                                            if (srv != null && srv.stickerId > 0L) {
+                                                baseEntities.add(
+                                                    TextEntityUi(
+                                                        offset = r.start,
+                                                        length = r.end - r.start,
+                                                        kind = TextEntityKind.ANIMOJI,
+                                                        url = srv.lottieUrl.orEmpty(),
+                                                        entityId = srv.stickerId
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
+                            val trimmedEntities = baseEntities.toList()
                             if (msgToEdit != null) {
                                 if (trimmedEntities.isNotEmpty() || msgToEdit.entities.isNotEmpty()) {
                                     onEditFormattedMessage(chatId, msgToEdit.id, trimmedText, trimmedEntities)
@@ -4250,7 +4282,25 @@ fun ChatDetailScreen(
             onDismiss = { showEmojiSheet = false },
             onInsertEmoji = { emoji ->
                 val cur = inputField.text
-                inputField = TextFieldValue(cur + emoji)
+                inputField = TextFieldValue(cur + emoji, TextRange(cur.length + emoji.length))
+            },
+            onInsertAnimoji = { item ->
+                val cur = inputField.text
+                val insertAt = cur.length
+                val glyph = item.emoji.ifBlank { "✨" }
+                inputField = TextFieldValue(cur + glyph, TextRange(insertAt + glyph.length))
+                if (item.stickerId > 0L || !item.lottieUrl.isNullOrBlank()) {
+                    pendingEntities.add(
+                        TextEntityUi(
+                            offset = insertAt,
+                            length = glyph.length,
+                            kind = TextEntityKind.ANIMOJI,
+                            url = item.lottieUrl.orEmpty(),
+                            entityId = item.stickerId
+                        )
+                    )
+                    entitiesVersion++
+                }
             },
             onFetchStickerSets = onFetchStickerSets,
             onRefreshStickerSets = onRefreshStickerSets,
@@ -5307,6 +5357,38 @@ private fun MessageBubbleRow(
                     }
                 }
             ) {
+                val jumboAnimojiEntities = remember(
+                    message.text,
+                    message.media,
+                    message.attachments.size,
+                    message.entities,
+                    message.isDeletedByPeer,
+                    message.replyTo,
+                    message.forwardedFrom
+                ) {
+                    val animojis = message.entities.filter { it.kind == TextEntityKind.ANIMOJI }
+                    if (animojis.isNotEmpty() && animojis.size <= 4 &&
+                        message.media is MessageMediaUi.None &&
+                        message.attachments.isEmpty() &&
+                        !message.isDeletedByPeer &&
+                        message.replyTo == null &&
+                        message.forwardedFrom.isNullOrBlank() &&
+                        message.inlineButtons.isEmpty() &&
+                        message.commentCount == 0
+                    ) {
+                        val stripped = buildString {
+                            var cursor = 0
+                            animojis.sortedBy { it.offset }.forEach { e ->
+                                val s = e.offset.coerceIn(0, message.text.length)
+                                val end = (e.offset + e.length).coerceIn(s, message.text.length)
+                                if (s > cursor) append(message.text.substring(cursor, s))
+                                cursor = maxOf(cursor, end)
+                            }
+                            if (cursor < message.text.length) append(message.text.substring(cursor))
+                        }
+                        if (stripped.isBlank()) animojis.sortedBy { it.offset } else null
+                    } else null
+                }
                 val jumboEmojis = remember(
                     message.text,
                     message.media,
@@ -5337,7 +5419,7 @@ private fun MessageBubbleRow(
                     !message.isDeletedByPeer &&
                     message.inlineButtons.isEmpty() &&
                     message.commentCount == 0
-                val isJumboFrameless = !jumboEmojis.isNullOrEmpty()
+                val isJumboFrameless = !jumboAnimojiEntities.isNullOrEmpty() || !jumboEmojis.isNullOrEmpty()
                 val cornerDp = when (visual.chatDesignStyle) {
                     ChatDesignStyle.NEW -> visual.bubbleCornerDp.coerceIn(16f, 22f)
                     ChatDesignStyle.OLD -> visual.bubbleCornerDp.coerceIn(14f, 20f)
@@ -6249,14 +6331,40 @@ private fun MessageBubbleRow(
                             gifUrl = fluxGifUrl,
                             onClick = { if (isSelectionMode) onToggleSelect() else onPhotoClick(fluxGifUrl) }
                         )
-                    } else if (!jumboEmojis.isNullOrEmpty()) {
-                        val glyphSize = when (jumboEmojis.size) {
-                            1 -> 62.dp
-                            2 -> 48.dp
-                            else -> 40.dp
+                    } else if (!jumboAnimojiEntities.isNullOrEmpty()) {
+                        val glyphSize = when (jumboAnimojiEntities.size) {
+                            1 -> 96.dp
+                            2 -> 76.dp
+                            3 -> 64.dp
+                            else -> 56.dp
                         }
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(vertical = 2.dp)
+                        ) {
+                            jumboAnimojiEntities.forEach { entity ->
+                                val s = entity.offset.coerceIn(0, message.text.length)
+                                val end = (entity.offset + entity.length).coerceIn(s, message.text.length)
+                                val glyph = message.text.substring(s, end).ifBlank { "✨" }
+                                com.example.ui.components.FluxAnimojiGlyph(
+                                    emoji = glyph,
+                                    size = glyphSize,
+                                    mode = com.example.ui.components.FluxAnimojiMode.Loop,
+                                    explicitLottieUrl = entity.url.takeIf { it.isNotBlank() },
+                                    entityId = entity.entityId
+                                )
+                            }
+                        }
+                    } else if (!jumboEmojis.isNullOrEmpty()) {
+                        val glyphSize = when (jumboEmojis.size) {
+                            1 -> 92.dp
+                            2 -> 74.dp
+                            3 -> 62.dp
+                            else -> 54.dp
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(vertical = 2.dp)
                         ) {
@@ -6631,7 +6739,13 @@ private fun MessageBubbleRow(
                                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                listOf("👍", "❤️", "😂", "🔥", "😭", "😍").forEach { emoji ->
+                                val srvIndex = com.example.ui.components.LocalFluxAnimojiIndex.current
+                                val quickReactionList = remember(srvIndex) {
+                                    srvIndex.quick.map { it.emoji }.ifEmpty {
+                                        listOf("👍", "❤️", "🔥", "🤣", "😭", "😍")
+                                    }
+                                }
+                                quickReactionList.forEach { emoji ->
                                     val chosen = message.reactions.any { it.emoji == emoji && it.isChosen }
                                     Box(
                                         contentAlignment = Alignment.Center,
@@ -6650,7 +6764,7 @@ private fun MessageBubbleRow(
                                     ) {
                                         com.example.ui.components.FluxAnimojiGlyph(
                                             emoji = emoji,
-                                            size = 23.dp,
+                                            size = 24.dp,
                                             mode = com.example.ui.components.FluxAnimojiMode.Loop
                                         )
                                     }
@@ -6676,8 +6790,11 @@ private fun MessageBubbleRow(
                             }
                         }
                         if (reactionsExpanded) {
-                            val reactionEmojis = remember {
-                                com.example.ui.components.searchAnimatedEmojis("").take(48)
+                            val srvIndexAll = com.example.ui.components.LocalFluxAnimojiIndex.current
+                            val reactionEmojis = remember(srvIndexAll) {
+                                val fromSrv = srvIndexAll.all.map { it.emoji }.distinct()
+                                if (fromSrv.isNotEmpty()) fromSrv
+                                else com.example.ui.components.searchAnimatedEmojis("").take(48).map { it.emoji }
                             }
                             Column(
                                 modifier = Modifier
@@ -6692,8 +6809,7 @@ private fun MessageBubbleRow(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        rowEmojis.forEach { item ->
-                                            val emoji = item.emoji
+                                        rowEmojis.forEach { emoji ->
                                             val chosen = message.reactions.any { it.emoji == emoji && it.isChosen }
                                             Box(
                                                 contentAlignment = Alignment.Center,
@@ -6712,7 +6828,7 @@ private fun MessageBubbleRow(
                                             ) {
                                                 com.example.ui.components.FluxAnimojiGlyph(
                                                     emoji = emoji,
-                                                    size = 23.dp,
+                                                    size = 24.dp,
                                                     mode = com.example.ui.components.FluxAnimojiMode.Loop
                                                 )
                                             }

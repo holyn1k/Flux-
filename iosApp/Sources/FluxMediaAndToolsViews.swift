@@ -1380,17 +1380,82 @@ struct FluxIosPhotoEditorView: View {
                                     .onTapGesture { brushColorIndex = idx }
                             }
                             Slider(value: $brushWidth, in: 2...16)
-                                .tint(palette.primary)
+                                .tint(.white)
                         }
                         .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(Color(red: 0.06, green: 0.06, blue: 0.06))
                     }
 
+                    // Original 28pt rounded dark EditorBar (#1E1E1E) caption pill with 22-dash CountBadge
                     HStack(spacing: 10) {
                         TextField("Добавить подпись…", text: $caption)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                            .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                             .foregroundStyle(.white)
+                        ZStack {
+                            Circle()
+                                .stroke(Color.white.opacity(0.82), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [2.2, 2.2]))
+                                .frame(width: 28, height: 28)
+                            Text("1")
+                                .font(.caption2.bold())
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .padding(.leading, 16)
+                    .padding(.trailing, 10)
+                    .frame(height: 50)
+                    .background(Color(red: 0.12, green: 0.12, blue: 0.12), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                    .padding(.horizontal, 12)
+
+                    // Original 52pt EditorBar tool pill + 52pt circular accent Send button
+                    HStack(spacing: 10) {
+                        HStack {
+                            Button {
+                                isDrawingMode = false
+                                draftCropRect = appliedCropRect
+                                isCropMode = true
+                            } label: {
+                                Image(systemName: "crop.rotate")
+                                    .font(.system(size: 20, weight: .medium))
+                                    .foregroundStyle(!fluxIsFullCropRect(appliedCropRect) ? palette.primary : .white)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                isDrawingMode.toggle()
+                            } label: {
+                                Image(systemName: "paintbrush.pointed.fill")
+                                    .font(.system(size: 20, weight: .medium))
+                                    .foregroundStyle(isDrawingMode || !strokes.isEmpty ? palette.primary : .white)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                tempTextInput = overlayText
+                                showTextAlert = true
+                            } label: {
+                                Image(systemName: "textformat")
+                                    .font(.system(size: 20, weight: .medium))
+                                    .foregroundStyle(!overlayText.isEmpty ? palette.primary : .white)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                rotationQuarterTurns = (rotationQuarterTurns + 1) % 4
+                                appliedCropRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+                                draftCropRect = appliedCropRect
+                            } label: {
+                                Image(systemName: "rotate.left")
+                                    .font(.system(size: 20, weight: .medium))
+                                    .foregroundStyle(rotationQuarterTurns != 0 ? palette.primary : .white)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .frame(height: 52)
+                        .background(Color(red: 0.12, green: 0.12, blue: 0.12), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
 
                         Button {
                             guard !isExporting else { return }
@@ -1427,11 +1492,11 @@ struct FluxIosPhotoEditorView: View {
                                     ProgressView().tint(.white)
                                 } else {
                                     Image(systemName: "paperplane.fill")
-                                        .font(.headline)
+                                        .font(.system(size: 20, weight: .semibold))
                                         .foregroundStyle(.white)
                                 }
                             }
-                            .frame(width: 44, height: 44)
+                            .frame(width: 52, height: 52)
                             .background(palette.primary, in: Circle())
                         }
                         .disabled(isExporting)
@@ -1439,8 +1504,8 @@ struct FluxIosPhotoEditorView: View {
                     .padding(.horizontal, 12)
                     .padding(.bottom, 10)
                 }
-                .padding(.top, 10)
-                .background(Color.black.opacity(0.92))
+                .padding(.top, 8)
+                .background(Color(red: 0.04, green: 0.04, blue: 0.04))
             }
             .navigationTitle("Редактор фото")
             .navigationBarTitleDisplayMode(.inline)

@@ -628,7 +628,7 @@ fun FluxRootApp(
         val activeRoute = navBackStackEntry?.destination?.route
         val useBottomBar = prefs.navigationBarStyle == NavigationBarStyle.BOTTOM_BAR
         val railPagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
-        val bottomPagerState = rememberPagerState(initialPage = 0, pageCount = { 3 })
+        val bottomPagerState = rememberPagerState(initialPage = 0, pageCount = { 4 })
         val showLiveHomeUnderlay = authState is AuthUiState.Ready &&
             !isCurrentUserBanned &&
             !isLocked &&
@@ -743,7 +743,7 @@ fun FluxRootApp(
                             if (useBottomBar) {
                                 scope.launch {
                                     bottomPagerState.animateScrollToPage(
-                                        1,
+                                        2,
                                         animationSpec = tween(navAnimMs.coerceIn(180, 280), easing = FastOutSlowInEasing)
                                     )
                                 }
@@ -757,7 +757,7 @@ fun FluxRootApp(
                             scope.launch {
                                 if (useBottomBar) {
                                     bottomPagerState.animateScrollToPage(
-                                        2,
+                                        3,
                                         animationSpec = tween(navAnimMs.coerceIn(180, 280), easing = FastOutSlowInEasing)
                                     )
                                 } else {
@@ -768,7 +768,18 @@ fun FluxRootApp(
                                 }
                             }
                         },
-                        onOpenCalls = { navController.navigate(ROUTE_CALLS) },
+                        onOpenCalls = {
+                            if (useBottomBar) {
+                                scope.launch {
+                                    bottomPagerState.animateScrollToPage(
+                                        1,
+                                        animationSpec = tween(navAnimMs.coerceIn(180, 280), easing = FastOutSlowInEasing)
+                                    )
+                                }
+                            } else {
+                                navController.navigate(ROUTE_CALLS)
+                            }
+                        },
                         onOpenDiscovery = { navController.navigate(ROUTE_DISCOVERY) },
                         onTogglePin = { id, pin -> viewModel.toggleChatPin(id, pin) },
                         onToggleMute = { id, mute -> viewModel.toggleChatMute(id, mute) },
@@ -843,16 +854,32 @@ fun FluxRootApp(
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     if (useBottomBar) {
+                        val callHistoryForTab by viewModel.callHistory.collectAsStateWithLifecycle()
                         HorizontalPager(
                             state = bottomPagerState,
-                            beyondViewportPageCount = 2,
+                            beyondViewportPageCount = 1,
                             userScrollEnabled = activeRoute == ROUTE_CHATS,
                             key = { it },
                             modifier = Modifier.fillMaxSize()
                         ) { page ->
                             when (page) {
                                 0 -> openChatsContent()
-                                1 -> FluxContactsTabScreen(
+                                1 -> CallsHistoryScreen(
+                                    strings = strings,
+                                    callHistory = callHistoryForTab,
+                                    onBack = null,
+                                    onStartCall = { uid, isVideo -> viewModel.startCall(uid, isVideo) },
+                                    onClearHistory = { viewModel.clearCallHistory() },
+                                    onCreateCallLink = { title, isVideo ->
+                                        viewModel.createCallJoinLink(title = title, isVideo = isVideo)
+                                        showGroupCallSheet = true
+                                    },
+                                    onJoinCallByLink = { link ->
+                                        viewModel.joinCallByLink(link = link, isVideo = true)
+                                        showGroupCallSheet = true
+                                    }
+                                )
+                                2 -> FluxContactsTabScreen(
                                     contacts = contacts,
                                     onEnsureContactsLoaded = { viewModel.ensureContactsLoaded() },
                                     onSyncPhoneContacts = { phones -> viewModel.syncPhoneBookContacts(phones) },
@@ -879,7 +906,7 @@ fun FluxRootApp(
                             pagerState = bottomPagerState,
                             unreadCount = totalUnread,
                             onSelectPage = { targetPage ->
-                                val clamped = targetPage.coerceIn(0, 2)
+                                val clamped = targetPage.coerceIn(0, 3)
                                 scope.launch {
                                     if (visualConfig.isUltraLite) {
                                         bottomPagerState.scrollToPage(clamped)

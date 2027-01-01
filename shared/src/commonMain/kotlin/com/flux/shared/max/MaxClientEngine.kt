@@ -148,6 +148,8 @@ class MaxClientEngine {
 
     private val _animojiSets = MutableStateFlow<List<MaxStickerSet>>(emptyList())
     val animojiSets: StateFlow<List<MaxStickerSet>> = _animojiSets.asStateFlow()
+    private var animojiFetchInFlight = false
+    private var lastAnimojiSyncMs = 0L
 
     private val _voiceTranscriptions = MutableStateFlow<Map<Long, String>>(emptyMap())
     val voiceTranscriptions: StateFlow<Map<Long, String>> = _voiceTranscriptions.asStateFlow()
@@ -2024,6 +2026,30 @@ class MaxClientEngine {
             if (sets.isNotEmpty()) {
                 _stickerSets.value = sets
             }
+        }
+        loadCachedAnimojiSets()
+    }
+
+    private fun loadCachedAnimojiSets() {
+        runCatching {
+            val raw = storage.getString(slotKey("cached_animoji_sets_v1")) ?: return
+            val sets = MaxPacketCodec.json.decodeFromString(
+                ListSerializer(MaxStickerSet.serializer()),
+                raw
+            )
+            if (sets.isNotEmpty()) {
+                _animojiSets.value = sets
+            }
+        }
+    }
+
+    private fun saveCachedAnimojiSets(sets: List<MaxStickerSet>) {
+        runCatching {
+            val encoded = MaxPacketCodec.json.encodeToString(
+                ListSerializer(MaxStickerSet.serializer()),
+                sets.take(20)
+            )
+            storage.putString(slotKey("cached_animoji_sets_v1"), encoded)
         }
     }
 
@@ -4932,6 +4958,14 @@ class MaxClientEngine {
                     if (postLoginGen == connectionGeneration && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
                         initialFoldersFetched = true
                         fetchFolders()
+                    }
+                }
+            }
+            if (rapidDisconnectStreak == 0) {
+                scope.launch {
+                    delay(1_800L)
+                    if (postLoginGen == connectionGeneration && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
+                        runCatching { fetchAnimojiCatalog(forceRefresh = _animojiSets.value.isEmpty()) }
                     }
                 }
             }
@@ -11956,7 +11990,6 @@ class MaxClientEngine {
             }
 
             resultSets.addAll(buildCurrentStickerSetsSnapshot())
-            _animojiSets.value = emptyList()
         }
 
         if (resultSets.isNotEmpty()) {
@@ -11964,9 +11997,266 @@ class MaxClientEngine {
             saveCachedStickerSets(resultSets)
             lastStickerSyncMs = platformEpochMillis()
         }
+        if (_animojiSets.value.isEmpty() || forceRefresh) {
+            scope.launch { runCatching { fetchAnimojiCatalog(forceRefresh = forceRefresh) } }
+        }
         return _stickerSets.value
         } finally {
             stickerFetchInFlight = false
+        }
+    }
+
+    /**
+     * Fetches the account's real MAX server animoji catalog via ASSETS_UPDATE (27),
+     * ASSETS_GET (26), ASSETS_SYNC (27), and ASSETS_GET_BY_IDS (28) with type="ANIMOJI" / "ANIMOJI_SET".
+     */
+    suspend fun fetchAnimojiCatalog(forceRefresh: Boolean = false): List<MaxStickerSet> {
+        val cached = _animojiSets.value
+        val now = platformEpochMillis()
+        if (!forceRefresh && cached.isNotEmpty() && cached.any { it.stickers.isNotEmpty() }) {
+            if (!animojiFetchInFlight && (now - lastAnimojiSyncMs) > 30 * 60_000L && isSocketOpen && handshakeCompleted) {
+                scope.launch { runCatching { fetchAnimojiCatalog(forceRefresh = true) } }
+            }
+            return cached
+        }
+        if (animojiFetchInFlight) return cached
+        if (!isSocketOpen || !handshakeCompleted) {
+            waitUntilConnected(4_500L)
+        }
+        if (!isSocketOpen || !handshakeCompleted) return _animojiSets.value
+        animojiFetchInFlight = true
+        try {
+            val orderedAnimojiIds = LinkedHashSet<Long>()
+            val collectedSetIds = LinkedHashSet<Long>()
+            val resolvedAnimojis = LinkedHashMap<Long, MaxSticker>()
+            val namedSets = LinkedHashMap<Long, Pair<String, MutableList<Long>>>()
+
+            fun ingestAnimojiObj(obj: JsonObject) {
+                val parsed = parseStickerObj(obj) ?: return
+                val animated = parsed.copy(isAnimated = true)
+                resolvedAnimojis[animated.id] = animated
+                orderedAnimojiIds.add(animated.id)
+            }
+
+            fun ingestAnimojiSetObj(obj: JsonObject) {
+                val sid = obj.longOrNull("id") ?: obj.longOrNull("setId") ?: return
+                val title = obj.str("name") ?: obj.str("title") ?: "Анимированные эмодзи"
+                val ids = mutableListOf<Long>()
+                val arr = obj.arr("animojis")
+                    ?: obj.arr("animojiIds")
+                    ?: obj.arr("stickers")
+                    ?: obj.arr("stickerIds")
+                    ?: obj.arr("items")
+                arr?.forEach { el ->
+                    val prim = runCatching { el.jsonPrimitive.longOrNull ?: el.jsonPrimitive.contentOrNull?.toLongOrNull() }.getOrNull()
+                    if (prim != null && prim > 0L) {
+                        orderedAnimojiIds.add(prim)
+                        ids.add(prim)
+                    } else {
+                        el.asObjOrNull()?.let { itemObj ->
+                            ingestAnimojiObj(itemObj)
+                            val itemId = itemObj.longOrNull("id") ?: itemObj.longOrNull("animojiId") ?: itemObj.longOrNull("stickerId")
+                            if (itemId != null && itemId > 0L) ids.add(itemId)
+                        }
+                    }
+                }
+                if (ids.isNotEmpty()) {
+                    namedSets[sid] = title to ids
+                }
+            }
+
+            fun ingestArray(arr: JsonArray?, expectSets: Boolean) {
+                arr?.forEach { el ->
+                    val prim = runCatching { el.jsonPrimitive.longOrNull ?: el.jsonPrimitive.contentOrNull?.toLongOrNull() }.getOrNull()
+                    if (prim != null && prim > 0L) {
+                        if (expectSets) collectedSetIds.add(prim) else orderedAnimojiIds.add(prim)
+                        return@forEach
+                    }
+                    val o = el.asObjOrNull() ?: return@forEach
+                    val nestedAnimoji = o.obj("animoji") ?: o.obj("sticker")
+                    if (nestedAnimoji != null) ingestAnimojiObj(nestedAnimoji)
+                    val nestedSet = o.obj("animojiSet") ?: o.obj("set") ?: o.obj("stickerSet")
+                    if (nestedSet != null) ingestAnimojiSetObj(nestedSet)
+                    if (expectSets || o.arr("animojiIds") != null || o.arr("animojis") != null) {
+                        ingestAnimojiSetObj(o)
+                        (o.longOrNull("id") ?: o.longOrNull("setId"))?.takeIf { it > 0L }?.let { collectedSetIds.add(it) }
+                    } else if (o.str("lottieUrl") != null || o.str("iconUrl") != null || o.str("lottiePlayUrl") != null || o.str("emoji") != null) {
+                        ingestAnimojiObj(o)
+                    } else {
+                        val id = o.longOrNull("id") ?: o.longOrNull("animojiId") ?: o.longOrNull("stickerId")
+                        if (id != null && id > 0L) orderedAnimojiIds.add(id)
+                    }
+                }
+            }
+
+            fun ingestResp(resp: JsonObject?, expectSets: Boolean) {
+                if (resp == null) return
+                ingestArray(resp.arr("animojis"), expectSets = false)
+                ingestArray(resp.arr("animojiIds"), expectSets = false)
+                ingestArray(resp.arr("animojiSets"), expectSets = true)
+                ingestArray(resp.arr("animojiSetIds"), expectSets = true)
+                ingestArray(resp.arr("assetsIds"), expectSets = expectSets)
+                ingestArray(resp.arr("ids"), expectSets = expectSets)
+                ingestArray(resp.arr("assets"), expectSets = expectSets)
+                ingestArray(resp.arr("items"), expectSets = expectSets)
+                ingestArray(resp.arr("stickers"), expectSets = false)
+                resp.obj("animojis")?.values?.forEach { it.asObjOrNull()?.let(::ingestAnimojiObj) }
+                resp.obj("assets")?.let { assetsMap ->
+                    ingestArray(assetsMap.arr("ANIMOJI"), expectSets = false)
+                    ingestArray(assetsMap.arr("ANIMOJI_SET"), expectSets = true)
+                }
+                resp.arr("sections")?.forEach { secEl ->
+                    val sec = secEl.asObjOrNull() ?: return@forEach
+                    ingestArray(sec.arr("animojis"), expectSets = false)
+                    ingestArray(sec.arr("animojiIds"), expectSets = false)
+                    ingestArray(sec.arr("animojiSets"), expectSets = true)
+                }
+            }
+
+            val discovery = coroutineScope {
+                val updateAnimoji = async {
+                    runCatching {
+                        sendRequest(
+                            MaxOpcode.ASSETS_UPDATE,
+                            buildJsonObject {
+                                put("type", JsonPrimitive("ANIMOJI"))
+                                put("sync", JsonPrimitive(0))
+                            }
+                        ).getOrNull()
+                    }.getOrNull()
+                }
+                val getAnimoji = async {
+                    runCatching {
+                        sendRequest(
+                            MaxOpcode.ASSETS_GET,
+                            buildJsonObject {
+                                put("type", JsonPrimitive("ANIMOJI"))
+                                put("sync", JsonPrimitive(0))
+                            }
+                        ).getOrNull()
+                    }.getOrNull()
+                }
+                val getAnimojiSets = async {
+                    runCatching {
+                        sendRequest(
+                            MaxOpcode.ASSETS_GET,
+                            buildJsonObject {
+                                put("type", JsonPrimitive("ANIMOJI_SET"))
+                                put("sync", JsonPrimitive(0))
+                            }
+                        ).getOrNull()
+                    }.getOrNull()
+                }
+                val syncAnimoji = async {
+                    runCatching {
+                        sendRequest(
+                            MaxOpcode.ASSETS_SYNC,
+                            buildJsonObject {
+                                put("sync", JsonPrimitive(0))
+                                put("types", buildJsonArray {
+                                    add(JsonPrimitive("ANIMOJI"))
+                                    add(JsonPrimitive("ANIMOJI_SET"))
+                                })
+                            }
+                        ).getOrNull()
+                    }.getOrNull()
+                }
+                listOf(
+                    false to updateAnimoji.await(),
+                    false to getAnimoji.await(),
+                    true to getAnimojiSets.await(),
+                    false to syncAnimoji.await()
+                )
+            }
+
+            for ((expectSets, resp) in discovery) {
+                ingestResp(resp, expectSets)
+            }
+
+            // Resolve any ANIMOJI_SET IDs first
+            val missingSets = collectedSetIds.filter { !namedSets.containsKey(it) }
+            if (missingSets.isNotEmpty()) {
+                for (wave in missingSets.chunked(40).chunked(4)) {
+                    val resps = coroutineScope {
+                        wave.map { chunk ->
+                            async {
+                                runCatching {
+                                    sendRequest(
+                                        MaxOpcode.ASSETS_GET_BY_IDS,
+                                        buildJsonObject {
+                                            put("type", JsonPrimitive("ANIMOJI_SET"))
+                                            put("ids", buildJsonArray { chunk.forEach { add(JsonPrimitive(it)) } })
+                                        }
+                                    ).getOrNull()
+                                }.getOrNull()
+                            }
+                        }.awaitAll()
+                    }
+                    resps.forEach { ingestResp(it, expectSets = true) }
+                }
+            }
+
+            // Resolve all unresolved ANIMOJI IDs in parallel waves of 60
+            val missingIds = orderedAnimojiIds.filter { !resolvedAnimojis.containsKey(it) }
+            if (missingIds.isNotEmpty()) {
+                for (wave in missingIds.chunked(60).chunked(4)) {
+                    val resps = coroutineScope {
+                        wave.map { chunk ->
+                            async {
+                                runCatching {
+                                    sendRequest(
+                                        MaxOpcode.ASSETS_GET_BY_IDS,
+                                        buildJsonObject {
+                                            put("type", JsonPrimitive("ANIMOJI"))
+                                            put("ids", buildJsonArray { chunk.forEach { add(JsonPrimitive(it)) } })
+                                        }
+                                    ).getOrNull()
+                                }.getOrNull()
+                            }
+                        }.awaitAll()
+                    }
+                    resps.forEach { ingestResp(it, expectSets = false) }
+                }
+            }
+
+            val allOrdered = orderedAnimojiIds
+                .mapNotNull { resolvedAnimojis[it] }
+                .filter { it.emoji.isNotBlank() && (!it.lottieUrl.isNullOrBlank() || !it.iconUrl.isNullOrBlank() || !it.url.isNullOrBlank()) }
+                .distinctBy { it.id }
+
+            if (allOrdered.isNotEmpty()) {
+                val builtSets = mutableListOf<MaxStickerSet>()
+                builtSets.add(
+                    MaxStickerSet(
+                        id = -100L,
+                        title = "Анимированные эмодзи",
+                        stickers = allOrdered,
+                        isAnimated = true,
+                        isInstalled = true
+                    )
+                )
+                for ((sid, info) in namedSets) {
+                    val (title, ids) = info
+                    val setItems = ids.mapNotNull { resolvedAnimojis[it] }.distinctBy { it.id }
+                    if (setItems.isNotEmpty() && setItems.size < allOrdered.size) {
+                        builtSets.add(
+                            MaxStickerSet(
+                                id = sid,
+                                title = title,
+                                stickers = setItems,
+                                isAnimated = true,
+                                isInstalled = true
+                            )
+                        )
+                    }
+                }
+                _animojiSets.value = builtSets
+                saveCachedAnimojiSets(builtSets)
+                lastAnimojiSyncMs = platformEpochMillis()
+            }
+            return _animojiSets.value
+        } finally {
+            animojiFetchInFlight = false
         }
     }
 
@@ -12605,7 +12895,11 @@ class MaxClientEngine {
         val emoji = obj.str("emoji")
             ?: obj.arr("tags")?.firstOrNull()?.let { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }
             ?: ""
+        val iconUrl = obj.str("iconUrl")?.takeIf { it.isNotBlank() }
+        val lottiePlayUrl = obj.str("lottiePlayUrl")?.takeIf { it.isNotBlank() }
+            ?: obj.str("playUrl")?.takeIf { it.isNotBlank() }
         val isAnimated = !lottieCandidate.isNullOrBlank() ||
+            !lottiePlayUrl.isNullOrBlank() ||
             !obj.str("mp4Url").isNullOrBlank() ||
             !obj.str("webmUrl").isNullOrBlank() ||
             (obj.boolOrNull("animated") == true) ||
@@ -12617,7 +12911,9 @@ class MaxClientEngine {
             width = obj.intOrNull("width") ?: 512,
             height = obj.intOrNull("height") ?: 512,
             lottieUrl = lottieCandidate,
-            isAnimated = isAnimated
+            isAnimated = isAnimated,
+            iconUrl = iconUrl,
+            lottiePlayUrl = lottiePlayUrl
         )
     }
 
@@ -18091,6 +18387,13 @@ class MaxClientEngine {
     fun fetchStickerSetsAsync(onComplete: (List<MaxStickerSet>) -> Unit) {
         scope.launch {
             val sets = runCatching { fetchStickerSets() }.getOrDefault(emptyList())
+            onComplete(sets)
+        }
+    }
+
+    fun fetchAnimojiCatalogAsync(onComplete: (List<MaxStickerSet>) -> Unit) {
+        scope.launch {
+            val sets = runCatching { fetchAnimojiCatalog() }.getOrDefault(emptyList())
             onComplete(sets)
         }
     }

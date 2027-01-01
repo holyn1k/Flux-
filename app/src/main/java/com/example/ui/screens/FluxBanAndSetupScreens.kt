@@ -1119,13 +1119,15 @@ fun FluxBottomNavigationPill(
     val items = remember {
         listOf(
             Triple(0, "Чаты", FluxIcons.ChatBubble),
-            Triple(1, "Контакты", FluxIcons.ContactsGroup),
-            Triple(2, "Настройки", FluxIcons.Settings)
+            Triple(1, "Звонки", FluxIcons.Phone),
+            Triple(2, "Контакты", FluxIcons.ContactsGroup),
+            Triple(3, "Настройки", FluxIcons.Settings)
         )
     }
     val lottieAssets = remember {
         listOf(
             "lottie/ic_chat.json",
+            "lottie/ic_call.json",
             "lottie/ic_contacts.json",
             "lottie/ic_settings.json"
         )
@@ -1136,7 +1138,7 @@ fun FluxBottomNavigationPill(
     var lastHapticIdx by remember { mutableIntStateOf(0) }
     var trackWidthPx by remember { mutableIntStateOf(0) }
     val currentOnSelect by rememberUpdatedState(onSelectPage)
-    val playTriggers = remember { androidx.compose.runtime.mutableStateListOf(0, 0, 0) }
+    val playTriggers = remember { androidx.compose.runtime.mutableStateListOf(0, 0, 0, 0) }
 
     // Only recomposes tab labels/icons when crossing a tab midpoint (1-2x per swipe, NOT 120fps)
     val highlightedPage by remember(pagerState) {
@@ -1158,7 +1160,7 @@ fun FluxBottomNavigationPill(
 
     if (isNew) {
         val cs = MaterialTheme.colorScheme
-        val activeWeight = 2.2f
+        val activeWeight = 2.05f
         val weightAnimSpec = androidx.compose.animation.core.tween<Float>(
             durationMillis = if (visual.isUltraLite) 0 else 360,
             easing = com.example.ui.components.FluxNavEaseOutQuint
@@ -1188,23 +1190,23 @@ fun FluxBottomNavigationPill(
             modifier = modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             contentAlignment = Alignment.Center
         ) {
             Surface(
-                shape = RoundedCornerShape(34.dp),
-                color = cs.surfaceContainerHigh,
-                shadowElevation = if (visual.isUltraLite) 0.dp else 12.dp,
+                shape = RoundedCornerShape(32.dp),
+                color = cs.surfaceContainerHighest.copy(alpha = 0.90f),
+                shadowElevation = if (visual.isUltraLite) 0.dp else 10.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 368.dp)
-                    .height(68.dp)
+                    .widthIn(max = 396.dp)
+                    .height(64.dp)
                     .testTag("flux_bottom_nav_pill")
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 8.dp, vertical = 8.dp)
+                        .padding(horizontal = 6.dp, vertical = 6.dp)
                         .onSizeChanged { trackWidthPx = it.width }
                         .pointerInput(items.size, tabWeights) {
                             detectHorizontalDragGestures(
@@ -1239,14 +1241,14 @@ fun FluxBottomNavigationPill(
                             )
                         }
                 ) {
-                    // Sliding expanding primary pill (52.dp height, 26.dp radius)
+                    // Sliding expanding pill (52.dp height, 26.dp radius, primaryContainer matching SlidingPillNav.kt)
                     val density = LocalDensity.current
                     if (trackWidthPx > 0) {
                         val pillW = with(density) { (trackWidthPx * animatedPillWidth).toDp() }
                         val pillX = trackWidthPx * animatedPillLeft
                         Surface(
                             shape = RoundedCornerShape(26.dp),
-                            color = cs.primary,
+                            color = cs.primaryContainer.copy(alpha = 0.92f),
                             shadowElevation = 0.dp,
                             modifier = Modifier
                                 .width(pillW)
@@ -1261,7 +1263,7 @@ fun FluxBottomNavigationPill(
                     ) {
                         items.forEachIndexed { idx, (_, label, icon) ->
                             val selected = highlightedPage == idx
-                            val contentColor = if (selected) cs.onPrimary else cs.onSurface
+                            val contentColor = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant
                             Box(
                                 modifier = Modifier
                                     .weight(tabWeights[idx].coerceAtLeast(0.5f))
@@ -1280,7 +1282,7 @@ fun FluxBottomNavigationPill(
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.Center,
-                                    modifier = Modifier.padding(horizontal = 6.dp)
+                                    modifier = Modifier.padding(horizontal = 4.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         if (!visual.isUltraLite) {

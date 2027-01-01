@@ -72,6 +72,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -794,24 +795,123 @@ fun SettingsScreen(
                         }
                         if (showAppearance) {
                             maybeDivider()
-                            SettingsMenuRow(
-                                icon = Icons.Rounded.Brush,
-                                iconBg = Color(0xFF8B5CF6),
-                                title = strings.appearance,
-                                moreLabel = strings.moreLabel,
-                                onClick = { onOpenSection(SettingsSection.APPEARANCE) },
-                                testTag = "settings_appearance",
-                                extraSubtitleContent = {
+                            if (isNewDesign) {
+                                var customExpanded by remember { mutableStateOf(false) }
+                                val chevronRot by androidx.compose.animation.core.animateFloatAsState(
+                                    targetValue = if (customExpanded) 180f else 0f,
+                                    label = "custom_chevron"
+                                )
+                                Column(modifier = Modifier.fillMaxWidth()) {
                                     Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.padding(top = 4.dp)
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { customExpanded = !customExpanded }
+                                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                                            .testTag("settings_appearance"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(16.dp)
                                     ) {
-                                        SwatchSquare(fluxColors.stripeMint)
-                                        SwatchSquare(fluxColors.stripeLavender)
-                                        SwatchSquare(MaterialTheme.colorScheme.primary)
+                                        Icon(
+                                            imageVector = Icons.Rounded.Brush,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = strings.appearance,
+                                                fontSize = 16.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "Тема, дизайн, обои, шрифты",
+                                                fontSize = 13.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = FluxIcons.ChevronDown,
+                                            contentDescription = if (customExpanded) "Свернуть" else "Развернуть",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .graphicsLayer { rotationZ = chevronRot }
+                                        )
+                                    }
+                                    AnimatedVisibility(
+                                        visible = customExpanded,
+                                        enter = fadeIn() + expandVertically(),
+                                        exit = fadeOut() + shrinkVertically()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 54.dp, end = 16.dp, bottom = 8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            listOf(
+                                                "Тема и цвета" to "Светлая, тёмная, акцент",
+                                                "Дизайн интерфейса" to "Новый / Старый, панель навигации",
+                                                "Обои и пузыри чата" to "Фон чатов и скругление",
+                                                "Текст и анимации" to "Размер шрифта и плавность"
+                                            ).forEach { (subTitle, subHint) ->
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .clickable { onOpenSection(SettingsSection.APPEARANCE) }
+                                                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = subTitle,
+                                                            fontSize = 15.sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                        Text(
+                                                            text = subHint,
+                                                            fontSize = 12.sp,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                    Icon(
+                                                        imageVector = FluxIcons.ChevronRight,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
-                            )
+                            } else {
+                                SettingsMenuRow(
+                                    icon = Icons.Rounded.Brush,
+                                    iconBg = Color(0xFF8B5CF6),
+                                    title = strings.appearance,
+                                    moreLabel = strings.moreLabel,
+                                    onClick = { onOpenSection(SettingsSection.APPEARANCE) },
+                                    testTag = "settings_appearance",
+                                    extraSubtitleContent = {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.padding(top = 4.dp)
+                                        ) {
+                                            SwatchSquare(fluxColors.stripeMint)
+                                            SwatchSquare(fluxColors.stripeLavender)
+                                            SwatchSquare(MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
+                                )
+                            }
                         }
                         if (showNotifications) {
                             maybeDivider()

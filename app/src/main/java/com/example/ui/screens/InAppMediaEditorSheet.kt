@@ -159,6 +159,18 @@ fun InAppMediaViewerAndEditor(
     onPostPhotoStory: (path: String, caption: String) -> Unit,
     onPostVideoStory: (path: String, durationSec: Double, caption: String) -> Unit
 ) {
+    if (com.example.ui.theme.LocalFluxVisualConfig.current.isNewDesign) {
+        FluxNewMediaViewerAndEditor(
+            input = input,
+            strings = strings,
+            onDismiss = onDismiss,
+            onSendPhoto = onSendPhoto,
+            onSendVideo = onSendVideo,
+            onPostPhotoStory = onPostPhotoStory,
+            onPostVideoStory = onPostVideoStory
+        )
+        return
+    }
     val palette = fluxStudioColors()
     Dialog(
         onDismissRequest = onDismiss,

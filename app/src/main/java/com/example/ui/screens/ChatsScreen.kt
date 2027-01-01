@@ -190,7 +190,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private data class AuthorStoryGroup(
+internal data class AuthorStoryGroup(
     val key: String,
     val authorId: Long,
     val senderChatId: Long,
@@ -201,7 +201,7 @@ private data class AuthorStoryGroup(
     val hasUnseen: Boolean get() = stories.any { !it.isViewed }
 }
 
-private fun StoryStatusUi.normalizedAuthorKey(): String = when {
+internal fun StoryStatusUi.normalizedAuthorKey(): String = when {
     authorId > 0L -> "u:$authorId"
     senderChatId != 0L -> "c:$senderChatId"
     else -> "n:${senderName.trim().lowercase()}"
@@ -285,6 +285,7 @@ fun ChatsScreen(
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var activeStory by remember { mutableStateOf<StoryStatusUi?>(null) }
     var storyEditorInput by remember { mutableStateOf<InAppMediaInput?>(null) }
+    var showNewStoryCapture by remember { mutableStateOf(false) }
 
     val storyMediaLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -551,6 +552,33 @@ fun ChatsScreen(
                     item(key = "statuses_header") {
                         Column(modifier = Modifier.fillMaxWidth()) {
 
+            if (visual.isNewDesign) {
+                val activeAccount = accounts.firstOrNull { it.id == activeAccountId }
+                val ownAvatar = storyStatuses.firstOrNull {
+                    it.senderChatId == 0L || (currentUserId > 0L && (it.authorId == currentUserId || it.senderChatId == currentUserId))
+                }?.senderAvatarPath
+                FluxNewStoriesRow(
+                    storyStatuses = storyStatuses,
+                    currentUserId = currentUserId,
+                    currentUserName = activeAccount?.displayName.orEmpty().ifBlank { "Я" },
+                    currentUserAvatarPath = ownAvatar,
+                    nestedScrollLock = storiesHorizontalLock,
+                    onAddStoryClick = { showNewStoryCapture = true },
+                    onOpenStory = { startStory ->
+                        activeStory = startStory
+                        scope.launch {
+                            val loaded = runCatching {
+                                onLoadStory(startStory.senderChatId, startStory.storyId)
+                            }.getOrNull()
+                            if (loaded != null && activeStory?.storyId == startStory.storyId) {
+                                activeStory = activeStory?.copy(content = loaded)
+                            }
+                        }
+                    },
+                    onOpenChat = onOpenChat,
+                    onRefreshStories = onRefreshStories
+                )
+            } else {
             // Statuses / Stories row ("Статусы:") matching Sketch 1 + "+ Моя история"
             Row(
                 modifier = Modifier
@@ -750,6 +778,7 @@ fun ChatsScreen(
                         }
                     }
                 }
+            }
             }
 
             // Filter tabs row matching Sketch 1: "Все" | "Каналы" | "Непроч. соо."
@@ -1287,6 +1316,15 @@ fun ChatsScreen(
                             }
 
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = chatsListState.firstVisibleItemIndex > 0 && storyStatuses.isNotEmpty() && searchQuery.isBlank()
+                                ) {
+                                    FluxNewFoldedStoriesStack(
+                                        storyStatuses = storyStatuses,
+                                        onClick = { scope.launch { chatsListState.animateScrollToItem(0) } },
+                                        modifier = Modifier.padding(end = 6.dp)
+                                    )
+                                }
                                 IconButton(
                                     onClick = {
                                         if (newSearchExpanded || searchQuery.isNotBlank()) {
@@ -1788,64 +1826,148 @@ fun ChatsScreen(
         val resolvedOwnerId = story.authorId.takeIf { it > 0L } ?: story.senderChatId
         val isOwnStory = story.senderChatId == 0L ||
             (currentUserId > 0L && (story.authorId == currentUserId || story.senderChatId == currentUserId))
-        StoryViewerDialog(
-            story = story,
-            storyIndex = currentIdx,
-            totalStories = authorStories.size.coerceAtLeast(1),
-            isOwnStory = isOwnStory,
-            strings = strings,
-            onDismiss = { activeStory = null },
-            onPrev = if (hasPrev) {
-                {
-                    val prev = authorStories[currentIdx - 1]
-                    activeStory = prev
-                    scope.launch {
-                        val loaded = runCatching {
-                            onLoadStory(prev.senderChatId, prev.storyId)
-                        }.getOrNull()
-                        if (loaded != null && activeStory?.storyId == prev.storyId) {
-                            activeStory = activeStory?.copy(content = loaded)
+        if (visual.isNewDesign) {
+            FluxNewStoryViewerDialog(
+                story = story,
+                storyIndex = currentIdx,
+                totalStories = authorStories.size.coerceAtLeast(1),
+                isOwnStory = isOwnStory,
+                strings = strings,
+                onDismiss = { activeStory = null },
+                onPrev = if (hasPrev) {
+                    {
+                        val prev = authorStories[currentIdx - 1]
+                        activeStory = prev
+                        scope.launch {
+                            val loaded = runCatching {
+                                onLoadStory(prev.senderChatId, prev.storyId)
+                            }.getOrNull()
+                            if (loaded != null && activeStory?.storyId == prev.storyId) {
+                                activeStory = activeStory?.copy(content = loaded)
+                            }
                         }
                     }
-                }
-            } else null,
-            onNext = if (hasNext) {
-                {
-                    val next = authorStories[currentIdx + 1]
-                    activeStory = next
-                    scope.launch {
-                        val loaded = runCatching {
-                            onLoadStory(next.senderChatId, next.storyId)
-                        }.getOrNull()
-                        if (loaded != null && activeStory?.storyId == next.storyId) {
-                            activeStory = activeStory?.copy(content = loaded)
+                } else null,
+                onNext = if (hasNext) {
+                    {
+                        val next = authorStories[currentIdx + 1]
+                        activeStory = next
+                        scope.launch {
+                            val loaded = runCatching {
+                                onLoadStory(next.senderChatId, next.storyId)
+                            }.getOrNull()
+                            if (loaded != null && activeStory?.storyId == next.storyId) {
+                                activeStory = activeStory?.copy(content = loaded)
+                            }
                         }
                     }
-                }
-            } else null,
-            onOpenChat = {
-                activeStory = null
-                if (story.senderChatId != 0L) onOpenChat(story.senderChatId)
-            },
-            onReact = { emoji ->
-                onReactToStory(story.storyId, resolvedOwnerId, emoji)
-            },
-            onFetchStats = {
-                onFetchStoryStats(story.storyId, resolvedOwnerId)
-            },
-            onEditCaption = { newCaption ->
-                val ok = onEditStoryCaption(story.storyId, newCaption, resolvedOwnerId)
-                if (ok) {
-                    activeStory = activeStory?.copy(caption = newCaption)
-                }
-                ok
-            },
-            onDelete = if (isOwnStory) {
-                {
+                } else null,
+                onOpenChat = {
                     activeStory = null
-                    onDeleteStory(story.storyId)
+                    if (story.senderChatId != 0L) onOpenChat(story.senderChatId)
+                },
+                onReact = { emoji ->
+                    onReactToStory(story.storyId, resolvedOwnerId, emoji)
+                },
+                onFetchStats = {
+                    onFetchStoryStats(story.storyId, resolvedOwnerId)
+                },
+                onEditCaption = { newCaption ->
+                    val ok = onEditStoryCaption(story.storyId, newCaption, resolvedOwnerId)
+                    if (ok) activeStory = activeStory?.copy(caption = newCaption)
+                    ok
+                },
+                onDelete = if (isOwnStory) {
+                    {
+                        activeStory = null
+                        onDeleteStory(story.storyId)
+                    }
+                } else null,
+                onSaveToGallery = { src, isVid ->
+                    saveStoryMediaToGallery(context, src, isVid)
                 }
-            } else null
+            )
+        } else {
+            StoryViewerDialog(
+                story = story,
+                storyIndex = currentIdx,
+                totalStories = authorStories.size.coerceAtLeast(1),
+                isOwnStory = isOwnStory,
+                strings = strings,
+                onDismiss = { activeStory = null },
+                onPrev = if (hasPrev) {
+                    {
+                        val prev = authorStories[currentIdx - 1]
+                        activeStory = prev
+                        scope.launch {
+                            val loaded = runCatching {
+                                onLoadStory(prev.senderChatId, prev.storyId)
+                            }.getOrNull()
+                            if (loaded != null && activeStory?.storyId == prev.storyId) {
+                                activeStory = activeStory?.copy(content = loaded)
+                            }
+                        }
+                    }
+                } else null,
+                onNext = if (hasNext) {
+                    {
+                        val next = authorStories[currentIdx + 1]
+                        activeStory = next
+                        scope.launch {
+                            val loaded = runCatching {
+                                onLoadStory(next.senderChatId, next.storyId)
+                            }.getOrNull()
+                            if (loaded != null && activeStory?.storyId == next.storyId) {
+                                activeStory = activeStory?.copy(content = loaded)
+                            }
+                        }
+                    }
+                } else null,
+                onOpenChat = {
+                    activeStory = null
+                    if (story.senderChatId != 0L) onOpenChat(story.senderChatId)
+                },
+                onReact = { emoji ->
+                    onReactToStory(story.storyId, resolvedOwnerId, emoji)
+                },
+                onFetchStats = {
+                    onFetchStoryStats(story.storyId, resolvedOwnerId)
+                },
+                onEditCaption = { newCaption ->
+                    val ok = onEditStoryCaption(story.storyId, newCaption, resolvedOwnerId)
+                    if (ok) {
+                        activeStory = activeStory?.copy(caption = newCaption)
+                    }
+                    ok
+                },
+                onDelete = if (isOwnStory) {
+                    {
+                        activeStory = null
+                        onDeleteStory(story.storyId)
+                    }
+                } else null
+            )
+        }
+    }
+
+    if (showNewStoryCapture) {
+        FluxNewStoryCaptureDialog(
+            onDismiss = { showNewStoryCapture = false },
+            onPickPhotoOrVideo = {
+                showNewStoryCapture = false
+                storyMediaLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                )
+            },
+            onTextStoryRendered = { renderedPath ->
+                showNewStoryCapture = false
+                storyEditorInput = InAppMediaInput.PhotoGallery(
+                    paths = listOf(renderedPath),
+                    initialIndex = 0,
+                    startInEditor = true,
+                    isStoryMode = true
+                )
+            }
         )
     }
 

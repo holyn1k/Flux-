@@ -1007,25 +1007,26 @@ private struct FluxFloatingPillTabBar: View {
             ? .primary
             : (dark ? Color(red: 0.58, green: 0.64, blue: 0.74) : Color.secondary)
         let outerFill: Color = isNew
-            ? FluxDesignHelper.tonalSurface(primary: palette.primary, dark: dark, level: 1)
+            ? FluxDesignHelper.tonalSurface(primary: palette.primary, dark: dark, level: 2).opacity(0.90)
             : (dark ? Color(red: 0.085, green: 0.115, blue: 0.165).opacity(0.92) : Color(.systemBackground).opacity(0.88))
         let outerStroke: Color = isNew
             ? Color.clear
             : (dark ? Color.white.opacity(0.20) : Color.black.opacity(0.10))
         let activePillFill: Color = isNew
-            ? palette.primary
+            ? palette.primary.opacity(dark ? 0.30 : 0.18)
             : (dark ? Color(red: 0.25, green: 0.39, blue: 0.49).opacity(0.62) : palette.primary.opacity(0.16))
         let activePillStroke: Color = isNew
             ? Color.clear
             : (dark ? Color.white.opacity(0.32) : palette.primary.opacity(0.40))
+        let resolvedActiveColor: Color = isNew ? palette.primary : activeColor
 
-        HStack(spacing: isNew ? 6 : 4) {
+        HStack(spacing: isNew ? 4 : 4) {
             pillTabItem(
                 index: 0,
                 title: "Чаты",
-                icon: "bubble.left.fill",
+                icon: "bubble.left.and.bubble.right.fill",
                 badge: totalUnread,
-                activeColor: activeColor,
+                activeColor: resolvedActiveColor,
                 inactiveColor: inactiveColor,
                 activePillFill: activePillFill,
                 activePillStroke: activePillStroke,
@@ -1034,10 +1035,10 @@ private struct FluxFloatingPillTabBar: View {
             )
             pillTabItem(
                 index: 1,
-                title: "Контакты",
-                icon: "person.2.fill",
+                title: strings.callsHistoryTitle,
+                icon: "phone.fill",
                 badge: 0,
-                activeColor: activeColor,
+                activeColor: resolvedActiveColor,
                 inactiveColor: inactiveColor,
                 activePillFill: activePillFill,
                 activePillStroke: activePillStroke,
@@ -1046,10 +1047,22 @@ private struct FluxFloatingPillTabBar: View {
             )
             pillTabItem(
                 index: 2,
+                title: "Контакты",
+                icon: "person.2.fill",
+                badge: 0,
+                activeColor: resolvedActiveColor,
+                inactiveColor: inactiveColor,
+                activePillFill: activePillFill,
+                activePillStroke: activePillStroke,
+                isDark: dark,
+                isNew: isNew
+            )
+            pillTabItem(
+                index: 3,
                 title: strings.settings,
                 icon: "gearshape.fill",
                 badge: 0,
-                activeColor: activeColor,
+                activeColor: resolvedActiveColor,
                 inactiveColor: inactiveColor,
                 activePillFill: activePillFill,
                 activePillStroke: activePillStroke,
@@ -1058,11 +1071,12 @@ private struct FluxFloatingPillTabBar: View {
             )
         }
         .padding(isNew ? 6 : 5)
-        .frame(height: isNew ? 68 : nil)
+        .frame(height: isNew ? 64 : nil)
         .background {
             if isNew {
                 Capsule(style: .continuous)
-                    .fill(outerFill)
+                    .fill(.ultraThinMaterial)
+                    .overlay(Capsule(style: .continuous).fill(outerFill))
             } else {
                 Capsule(style: .continuous)
                     .fill(.ultraThinMaterial)
@@ -1070,8 +1084,8 @@ private struct FluxFloatingPillTabBar: View {
                     .overlay(Capsule(style: .continuous).strokeBorder(outerStroke, lineWidth: 1))
             }
         }
-        .shadow(color: Color.black.opacity(dark ? 0.36 : 0.14), radius: isNew ? 12 : 16, x: 0, y: 5)
-        .padding(.horizontal, isNew ? 20 : 16)
+        .shadow(color: Color.black.opacity(dark ? 0.34 : 0.12), radius: isNew ? 10 : 16, x: 0, y: 4)
+        .padding(.horizontal, isNew ? 16 : 16)
         .padding(.top, 4)
         .padding(.bottom, 6)
     }
@@ -1091,19 +1105,19 @@ private struct FluxFloatingPillTabBar: View {
     ) -> some View {
         let isSelected = selectedTab == index
         Button {
-            withAnimation(.spring(response: 0.32, dampingFraction: 0.80)) {
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
                 selectedTab = index
             }
         } label: {
             if isNew {
-                HStack(spacing: 6) {
+                VStack(spacing: 2) {
                     ZStack(alignment: .topTrailing) {
                         Image(systemName: icon)
-                            .font(.system(size: isSelected ? 18 : 20, weight: .semibold))
+                            .font(.system(size: 19, weight: .semibold))
                             .foregroundStyle(isSelected ? activeColor : inactiveColor)
                             .frame(width: 24, height: 22)
 
-                        if badge > 0 && !isSelected {
+                        if badge > 0 {
                             Text(badge > 99 ? "99+" : "\(badge)")
                                 .font(.system(size: 9, weight: .bold, design: .rounded))
                                 .foregroundStyle(FluxDesignHelper.onPrimary(dark: isDark))
@@ -1113,17 +1127,13 @@ private struct FluxFloatingPillTabBar: View {
                                 .offset(x: 9, y: -6)
                         }
                     }
-                    if isSelected {
-                        Text(title)
-                            .font(.system(size: 13.5, weight: .bold))
-                            .foregroundStyle(activeColor)
-                            .lineLimit(1)
-                            .transition(.opacity.combined(with: .scale(scale: 0.85)))
-                    }
+                    Text(title)
+                        .font(.system(size: 10.5, weight: isSelected ? .bold : .medium))
+                        .foregroundStyle(isSelected ? activeColor : inactiveColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
-                .padding(.horizontal, isSelected ? 16 : 0)
-                .frame(maxWidth: isSelected ? .infinity : 68, maxHeight: .infinity)
-                .layoutPriority(isSelected ? 1 : 0)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background {
                     if isSelected {
                         Capsule(style: .continuous)
@@ -1250,15 +1260,17 @@ private struct MainShellScreen: View {
                     }
                     .tabViewStyle(.page(indexDisplayMode: .never))
                 } else if bottomBarVariant == "pill" {
-                    // Floating pill bottom bar (3 tabs: Чаты, Контакты, Настройки)
+                    // Floating pill bottom bar (4 tabs: Чаты, Звонки, Контакты, Настройки — matching SlidingPillNav)
                     Group {
                         switch pillTab {
                         case 1:
+                            CallsHistoryTabView(strings: strings, palette: palette)
+                        case 2:
                             ContactsTabView(strings: strings, palette: palette) { chat in
                                 pillTab = 0
                                 navPath.append(chat)
                             }
-                        case 2:
+                        case 3:
                             SettingsScreen(strings: strings, palette: palette) { chat in
                                 pillTab = 0
                                 navPath.append(chat)
@@ -1268,8 +1280,8 @@ private struct MainShellScreen: View {
                                 strings: strings,
                                 palette: palette,
                                 animSpeed: animSpeed,
-                                showCallsAction: true,
-                                onOpenCalls: { showRailCallsSheet = true }
+                                showCallsAction: false,
+                                onOpenCalls: { pillTab = 1 }
                             ) { chat, msgId in
                                 maxClient.pendingJumpMessageId = msgId
                                 navPath.append(chat)
@@ -2699,6 +2711,7 @@ private struct SettingsScreen: View {
     @State private var avatarPickerItem: PhotosPickerItem? = nil
     @State private var isUploadingAvatar = false
     @State private var showProfileQrAlert = false
+    @State private var customizationExpanded = false
 
     var body: some View {
         let isNewDesign = FluxDesignHelper.isNewDesign(chatDesignStyle)
@@ -2722,17 +2735,99 @@ private struct SettingsScreen: View {
 
                     Divider().padding(.leading, 56)
 
-                    NavigationLink {
-                        FluxAppearanceSettingsView(strings: strings, palette: palette)
-                    } label: {
-                        settingsNavRow(
-                            icon: "paintbrush.fill",
-                            colors: [Color(red: 0.32, green: 0.56, blue: 0.98), Color(red: 0.54, green: 0.36, blue: 0.98)],
-                            title: strings.appearance,
-                            subtitle: "Темы, цвета, шрифт, обои, пузыри"
-                        )
+                    if isNewDesign {
+                        Button {
+                            withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                                customizationExpanded.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 14) {
+                                Image(systemName: "paintbrush.fill")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 34, height: 34)
+                                    .background(
+                                        LinearGradient(
+                                            colors: [Color(red: 0.32, green: 0.56, blue: 0.98), Color(red: 0.54, green: 0.36, blue: 0.98)],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        ),
+                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    )
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(strings.appearance)
+                                        .font(.body.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                    Text("Тема, дизайн, обои, пузыри, текст")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.down")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .rotationEffect(.degrees(customizationExpanded ? 180 : 0))
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if customizationExpanded {
+                            VStack(spacing: 0) {
+                                ForEach([
+                                    ("paintpalette.fill", "Тема и цвета", "Палитра, акцент, светлая/тёмная"),
+                                    ("rectangle.3.group.fill", "Дизайн интерфейса", "Новый (основной) или Старый"),
+                                    ("photo.on.rectangle.angled", "Обои и пузыри чата", "Фон, скругление, компактность"),
+                                    ("textformat.size", "Текст и анимации", "Масштаб шрифта и скорость")
+                                ], id: \.1) { item in
+                                    Divider().padding(.leading, 64)
+                                    NavigationLink {
+                                        FluxAppearanceSettingsView(strings: strings, palette: palette)
+                                    } label: {
+                                        HStack(spacing: 12) {
+                                            Image(systemName: item.0)
+                                                .font(.system(size: 14, weight: .semibold))
+                                                .foregroundStyle(palette.primary)
+                                                .frame(width: 28, height: 28)
+                                                .background(palette.primary.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                            VStack(alignment: .leading, spacing: 1) {
+                                                Text(item.1)
+                                                    .font(.subheadline.weight(.medium))
+                                                    .foregroundStyle(.primary)
+                                                Text(item.2)
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            Spacer()
+                                            Image(systemName: "chevron.right")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(.tertiary)
+                                        }
+                                        .padding(.leading, 24)
+                                        .padding(.trailing, 14)
+                                        .padding(.vertical, 8)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                        }
+                    } else {
+                        NavigationLink {
+                            FluxAppearanceSettingsView(strings: strings, palette: palette)
+                        } label: {
+                            settingsNavRow(
+                                icon: "paintbrush.fill",
+                                colors: [Color(red: 0.32, green: 0.56, blue: 0.98), Color(red: 0.54, green: 0.36, blue: 0.98)],
+                                title: strings.appearance,
+                                subtitle: "Темы, цвета, шрифт, обои, пузыри"
+                            )
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
 
                     Divider().padding(.leading, 56)
 

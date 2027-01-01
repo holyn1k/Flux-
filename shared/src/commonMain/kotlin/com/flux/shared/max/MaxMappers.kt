@@ -957,6 +957,9 @@ object MaxMappers {
                 ?: attrs?.longOrNull("userId")
                 ?: obj.longOrNull("userId")
             val mentionChatId = attrs?.longOrNull("chatId") ?: obj.longOrNull("chatId")
+            val animojiLottieUrl = attrs?.str("animojiLottieUrl")
+                ?: obj.str("animojiLottieUrl")
+                ?: ""
             val rawUrl = attrs?.str("url")
                 ?: attrs?.str("href")
                 ?: attrs?.str("link")
@@ -965,6 +968,7 @@ object MaxMappers {
                 ?: obj.str("link")
                 ?: ""
             val kind = when (typeStr) {
+                "ANIMOJI" -> MaxTextEntityKind.ANIMOJI
                 "STRONG", "BOLD", "HEADING" -> MaxTextEntityKind.BOLD
                 "EMPHASIS", "EMPHASIZED", "ITALIC", "QUOTE", "BLOCKQUOTE" -> MaxTextEntityKind.ITALIC
                 "UNDERLINE", "UNDERLINED" -> MaxTextEntityKind.UNDERLINE
@@ -985,11 +989,15 @@ object MaxMappers {
                     5 -> MaxTextEntityKind.URL
                     6 -> MaxTextEntityKind.STRIKETHROUGH
                     7 -> MaxTextEntityKind.UNDERLINE
+                    10 -> MaxTextEntityKind.ANIMOJI
                     11 -> MaxTextEntityKind.SPOILER
-                    else -> if (rawUrl.isNotBlank()) MaxTextEntityKind.URL else return@mapNotNull null
+                    else -> if (animojiLottieUrl.isNotBlank()) MaxTextEntityKind.ANIMOJI
+                    else if (rawUrl.isNotBlank()) MaxTextEntityKind.URL
+                    else return@mapNotNull null
                 }
             }
             val resolvedUrl = when {
+                kind == MaxTextEntityKind.ANIMOJI -> animojiLottieUrl.ifBlank { rawUrl }.trim()
                 rawUrl.isNotBlank() -> rawUrl.trim()
                 (kind == MaxTextEntityKind.MENTION || kind == MaxTextEntityKind.URL) && entityId != null && entityId > 0L -> "https://max.ru/u/$entityId"
                 kind == MaxTextEntityKind.URL && mentionChatId != null && mentionChatId != 0L -> "https://max.ru/chat/$mentionChatId"
@@ -1012,6 +1020,24 @@ object MaxMappers {
                 val from = e.offset.coerceIn(0, textLength)
                 val len = e.length.coerceAtMost(textLength - from)
                 if (len <= 0) continue
+                if (e.kind == MaxTextEntityKind.ANIMOJI) {
+                    add(
+                        buildJsonObject {
+                            put("type", JsonPrimitive("ANIMOJI"))
+                            put("from", JsonPrimitive(from))
+                            put("length", JsonPrimitive(len))
+                            if (e.entityId > 0L) {
+                                put("entityId", JsonPrimitive(e.entityId))
+                            }
+                            if (e.url.isNotBlank()) {
+                                put("attributes", buildJsonObject {
+                                    put("animojiLottieUrl", JsonPrimitive(e.url))
+                                })
+                            }
+                        }
+                    )
+                    continue
+                }
                 if (e.kind == MaxTextEntityKind.MENTION && e.entityId > 0L) {
                     add(
                         buildJsonObject {
@@ -1031,6 +1057,7 @@ object MaxMappers {
                     MaxTextEntityKind.CODE -> "MONOSPACED"
                     MaxTextEntityKind.SPOILER -> "SPOILER"
                     MaxTextEntityKind.URL, MaxTextEntityKind.MENTION -> "LINK"
+                    MaxTextEntityKind.ANIMOJI -> "ANIMOJI"
                 }
                 add(
                     buildJsonObject {

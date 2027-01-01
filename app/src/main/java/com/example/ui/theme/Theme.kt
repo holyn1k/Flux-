@@ -149,6 +149,7 @@ fun FluxTheme(
         ThemeMode.DARK -> true
     }
 
+    val context = androidx.compose.ui.platform.LocalContext.current
     val isNewDesign = visualConfig.isNewDesign
     val isExpressive = visualConfig.material3Expressive || accentPreset == FluxAccentPreset.M3_EXPRESSIVE
     val customPrimary = if (visualConfig.customColorsEnabled) {
@@ -156,18 +157,28 @@ fun FluxTheme(
     } else null
 
     val useOriginalPeriwinkleDefault = isNewDesign && customPrimary == null && accentPreset == FluxAccentPreset.FLUX_PASTEL
-    val effectivePrimary = customPrimary ?: when {
+    val dynamicScheme = remember(context, darkTheme, useOriginalPeriwinkleDefault) {
+        if (useOriginalPeriwinkleDefault && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            runCatching {
+                if (darkTheme) androidx.compose.material3.dynamicDarkColorScheme(context)
+                else androidx.compose.material3.dynamicLightColorScheme(context)
+            }.getOrNull()
+        } else null
+    }
+    val effectivePrimary = customPrimary ?: dynamicScheme?.primary ?: when {
         useOriginalPeriwinkleDefault && darkTheme -> Color(0xFFC1C4FF)
         useOriginalPeriwinkleDefault && !darkTheme -> Color(0xFF5256A9)
         darkTheme -> accentPreset.primaryDark
         else -> accentPreset.primaryLight
     }
     val effectiveOnPrimary = when {
+        dynamicScheme != null -> dynamicScheme.onPrimary
         useOriginalPeriwinkleDefault && darkTheme -> Color(0xFF232559)
         useOriginalPeriwinkleDefault && !darkTheme -> Color(0xFFFFFFFF)
         else -> contrastingTextFor(effectivePrimary)
     }
     val effectivePrimaryContainer = when {
+        dynamicScheme != null -> dynamicScheme.primaryContainer
         useOriginalPeriwinkleDefault && darkTheme -> Color(0xFF3A3D73)
         useOriginalPeriwinkleDefault && !darkTheme -> Color(0xFFE1E0FF)
         isNewDesign && darkTheme -> effectivePrimary.blendOver(Color(0xFF12121C), 0.30f)
@@ -177,6 +188,7 @@ fun FluxTheme(
         else -> effectivePrimary.copy(alpha = 0.14f)
     }
     val effectiveOnPrimaryContainer = when {
+        dynamicScheme != null -> dynamicScheme.onPrimaryContainer
         useOriginalPeriwinkleDefault && darkTheme -> Color(0xFFE1E0FF)
         useOriginalPeriwinkleDefault && !darkTheme -> Color(0xFF0E1159)
         isNewDesign && darkTheme -> effectivePrimary.blendOver(Color(0xFFFFFFFF), 0.24f)

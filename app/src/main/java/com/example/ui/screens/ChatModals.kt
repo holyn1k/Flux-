@@ -496,6 +496,14 @@ fun CreatePollDialog(
     onDismiss: () -> Unit,
     onCreatePoll: (question: String, options: List<String>, isAnonymous: Boolean, allowMultiple: Boolean) -> Unit
 ) {
+    if (com.example.ui.theme.LocalFluxVisualConfig.current.isNewDesign) {
+        FluxNewPollCreateSheet(
+            strings = strings,
+            onDismiss = onDismiss,
+            onCreatePoll = onCreatePoll
+        )
+        return
+    }
     var question by remember { mutableStateOf("") }
     val options = remember { mutableStateListOf("", "") }
     var isAnonymous by remember { mutableStateOf(true) }

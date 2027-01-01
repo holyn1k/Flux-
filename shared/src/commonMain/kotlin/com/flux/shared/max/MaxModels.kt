@@ -141,7 +141,8 @@ enum class MaxTextEntityKind {
     CODE,
     SPOILER,
     URL,
-    MENTION
+    MENTION,
+    ANIMOJI
 }
 
 @Serializable
@@ -291,7 +292,9 @@ data class MaxSticker(
     val width: Int = 512,
     val height: Int = 512,
     val lottieUrl: String? = null,
-    val isAnimated: Boolean = false
+    val isAnimated: Boolean = false,
+    val iconUrl: String? = null,
+    val lottiePlayUrl: String? = null
 )
 
 @Serializable

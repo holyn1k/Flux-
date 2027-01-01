@@ -1,0 +1,1014 @@
+package com.example.ui.screens
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
+import android.graphics.Typeface
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.data.StoryContentUi
+import com.example.data.StoryStatusUi
+import com.example.ui.components.FluxAvatar
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import kotlin.math.PI
+
+private val StoryAvatarSize = 62.dp
+private val StoryInnerAvatarSize = 52.dp
+private val StoryCellGap = 12.dp
+private val StoriesRowPadding = 14.dp
+
+/**
+ * Exact 1-to-1 segmented circular story ring matching original StoryRing.kt:
+ * 2.5.dp rounded-cap arcs with 5.dp gap, starting at 270 degrees, unseen in primary, seen in outlineVariant.
+ */
+fun Modifier.fluxStoryRing(
+    stories: List<StoryStatusUi>,
+    unreadColor: Color,
+    readColor: Color,
+    strokeWidth: Dp = 2.5.dp,
+    gapDp: Dp = 5.dp
+): Modifier = drawWithCache {
+    val strokePx = strokeWidth.toPx()
+    val inset = strokePx / 2f
+    val diameter = size.minDimension - strokePx
+    val topLeft = Offset(inset, inset)
+    val arcSize = Size(diameter, diameter)
+    val style = Stroke(width = strokePx, cap = StrokeCap.Round)
+    val count = stories.size.coerceAtLeast(1)
+    val radius = (diameter / 2f).coerceAtLeast(1f)
+    val gapDeg = ((gapDp.toPx() / radius) * (180.0 / PI)).toFloat().coerceIn(4f, 24f)
+
+    onDrawBehind {
+        if (count == 1) {
+            val unread = !stories.first().isViewed
+            drawArc(
+                color = if (unread) unreadColor else readColor,
+                startAngle = 270f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = style
+            )
+        } else {
+            val step = 360f / count
+            val sweep = (step - gapDeg).coerceAtLeast(4f)
+            stories.forEachIndexed { idx, st ->
+                drawArc(
+                    color = if (!st.isViewed) unreadColor else readColor,
+                    startAngle = 270f + idx * step + gapDeg / 2f,
+                    sweepAngle = sweep,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = style
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun FluxNewStoriesRow(
+    storyStatuses: List<StoryStatusUi>,
+    currentUserId: Long,
+    currentUserName: String,
+    currentUserAvatarPath: String?,
+    nestedScrollLock: NestedScrollConnection,
+    onAddStoryClick: () -> Unit,
+    onOpenStory: (StoryStatusUi) -> Unit,
+    onOpenChat: (Long) -> Unit,
+    onRefreshStories: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+
+    val ownStories = remember(storyStatuses, currentUserId) {
+        storyStatuses.filter {
+            it.senderChatId == 0L || (currentUserId > 0L && (it.authorId == currentUserId || it.senderChatId == currentUserId))
+        }.sortedBy { it.date }
+    }
+    val otherGroups = remember(storyStatuses, currentUserId) {
+        storyStatuses
+            .filterNot {
+                it.senderChatId == 0L || (currentUserId > 0L && (it.authorId == currentUserId || it.senderChatId == currentUserId))
+            }
+            .groupBy { it.normalizedAuthorKey() }
+            .values
+            .map { list ->
+                val ordered = list.sortedBy { it.date }
+                val first = ordered.first()
+                AuthorStoryGroup(
+                    key = first.normalizedAuthorKey(),
+                    authorId = first.authorId,
+                    senderChatId = first.senderChatId,
+                    senderName = first.senderName,
+                    senderAvatarPath = ordered.firstNotNullOfOrNull { it.senderAvatarPath?.takeIf { p -> p.isNotBlank() } },
+                    stories = ordered
+                )
+            }
+            .sortedByDescending { it.hasUnseen }
+    }
+
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = StoriesRowPadding, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(StoryCellGap),
+        modifier = Modifier
+            .fillMaxWidth()
+            .nestedScroll(nestedScrollLock)
+            .testTag("new_stories_row")
+    ) {
+        // Own story cell with 24.dp MaterialTheme.shapes.small '+' badge
+        item(key = "own_story_cell") {
+            val hasOwn = ownStories.isNotEmpty()
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .width(68.dp)
+                    .combinedClickable(
+                        onClick = {
+                            if (hasOwn) onOpenStory(ownStories.firstOrNull { !it.isViewed } ?: ownStories.first())
+                            else onAddStoryClick()
+                        },
+                        onLongClick = onAddStoryClick
+                    )
+                    .testTag("add_my_story_button")
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(StoryAvatarSize)
+                        .then(
+                            if (hasOwn) {
+                                Modifier.fluxStoryRing(
+                                    stories = ownStories,
+                                    unreadColor = cs.primary,
+                                    readColor = cs.outlineVariant
+                                )
+                            } else Modifier
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    FluxAvatar(
+                        title = currentUserName.ifBlank { "Я" },
+                        localPath = currentUserAvatarPath,
+                        size = StoryInnerAvatarSize
+                    )
+                    // 24.dp rounded-square MaterialTheme.shapes.small '+' badge at BottomEnd
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(24.dp)
+                            .clip(MaterialTheme.shapes.small)
+                            .background(cs.primary)
+                            .border(2.dp, cs.surface, MaterialTheme.shapes.small)
+                            .clickable(onClick = onAddStoryClick),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "Добавить историю",
+                            tint = cs.onPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = if (hasOwn) "Моя история" else "Добавить",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (hasOwn) FontWeight.Medium else FontWeight.SemiBold,
+                    color = if (hasOwn) cs.onSurface else cs.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        items(otherGroups, key = { it.key }) { group ->
+            var menuExpanded by remember { mutableStateOf(false) }
+            val latest = group.stories.last()
+            val thumb = group.senderAvatarPath ?: when (val c = latest.content) {
+                is StoryContentUi.Photo -> c.localPath?.takeIf { File(it).exists() } ?: c.remoteUrl
+                is StoryContentUi.Video -> group.senderAvatarPath
+            }
+            val hasUnread = group.hasUnseen
+
+            Box {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .width(68.dp)
+                        .combinedClickable(
+                            onClick = {
+                                val startStory = group.stories.firstOrNull { !it.isViewed } ?: group.stories.first()
+                                onOpenStory(startStory)
+                            },
+                            onLongClick = { menuExpanded = true }
+                        )
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(StoryAvatarSize)
+                            .fluxStoryRing(
+                                stories = group.stories,
+                                unreadColor = cs.primary,
+                                readColor = cs.outlineVariant
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        FluxAvatar(
+                            title = group.senderName,
+                            localPath = thumb,
+                            size = StoryInnerAvatarSize
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = group.senderName.substringBefore(" "),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (hasUnread) FontWeight.Medium else FontWeight.Normal,
+                        color = if (hasUnread) cs.onSurface else cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
+                    if (group.senderChatId != 0L) {
+                        DropdownMenuItem(
+                            text = { Text("Написать сообщение") },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenChat(group.senderChatId)
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Обновить истории") },
+                        onClick = {
+                            menuExpanded = false
+                            onRefreshStories()
+                        }
+                    )
+                }
+            }
+        }
+
+        // Subtle refresh circle at end of stories strip
+        item(key = "refresh_stories_cell") {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .width(60.dp)
+                    .clickable(onClick = onRefreshStories)
+                    .testTag("refresh_stories_button")
+            ) {
+                Box(
+                    modifier = Modifier.size(StoryAvatarSize),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = cs.surfaceContainerHigh,
+                        modifier = Modifier.size(StoryInnerAvatarSize)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Обновить истории",
+                                tint = cs.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Обновить",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Compact folded 3-avatar story stack for scrolled top header (matches StoriesFold.kt).
+ */
+@Composable
+fun FluxNewFoldedStoriesStack(
+    storyStatuses: List<StoryStatusUi>,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val cs = MaterialTheme.colorScheme
+    val topGroups = remember(storyStatuses) {
+        storyStatuses
+            .groupBy { it.normalizedAuthorKey() }
+            .values
+            .map { it.sortedBy { s -> s.date } }
+            .sortedByDescending { list -> list.any { !it.isViewed } }
+            .take(3)
+    }
+    if (topGroups.isEmpty()) return
+
+    val widthDp = 30.dp + 18.dp * (topGroups.size - 1)
+    Box(
+        modifier = modifier
+            .width(widthDp)
+            .height(32.dp)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        topGroups.forEachIndexed { idx, list ->
+            val first = list.first()
+            Box(
+                modifier = Modifier
+                    .offset(x = (idx * 18).dp)
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(cs.surface)
+                    .fluxStoryRing(
+                        stories = list,
+                        unreadColor = cs.primary,
+                        readColor = cs.outlineVariant,
+                        strokeWidth = 1.8.dp,
+                        gapDp = 3.dp
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                FluxAvatar(
+                    title = first.senderName,
+                    localPath = first.senderAvatarPath,
+                    size = 24.dp
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Exact 1-to-1 dark StoryPublishSheet.kt:
+ * Privacy radios (Everyone / Contacts) + expandable Duration picker (6/12/24/48h) + Publish button.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FluxNewStoryPublishSheet(
+    initialCaption: String = "",
+    isPublishing: Boolean = false,
+    onDismiss: () -> Unit,
+    onPublish: (caption: String, audience: String, lifetimeHours: Int) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var caption by remember(initialCaption) { mutableStateOf(initialCaption) }
+    var audience by remember { mutableStateOf("everyone") } // "everyone" | "contacts"
+    var lifetimeHours by remember { mutableIntStateOf(24) }
+    var durationExpanded by remember { mutableStateOf(false) }
+    val chevronAngle by animateFloatAsState(
+        targetValue = if (durationExpanded) 180f else 0f,
+        animationSpec = tween(180),
+        label = "duration_chevron"
+    )
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = Color(0xFF1A1B20),
+        contentColor = Color.White,
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp, bottom = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 38.dp, height = 4.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.3f))
+                )
+            }
+        },
+        contentWindowInsets = { WindowInsets(0) }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Поделиться историей",
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Закрыть", tint = Color.White.copy(alpha = 0.72f))
+                }
+            }
+
+            // Optional caption input pill
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (caption.isEmpty()) {
+                    Text("Добавить подпись…", color = Color.White.copy(alpha = 0.5f), fontSize = 15.sp)
+                }
+                BasicTextField(
+                    value = caption,
+                    onValueChange = { caption = it },
+                    textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
+                    cursorBrush = SolidColor(cs.primary),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Text(
+                text = "Кто может видеть историю",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color.White.copy(alpha = 0.62f)
+            )
+
+            // Audience Option 1: Everyone
+            StoryAudienceRow(
+                icon = Icons.Rounded.Public,
+                iconBg = cs.primaryContainer,
+                iconTint = cs.onPrimaryContainer,
+                title = "Все",
+                subtitle = "Любой пользователь",
+                selected = audience == "everyone",
+                onClick = { audience = "everyone" }
+            )
+
+            // Audience Option 2: Contacts
+            StoryAudienceRow(
+                icon = Icons.Rounded.Group,
+                iconBg = cs.tertiaryContainer,
+                iconTint = cs.onTertiaryContainer,
+                title = "Контакты",
+                subtitle = "Только ваши контакты",
+                selected = audience == "contacts",
+                onClick = { audience = "contacts" }
+            )
+
+            HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
+
+            // Expandable Duration Row (6 / 12 / 24 / 48 hours)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { durationExpanded = !durationExpanded }
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.White.copy(alpha = 0.1f),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Schedule, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Срок публикации", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text("Исчезнет через $lifetimeHours ч", color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp)
+                }
+                Icon(
+                    imageVector = Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.7f),
+                    modifier = Modifier.rotate(chevronAngle)
+                )
+            }
+
+            AnimatedVisibility(visible = durationExpanded) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(6, 12, 24, 48).forEach { hrs ->
+                        val active = lifetimeHours == hrs
+                        Surface(
+                            onClick = { lifetimeHours = hrs },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (active) cs.primary else Color.White.copy(alpha = 0.08f),
+                            modifier = Modifier.weight(1f).height(42.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "$hrs ч",
+                                    color = if (active) cs.onPrimary else Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Button(
+                onClick = { onPublish(caption.trim(), audience, lifetimeHours) },
+                enabled = !isPublishing,
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("story_publish_confirm_btn")
+            ) {
+                if (isPublishing) {
+                    CircularProgressIndicator(color = cs.onPrimary, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                } else {
+                    Text("Опубликовать", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun StoryAudienceRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconBg: Color,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Surface(shape = CircleShape, color = iconBg, modifier = Modifier.size(40.dp)) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(21.dp))
+            }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp)
+        }
+        RadioButton(selected = selected, onClick = onClick)
+    }
+}
+
+private val StoryTextGradients = listOf(
+    listOf(Color(0xFF4F46E5), Color(0xFF9333EA)),
+    listOf(Color(0xFF0EA5E9), Color(0xFF2563EB)),
+    listOf(Color(0xFFF97316), Color(0xFFEC4899)),
+    listOf(Color(0xFF10B981), Color(0xFF059669)),
+    listOf(Color(0xFF1E293B), Color(0xFF0F172A))
+)
+
+/**
+ * Exact 1-to-1 StoryCaptureScreen.kt dialog:
+ * Black background, 14.dp rounded viewfinder/text-story stage, top controls (X, palette/Aa),
+ * bottom row (48.dp rounded gallery thumb + 72.dp animated shutter + mode switch), and Фото / Видео / Текст tabs.
+ */
+@Composable
+fun FluxNewStoryCaptureDialog(
+    onDismiss: () -> Unit,
+    onPickPhotoOrVideo: () -> Unit,
+    onTextStoryRendered: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var captureMode by remember { mutableIntStateOf(0) } // 0 = Фото, 1 = Видео, 2 = Текст
+    var gradientIdx by remember { mutableIntStateOf(0) }
+    var storyText by remember { mutableStateOf("") }
+    var renderingText by remember { mutableStateOf(false) }
+
+    val gradient = StoryTextGradients[gradientIdx % StoryTextGradients.size]
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // 14.dp rounded stage
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(
+                        if (captureMode == 2) Brush.linearGradient(gradient)
+                        else Brush.verticalGradient(listOf(Color(0xFF181A22), Color(0xFF0E1016)))
+                    )
+            ) {
+                // Center stage content
+                if (captureMode == 2) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 28.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (storyText.isEmpty()) {
+                            Text(
+                                text = "Напишите историю…",
+                                color = Color.White.copy(alpha = 0.65f),
+                                fontSize = 28.sp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        BasicTextField(
+                            value = storyText,
+                            onValueChange = { storyText = it },
+                            textStyle = TextStyle(
+                                color = Color.White,
+                                fontSize = 28.sp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
+                            ),
+                            cursorBrush = SolidColor(Color.White),
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = 32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.1f),
+                            modifier = Modifier.size(72.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (captureMode == 1) Icons.Rounded.Videocam else Icons.Rounded.PhotoLibrary,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (captureMode == 1) "Выберите видео для истории" else "Выберите фото или создайте текст",
+                            color = Color.White,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "Нажмите на кнопку затвора или иконку галереи внизу",
+                            color = Color.White.copy(alpha = 0.62f),
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+
+                // Top Scrim Controls: Close | Palette (if text) + Aa Text toggle
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onDismiss) {
+                        Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.45f), modifier = Modifier.size(40.dp)) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Закрыть", tint = Color.White)
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (captureMode == 2) {
+                            IconButton(onClick = { gradientIdx = (gradientIdx + 1) % StoryTextGradients.size }) {
+                                Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.45f), modifier = Modifier.size(40.dp)) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Rounded.Palette, contentDescription = "Фон", tint = Color.White)
+                                    }
+                                }
+                            }
+                        }
+                        IconButton(onClick = { captureMode = if (captureMode == 2) 0 else 2 }) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (captureMode == 2) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.45f),
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.TextFields, contentDescription = "Текстовая история", tint = Color.White)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Bottom Overlay Shutter Row inside stage
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 22.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    // 48.dp rounded Gallery button
+                    Surface(
+                        onClick = onPickPhotoOrVideo,
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color.White.copy(alpha = 0.16f),
+                        border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("story_capture_gallery_btn")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.PhotoLibrary, contentDescription = "Галерея", tint = Color.White, modifier = Modifier.size(22.dp))
+                        }
+                    }
+
+                    // 72.dp Animated Shutter Button (white for photo, #FF454B red for video, check for text)
+                    Box(
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(CircleShape)
+                            .border(3.dp, Color.White, CircleShape)
+                            .clickable(enabled = !renderingText) {
+                                if (captureMode == 2 && storyText.isNotBlank()) {
+                                    renderingText = true
+                                    scope.launch {
+                                        val path = renderTextStoryBitmap(context, storyText.trim(), gradient)
+                                        renderingText = false
+                                        if (path != null) onTextStoryRendered(path)
+                                    }
+                                } else {
+                                    onPickPhotoOrVideo()
+                                }
+                            }
+                            .testTag("story_capture_shutter_btn"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val innerColor = when (captureMode) {
+                            1 -> Color(0xFFFF454B)
+                            2 -> MaterialTheme.colorScheme.primary
+                            else -> Color.White
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(CircleShape)
+                                .background(innerColor),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (renderingText) {
+                                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                            } else if (captureMode == 2) {
+                                Icon(Icons.Rounded.Check, contentDescription = "Далее", tint = Color.White, modifier = Modifier.size(28.dp))
+                            }
+                        }
+                    }
+
+                    // Right symmetry button (Text / Gradient quick toggle)
+                    Surface(
+                        onClick = {
+                            if (captureMode == 2) gradientIdx = (gradientIdx + 1) % StoryTextGradients.size
+                            else captureMode = 2
+                        },
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.14f),
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (captureMode == 2) Icons.Rounded.Palette else Icons.Rounded.TextFields,
+                                contentDescription = "Режим текста",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Bottom Mode Tabs: Фото | Видео | Текст
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 12.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf("Фото", "Видео", "Текст").forEachIndexed { idx, label ->
+                    val active = captureMode == idx
+                    Text(
+                        text = label,
+                        color = if (active) Color.White else Color.White.copy(alpha = 0.48f),
+                        fontSize = 14.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { captureMode = idx }
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+private suspend fun renderTextStoryBitmap(
+    context: Context,
+    text: String,
+    gradient: List<Color>
+): String? = withContext(Dispatchers.IO) {
+    runCatching {
+        val w = 1080
+        val h = 1920
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = AndroidCanvas(bmp)
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, w.toFloat(), h.toFloat(),
+                gradient.first().toArgb(), gradient.last().toArgb(),
+                Shader.TileMode.CLAMP
+            )
+        }
+        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bgPaint)
+
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textSize = 78f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val words = text.split(Regex("\\s+"))
+        val lines = mutableListOf<String>()
+        var current = StringBuilder()
+        for (word in words) {
+            val test = if (current.isEmpty()) word else "$current $word"
+            if (textPaint.measureText(test) <= w - 160f) {
+                current = StringBuilder(test)
+            } else {
+                if (current.isNotEmpty()) lines.add(current.toString())
+                current = StringBuilder(word)
+            }
+        }
+        if (current.isNotEmpty()) lines.add(current.toString())
+        val lineHeight = 100f
+        var y = h / 2f - (lines.size - 1) * lineHeight / 2f
+        lines.forEach { line ->
+            c.drawText(line, w / 2f, y, textPaint)
+            y += lineHeight
+        }
+
+        val outFile = File(context.cacheDir, "story_text_${System.currentTimeMillis()}.jpg")
+        FileOutputStream(outFile).use { fos -> bmp.compress(Bitmap.CompressFormat.JPEG, 92, fos) }
+        bmp.recycle()
+        outFile.absolutePath
+    }.getOrNull()
+}

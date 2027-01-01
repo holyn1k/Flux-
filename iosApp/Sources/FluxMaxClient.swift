@@ -131,6 +131,7 @@ enum FluxTextEntityKind: Hashable {
     case code
     case spoiler
     case url
+    case animoji
 }
 
 struct FluxTextEntityItem: Hashable {
@@ -138,6 +139,7 @@ struct FluxTextEntityItem: Hashable {
     let length: Int
     let kind: FluxTextEntityKind
     let url: String
+    var entityId: Int64 = 0
 }
 
 struct FluxMediaItem: Hashable, Identifiable {
@@ -166,6 +168,8 @@ struct FluxStickerItem: Identifiable, Hashable {
     let url: String?
     let setId: Int64
     var lottieUrl: String? = nil
+    var iconUrl: String? = nil
+    var lottiePlayUrl: String? = nil
     var isAnimated: Bool = false
 }
 
@@ -491,6 +495,7 @@ final class FluxMaxClient: ObservableObject {
     @Published var ghostReadEnabled: Bool = UserDefaults.standard.bool(forKey: "flux_ghost_read")
     @Published var hideTypingEnabled: Bool = UserDefaults.standard.bool(forKey: "flux_hide_typing")
     @Published var stickerSets: [FluxStickerSetItem] = []
+    @Published var animojiSets: [FluxStickerSetItem] = []
     @Published var searchResults: [FluxChatItem] = []
     @Published var messageSearchResults: [FluxMessageItem] = []
     @Published var pendingJumpMessageId: Int64? = nil
@@ -1591,13 +1596,14 @@ final class FluxMaxClient: ObservableObject {
             case .code: kKind = .code
             case .spoiler: kKind = .spoiler
             case .url: kKind = .url
+            case .animoji: kKind = .animoji
             }
             return MaxTextEntity(
                 offset: Int32(item.offset),
                 length: Int32(item.length),
                 kind: kKind,
                 url: item.url,
-                entityId: 0
+                entityId: item.entityId
             )
         }
     }
@@ -2483,6 +2489,49 @@ final class FluxMaxClient: ObservableObject {
         return nil
     }
 
+    var allServerAnimojis: [FluxStickerItem] {
+        var seen = Set<Int64>()
+        var result: [FluxStickerItem] = []
+        for set in animojiSets {
+            for item in set.stickers {
+                if item.id != 0 && !seen.insert(item.id).inserted { continue }
+                result.append(item)
+            }
+        }
+        return result
+    }
+
+    func lookupServerAnimoji(emoji: String, entityId: Int64 = 0) -> FluxStickerItem? {
+        if entityId != 0 {
+            for set in animojiSets {
+                if let match = set.stickers.first(where: { $0.id == entityId }) {
+                    return match
+                }
+            }
+        }
+        let target = FluxAnimojiCache.normalizeEmoji(emoji)
+        guard !target.isEmpty else { return nil }
+        for set in animojiSets {
+            if let match = set.stickers.first(where: { FluxAnimojiCache.normalizeEmoji($0.emoji) == target }) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    func loadAnimojiCatalog() async {
+        let sets: [MaxStickerSet] = await withCheckedContinuation { cont in
+            engine.fetchAnimojiCatalogAsync { list in
+                cont.resume(returning: list)
+            }
+        }
+        let mapped = sets.map(Self.mapStickerSet)
+        if !mapped.isEmpty {
+            animojiSets = mapped
+            FluxAnimojiCache.shared.update(from: mapped)
+        }
+    }
+
     func loadStickerSets() async {
         let sets: [MaxStickerSet] = await withCheckedContinuation { cont in
             engine.fetchStickerSetsAsync { list in
@@ -2490,6 +2539,9 @@ final class FluxMaxClient: ObservableObject {
             }
         }
         stickerSets = sets.map(Self.mapStickerSet)
+        if animojiSets.isEmpty {
+            await loadAnimojiCatalog()
+        }
     }
 
     func fetchStickerSetById(_ setId: Int64) async -> FluxStickerSetItem? {
@@ -3329,7 +3381,7 @@ final class FluxMaxClient: ObservableObject {
         FluxStickerSetItem(
             id: s.id,
             title: s.title,
-            iconUrl: s.stickers.first?.url ?? s.stickers.first?.lottieUrl,
+            iconUrl: s.stickers.first?.iconUrl ?? s.stickers.first?.url ?? s.stickers.first?.lottieUrl,
             stickers: s.stickers.map { st in
                 FluxStickerItem(
                     id: st.id,
@@ -3337,6 +3389,8 @@ final class FluxMaxClient: ObservableObject {
                     url: st.url,
                     setId: s.id,
                     lottieUrl: st.lottieUrl,
+                    iconUrl: st.iconUrl,
+                    lottiePlayUrl: st.lottiePlayUrl,
                     isAnimated: st.isAnimated
                 )
             },
@@ -3509,13 +3563,15 @@ final class FluxMaxClient: ObservableObject {
             case .code: kind = .code
             case .spoiler: kind = .spoiler
             case .url, .mention: kind = .url
+            case .animoji: kind = .animoji
             default: kind = .bold
             }
             return FluxTextEntityItem(
                 offset: Int(e.offset),
                 length: Int(e.length),
                 kind: kind,
-                url: e.url
+                url: e.url,
+                entityId: e.entityId
             )
         }
         let mappedEdits: [FluxMessageEditVersionItem] = m.editHistory.map { ev in

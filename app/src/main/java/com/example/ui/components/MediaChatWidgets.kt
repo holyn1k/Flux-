@@ -313,6 +313,7 @@ fun buildFormattedMessageAnnotatedString(
                         com.flux.shared.max.MaxTextEntityKind.SPOILER -> TextEntityKind.SPOILER
                         com.flux.shared.max.MaxTextEntityKind.URL -> TextEntityKind.URL
                         com.flux.shared.max.MaxTextEntityKind.MENTION -> TextEntityKind.MENTION
+                        com.flux.shared.max.MaxTextEntityKind.ANIMOJI -> TextEntityKind.ANIMOJI
                     },
                     url = e.url,
                     entityId = e.entityId
@@ -401,6 +402,15 @@ fun buildFormattedMessageAnnotatedString(
 
                 if (isSpoiler && !spoilerRevealed && hideSpoilerText) {
                     addStringAnnotation("SPOILER", "1", segStart, segEnd)
+                }
+                val animojiEntity = active.firstOrNull { it.kind == TextEntityKind.ANIMOJI }
+                if (animojiEntity != null) {
+                    addStringAnnotation(
+                        "ANIMOJI",
+                        "${animojiEntity.entityId}|${animojiEntity.url}",
+                        segStart,
+                        segEnd
+                    )
                 }
                 if (urlEntity != null) {
                     val targetUrl = urlEntity.url.ifBlank { text.substring(segStart, segEnd) }
@@ -519,6 +529,23 @@ fun RichFormattedMessageText(
         )
     }
 
+    val animojiEntitiesOnly = remember(text, entities) {
+        val animojis = entities.filter { it.kind == TextEntityKind.ANIMOJI }
+        if (animojis.isNotEmpty() && animojis.size <= 4) {
+            val stripped = buildString {
+                var cursor = 0
+                animojis.sortedBy { it.offset }.forEach { e ->
+                    val s = e.offset.coerceIn(0, text.length)
+                    val end = (e.offset + e.length).coerceIn(s, text.length)
+                    if (s > cursor) append(text.substring(cursor, s))
+                    cursor = maxOf(cursor, end)
+                }
+                if (cursor < text.length) append(text.substring(cursor))
+            }
+            if (stripped.isBlank()) animojis.sortedBy { it.offset } else null
+        } else null
+    }
+
     val jumboEmojis = remember(text, entities) {
         if (entities.isEmpty()) extractJumboEmojisOrNull(text) else null
     }
@@ -529,14 +556,48 @@ fun RichFormattedMessageText(
     val currentDoubleTap by rememberUpdatedState(onDoubleTap)
     val currentLongPress by rememberUpdatedState(onLongPress)
 
-    if (jumboEmojis != null) {
-        val jumboSize = when (jumboEmojis.size) {
-            1 -> 52.dp
-            2 -> 42.dp
-            else -> 34.dp
+    if (animojiEntitiesOnly != null) {
+        val jumboSize = when (animojiEntitiesOnly.size) {
+            1 -> 96.dp
+            2 -> 76.dp
+            3 -> 64.dp
+            else -> 56.dp
         }
         Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = modifier.pointerInput(text) {
+                detectTapGestures(
+                    onDoubleTap = { currentDoubleTap?.invoke() },
+                    onLongPress = { currentLongPress?.invoke() },
+                    onTap = { currentNonLinkTap?.invoke() }
+                )
+            }
+        ) {
+            animojiEntitiesOnly.forEach { entity ->
+                val s = entity.offset.coerceIn(0, text.length)
+                val end = (entity.offset + entity.length).coerceIn(s, text.length)
+                val glyph = text.substring(s, end).ifBlank { "✨" }
+                FluxAnimojiGlyph(
+                    emoji = glyph,
+                    size = jumboSize,
+                    mode = FluxAnimojiMode.Loop,
+                    explicitLottieUrl = entity.url.takeIf { it.isNotBlank() },
+                    entityId = entity.entityId
+                )
+            }
+        }
+        return
+    }
+
+    if (jumboEmojis != null) {
+        val jumboSize = when (jumboEmojis.size) {
+            1 -> 88.dp
+            2 -> 68.dp
+            else -> 56.dp
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
             modifier = modifier.pointerInput(text) {
                 detectTapGestures(
@@ -547,7 +608,11 @@ fun RichFormattedMessageText(
             }
         ) {
             jumboEmojis.forEach { emoji ->
-                AppleEmojiIcon(emoji = emoji, size = jumboSize)
+                FluxAnimojiGlyph(
+                    emoji = emoji,
+                    size = jumboSize,
+                    mode = FluxAnimojiMode.Loop
+                )
             }
         }
         return

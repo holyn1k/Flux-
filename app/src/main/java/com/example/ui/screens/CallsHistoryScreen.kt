@@ -68,7 +68,7 @@ import com.example.ui.components.FluxWallpaperBackground
 fun CallsHistoryScreen(
     strings: FluxStrings,
     callHistory: List<CallRecordUi>,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)? = null,
     onStartCall: (Long, Boolean) -> Unit,
     onClearHistory: () -> Unit,
     onCreateCallLink: (title: String, isVideo: Boolean) -> Unit = { _, _ -> },
@@ -96,27 +96,34 @@ fun CallsHistoryScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .statusBarsPadding()
-                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                            .padding(
+                                start = if (onBack != null) 8.dp else 20.dp,
+                                end = 8.dp,
+                                top = if (isNew) 14.dp else 10.dp,
+                                bottom = 8.dp
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(
-                                onClick = onBack,
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("calls_back_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = strings.close
-                                )
+                            if (onBack != null) {
+                                IconButton(
+                                    onClick = onBack,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("calls_back_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = strings.close
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(4.dp))
                             }
-                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = if (isNew) "Звонки" else strings.callsHistoryTitle,
                                 fontFamily = if (isNew) com.example.ui.theme.UnboundedFontFamily else null,
-                                fontSize = if (isNew) androidx.compose.ui.unit.TextUnit(22f, androidx.compose.ui.unit.TextUnitType.Sp) else androidx.compose.ui.unit.TextUnit.Unspecified,
+                                fontSize = if (isNew) androidx.compose.ui.unit.TextUnit(24f, androidx.compose.ui.unit.TextUnitType.Sp) else androidx.compose.ui.unit.TextUnit.Unspecified,
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold
                             )
