@@ -657,11 +657,17 @@ final class FluxMaxClient: ObservableObject {
                 let showPreview = defaults.object(forKey: "flux_notif_\(scopePrefix)_preview") as? Bool ?? true
                 let playSound = defaults.object(forKey: "flux_notif_\(scopePrefix)_sound") as? Bool ?? true
 
+                let hideLockScreen = defaults.object(forKey: "flux_hide_lockscreen_preview") as? Bool ?? true
                 lastNotifiedTimestampByChat[chat.id] = lastTs
                 changed = true
                 let content = UNMutableNotificationContent()
-                content.title = chat.title.isEmpty ? "flux" : chat.title
-                content.body = (!showPreview || chat.lastMessage.isEmpty) ? "Новое сообщение в MAX" : chat.lastMessage
+                if hideLockScreen {
+                    content.title = "flux"
+                    content.body = "Новое уведомление"
+                } else {
+                    content.title = chat.title.isEmpty ? "flux" : chat.title
+                    content.body = (!showPreview || chat.lastMessage.isEmpty) ? "Новое уведомление" : chat.lastMessage
+                }
                 content.sound = playSound ? .default : nil
                 content.categoryIdentifier = "FLUX_MESSAGE_CATEGORY"
                 content.userInfo = ["chatId": chat.id]
@@ -1168,12 +1174,18 @@ final class FluxMaxClient: ObservableObject {
             bodyText = formatted.isEmpty ? "Новое сообщение" : formatted
         }
 
+        let hideLockScreen = defaults.object(forKey: "flux_hide_lockscreen_preview") as? Bool ?? true
         let content = UNMutableNotificationContent()
-        content.title = chatTitle.isEmpty ? "flux" : chatTitle
-        if showPreview, let chat, (chat.isGroup || chat.isChannel), !msg.senderName.isEmpty {
-            content.subtitle = msg.senderName
+        if hideLockScreen {
+            content.title = "flux"
+            content.body = "Новое уведомление"
+        } else {
+            content.title = chatTitle.isEmpty ? "flux" : chatTitle
+            if showPreview, let chat, (chat.isGroup || chat.isChannel), !msg.senderName.isEmpty {
+                content.subtitle = msg.senderName
+            }
+            content.body = bodyText
         }
-        content.body = bodyText
         content.sound = playSound ? .default : nil
         content.categoryIdentifier = "FLUX_MESSAGE_CATEGORY"
         content.userInfo = ["chatId": msg.chatId]
@@ -1194,10 +1206,16 @@ final class FluxMaxClient: ObservableObject {
         let masterEnabled = defaults.object(forKey: "flux_notif_master") as? Bool ?? true
         let callsEnabled = defaults.object(forKey: "flux_notif_calls_enabled") as? Bool ?? true
         guard masterEnabled && callsEnabled else { return }
+        let hideLockScreen = defaults.object(forKey: "flux_hide_lockscreen_preview") as? Bool ?? true
 
         let content = UNMutableNotificationContent()
-        content.title = peerName.isEmpty ? "Входящий звонок MAX" : peerName
-        content.body = isVideo ? "Входящий видеозвонок MAX" : "Входящий аудиозвонок MAX"
+        if hideLockScreen {
+            content.title = "flux"
+            content.body = "Новое уведомление"
+        } else {
+            content.title = peerName.isEmpty ? "Входящий звонок MAX" : peerName
+            content.body = isVideo ? "Входящий видеозвонок MAX" : "Входящий аудиозвонок MAX"
+        }
         content.sound = .default
         if #available(iOS 15.0, *) {
             content.interruptionLevel = .timeSensitive

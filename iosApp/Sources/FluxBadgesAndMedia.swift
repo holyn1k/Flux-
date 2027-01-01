@@ -3,6 +3,7 @@ import UIKit
 import WebKit
 import ImageIO
 import AVKit
+import AVFoundation
 import PhotosUI
 import UniformTypeIdentifiers
 import FluxShared
@@ -815,11 +816,180 @@ struct FluxPickedMovieFile: Transferable {
     }
 }
 
+final class FluxStoryCameraController: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, AVCaptureFileOutputRecordingDelegate {
+    let session = AVCaptureSession()
+    private let photoOutput = AVCapturePhotoOutput()
+    private let movieOutput = AVCaptureMovieFileOutput()
+    private let sessionQueue = DispatchQueue(label: "ru.flux.story.camera")
+    private var currentPosition: AVCaptureDevice.Position = .back
+    private var photoCallback: ((Data?) -> Void)?
+    private var videoCallback: ((Data?) -> Void)?
+
+    @Published var isAuthorized = false
+    @Published var isRecording = false
+    @Published var isFront = false
+    @Published var torchOn = false
+    @Published var errorMessage: String? = nil
+
+    func start() {
+        let status = AVCaptureDevice.authorizationStatus(for: .video)
+        switch status {
+        case .authorized:
+            DispatchQueue.main.async { self.isAuthorized = true }
+            configureSession()
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                DispatchQueue.main.async { self?.isAuthorized = granted }
+                if granted { self?.configureSession() }
+            }
+        default:
+            DispatchQueue.main.async {
+                self.isAuthorized = false
+                self.errorMessage = "Разрешите доступ к камере в Настройках"
+            }
+        }
+    }
+
+    func stop() {
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            if self.movieOutput.isRecording { self.movieOutput.stopRecording() }
+            if self.session.isRunning { self.session.stopRunning() }
+        }
+    }
+
+    private func configureSession() {
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            self.session.beginConfiguration()
+            self.session.sessionPreset = .high
+            for input in self.session.inputs { self.session.removeInput(input) }
+            guard let videoDevice = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: self.currentPosition)
+                ?? AVCaptureDevice.default(for: .video),
+                  let videoInput = try? AVCaptureDeviceInput(device: videoDevice),
+                  self.session.canAddInput(videoInput) else {
+                self.session.commitConfiguration()
+                DispatchQueue.main.async { self.errorMessage = "Камера недоступна на этом устройстве" }
+                return
+            }
+            self.session.addInput(videoInput)
+            if let audioDevice = AVCaptureDevice.default(for: .audio),
+               let audioInput = try? AVCaptureDeviceInput(device: audioDevice),
+               self.session.canAddInput(audioInput) {
+                self.session.addInput(audioInput)
+            }
+            if !self.session.outputs.contains(self.photoOutput), self.session.canAddOutput(self.photoOutput) {
+                self.session.addOutput(self.photoOutput)
+            }
+            if !self.session.outputs.contains(self.movieOutput), self.session.canAddOutput(self.movieOutput) {
+                self.session.addOutput(self.movieOutput)
+            }
+            self.session.commitConfiguration()
+            if !self.session.isRunning {
+                self.session.startRunning()
+            }
+            DispatchQueue.main.async {
+                self.isFront = (self.currentPosition == .front)
+                self.errorMessage = nil
+            }
+        }
+    }
+
+    func flipCamera() {
+        currentPosition = (currentPosition == .back) ? .front : .back
+        configureSession()
+    }
+
+    func toggleTorch() {
+        sessionQueue.async { [weak self] in
+            guard let self,
+                  let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: self.currentPosition),
+                  device.hasTorch else { return }
+            try? device.lockForConfiguration()
+            let next = device.torchMode != .on
+            device.torchMode = next ? .on : .off
+            device.unlockForConfiguration()
+            DispatchQueue.main.async { self.torchOn = next }
+        }
+    }
+
+    func capturePhoto(completion: @escaping (Data?) -> Void) {
+        sessionQueue.async { [weak self] in
+            guard let self, self.session.isRunning else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            self.photoCallback = completion
+            let settings = AVCapturePhotoSettings()
+            self.photoOutput.capturePhoto(with: settings, delegate: self)
+        }
+    }
+
+    func toggleVideoRecording(completion: @escaping (Data?) -> Void) {
+        sessionQueue.async { [weak self] in
+            guard let self, self.session.isRunning else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            if self.movieOutput.isRecording {
+                self.movieOutput.stopRecording()
+            } else {
+                self.videoCallback = completion
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent("story_cam_\(Int(Date().timeIntervalSince1970)).mov")
+                try? FileManager.default.removeItem(at: url)
+                self.movieOutput.startRecording(to: url, recordingDelegate: self)
+                DispatchQueue.main.async { self.isRecording = true }
+            }
+        }
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        let data = photo.fileDataRepresentation()
+        let cb = photoCallback
+        photoCallback = nil
+        DispatchQueue.main.async { cb?(data) }
+    }
+
+    func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL, from connections: [AVCaptureConnection], error: Error?) {
+        let data = (error == nil) ? (try? Data(contentsOf: outputFileURL)) : nil
+        let cb = videoCallback
+        videoCallback = nil
+        DispatchQueue.main.async {
+            self.isRecording = false
+            cb?(data)
+        }
+    }
+}
+
+struct FluxStoryCameraPreviewView: UIViewRepresentable {
+    let session: AVCaptureSession
+
+    final class PreviewUIView: UIView {
+        override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
+        var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
+    }
+
+    func makeUIView(context: Context) -> PreviewUIView {
+        let view = PreviewUIView()
+        view.backgroundColor = .black
+        view.previewLayer.videoGravity = .resizeAspectFill
+        view.previewLayer.session = session
+        return view
+    }
+
+    func updateUIView(_ uiView: PreviewUIView, context: Context) {
+        if uiView.previewLayer.session !== session {
+            uiView.previewLayer.session = session
+        }
+    }
+}
+
 struct FluxStoryComposerSheet: View {
     @EnvironmentObject private var maxClient: FluxMaxClient
     @Environment(\.dismiss) private var dismiss
     let palette: FluxPalette
 
+    @StateObject private var camera = FluxStoryCameraController()
     @State private var selectedItem: PhotosPickerItem? = nil
     @State private var selectedImageData: Data? = nil
     @State private var selectedVideoData: Data? = nil
@@ -836,7 +1006,7 @@ struct FluxStoryComposerSheet: View {
             Color.black.ignoresSafeArea()
 
             VStack(spacing: 10) {
-                // 14pt rounded viewfinder / 9:16 story editor stage
+                // 14pt rounded live camera viewfinder / story editor stage
                 ZStack {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .fill(Color(red: 0.09, green: 0.10, blue: 0.13))
@@ -855,29 +1025,38 @@ struct FluxStoryComposerSheet: View {
                                 .font(.headline)
                                 .foregroundStyle(.white)
                         }
+                    } else if camera.isAuthorized {
+                        FluxStoryCameraPreviewView(session: camera.session)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .onTapGesture(count: 2) {
+                                if !camera.isRecording { camera.flipCamera() }
+                            }
                     } else {
                         VStack(spacing: 12) {
                             Circle()
                                 .fill(Color.white.opacity(0.10))
                                 .frame(width: 72, height: 72)
                                 .overlay(
-                                    Image(systemName: captureMode == 1 ? "video.fill" : "photo.on.rectangle.angled")
+                                    Image(systemName: "camera.fill")
                                         .font(.system(size: 28, weight: .semibold))
                                         .foregroundStyle(.white)
                                 )
-                            Text(captureMode == 1 ? "Выберите видео для истории" : "Выберите фото для истории")
+                            Text(camera.errorMessage ?? "Откройте доступ к камере")
                                 .font(.headline)
                                 .foregroundStyle(.white)
-                            Text("Нажмите на затвор или иконку галереи внизу")
+                            Text("Вы также можете выбрать фото или видео из галереи внизу")
                                 .font(.caption)
                                 .foregroundStyle(.white.opacity(0.6))
                         }
                     }
 
-                    // Top Controls (Close + Replace)
+                    // Top Controls (Close + Flash + Replace)
                     VStack {
                         HStack {
-                            Button { dismiss() } label: {
+                            Button {
+                                camera.stop()
+                                dismiss()
+                            } label: {
                                 Image(systemName: "xmark")
                                     .font(.headline)
                                     .foregroundStyle(.white)
@@ -885,9 +1064,20 @@ struct FluxStoryComposerSheet: View {
                                     .background(Color.black.opacity(0.45), in: Circle())
                             }
                             Spacer()
-                            if canPublish {
-                                PhotosPicker(selection: $selectedItem, matching: .any(of: [.images, .videos])) {
-                                    Image(systemName: "photo.on.rectangle")
+                            if !canPublish && camera.isAuthorized {
+                                Button { camera.toggleTorch() } label: {
+                                    Image(systemName: camera.torchOn ? "bolt.fill" : "bolt.slash.fill")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 40, height: 40)
+                                        .background(camera.torchOn ? palette.primary : Color.black.opacity(0.45), in: Circle())
+                                }
+                            } else if canPublish {
+                                Button {
+                                    selectedImageData = nil
+                                    selectedVideoData = nil
+                                } label: {
+                                    Image(systemName: "arrow.uturn.backward")
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(.white)
                                         .frame(width: 40, height: 40)
@@ -898,12 +1088,12 @@ struct FluxStoryComposerSheet: View {
                         .padding(12)
                         Spacer()
 
-                        // Bottom shutter row when no media picked yet
+                        // Bottom live capture shutter row
                         if !canPublish {
                             HStack {
                                 PhotosPicker(selection: $selectedItem, matching: .any(of: [.images, .videos])) {
                                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(Color.white.opacity(0.16))
+                                        .fill(Color.black.opacity(0.45))
                                         .frame(width: 48, height: 48)
                                         .overlay(
                                             Image(systemName: "photo.on.rectangle.angled")
@@ -911,22 +1101,43 @@ struct FluxStoryComposerSheet: View {
                                         )
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                .stroke(Color.white.opacity(0.65), lineWidth: 1.5)
+                                                .stroke(Color.white.opacity(0.70), lineWidth: 1.5)
                                         )
                                 }
                                 Spacer()
-                                PhotosPicker(selection: $selectedItem, matching: captureMode == 1 ? .videos : .images) {
+                                Button {
+                                    if captureMode == 1 {
+                                        camera.toggleVideoRecording { data in
+                                            if let data { selectedVideoData = data }
+                                        }
+                                    } else {
+                                        camera.capturePhoto { data in
+                                            if let data { selectedImageData = data }
+                                        }
+                                    }
+                                } label: {
                                     ZStack {
                                         Circle()
                                             .stroke(Color.white, lineWidth: 3)
                                             .frame(width: 72, height: 72)
-                                        Circle()
+                                        RoundedRectangle(cornerRadius: camera.isRecording ? 8 : 27, style: .continuous)
                                             .fill(captureMode == 1 ? Color(red: 1.0, green: 0.27, blue: 0.29) : Color.white)
-                                            .frame(width: 54, height: 54)
+                                            .frame(width: camera.isRecording ? 30 : 54, height: camera.isRecording ? 30 : 54)
+                                            .animation(.easeInOut(duration: 0.18), value: camera.isRecording)
                                     }
                                 }
+                                .buttonStyle(.plain)
                                 Spacer()
-                                Spacer().frame(width: 48)
+                                Button {
+                                    if !camera.isRecording { camera.flipCamera() }
+                                } label: {
+                                    Image(systemName: "arrow.triangle.2.circlepath.camera")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 48, height: 48)
+                                        .background(Color.black.opacity(0.45), in: Circle())
+                                }
+                                .buttonStyle(.plain)
                             }
                             .padding(.horizontal, 24)
                             .padding(.bottom, 22)
@@ -934,6 +1145,8 @@ struct FluxStoryComposerSheet: View {
                     }
                 }
                 .clipped()
+                .onAppear { camera.start() }
+                .onDisappear { camera.stop() }
                 .onChange(of: selectedItem) { item in
                     guard let item else { return }
                     Task {

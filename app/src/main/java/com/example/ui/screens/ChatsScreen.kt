@@ -1967,6 +1967,22 @@ fun ChatsScreen(
                     startInEditor = true,
                     isStoryMode = true
                 )
+            },
+            onCapturedMedia = { capturedPath, isVideo ->
+                showNewStoryCapture = false
+                storyEditorInput = if (isVideo) {
+                    InAppMediaInput.VideoSingle(
+                        path = capturedPath,
+                        isStoryMode = true
+                    )
+                } else {
+                    InAppMediaInput.PhotoGallery(
+                        paths = listOf(capturedPath),
+                        initialIndex = 0,
+                        startInEditor = true,
+                        isStoryMode = true
+                    )
+                }
             }
         )
     }

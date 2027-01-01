@@ -85,8 +85,17 @@ enum class FluxAccentPreset(
         primaryDark = FluxDarkPrimary,
         secondaryLight = FluxLightSecondary,
         secondaryDark = FluxDarkSecondary,
-        stripeA = Color(0xFFCEBEFF),
-        stripeB = Color(0xFFBBE7D8)
+        stripeA = Color(0xFF1A73E8),
+        stripeB = Color(0xFF83C7E8)
+    ),
+    SUNSET_ORANGE(
+        id = "sunset_orange",
+        primaryLight = Color(0xFFE86A1A),
+        primaryDark = Color(0xFFFFB27A),
+        secondaryLight = Color(0xFFD9532F),
+        secondaryDark = Color(0xFFFFCC9E),
+        stripeA = Color(0xFFE86A1A),
+        stripeB = Color(0xFFFFB27A)
     ),
     M3_EXPRESSIVE(
         id = "m3_expressive",

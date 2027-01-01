@@ -10812,7 +10812,9 @@ class MaxClientEngine {
         localPath: String? = null,
         durationSec: Int = 0,
         width: Int = 0,
-        height: Int = 0
+        height: Int = 0,
+        audienceSettings: Int = 1,
+        lifetimeHours: Int = 24
     ): MaxStory? {
         if (!isSocketOpen || !handshakeCompleted || !sessionAuthenticated) {
             waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 12_000L)
@@ -10841,19 +10843,18 @@ class MaxClientEngine {
         val uploadPlans = if (isVideo) {
             listOf(
                 StoryUploadPlan(
+                    "video_plain",
+                    MaxOpcode.VIDEO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
+                    }
+                ),
+                StoryUploadPlan(
                     "video_story",
                     MaxOpcode.VIDEO_UPLOAD,
                     buildJsonObject {
                         put("count", JsonPrimitive(1))
                         put("story", JsonPrimitive(true))
-                    }
-                ),
-                StoryUploadPlan(
-                    "video_stories",
-                    MaxOpcode.VIDEO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("stories", JsonPrimitive(true))
                     }
                 ),
                 StoryUploadPlan(
@@ -10871,26 +10872,17 @@ class MaxClientEngine {
                         put("count", JsonPrimitive(1))
                         put("type", JsonPrimitive(3))
                     }
-                ),
-                StoryUploadPlan(
-                    "video_flux",
-                    MaxOpcode.VIDEO_UPLOAD,
-                    buildJsonObject {
-                        put("uploaderType", JsonPrimitive(0))
-                        put("type", JsonPrimitive(0))
-                        put("count", JsonPrimitive(1))
-                    }
-                ),
-                StoryUploadPlan(
-                    "video_plain",
-                    MaxOpcode.VIDEO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                    }
                 )
             )
         } else {
             listOf(
+                StoryUploadPlan(
+                    "photo_plain",
+                    MaxOpcode.PHOTO_UPLOAD,
+                    buildJsonObject {
+                        put("count", JsonPrimitive(1))
+                    }
+                ),
                 StoryUploadPlan(
                     "photo_story",
                     MaxOpcode.PHOTO_UPLOAD,
@@ -10900,58 +10892,11 @@ class MaxClientEngine {
                     }
                 ),
                 StoryUploadPlan(
-                    "photo_stories",
-                    MaxOpcode.PHOTO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("stories", JsonPrimitive(true))
-                    }
-                ),
-                StoryUploadPlan(
-                    "photo_type_story",
-                    MaxOpcode.PHOTO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("type", JsonPrimitive("STORY"))
-                    }
-                ),
-                StoryUploadPlan(
-                    "photo_type3",
-                    MaxOpcode.PHOTO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("type", JsonPrimitive(3))
-                    }
-                ),
-                StoryUploadPlan(
-                    "photo_type2",
-                    MaxOpcode.PHOTO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("type", JsonPrimitive(2))
-                    }
-                ),
-                StoryUploadPlan(
-                    "photo_type1",
-                    MaxOpcode.PHOTO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("type", JsonPrimitive(1))
-                    }
-                ),
-                StoryUploadPlan(
                     "photo_profile",
                     MaxOpcode.PHOTO_UPLOAD,
                     buildJsonObject {
                         put("count", JsonPrimitive(1))
                         put("profile", JsonPrimitive(true))
-                    }
-                ),
-                StoryUploadPlan(
-                    "photo_plain",
-                    MaxOpcode.PHOTO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
                     }
                 )
             )
@@ -11165,89 +11110,81 @@ class MaxClientEngine {
             if (stringType) put("type", JsonPrimitive("USER")) else put("type", JsonPrimitive(0))
         }
 
-        val pmsStories = _pmsConfig.value
-        val defaultOptionHours = pmsStories.storiesDefaultTtlOptionsHours
-            .firstOrNull { it == 24 }
-            ?: pmsStories.storiesDefaultTtlOptionsHours.firstOrNull()
-            ?: 24
-        val storyTtlSec = pmsStories.getLong(MaxPmsKeys.STORIES_TTL_SEC, defaultOptionHours * 3600L)
-            .takeIf { it > 0L } ?: (defaultOptionHours * 3600L)
-        // Proven by MAX server validation: STORIES_SEND `expiration` is a 32-bit Int duration in ms (e.g. 86400000 for 24h)
-        val storyTtlMsInt = (storyTtlSec * 1000L)
-            .coerceIn(3_600_000L, 172_800_000L)
-            .toInt()
-        val privacyIntZero = buildJsonObject { put("type", JsonPrimitive(0)) }
+        val validLifetimeHours = when (lifetimeHours) {
+            6, 12, 24, 48 -> lifetimeHours
+            else -> 24
+        }
+        val resolvedSettings = if (audienceSettings == 2) 2 else 1
+        val storyTtlMsInt = validLifetimeHours * 3_600_000
 
         val cid = platformEpochMillis()
         val trimmedCaption = caption.trim()
 
-        fun kotlinx.serialization.json.JsonObjectBuilder.putCaptionIfPresent(
-            key: String = "text",
-            includeEmptyElements: Boolean = false
-        ) {
-            if (trimmedCaption.isNotEmpty()) {
-                put(key, JsonPrimitive(trimmedCaption))
-                if (includeEmptyElements) put("elements", JsonArray(emptyList()))
-            }
-        }
-
         fun buildStoryPayloads(planOffset: Long): List<JsonObject> {
             val baseCid = cid + planOffset * 100L
-            val attachClean = buildAttachObj(useUnderscoreType = true, includeDims = isVideo)
-            val attachWithDimsAndId = buildAttachObj(
+            // Exact MAX STORIES_SEND (op=215) wire schema:
+            // {"stories":[{"cid":7,"settings":1,"expiration":86400000,"media":{"_type":"PHOTO","photoToken":"..."}}]}
+            // (and for video: {"_type":"VIDEO","videoId":...,"token":"..."})
+            val attachMinimal = if (isVideo) {
+                buildJsonObject {
+                    put("_type", JsonPrimitive("VIDEO"))
+                    if (videoId > 0L) put("videoId", JsonPrimitive(videoId))
+                    if (videoToken.isNotBlank()) put("token", JsonPrimitive(videoToken))
+                }
+            } else {
+                buildJsonObject {
+                    put("_type", JsonPrimitive("PHOTO"))
+                    if (photoToken.isNotBlank()) {
+                        put("photoToken", JsonPrimitive(photoToken))
+                    } else if (photoId > 0L) {
+                        put("photoId", JsonPrimitive(photoId))
+                    }
+                }
+            }
+            val attachWithMeta = buildAttachObj(
                 useUnderscoreType = true,
                 includePhotoId = !isVideo && photoId > 0L,
-                includeVideoTokenKey = isVideo,
-                includeDims = true
+                includeVideoTypeZero = isVideo,
+                includeVideoDuration = isVideo,
+                includeDims = isVideo
             )
 
-            // MAX STORIES_SEND (op=215) proven schema:
-            // owner + stories[{ cid, media, privacy(0), expiration=86400000 (Int ms) }]
             val rawList = buildList {
-                // 1. Canonical proven payload with per-story & top-level Int expiration (86400000)
+                // 1. Exact canonical MAX STORIES_SEND payload
                 add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "ownerId", stringType = false))
-                    put("expiration", JsonPrimitive(storyTtlMsInt))
                     put("stories", buildJsonArray {
                         add(buildJsonObject {
                             put("cid", JsonPrimitive(baseCid))
-                            put("media", attachClean)
-                            put("privacy", privacyIntZero)
+                            put("settings", JsonPrimitive(resolvedSettings))
                             put("expiration", JsonPrimitive(storyTtlMsInt))
-                            putCaptionIfPresent()
+                            put("media", attachMinimal)
                         })
                     })
                 })
-                // 2. Per-story Int expiration only + dimensions / videoToken / photoId
+                // 2. Fallback with extended media metadata (videoType / duration / dims / photoId)
                 add(buildJsonObject {
-                    if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "ownerId", stringType = false))
                     put("stories", buildJsonArray {
                         add(buildJsonObject {
                             put("cid", JsonPrimitive(baseCid + 1L))
-                            put("media", attachWithDimsAndId)
-                            put("privacy", privacyIntZero)
+                            put("settings", JsonPrimitive(resolvedSettings))
                             put("expiration", JsonPrimitive(storyTtlMsInt))
-                            putCaptionIfPresent()
+                            put("media", attachWithMeta)
                         })
                     })
                 })
-                // 3. Fallback using generic `token` key if server expects `token` instead of `photoToken`
+                // 3. Fallback using generic `token` key if photo server expects `token`
                 if (!isVideo && photoToken.isNotBlank()) {
                     val attachGenericTok = buildAttachObj(
                         useUnderscoreType = true,
-                        useGenericTokenKey = true,
-                        includeDims = true
+                        useGenericTokenKey = true
                     )
                     add(buildJsonObject {
-                        if (myOwnerId > 0L) put("owner", buildOwnerObj(idKey = "ownerId", stringType = false))
-                        put("expiration", JsonPrimitive(storyTtlMsInt))
                         put("stories", buildJsonArray {
                             add(buildJsonObject {
                                 put("cid", JsonPrimitive(baseCid + 2L))
-                                put("media", attachGenericTok)
-                                put("privacy", privacyIntZero)
+                                put("settings", JsonPrimitive(resolvedSettings))
                                 put("expiration", JsonPrimitive(storyTtlMsInt))
-                                putCaptionIfPresent()
+                                put("media", attachGenericTok)
                             })
                         })
                     })
@@ -12091,6 +12028,7 @@ class MaxClientEngine {
 
             fun ingestResp(resp: JsonObject?, expectSets: Boolean) {
                 if (resp == null) return
+                ingestArray(resp.arr("animoji"), expectSets = false)
                 ingestArray(resp.arr("animojis"), expectSets = false)
                 ingestArray(resp.arr("animojiIds"), expectSets = false)
                 ingestArray(resp.arr("animojiSets"), expectSets = true)
@@ -12100,6 +12038,7 @@ class MaxClientEngine {
                 ingestArray(resp.arr("assets"), expectSets = expectSets)
                 ingestArray(resp.arr("items"), expectSets = expectSets)
                 ingestArray(resp.arr("stickers"), expectSets = false)
+                resp.obj("animoji")?.values?.forEach { it.asObjOrNull()?.let(::ingestAnimojiObj) }
                 resp.obj("animojis")?.values?.forEach { it.asObjOrNull()?.let(::ingestAnimojiObj) }
                 resp.obj("assets")?.let { assetsMap ->
                     ingestArray(assetsMap.arr("ANIMOJI"), expectSets = false)
@@ -12107,9 +12046,21 @@ class MaxClientEngine {
                 }
                 resp.arr("sections")?.forEach { secEl ->
                     val sec = secEl.asObjOrNull() ?: return@forEach
+                    ingestArray(sec.arr("animoji"), expectSets = false)
                     ingestArray(sec.arr("animojis"), expectSets = false)
                     ingestArray(sec.arr("animojiIds"), expectSets = false)
                     ingestArray(sec.arr("animojiSets"), expectSets = true)
+                    ingestArray(sec.arr("animojiSetIds"), expectSets = true)
+                    ingestArray(sec.arr("ids"), expectSets = expectSets)
+                    ingestArray(sec.arr("assets"), expectSets = expectSets)
+                    ingestArray(sec.arr("stickers"), expectSets = false)
+                    sec.arr("recentsList")?.forEach { recEl ->
+                        val recObj = recEl.asObjOrNull() ?: return@forEach
+                        if (recObj.str("type")?.uppercase() == "ANIMOJI") {
+                            val id = recObj.longOrNull("animojiId") ?: recObj.longOrNull("id")
+                            if (id != null && id > 0L) orderedAnimojiIds.add(id)
+                        }
+                    }
                 }
             }
 
@@ -12120,6 +12071,17 @@ class MaxClientEngine {
                             MaxOpcode.ASSETS_UPDATE,
                             buildJsonObject {
                                 put("type", JsonPrimitive("ANIMOJI"))
+                                put("sync", JsonPrimitive(0))
+                            }
+                        ).getOrNull()
+                    }.getOrNull()
+                }
+                val updateAnimojiSets = async {
+                    runCatching {
+                        sendRequest(
+                            MaxOpcode.ASSETS_UPDATE,
+                            buildJsonObject {
+                                put("type", JsonPrimitive("ANIMOJI_SET"))
                                 put("sync", JsonPrimitive(0))
                             }
                         ).getOrNull()
@@ -12163,6 +12125,7 @@ class MaxClientEngine {
                 }
                 listOf(
                     false to updateAnimoji.await(),
+                    true to updateAnimojiSets.await(),
                     false to getAnimoji.await(),
                     true to getAnimojiSets.await(),
                     false to syncAnimoji.await()
@@ -12858,7 +12821,10 @@ class MaxClientEngine {
     }
 
     private fun parseStickerObj(obj: JsonObject): MaxSticker? {
-        val id = obj.longOrNull("id") ?: obj.longOrNull("stickerId") ?: return null
+        val id = obj.longOrNull("id")
+            ?: obj.longOrNull("animojiId")
+            ?: obj.longOrNull("stickerId")
+            ?: return null
         val lottieCandidate = obj.str("lottieUrl")?.takeIf { it.isNotBlank() }
             ?: obj.str("animationUrl")?.takeIf { it.isNotBlank() }
             ?: obj.str("tgsUrl")?.takeIf { it.isNotBlank() }

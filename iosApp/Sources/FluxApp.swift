@@ -30,6 +30,7 @@ final class FluxIosAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
             identifier: "FLUX_MESSAGE_CATEGORY",
             actions: [replyAction, markReadAction],
             intentIdentifiers: [],
+            hiddenPreviewsBodyPlaceholder: "Новое уведомление",
             options: []
         )
         center.setNotificationCategories([messageCategory])

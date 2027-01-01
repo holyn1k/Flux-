@@ -22,14 +22,25 @@ object SharedThemeTokens {
     val presets: List<SharedAccentPalette> = listOf(
         SharedAccentPalette(
             id = "flux_pastel",
-            titleRu = "Небесный flux",
-            titleEn = "flux Sky",
+            titleRu = "Синяя",
+            titleEn = "Blue",
             primaryLightHex = 0xFF1A73E8,
             secondaryLightHex = 0xFF009688,
             primaryDarkHex = 0xFF83C7E8,
             secondaryDarkHex = 0xFF88D0AF,
-            stripeAHex = 0xFFEAF3FF,
-            stripeBHex = 0xFFEBF7F3
+            stripeAHex = 0xFF1A73E8,
+            stripeBHex = 0xFF83C7E8
+        ),
+        SharedAccentPalette(
+            id = "sunset_orange",
+            titleRu = "Оранжевая",
+            titleEn = "Orange",
+            primaryLightHex = 0xFFE86A1A,
+            secondaryLightHex = 0xFFD9532F,
+            primaryDarkHex = 0xFFFFB27A,
+            secondaryDarkHex = 0xFFFFCC9E,
+            stripeAHex = 0xFFE86A1A,
+            stripeBHex = 0xFFFFB27A
         ),
         SharedAccentPalette(
             id = "m3_expressive",

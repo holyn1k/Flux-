@@ -149,38 +149,15 @@ fun FluxTheme(
         ThemeMode.DARK -> true
     }
 
-    val context = androidx.compose.ui.platform.LocalContext.current
     val isNewDesign = visualConfig.isNewDesign
     val isExpressive = visualConfig.material3Expressive || accentPreset == FluxAccentPreset.M3_EXPRESSIVE
     val customPrimary = if (visualConfig.customColorsEnabled) {
         visualConfig.customPrimaryHex?.let { Color(it.toInt()) }
     } else null
 
-    val useOriginalPeriwinkleDefault = isNewDesign && customPrimary == null && accentPreset == FluxAccentPreset.FLUX_PASTEL
-    val dynamicScheme = remember(context, darkTheme, useOriginalPeriwinkleDefault) {
-        if (useOriginalPeriwinkleDefault && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-            runCatching {
-                if (darkTheme) androidx.compose.material3.dynamicDarkColorScheme(context)
-                else androidx.compose.material3.dynamicLightColorScheme(context)
-            }.getOrNull()
-        } else null
-    }
-    val effectivePrimary = customPrimary ?: dynamicScheme?.primary ?: when {
-        useOriginalPeriwinkleDefault && darkTheme -> Color(0xFFC1C4FF)
-        useOriginalPeriwinkleDefault && !darkTheme -> Color(0xFF5256A9)
-        darkTheme -> accentPreset.primaryDark
-        else -> accentPreset.primaryLight
-    }
-    val effectiveOnPrimary = when {
-        dynamicScheme != null -> dynamicScheme.onPrimary
-        useOriginalPeriwinkleDefault && darkTheme -> Color(0xFF232559)
-        useOriginalPeriwinkleDefault && !darkTheme -> Color(0xFFFFFFFF)
-        else -> contrastingTextFor(effectivePrimary)
-    }
+    val effectivePrimary = customPrimary ?: if (darkTheme) accentPreset.primaryDark else accentPreset.primaryLight
+    val effectiveOnPrimary = contrastingTextFor(effectivePrimary)
     val effectivePrimaryContainer = when {
-        dynamicScheme != null -> dynamicScheme.primaryContainer
-        useOriginalPeriwinkleDefault && darkTheme -> Color(0xFF3A3D73)
-        useOriginalPeriwinkleDefault && !darkTheme -> Color(0xFFE1E0FF)
         isNewDesign && darkTheme -> effectivePrimary.blendOver(Color(0xFF12121C), 0.30f)
         isNewDesign && !darkTheme -> effectivePrimary.blendOver(Color(0xFFFFFFFF), 0.16f)
         darkTheme -> effectivePrimary.copy(alpha = 0.24f)
@@ -188,9 +165,6 @@ fun FluxTheme(
         else -> effectivePrimary.copy(alpha = 0.14f)
     }
     val effectiveOnPrimaryContainer = when {
-        dynamicScheme != null -> dynamicScheme.onPrimaryContainer
-        useOriginalPeriwinkleDefault && darkTheme -> Color(0xFFE1E0FF)
-        useOriginalPeriwinkleDefault && !darkTheme -> Color(0xFF0E1159)
         isNewDesign && darkTheme -> effectivePrimary.blendOver(Color(0xFFFFFFFF), 0.24f)
         isNewDesign && !darkTheme -> effectivePrimary.blendOver(Color(0xFF0A0D18), 0.45f)
         darkTheme -> Color(0xFFEDF4FF)
@@ -200,7 +174,6 @@ fun FluxTheme(
     val colorScheme = remember(
         darkTheme,
         isNewDesign,
-        useOriginalPeriwinkleDefault,
         accentPreset,
         isExpressive,
         effectivePrimary,
@@ -220,8 +193,8 @@ fun FluxTheme(
                     onPrimary = effectiveOnPrimary,
                     primaryContainer = effectivePrimaryContainer,
                     onPrimaryContainer = effectiveOnPrimaryContainer,
-                    secondary = if (useOriginalPeriwinkleDefault) Color(0xFFC5C4DD) else accentPreset.secondaryDark,
-                    onSecondary = if (useOriginalPeriwinkleDefault) Color(0xFF2E2F42) else FluxDarkOnSecondary,
+                    secondary = accentPreset.secondaryDark,
+                    onSecondary = FluxDarkOnSecondary,
                     secondaryContainer = effectivePrimary.blendOver(Color(0xFF1B1E2E), 0.18f),
                     onSecondaryContainer = Color(0xFFE4E7F5),
                     tertiary = if (isExpressive) Color(0xFFFFB4DC) else FluxDarkTertiary,
@@ -253,8 +226,8 @@ fun FluxTheme(
                     onPrimary = effectiveOnPrimary,
                     primaryContainer = effectivePrimaryContainer,
                     onPrimaryContainer = effectiveOnPrimaryContainer,
-                    secondary = if (useOriginalPeriwinkleDefault) Color(0xFF5C5D72) else accentPreset.secondaryLight,
-                    onSecondary = if (useOriginalPeriwinkleDefault) Color(0xFFFFFFFF) else FluxLightOnSecondary,
+                    secondary = accentPreset.secondaryLight,
+                    onSecondary = FluxLightOnSecondary,
                     secondaryContainer = effectivePrimary.blendOver(Color(0xFFEAEBF5), 0.12f),
                     onSecondaryContainer = Color(0xFF161A2A),
                     tertiary = if (isExpressive) Color(0xFFA03D8C) else FluxLightTertiary,

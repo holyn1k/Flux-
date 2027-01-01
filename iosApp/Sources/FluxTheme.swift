@@ -324,21 +324,16 @@ struct FluxPalette {
     ) -> FluxPalette {
         let presets = SharedThemeTokens.shared.presets
         let match = presets.first(where: { $0.id == presetId }) ?? presets.first!
-        let useOriginalFluxed = isNewDesign && !customEnabled && presetId == "flux_pastel"
-        let basePrimary = useOriginalFluxed
-            ? (dark ? Color(argbHex: 0xFFC1C4FF) : Color(argbHex: 0xFF5256A9))
-            : Color(argbHex: dark ? match.primaryDarkHex : match.primaryLightHex)
-        let baseSecondary = useOriginalFluxed
-            ? (dark ? Color(argbHex: 0xFFC6C5D9) : Color(argbHex: 0xFF5D5D72))
-            : Color(argbHex: dark ? match.secondaryDarkHex : match.secondaryLightHex)
+        let basePrimary = Color(argbHex: dark ? match.primaryDarkHex : match.primaryLightHex)
+        let baseSecondary = Color(argbHex: dark ? match.secondaryDarkHex : match.secondaryLightHex)
 
         let resolvedPrimary = customEnabled ? (Color(hexString: customPrimaryHex) ?? basePrimary) : basePrimary
         let resolvedOutgoing: Color = {
             if customEnabled {
                 return Color(hexString: customOutgoingHex) ?? resolvedPrimary
             }
-            if useOriginalFluxed {
-                return dark ? Color(argbHex: 0xFF3A3D73) : Color(argbHex: 0xFF5256A9)
+            if isNewDesign && dark {
+                return FluxDesignHelper.tonalSurface(primary: resolvedPrimary, dark: true, level: 2)
             }
             return resolvedPrimary
         }()

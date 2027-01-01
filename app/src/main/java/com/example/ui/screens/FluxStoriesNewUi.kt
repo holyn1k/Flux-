@@ -1,15 +1,38 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.view.Surface
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FallbackStrategy
+import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
+import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -40,12 +63,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FlashOff
+import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Public
@@ -68,6 +97,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -89,10 +120,15 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -696,27 +732,237 @@ private val StoryTextGradients = listOf(
 )
 
 /**
- * Exact 1-to-1 StoryCaptureScreen.kt dialog:
- * Black background, 14.dp rounded viewfinder/text-story stage, top controls (X, palette/Aa),
- * bottom row (48.dp rounded gallery thumb + 72.dp animated shutter + mode switch), and Фото / Видео / Текст tabs.
+ * Live CameraX Story Capture dialog:
+ * Black background, 14.dp rounded live camera viewfinder (Photo & Video) or gradient Text composer,
+ * top controls (Close, Flash/Torch, Mic mute, live recording timer, Text mode),
+ * bottom row (48.dp Gallery picker + 72.dp animated shutter + 48.dp Camera Flip), and Фото / Видео / Текст tabs.
  */
 @Composable
 fun FluxNewStoryCaptureDialog(
     onDismiss: () -> Unit,
     onPickPhotoOrVideo: () -> Unit,
-    onTextStoryRendered: (String) -> Unit
+    onTextStoryRendered: (String) -> Unit,
+    onCapturedMedia: (path: String, isVideo: Boolean) -> Unit = { path, _ -> onTextStoryRendered(path) }
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val localView = LocalView.current
     val scope = rememberCoroutineScope()
+    val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
+
     var captureMode by remember { mutableIntStateOf(0) } // 0 = Фото, 1 = Видео, 2 = Текст
     var gradientIdx by remember { mutableIntStateOf(0) }
     var storyText by remember { mutableStateOf("") }
     var renderingText by remember { mutableStateOf(false) }
 
+    // CameraX state
+    var hasCameraPerm by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var hasAudioPerm by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
+    var torchOn by remember { mutableStateOf(false) }
+    var hasFlash by remember { mutableStateOf(false) }
+    var micMuted by remember { mutableStateOf(false) }
+    var isTakingPhoto by remember { mutableStateOf(false) }
+    var isRecording by remember { mutableStateOf(false) }
+    var recordingSeconds by remember { mutableIntStateOf(0) }
+    var cameraError by remember { mutableStateOf<String?>(null) }
+
+    var previewView by remember { mutableStateOf<PreviewView?>(null) }
+    var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
+    var activeRecording by remember { mutableStateOf<Recording?>(null) }
+
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        hasCameraPerm = grants[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        hasAudioPerm = grants[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    }
+
+    LaunchedEffect(Unit) {
+        if (!hasCameraPerm || !hasAudioPerm) {
+            permLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+        }
+    }
+
+    // Live timer while recording video
+    LaunchedEffect(isRecording) {
+        if (isRecording) {
+            recordingSeconds = 0
+            while (isRecording) {
+                delay(1000L)
+                recordingSeconds += 1
+                if (recordingSeconds >= 60) {
+                    activeRecording?.stop()
+                    break
+                }
+            }
+        } else {
+            recordingSeconds = 0
+        }
+    }
+
+    // Bind / rebind CameraX when mode, lens, or permission changes
+    LaunchedEffect(captureMode, lensFacing, hasCameraPerm, previewView) {
+        val pv = previewView
+        if (captureMode == 2 || !hasCameraPerm || pv == null) {
+            runCatching { ProcessCameraProvider.getInstance(context).get().unbindAll() }
+            boundCamera = null
+            imageCapture = null
+            videoCapture = null
+            return@LaunchedEffect
+        }
+        val future = ProcessCameraProvider.getInstance(context)
+        future.addListener({
+            runCatching {
+                val provider = future.get()
+                provider.unbindAll()
+                val rotation = localView.display?.rotation ?: Surface.ROTATION_0
+                val preview = Preview.Builder()
+                    .setTargetRotation(rotation)
+                    .build()
+                    .also { it.setSurfaceProvider(pv.surfaceProvider) }
+                val primarySelector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
+                val selector = when {
+                    runCatching { provider.hasCamera(primarySelector) }.getOrDefault(false) -> primarySelector
+                    runCatching { provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) }.getOrDefault(false) -> CameraSelector.DEFAULT_BACK_CAMERA
+                    else -> CameraSelector.DEFAULT_FRONT_CAMERA
+                }
+                if (captureMode == 0) {
+                    val imgCap = ImageCapture.Builder()
+                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                        .setTargetRotation(rotation)
+                        .build()
+                    val cam = provider.bindToLifecycle(lifecycleOwner, selector, preview, imgCap)
+                    boundCamera = cam
+                    imageCapture = imgCap
+                    videoCapture = null
+                    hasFlash = cam.cameraInfo.hasFlashUnit()
+                    torchOn = false
+                    cameraError = null
+                } else {
+                    val recorder = Recorder.Builder()
+                        .setQualitySelector(
+                            QualitySelector.from(
+                                Quality.HD,
+                                FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)
+                            )
+                        )
+                        .build()
+                    val vidCap = VideoCapture.withOutput(recorder)
+                    val cam = provider.bindToLifecycle(lifecycleOwner, selector, preview, vidCap)
+                    boundCamera = cam
+                    videoCapture = vidCap
+                    imageCapture = null
+                    hasFlash = cam.cameraInfo.hasFlashUnit()
+                    torchOn = false
+                    cameraError = null
+                }
+            }.onFailure { err ->
+                cameraError = err.message ?: "Не удалось открыть камеру"
+            }
+        }, mainExecutor)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { activeRecording?.stop() }
+            runCatching { ProcessCameraProvider.getInstance(context).get().unbindAll() }
+        }
+    }
+
+    fun takePhotoNow() {
+        val cap = imageCapture ?: return
+        if (isTakingPhoto) return
+        isTakingPhoto = true
+        val outFile = File(context.cacheDir, "story_cam_${System.currentTimeMillis()}.jpg")
+        val outputOptions = ImageCapture.OutputFileOptions.Builder(outFile).build()
+        cap.takePicture(
+            outputOptions,
+            mainExecutor,
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                    isTakingPhoto = false
+                    if (outFile.exists() && outFile.length() > 0L) {
+                        onCapturedMedia(outFile.absolutePath, false)
+                    }
+                }
+
+                override fun onError(exception: ImageCaptureException) {
+                    isTakingPhoto = false
+                    cameraError = exception.message ?: "Ошибка съёмки фото"
+                }
+            }
+        )
+    }
+
+    fun toggleVideoRecording() {
+        if (isRecording) {
+            runCatching { activeRecording?.stop() }
+            return
+        }
+        val cap = videoCapture ?: return
+        val outFile = File(context.cacheDir, "story_vid_${System.currentTimeMillis()}.mp4")
+        val outputOptions = FileOutputOptions.Builder(outFile).build()
+        var pending = cap.output.prepareRecording(context, outputOptions)
+        if (hasAudioPerm && !micMuted) {
+            @Suppress("MissingPermission")
+            pending = pending.withAudioEnabled()
+        }
+        isRecording = true
+        activeRecording = pending.start(mainExecutor) { event ->
+            when (event) {
+                is VideoRecordEvent.Finalize -> {
+                    isRecording = false
+                    activeRecording = null
+                    if (!event.hasError() && outFile.exists() && outFile.length() > 0L) {
+                        onCapturedMedia(outFile.absolutePath, true)
+                    } else if (event.hasError()) {
+                        cameraError = "Не удалось сохранить видео"
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
+
     val gradient = StoryTextGradients[gradientIdx % StoryTextGradients.size]
+    val shutterInnerSize by animateDpAsState(
+        targetValue = if (isRecording) 30.dp else 54.dp,
+        animationSpec = tween(180),
+        label = "shutter_inner_size"
+    )
+    val shutterCorner by animateDpAsState(
+        targetValue = if (isRecording) 8.dp else 27.dp,
+        animationSpec = tween(180),
+        label = "shutter_corner"
+    )
+    val shutterColor by animateColorAsState(
+        targetValue = when {
+            captureMode == 1 -> Color(0xFFFF454B)
+            captureMode == 2 -> MaterialTheme.colorScheme.primary
+            else -> Color.White
+        },
+        animationSpec = tween(180),
+        label = "shutter_color"
+    )
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            runCatching { activeRecording?.stop() }
+            onDismiss()
+        },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         Column(
@@ -728,7 +974,7 @@ fun FluxNewStoryCaptureDialog(
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // 14.dp rounded stage
+            // 14.dp rounded live camera / text-story stage
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -736,8 +982,21 @@ fun FluxNewStoryCaptureDialog(
                     .clip(RoundedCornerShape(14.dp))
                     .background(
                         if (captureMode == 2) Brush.linearGradient(gradient)
-                        else Brush.verticalGradient(listOf(Color(0xFF181A22), Color(0xFF0E1016)))
+                        else Brush.verticalGradient(listOf(Color(0xFF14161D), Color(0xFF0A0B0F)))
                     )
+                    .pointerInput(captureMode, isRecording) {
+                        if (captureMode != 2 && !isRecording) {
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
+                                        CameraSelector.LENS_FACING_FRONT
+                                    } else {
+                                        CameraSelector.LENS_FACING_BACK
+                                    }
+                                }
+                            )
+                        }
+                    }
             ) {
                 // Center stage content
                 if (captureMode == 2) {
@@ -770,6 +1029,37 @@ fun FluxNewStoryCaptureDialog(
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
+                } else if (hasCameraPerm) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PreviewView(ctx).apply {
+                                scaleType = PreviewView.ScaleType.FILL_CENTER
+                                implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                                previewView = this
+                            }
+                        },
+                        update = { pv ->
+                            if (previewView !== pv) previewView = pv
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    cameraError?.let { err ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color.Black.copy(alpha = 0.68f),
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(horizontal = 24.dp)
+                        ) {
+                            Text(
+                                text = err,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
                 } else {
                     Column(
                         modifier = Modifier
@@ -780,12 +1070,12 @@ fun FluxNewStoryCaptureDialog(
                     ) {
                         Surface(
                             shape = CircleShape,
-                            color = Color.White.copy(alpha = 0.1f),
+                            color = Color.White.copy(alpha = 0.12f),
                             modifier = Modifier.size(72.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = if (captureMode == 1) Icons.Rounded.Videocam else Icons.Rounded.PhotoLibrary,
+                                    imageVector = Icons.Rounded.Videocam,
                                     contentDescription = null,
                                     tint = Color.White,
                                     modifier = Modifier.size(34.dp)
@@ -793,22 +1083,31 @@ fun FluxNewStoryCaptureDialog(
                             }
                         }
                         Text(
-                            text = if (captureMode == 1) "Выберите видео для истории" else "Выберите фото или создайте текст",
+                            text = "Нужен доступ к камере",
                             color = Color.White,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.SemiBold,
                             textAlign = TextAlign.Center
                         )
                         Text(
-                            text = "Нажмите на кнопку затвора или иконку галереи внизу",
-                            color = Color.White.copy(alpha = 0.62f),
+                            text = "Чтобы снимать фото и видео для историй прямо здесь, разрешите доступ к камере и микрофону.",
+                            color = Color.White.copy(alpha = 0.68f),
                             fontSize = 13.sp,
                             textAlign = TextAlign.Center
                         )
+                        Button(
+                            onClick = {
+                                permLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+                            },
+                            shape = CircleShape,
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Text("Разрешить камеру", fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
 
-                // Top Scrim Controls: Close | Palette (if text) + Aa Text toggle
+                // Top Scrim Controls
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -817,14 +1116,74 @@ fun FluxNewStoryCaptureDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onDismiss) {
+                    IconButton(onClick = {
+                        runCatching { activeRecording?.stop() }
+                        onDismiss()
+                    }) {
                         Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.45f), modifier = Modifier.size(40.dp)) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(Icons.Rounded.Close, contentDescription = "Закрыть", tint = Color.White)
                             }
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+
+                    // Live red recording timer pill
+                    if (isRecording) {
+                        val mins = recordingSeconds / 60
+                        val secs = recordingSeconds % 60
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0xFFFF454B)
+                        ) {
+                            Text(
+                                text = "● %02d:%02d".format(mins, secs),
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (captureMode != 2 && hasFlash) {
+                            IconButton(onClick = {
+                                val next = !torchOn
+                                torchOn = next
+                                runCatching { boundCamera?.cameraControl?.enableTorch(next) }
+                            }) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (torchOn) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (torchOn) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
+                                            contentDescription = "Вспышка",
+                                            tint = Color.White
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (captureMode == 1 && !isRecording) {
+                            IconButton(onClick = { micMuted = !micMuted }) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (micMuted) Color(0xFFFF454B).copy(alpha = 0.8f) else Color.Black.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (micMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                                            contentDescription = if (micMuted) "Микрофон выкл" else "Микрофон вкл",
+                                            tint = Color.White
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         if (captureMode == 2) {
                             IconButton(onClick = { gradientIdx = (gradientIdx + 1) % StoryTextGradients.size }) {
                                 Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.45f), modifier = Modifier.size(40.dp)) {
@@ -834,14 +1193,16 @@ fun FluxNewStoryCaptureDialog(
                                 }
                             }
                         }
-                        IconButton(onClick = { captureMode = if (captureMode == 2) 0 else 2 }) {
-                            Surface(
-                                shape = CircleShape,
-                                color = if (captureMode == 2) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.45f),
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Rounded.TextFields, contentDescription = "Текстовая история", tint = Color.White)
+                        if (!isRecording) {
+                            IconButton(onClick = { captureMode = if (captureMode == 2) 0 else 2 }) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (captureMode == 2) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Rounded.TextFields, contentDescription = "Текстовая история", tint = Color.White)
+                                    }
                                 }
                             }
                         }
@@ -857,12 +1218,15 @@ fun FluxNewStoryCaptureDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // 48.dp rounded Gallery button
+                    // 48.dp rounded Gallery button (separate from shutter!)
                     Surface(
-                        onClick = onPickPhotoOrVideo,
+                        onClick = {
+                            if (!isRecording) onPickPhotoOrVideo()
+                        },
+                        enabled = !isRecording,
                         shape = RoundedCornerShape(12.dp),
-                        color = Color.White.copy(alpha = 0.16f),
-                        border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.65f)),
+                        color = Color.Black.copy(alpha = 0.42f),
+                        border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.72f)),
                         modifier = Modifier
                             .size(48.dp)
                             .testTag("story_capture_gallery_btn")
@@ -872,40 +1236,45 @@ fun FluxNewStoryCaptureDialog(
                         }
                     }
 
-                    // 72.dp Animated Shutter Button (white for photo, #FF454B red for video, check for text)
+                    // 72.dp Animated Real Capture Shutter Button
                     Box(
                         modifier = Modifier
                             .size(72.dp)
                             .clip(CircleShape)
                             .border(3.dp, Color.White, CircleShape)
-                            .clickable(enabled = !renderingText) {
-                                if (captureMode == 2 && storyText.isNotBlank()) {
-                                    renderingText = true
-                                    scope.launch {
-                                        val path = renderTextStoryBitmap(context, storyText.trim(), gradient)
-                                        renderingText = false
-                                        if (path != null) onTextStoryRendered(path)
+                            .clickable(enabled = !renderingText && !isTakingPhoto) {
+                                when (captureMode) {
+                                    0 -> {
+                                        if (hasCameraPerm) takePhotoNow()
+                                        else permLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
                                     }
-                                } else {
-                                    onPickPhotoOrVideo()
+                                    1 -> {
+                                        if (hasCameraPerm) toggleVideoRecording()
+                                        else permLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+                                    }
+                                    else -> {
+                                        if (storyText.isNotBlank()) {
+                                            renderingText = true
+                                            scope.launch {
+                                                val path = renderTextStoryBitmap(context, storyText.trim(), gradient)
+                                                renderingText = false
+                                                if (path != null) onTextStoryRendered(path)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             .testTag("story_capture_shutter_btn"),
                         contentAlignment = Alignment.Center
                     ) {
-                        val innerColor = when (captureMode) {
-                            1 -> Color(0xFFFF454B)
-                            2 -> MaterialTheme.colorScheme.primary
-                            else -> Color.White
-                        }
                         Box(
                             modifier = Modifier
-                                .size(54.dp)
-                                .clip(CircleShape)
-                                .background(innerColor),
+                                .size(shutterInnerSize)
+                                .clip(RoundedCornerShape(shutterCorner))
+                                .background(shutterColor),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (renderingText) {
+                            if (renderingText || isTakingPhoto) {
                                 CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
                             } else if (captureMode == 2) {
                                 Icon(Icons.Rounded.Check, contentDescription = "Далее", tint = Color.White, modifier = Modifier.size(28.dp))
@@ -913,20 +1282,30 @@ fun FluxNewStoryCaptureDialog(
                         }
                     }
 
-                    // Right symmetry button (Text / Gradient quick toggle)
+                    // Right symmetry button: Flip front/back camera in Photo/Video modes, Palette in Text mode
                     Surface(
                         onClick = {
-                            if (captureMode == 2) gradientIdx = (gradientIdx + 1) % StoryTextGradients.size
-                            else captureMode = 2
+                            if (captureMode == 2) {
+                                gradientIdx = (gradientIdx + 1) % StoryTextGradients.size
+                            } else if (!isRecording) {
+                                lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
+                                    CameraSelector.LENS_FACING_FRONT
+                                } else {
+                                    CameraSelector.LENS_FACING_BACK
+                                }
+                            }
                         },
+                        enabled = !isRecording,
                         shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.14f),
-                        modifier = Modifier.size(48.dp)
+                        color = Color.Black.copy(alpha = 0.42f),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("story_capture_flip_btn")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = if (captureMode == 2) Icons.Rounded.Palette else Icons.Rounded.TextFields,
-                                contentDescription = "Режим текста",
+                                imageVector = if (captureMode == 2) Icons.Rounded.Palette else Icons.Rounded.Cameraswitch,
+                                contentDescription = if (captureMode == 2) "Фон" else "Переключить камеру",
                                 tint = Color.White,
                                 modifier = Modifier.size(22.dp)
                             )
@@ -952,7 +1331,7 @@ fun FluxNewStoryCaptureDialog(
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                         modifier = Modifier
                             .clip(CircleShape)
-                            .clickable { captureMode = idx }
+                            .clickable(enabled = !isRecording) { captureMode = idx }
                             .padding(horizontal = 16.dp, vertical = 10.dp)
                     )
                 }

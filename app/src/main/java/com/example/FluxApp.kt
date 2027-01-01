@@ -89,7 +89,7 @@ class FluxApp : Application(), ImageLoaderFactory {
         super.onCreate()
         isLowEndDevice = detectLowEndDevice()
         AndroidSharedStorageHolder.init(this)
-        com.example.ui.components.FluxLottieFrameCache.install(this)
+        com.example.ui.components.FluxLottieSetup.install(this)
         preferencesRepository = PreferencesRepository(this)
         maxEngine = MaxClientEngine()
         // Always start in background mode until MainActivity actually enters foreground;

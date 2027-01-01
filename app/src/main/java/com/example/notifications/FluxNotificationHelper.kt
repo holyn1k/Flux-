@@ -33,10 +33,10 @@ object FluxNotificationHelper {
     const val ACTION_MARK_READ = "ru.flux.app.ACTION_MARK_READ"
     const val KEY_TEXT_REPLY = "key_flux_text_reply"
     const val BG_SYNC_NOTIFICATION_ID = 4001
-    private const val CHANNEL_MESSAGES = "flux_messages_channel_v2"
-    private const val CHANNEL_MESSAGES_VIBRATE = "flux_messages_vibrate_channel_v2"
-    private const val CHANNEL_MESSAGES_SILENT = "flux_messages_silent_channel_v2"
-    private const val CHANNEL_CALLS = "flux_calls_channel_v3"
+    private const val CHANNEL_MESSAGES = "flux_messages_channel_v3"
+    private const val CHANNEL_MESSAGES_VIBRATE = "flux_messages_vibrate_channel_v3"
+    private const val CHANNEL_MESSAGES_SILENT = "flux_messages_silent_channel_v3"
+    private const val CHANNEL_CALLS = "flux_calls_channel_v4"
     private const val CHANNEL_BACKGROUND_SYNC = "flux_bg_sync_channel_v2"
 
     private val notifiedMessageIds = LinkedHashSet<Long>()
@@ -177,7 +177,7 @@ object FluxNotificationHelper {
             senderName = msg.senderName,
             messageText = previewText,
             isGroupOrChannel = isGroupOrChannel,
-            hideLockScreenPreview = prefs?.privacyLockScreenHidePreview ?: false,
+            hideLockScreenPreview = prefs?.privacyLockScreenHidePreview ?: true,
             playSound = playSound,
             vibrate = vibrate,
             showBadge = prefs?.notifBadgeCount ?: true
@@ -211,7 +211,7 @@ object FluxNotificationHelper {
                         vibrationPattern = longArrayOf(0L, 180L, 100L, 180L)
                         enableLights(true)
                         setShowBadge(true)
-                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                        lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                     }
                 )
             }
@@ -228,7 +228,7 @@ object FluxNotificationHelper {
                         vibrationPattern = longArrayOf(0L, 180L, 100L, 180L)
                         enableLights(true)
                         setShowBadge(true)
-                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                        lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                     }
                 )
             }
@@ -243,7 +243,7 @@ object FluxNotificationHelper {
                         setSound(null, null)
                         enableVibration(false)
                         setShowBadge(true)
-                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                        lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                     }
                 )
             }
@@ -260,7 +260,7 @@ object FluxNotificationHelper {
                         vibrationPattern = longArrayOf(0L, 600L, 400L, 600L)
                         enableLights(true)
                         setBypassDnd(true)
-                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                        lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                     }
                 )
             }
@@ -359,7 +359,7 @@ object FluxNotificationHelper {
         senderName: String,
         messageText: String,
         isGroupOrChannel: Boolean,
-        hideLockScreenPreview: Boolean = false,
+        hideLockScreenPreview: Boolean = true,
         playSound: Boolean = true,
         vibrate: Boolean = true,
         showBadge: Boolean = true
@@ -486,7 +486,9 @@ object FluxNotificationHelper {
             val publicVersion = NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(R.drawable.ic_stat_flux)
                 .setContentTitle("flux")
-                .setContentText("Новое сообщение")
+                .setContentText("Новое уведомление")
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .build()
             builder
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
@@ -557,13 +559,21 @@ object FluxNotificationHelper {
         )
         val title = if (isVideo) "Входящий видеозвонок MAX" else "Входящий звонок MAX"
         val ringtoneUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+        val publicCallVersion = NotificationCompat.Builder(context, CHANNEL_CALLS)
+            .setSmallIcon(R.drawable.ic_stat_flux)
+            .setContentTitle("flux")
+            .setContentText("Новое уведомление")
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
         val builder = NotificationCompat.Builder(context, CHANNEL_CALLS)
             .setSmallIcon(R.drawable.ic_stat_flux)
             .setContentTitle(title)
             .setContentText(callerName.ifBlank { "Абонент MAX" })
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicCallVersion)
             .setSound(ringtoneUri)
             .setVibrate(longArrayOf(0L, 600L, 400L, 600L))
             .setOngoing(true)

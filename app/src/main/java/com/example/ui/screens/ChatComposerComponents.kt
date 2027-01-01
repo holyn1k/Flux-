@@ -44,6 +44,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -63,7 +64,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.animation.AnimatedVisibility
@@ -106,6 +109,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -1533,28 +1537,14 @@ fun EmojiStickersGifSheet(
 
     val ctx = LocalContext.current
     val animojiIndex = com.example.ui.components.LocalFluxAnimojiIndex.current
-    var emojiSearchQuery by remember { mutableStateOf("") }
     var recentEmojis by remember { mutableStateOf(com.example.ui.components.FluxRecentEmojiStore.load(ctx)) }
 
-    // Real MAX server animojis first (exact server catalog order), falling back only if server catalog is not yet available
+    // Real MAX server animated emojis only (with server lottieUrl / lottiePlayUrl)
     val serverAnimojis = remember(animojiSets, animojiIndex) {
-        val fromSets = animojiSets.flatMap { it.stickers }
-            .filter { it.emoji.isNotBlank() && (!it.lottieUrl.isNullOrBlank() || !it.iconUrl.isNullOrBlank() || !it.remoteUrl.isNullOrBlank()) }
-            .distinctBy { if (it.stickerId > 0L) it.stickerId else it.emoji.hashCode().toLong() }
-        if (fromSets.isNotEmpty()) fromSets else animojiIndex.all
-    }
-    val filteredServerAnimojis = remember(serverAnimojis, emojiSearchQuery) {
-        val q = emojiSearchQuery.trim()
-        if (q.isEmpty()) serverAnimojis
-        else {
-            val matchedEmojis = com.example.ui.components.searchAnimatedEmojis(q).map { it.emoji }.toSet()
-            serverAnimojis.filter { st ->
-                st.emoji.contains(q) || st.emoji in matchedEmojis
-            }
-        }
-    }
-    val fallbackAnimatedEmojis = remember(emojiSearchQuery, serverAnimojis.isEmpty()) {
-        if (serverAnimojis.isEmpty()) com.example.ui.components.searchAnimatedEmojis(emojiSearchQuery) else emptyList()
+        val raw = animojiSets.flatMap { it.stickers }.ifEmpty { animojiIndex.all }
+        raw.filter {
+            it.emoji.isNotBlank() && (!it.lottieUrl.isNullOrBlank() || !it.lottiePlayUrl.isNullOrBlank())
+        }.distinctBy { if (it.stickerId > 0L) it.stickerId else it.emoji.hashCode().toLong() }
     }
 
     ModalBottomSheet(
@@ -1569,182 +1559,168 @@ fun EmojiStickersGifSheet(
         ) {
             when (tab) {
                 0 -> {
-                    Column(
+                    val panelCs = MaterialTheme.colorScheme
+                    val recentAnimojis = remember(serverAnimojis, recentEmojis) {
+                        val byEmoji = serverAnimojis.associateBy { it.emoji.replace("\uFE0F", "") }
+                        recentEmojis.mapNotNull { byEmoji[it.replace("\uFE0F", "")] }
+                            .distinctBy { it.stickerId }
+                    }
+                    val emojiSections = remember(serverAnimojis, recentAnimojis) {
+                        buildList {
+                            if (recentAnimojis.isNotEmpty()) {
+                                add(Triple("Недавние", Icons.Rounded.Schedule, recentAnimojis))
+                            }
+                            if (serverAnimojis.isNotEmpty()) {
+                                add(Triple("Анимированные", Icons.Rounded.AutoAwesome, serverAnimojis))
+                            }
+                        }
+                    }
+
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(352.dp)
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = emojiSearchQuery,
-                                onValueChange = { emojiSearchQuery = it },
-                                placeholder = { Text("Поиск эмодзи", style = MaterialTheme.typography.bodyMedium) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Search,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(19.dp)
+                        if (emojiSections.isEmpty()) {
+                            if (!stickersLoaded) {
+                                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .align(Alignment.Center)
+                                        .padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "Анимированные эмодзи MAX загружаются",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = panelCs.onSurfaceVariant,
+                                        textAlign = TextAlign.Center
                                     )
-                                },
-                                trailingIcon = if (emojiSearchQuery.isNotBlank()) {
-                                    {
-                                        IconButton(onClick = { emojiSearchQuery = "" }) {
-                                            Icon(Icons.Rounded.Close, contentDescription = "Очистить", modifier = Modifier.size(18.dp))
+                                    val refreshScope = rememberCoroutineScope()
+                                    TextButton(onClick = {
+                                        refreshScope.launch {
+                                            stickersLoaded = false
+                                            stickerSets = onFetchStickerSets()
+                                            stickersLoaded = true
+                                        }
+                                    }) {
+                                        Text("Обновить")
+                                    }
+                                }
+                            }
+                        } else {
+                            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                                val columns = (maxWidth.value / 44f).toInt().coerceIn(6, 10)
+                                val cell = maxWidth / columns
+                                val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+                                com.example.ui.components.FluxPauseAnimationsWhile { grid.isScrollInProgress }
+                                val panelScope = rememberCoroutineScope()
+                                val headerIndices = remember(emojiSections) {
+                                    var index = 0
+                                    emojiSections.map { (_, _, list) -> index.also { index += 1 + list.size } }
+                                }
+                                val selectedSection by remember(headerIndices) {
+                                    derivedStateOf {
+                                        headerIndices.indexOfLast { it <= grid.firstVisibleItemIndex }.coerceAtLeast(0)
+                                    }
+                                }
+
+                                Column(modifier = Modifier.fillMaxSize()) {
+                                    LazyRow(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(46.dp),
+                                        contentPadding = PaddingValues(horizontal = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        itemsIndexed(emojiSections) { index, (_, icon, _) ->
+                                            val active = index == selectedSection
+                                            Box(
+                                                modifier = Modifier
+                                                    .padding(horizontal = 2.dp, vertical = 3.dp)
+                                                    .size(40.dp)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(
+                                                        if (active) panelCs.surfaceContainerHighest
+                                                        else Color.Transparent
+                                                    )
+                                                    .clickable {
+                                                        panelScope.launch { grid.animateScrollToItem(headerIndices[index]) }
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = icon,
+                                                    contentDescription = null,
+                                                    tint = if (active) panelCs.primary else panelCs.onSurfaceVariant,
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                            }
                                         }
                                     }
-                                } else null,
-                                singleLine = true,
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("emoji_search_input")
-                            )
-                        }
-
-                        val emojiGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
-                        com.example.ui.components.FluxPauseAnimationsWhile(paused = emojiGridState.isScrollInProgress) {
-                        LazyVerticalGrid(
-                            state = emojiGridState,
-                            columns = GridCells.Adaptive(minSize = 48.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                        ) {
-                            if (emojiSearchQuery.isBlank() && recentEmojis.isNotEmpty()) {
-                                item(key = "header_recent", span = { GridItemSpan(maxLineSpan) }) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp, start = 4.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Schedule,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Text(
-                                            text = "Недавние",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                                items(recentEmojis.take(14), key = { "rec_$it" }) { emoji ->
-                                    val matchedServer = animojiIndex.lookup(emoji)
-                                    Box(
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .clickable {
-                                                com.example.ui.components.FluxRecentEmojiStore.record(ctx, emoji)
-                                                recentEmojis = com.example.ui.components.FluxRecentEmojiStore.load(ctx)
-                                                if (matchedServer != null && onInsertAnimoji != null) {
-                                                    onInsertAnimoji(matchedServer)
-                                                } else {
-                                                    onInsertEmoji(emoji)
-                                                }
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        com.example.ui.components.FluxAnimojiGlyph(
-                                            emoji = emoji,
-                                            size = 34.dp,
-                                            mode = com.example.ui.components.FluxAnimojiMode.Loop,
-                                            explicitLottieUrl = matchedServer?.lottieUrl,
-                                            entityId = matchedServer?.stickerId ?: 0L
-                                        )
-                                    }
-                                }
-                            }
-
-                            item(key = "header_animated", span = { GridItemSpan(maxLineSpan) }) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp, start = 4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(14.dp)
+                                    HorizontalDivider(
+                                        thickness = 1.dp,
+                                        color = panelCs.outlineVariant.copy(alpha = 0.3f)
                                     )
-                                    Text(
-                                        text = when {
-                                            emojiSearchQuery.isNotBlank() -> "Результаты поиска"
-                                            serverAnimojis.isNotEmpty() -> "Анимированные (${serverAnimojis.size})"
-                                            else -> "Анимированные эмодзи"
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-
-                            if (serverAnimojis.isNotEmpty()) {
-                                items(
-                                    items = filteredServerAnimojis,
-                                    key = { "srv_${it.stickerId}_${it.emoji}" }
-                                ) { item ->
-                                    Box(
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .clickable {
-                                                com.example.ui.components.FluxRecentEmojiStore.record(ctx, item.emoji)
-                                                recentEmojis = com.example.ui.components.FluxRecentEmojiStore.load(ctx)
-                                                if (onInsertAnimoji != null) {
-                                                    onInsertAnimoji(item)
-                                                } else {
-                                                    onInsertEmoji(item.emoji)
+                                    LazyVerticalGrid(
+                                        columns = GridCells.Fixed(columns),
+                                        state = grid,
+                                        modifier = Modifier.fillMaxSize()
+                                    ) {
+                                        emojiSections.forEachIndexed { sectionIdx, (title, _, list) ->
+                                            item(key = "hdr_$sectionIdx", span = { GridItemSpan(maxLineSpan) }) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(30.dp)
+                                                        .padding(horizontal = 14.dp),
+                                                    contentAlignment = Alignment.CenterStart
+                                                ) {
+                                                    Text(
+                                                        text = title,
+                                                        color = panelCs.onSurfaceVariant,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
                                                 }
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        com.example.ui.components.FluxAnimojiGlyph(
-                                            emoji = item.emoji,
-                                            size = 36.dp,
-                                            mode = com.example.ui.components.FluxAnimojiMode.Loop,
-                                            explicitLottieUrl = item.lottieUrl,
-                                            entityId = item.stickerId
-                                        )
-                                    }
-                                }
-                            } else {
-                                items(fallbackAnimatedEmojis, key = { "anim_${it.emoji}" }) { entry ->
-                                    Box(
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .clickable {
-                                                com.example.ui.components.FluxRecentEmojiStore.record(ctx, entry.emoji)
-                                                recentEmojis = com.example.ui.components.FluxRecentEmojiStore.load(ctx)
-                                                onInsertEmoji(entry.emoji)
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        com.example.ui.components.FluxAnimojiGlyph(
-                                            emoji = entry.emoji,
-                                            size = 36.dp,
-                                            mode = com.example.ui.components.FluxAnimojiMode.Loop
-                                        )
+                                            }
+                                            itemsIndexed(
+                                                items = list,
+                                                key = { idx, item -> "em_${sectionIdx}_${item.stickerId}_$idx" }
+                                            ) { _, item ->
+                                                Box(
+                                                    modifier = Modifier
+                                                        .aspectRatio(1f)
+                                                        .clickable {
+                                                            com.example.ui.components.FluxRecentEmojiStore.record(ctx, item.emoji)
+                                                            recentEmojis = com.example.ui.components.FluxRecentEmojiStore.load(ctx)
+                                                            if (onInsertAnimoji != null) {
+                                                                onInsertAnimoji(item)
+                                                            } else {
+                                                                onInsertEmoji(item.emoji)
+                                                            }
+                                                        }
+                                                        .padding(5.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    com.example.ui.components.FluxAnimojiGlyph(
+                                                        emoji = item.emoji,
+                                                        size = (cell - 10.dp).coerceAtLeast(24.dp),
+                                                        mode = com.example.ui.components.FluxAnimojiMode.Loop,
+                                                        explicitLottieUrl = item.lottieUrl,
+                                                        entityId = item.stickerId,
+                                                        targetFps = com.example.ui.components.FLUX_GRID_LOTTIE_FPS
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
-                        }
                         }
                     }
                 }
