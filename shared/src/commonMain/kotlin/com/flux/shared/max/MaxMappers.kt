@@ -175,6 +175,27 @@ object MaxMappers {
             cleanHandle(existing?.username)
         ).firstOrNull { it.isNotBlank() }.orEmpty()
 
+        fun normalizeProfileLink(raw: String?): String {
+            val s = raw?.trim().orEmpty()
+            if (s.isBlank()) return ""
+            return when {
+                s.startsWith("https://", ignoreCase = true) -> s
+                s.startsWith("http://", ignoreCase = true) -> "https://" + s.substring(7)
+                s.startsWith("max.ru/", ignoreCase = true) -> "https://$s"
+                s.startsWith("/u/", ignoreCase = true) -> "https://max.ru$s"
+                s.startsWith("u/", ignoreCase = true) -> "https://max.ru/$s"
+                !s.contains(' ') && !s.contains('/') -> "https://max.ru/${s.removePrefix("@")}"
+                else -> ""
+            }
+        }
+        val resolvedProfileLink = listOf(
+            normalizeProfileLink(obj.str("link")),
+            normalizeProfileLink(obj.obj("contact")?.str("link")),
+            normalizeProfileLink(obj.obj("botInfo")?.str("link")),
+            normalizeProfileLink(existing?.profileLink),
+            if (resolvedUsername.isNotBlank()) "https://max.ru/$resolvedUsername" else ""
+        ).firstOrNull { it.isNotBlank() }.orEmpty()
+
         return MaxUser(
             id = id,
             firstName = firstName.ifBlank { existing?.firstName.orEmpty() },
@@ -196,7 +217,8 @@ object MaxMappers {
                 "VERIFIED" in options ||
                 "TRUSTED" in options ||
                 (obj.boolOrNull("official") ?: obj.boolOrNull("verified") ?: obj.boolOrNull("isVerified") ?: existing?.isVerified ?: false),
-            webAppUrl = webAppUrl
+            webAppUrl = webAppUrl,
+            profileLink = resolvedProfileLink
         )
     }
 
@@ -1859,14 +1881,18 @@ object MaxMappers {
 
     fun parseFolder(obj: JsonObject): MaxFolder? {
         val id = obj.str("id") ?: return null
-        val title = obj.str("title") ?: return null
+        val title = obj.str("title") ?: ""
+        val favIds = obj.arr("favorites")?.mapNotNull { el ->
+            runCatching { el.jsonPrimitive.longOrNull ?: el.jsonPrimitive.contentOrNull?.toLongOrNull() }.getOrNull()
+        }.orEmpty()
         return MaxFolder(
             id = id,
             title = title,
             includeGroups = obj.boolOrNull("includeGroups") ?: true,
             includeChannels = obj.boolOrNull("includeChannels") ?: true,
             includeContacts = obj.boolOrNull("includeContacts") ?: true,
-            includeBots = obj.boolOrNull("includeBots") ?: true
+            includeBots = obj.boolOrNull("includeBots") ?: true,
+            favoriteChatIds = favIds
         )
     }
 

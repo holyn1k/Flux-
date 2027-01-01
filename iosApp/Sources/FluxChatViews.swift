@@ -37,6 +37,8 @@ struct ChatDetailScreen: View {
     @AppStorage("flux_glass_header") private var glassHeader: Bool = true
     @AppStorage("flux_anim_speed") private var animSpeed: String = "slow"
     @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "new"
+    @AppStorage("flux_liquid_glass_enabled") private var liquidGlassEnabled: Bool = true
+    @AppStorage("flux_ultra_optimization") private var ultraOptimization: Bool = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
@@ -1870,6 +1872,7 @@ struct ChatDetailScreen: View {
         let activeHoldVoice = isHoldingRecord || audioRecorder.isRecording
         let isNew = FluxDesignHelper.isNewDesign(chatDesignStyle)
         let isDark = colorScheme == .dark
+        let useLiquidGlass = liquidGlassEnabled && !ultraOptimization
         let composerFill = FluxDesignHelper.tonalSurface(primary: palette.primary, dark: isDark, level: 2)
         return HStack(spacing: 8) {
             if activeHoldVoice {
@@ -1891,7 +1894,10 @@ struct ChatDetailScreen: View {
                 }
                 .padding(.horizontal, 14)
                 .frame(maxWidth: .infinity, minHeight: 46)
-                if isNew {
+                if useLiquidGlass {
+                    recRow
+                        .fluxLiquidGlassCapsule(tint: .red, isDark: isDark, interactive: false, elevation: 10)
+                } else if isNew {
                     recRow
                         .background(composerFill, in: Capsule())
                 } else {
@@ -1939,7 +1945,10 @@ struct ChatDetailScreen: View {
                 }
                 .padding(.horizontal, 8)
 
-                if isNew {
+                if useLiquidGlass {
+                    inputCapsule
+                        .fluxLiquidGlassRounded(cornerRadius: 24, tint: palette.primary, isDark: isDark, interactive: false, elevation: 10)
+                } else if isNew {
                     inputCapsule
                         .background(composerFill, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                 } else {
@@ -2021,8 +2030,18 @@ struct ChatDetailScreen: View {
         let iconName = (mediaMode == .voice) ? "mic.fill" : "record.circle"
         let isNew = FluxDesignHelper.isNewDesign(chatDesignStyle)
         let isDark = colorScheme == .dark
+        let useLiquidGlass = liquidGlassEnabled && !ultraOptimization
         return ZStack {
-            if isNew {
+            if useLiquidGlass {
+                Image(systemName: iconName)
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(isHoldingRecord ? Color.red : palette.primary)
+                    .scaleEffect(isHoldingRecord ? 1.20 : 1.0)
+                    .frame(width: 48, height: 48)
+                    .fluxLiquidGlassCircle(tint: isHoldingRecord ? .red : palette.primary, isDark: isDark, interactive: true, elevation: 10)
+                    .animation(FluxMotion.spring(speed: animSpeed), value: mediaMode)
+                    .animation(FluxMotion.spring(speed: animSpeed), value: isHoldingRecord)
+            } else if isNew {
                 RoundedRectangle(cornerRadius: isHoldingRecord ? 24 : 16, style: .continuous)
                     .fill(isHoldingRecord ? Color.red : palette.primary)
                     .frame(width: 48, height: 48)

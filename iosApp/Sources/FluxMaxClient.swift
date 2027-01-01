@@ -35,6 +35,7 @@ struct FluxUserItem: Identifiable {
     let isOnline: Bool
     let isVerified: Bool
     var isBot: Bool = false
+    var profileLink: String = ""
 
     var fullName: String {
         let joined = [firstName, lastName].filter { !$0.isEmpty }.joined(separator: " ")
@@ -3330,7 +3331,8 @@ final class FluxMaxClient: ObservableObject {
             avatarUrl: u.avatarUrl,
             isOnline: u.isBot ? false : u.isOnline,
             isVerified: u.isVerified,
-            isBot: u.isBot
+            isBot: u.isBot,
+            profileLink: u.profileLink
         )
     }
 

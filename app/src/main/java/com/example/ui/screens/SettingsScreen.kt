@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -130,6 +131,7 @@ fun SettingsScreen(
     onBackToChats: () -> Unit,
     onOpenSection: (SettingsSection) -> Unit,
     onOpenDigitalId: () -> Unit = {},
+    onLogOut: () -> Unit = {},
     showEdgeRail: Boolean = true
 ) {
     val context = LocalContext.current
@@ -142,6 +144,7 @@ fun SettingsScreen(
     var showProfileQrDialog by remember { mutableStateOf(false) }
     var phoneRevealed by remember { mutableStateOf(false) }
     var showAvatarZoomDialog by remember { mutableStateOf(false) }
+    var showLogoutConfirmDialog by remember { mutableStateOf(false) }
 
     val isNewDesign = com.example.ui.theme.LocalFluxVisualConfig.current.isNewDesign
     val cardSurface = if (isNewDesign) {
@@ -185,10 +188,15 @@ fun SettingsScreen(
     }
 
     val profileLink = remember(currentUser) {
+        val rawLink = currentUser?.profileLink?.trim().orEmpty()
         val uname = currentUser?.username?.trim()?.removePrefix("@").orEmpty()
+        val uid = currentUser?.id ?: 0L
+        val digits = currentUser?.phoneNumber?.filter { it.isDigit() || it == '+' }.orEmpty()
         when {
+            rawLink.startsWith("https://", ignoreCase = true) && rawLink.length > "https://max.ru/".length -> rawLink
             uname.isNotBlank() -> "https://max.ru/$uname"
-            !currentUser?.phoneNumber.isNullOrBlank() -> currentUser!!.phoneNumber
+            uid > 0L -> "https://max.ru/u/$uid"
+            digits.isNotBlank() -> "https://max.ru/$digits"
             else -> "https://max.ru"
         }
     }
@@ -367,16 +375,6 @@ fun SettingsScreen(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text(strings.accountsLabel, fontWeight = FontWeight.Medium) },
-                            leadingIcon = {
-                                Icon(FluxIcons.ContactsGroup, contentDescription = null, modifier = Modifier.size(20.dp))
-                            },
-                            onClick = {
-                                showMoreMenu = false
-                                onOpenSection(SettingsSection.ACCOUNTS)
-                            }
-                        )
-                        DropdownMenuItem(
                             text = { Text(strings.inviteFriend, fontWeight = FontWeight.Medium) },
                             leadingIcon = {
                                 Icon(FluxIcons.Share, contentDescription = null, modifier = Modifier.size(20.dp))
@@ -531,25 +529,8 @@ fun SettingsScreen(
                     }
 
                     if (isNewDesign) {
-                        Spacer(modifier = Modifier.height(5.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                tint = Color(0xFF4CAF50),
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = "В сети",
-                                fontSize = 14.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
                         if (rawPhone.isNotEmpty() || rawUsername.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(5.dp))
+                            Spacer(modifier = Modifier.height(6.dp))
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -636,26 +617,7 @@ fun SettingsScreen(
                 }
             }
 
-            if (accounts.size > 1 && q.isEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
-                ) {
-                    accounts.take(3).forEach { acc ->
-                        FilterChip(
-                            selected = acc.id == activeAccountId,
-                            onClick = { onSwitchAccount(acc.id) },
-                            label = {
-                                Text(
-                                    acc.displayName.ifBlank { acc.phone }.ifBlank { strings.accountsLabel },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        )
-                    }
-                }
-            }
+            // Single-account mode (multi-account switcher removed)
 
             // Quick-access Цифровой ID card
             if (matchesFilter("Цифровой ID", "цифровой", "id", "госуслуги", "документ", "qr", "возраст")) {
@@ -744,8 +706,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Primary settings group
-            val showAccounts = matchesFilter(strings.accountsLabel, "аккаунты", "accounts", "профиль")
+            // Primary settings group (single account, single direct Appearance button)
             val showSecurity = matchesFilter(strings.security, "безопасность", "пароль", "сессии", "2fa")
             val showAppearance = matchesFilter(strings.appearance, "оформление", "тема", "обои", "дизайн", "шрифт")
             val showNotifications = matchesFilter(strings.notifications, "уведомления", "звук", "звонки")
@@ -754,7 +715,7 @@ fun SettingsScreen(
             val showStorage = matchesFilter("память и кеш", "хранилище", "кэш", "очистка")
             val showLanguage = matchesFilter(strings.appLanguageLabel, "язык", "language")
 
-            val anyPrimaryVisible = showAccounts || showSecurity || showAppearance ||
+            val anyPrimaryVisible = showSecurity || showAppearance ||
                 showNotifications || showPrivacy || showPermissions || showStorage || showLanguage
 
             if (anyPrimaryVisible) {
@@ -771,17 +732,6 @@ fun SettingsScreen(
                             if (renderedAny) SettingsGroupDivider()
                             renderedAny = true
                         }
-                        if (showAccounts) {
-                            maybeDivider()
-                            SettingsMenuRow(
-                                icon = FluxIcons.ContactsGroup,
-                                iconBg = Color(0xFF3B82F6),
-                                title = strings.accountsLabel,
-                                moreLabel = "${accounts.size.coerceAtLeast(1)}",
-                                onClick = { onOpenSection(SettingsSection.ACCOUNTS) },
-                                testTag = "settings_accounts"
-                            )
-                        }
                         if (showSecurity) {
                             maybeDivider()
                             SettingsMenuRow(
@@ -795,112 +745,25 @@ fun SettingsScreen(
                         }
                         if (showAppearance) {
                             maybeDivider()
-                            if (isNewDesign) {
-                                var customExpanded by remember { mutableStateOf(false) }
-                                val chevronRot by androidx.compose.animation.core.animateFloatAsState(
-                                    targetValue = if (customExpanded) 180f else 0f,
-                                    label = "custom_chevron"
-                                )
-                                Column(modifier = Modifier.fillMaxWidth()) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { customExpanded = !customExpanded }
-                                            .padding(horizontal = 16.dp, vertical = 14.dp)
-                                            .testTag("settings_appearance"),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(16.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Brush,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = strings.appearance,
-                                                fontSize = 16.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = "Тема, дизайн, обои, шрифты",
-                                                fontSize = 13.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        Icon(
-                                            imageVector = FluxIcons.ChevronDown,
-                                            contentDescription = if (customExpanded) "Свернуть" else "Развернуть",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier
-                                                .size(20.dp)
-                                                .graphicsLayer { rotationZ = chevronRot }
+                            SettingsMenuRow(
+                                icon = Icons.Rounded.Brush,
+                                iconBg = Color(0xFF8B5CF6),
+                                title = strings.appearance,
+                                moreLabel = if (isNewDesign) "" else strings.moreLabel,
+                                onClick = { onOpenSection(SettingsSection.APPEARANCE) },
+                                testTag = "settings_appearance",
+                                extraSubtitleContent = if (isNewDesign) {
+                                    {
+                                        Text(
+                                            text = "Тема, дизайн, обои, шрифты",
+                                            fontSize = 13.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    AnimatedVisibility(
-                                        visible = customExpanded,
-                                        enter = fadeIn() + expandVertically(),
-                                        exit = fadeOut() + shrinkVertically()
-                                    ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(start = 54.dp, end = 16.dp, bottom = 8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                                        ) {
-                                            listOf(
-                                                "Тема и цвета" to "Светлая, тёмная, акцент",
-                                                "Дизайн интерфейса" to "Новый / Старый, панель навигации",
-                                                "Обои и пузыри чата" to "Фон чатов и скругление",
-                                                "Текст и анимации" to "Размер шрифта и плавность"
-                                            ).forEach { (subTitle, subHint) ->
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(12.dp))
-                                                        .clickable { onOpenSection(SettingsSection.APPEARANCE) }
-                                                        .padding(horizontal = 10.dp, vertical = 10.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = subTitle,
-                                                            fontSize = 15.sp,
-                                                            fontWeight = FontWeight.Medium,
-                                                            color = MaterialTheme.colorScheme.onSurface
-                                                        )
-                                                        Text(
-                                                            text = subHint,
-                                                            fontSize = 12.sp,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                        )
-                                                    }
-                                                    Icon(
-                                                        imageVector = FluxIcons.ChevronRight,
-                                                        contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                                SettingsMenuRow(
-                                    icon = Icons.Rounded.Brush,
-                                    iconBg = Color(0xFF8B5CF6),
-                                    title = strings.appearance,
-                                    moreLabel = strings.moreLabel,
-                                    onClick = { onOpenSection(SettingsSection.APPEARANCE) },
-                                    testTag = "settings_appearance",
-                                    extraSubtitleContent = {
+                                } else {
+                                    {
                                         Row(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             modifier = Modifier.padding(top = 4.dp)
@@ -910,8 +773,8 @@ fun SettingsScreen(
                                             SwatchSquare(MaterialTheme.colorScheme.primary)
                                         }
                                     }
-                                )
-                            }
+                                }
+                            )
                         }
                         if (showNotifications) {
                             maybeDivider()
@@ -1052,7 +915,7 @@ fun SettingsScreen(
                                 icon = Icons.Rounded.Info,
                                 iconBg = Color(0xFF6366F1),
                                 title = strings.aboutApp,
-                                moreLabel = "v1.4",
+                                moreLabel = "v1.5",
                                 onClick = { onOpenSection(SettingsSection.ABOUT) },
                                 testTag = "settings_about"
                             )
@@ -1078,8 +941,44 @@ fun SettingsScreen(
                 }
             }
 
+            // 4th separate card at the very bottom: Log Out with confirmation
+            if (matchesFilter(strings.logOut, "выйти", "аккаунт", "logout")) {
+                Surface(
+                    shape = RoundedCornerShape(if (isNewDesign) 20.dp else 22.dp),
+                    color = cardContainer,
+                    border = if (isNewDesign) null else BorderStroke(0.9.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.25f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(if (isNewDesign) 20.dp else 22.dp))
+                        .clickable { showLogoutConfirmDialog = true }
+                        .testTag("settings_logout_card")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = if (isNewDesign) 20.dp else 14.dp, vertical = if (isNewDesign) 17.dp else 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(if (isNewDesign) 16.dp else 12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Logout,
+                            contentDescription = "Выйти из аккаунта",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            text = "Выйти из аккаунта",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
             Text(
-                text = "flux • Версия 1.4",
+                text = "flux • Версия 1.5",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
@@ -1089,6 +988,33 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(if (showEdgeRail) 16.dp else 92.dp))
         }
+    }
+
+    if (showLogoutConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogoutConfirmDialog = false },
+            title = { Text("Выйти из аккаунта", fontWeight = FontWeight.SemiBold) },
+            text = { Text("Точно выйти из аккаунта?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showLogoutConfirmDialog = false
+                        onLogOut()
+                    },
+                    modifier = Modifier.testTag("confirm_logout_button")
+                ) {
+                    Text("Выйти", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showLogoutConfirmDialog = false },
+                    modifier = Modifier.testTag("cancel_logout_button")
+                ) {
+                    Text("Отмена")
+                }
+            }
+        )
     }
 
     if (showAvatarZoomDialog && !currentUser?.avatarLocalPath.isNullOrBlank()) {

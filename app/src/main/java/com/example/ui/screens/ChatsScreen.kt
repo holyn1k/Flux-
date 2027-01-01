@@ -781,12 +781,12 @@ fun ChatsScreen(
             }
             }
 
-            // Filter tabs row matching Sketch 1: "Все" | "Каналы" | "Непроч. соо."
+            // Filter tabs row: "Все" | "Каналы" | "Непроч." — balanced weights so counters never wrap
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 ChatFilterTabItem(
@@ -795,7 +795,7 @@ fun ChatsScreen(
                     selected = selectedTab == ChatFilterTab.ALL && selectedFolderId == null,
                     onClick = { onSelectTab(ChatFilterTab.ALL) },
                     testTag = "tab_all",
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(0.72f)
                 )
                 ChatFilterTabItem(
                     label = strings.tabChannels,
@@ -803,7 +803,7 @@ fun ChatsScreen(
                     selected = selectedTab == ChatFilterTab.CHANNELS,
                     onClick = { onSelectTab(ChatFilterTab.CHANNELS) },
                     testTag = "tab_channels",
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1.14f)
                 )
                 ChatFilterTabItem(
                     label = strings.tabUnread,
@@ -811,11 +811,11 @@ fun ChatsScreen(
                     selected = selectedTab == ChatFilterTab.UNREAD,
                     onClick = { onSelectTab(ChatFilterTab.UNREAD) },
                     testTag = "tab_unread",
-                    modifier = Modifier.weight(1.15f)
+                    modifier = Modifier.weight(1.14f)
                 )
             }
 
-            if (chatFolders.isNotEmpty() || accounts.size > 1) {
+            if (chatFolders.isNotEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -830,7 +830,7 @@ fun ChatsScreen(
                             onClick = {
                                 onSelectFolder(if (selectedFolderId == folder.id) null else folder.id)
                             },
-                            label = { Text(folder.title) }
+                            label = { Text(folder.title, maxLines = 1, softWrap = false) }
                         )
                     }
                     FilterChip(
@@ -839,21 +839,6 @@ fun ChatsScreen(
                         label = { Text("+") },
                         leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = strings.createFolder, modifier = Modifier.size(16.dp)) }
                     )
-                    if (accounts.size > 1) {
-                        accounts.forEach { acc ->
-                            FilterChip(
-                                selected = acc.id == activeAccountId,
-                                onClick = { onSwitchAccount(acc.id) },
-                                label = {
-                                    Text(
-                                        acc.displayName.ifBlank { strings.accountsLabel },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            )
-                        }
-                    }
                 }
             }
 
@@ -1315,14 +1300,26 @@ fun ChatsScreen(
                                 }
                             }
 
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            val showFoldedStories by remember(chatsListState, storyStatuses.isNotEmpty(), searchQuery.isBlank()) {
+                                androidx.compose.runtime.derivedStateOf {
+                                    storyStatuses.isNotEmpty() &&
+                                        searchQuery.isBlank() &&
+                                        (chatsListState.firstVisibleItemIndex > 0 || chatsListState.firstVisibleItemScrollOffset > 140)
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.height(48.dp)
+                            ) {
                                 androidx.compose.animation.AnimatedVisibility(
-                                    visible = chatsListState.firstVisibleItemIndex > 0 && storyStatuses.isNotEmpty() && searchQuery.isBlank()
+                                    visible = showFoldedStories,
+                                    enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(160)),
+                                    exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(140))
                                 ) {
                                     FluxNewFoldedStoriesStack(
                                         storyStatuses = storyStatuses,
                                         onClick = { scope.launch { chatsListState.animateScrollToItem(0) } },
-                                        modifier = Modifier.padding(end = 6.dp)
+                                        modifier = Modifier.padding(end = 4.dp)
                                     )
                                 }
                                 IconButton(

@@ -199,7 +199,7 @@ fun FluxUnderlineTabPill(
     val cs = MaterialTheme.colorScheme
     val textColor by animateColorAsState(
         targetValue = if (selected) cs.primary else cs.onSurfaceVariant,
-        animationSpec = tween(180),
+        animationSpec = tween(160),
         label = "tab_pill_text"
     )
     Column(
@@ -210,7 +210,7 @@ fun FluxUnderlineTabPill(
                 indication = null,
                 onClick = onClick
             )
-            .padding(horizontal = 12.dp)
+            .padding(horizontal = 6.dp)
             .testTag(testTag),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -222,24 +222,34 @@ fun FluxUnderlineTabPill(
         ) {
             Text(
                 text = label,
-                fontSize = 15.sp,
+                fontSize = 14.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 color = textColor,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
             )
             if (count > 0) {
                 Surface(
                     shape = CircleShape,
-                    color = if (selected) cs.primary else cs.surfaceContainerHighest
+                    color = if (selected) cs.primary else cs.surfaceContainerHighest,
+                    modifier = Modifier.defaultMinSize(minWidth = 22.dp, minHeight = 20.dp)
                 ) {
-                    Text(
-                        text = if (count > 99) "99+" else count.toString(),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (selected) cs.onPrimary else cs.onSurfaceVariant,
+                    Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                    )
+                    ) {
+                        Text(
+                            text = if (count > 99) "99+" else count.toString(),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (selected) cs.onPrimary else cs.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Visible
+                        )
+                    }
                 }
             }
         }

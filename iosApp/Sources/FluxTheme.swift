@@ -508,11 +508,13 @@ struct FluxTranslucentHeader<Content: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("flux_chat_design_style") private var chatDesignStyle: String = "new"
     @AppStorage("flux_ultra_optimization") private var ultraOptimization: Bool = false
+    @AppStorage("flux_liquid_glass_enabled") private var liquidGlassEnabled: Bool = true
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         let isDark = colorScheme == .dark
         let isNew = FluxDesignHelper.isNewDesign(chatDesignStyle)
+        let useLiquidGlass = liquidGlassEnabled && !ultraOptimization && useGlass
         let effectiveBlur = !ultraOptimization && !isNew && useGlass
         VStack(spacing: 0) {
             content()
@@ -522,7 +524,16 @@ struct FluxTranslucentHeader<Content: View>: View {
         }
         .background(
             ZStack {
-                if isNew {
+                if useLiquidGlass {
+                    Rectangle().fill(.ultraThinMaterial)
+                    LinearGradient(
+                        colors: isDark
+                            ? [Color(argbHex: 0xFF141422).opacity(0.62), palette.primary.opacity(0.08)]
+                            : [Color.white.opacity(0.76), palette.primary.opacity(0.04)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                } else if isNew {
                     Rectangle().fill(FluxDesignHelper.tonalBackground(primary: palette.primary, dark: isDark))
                 } else if effectiveBlur {
                     Rectangle().fill(.ultraThinMaterial)
@@ -551,14 +562,25 @@ struct FluxTranslucentHeader<Content: View>: View {
             }
         )
         .overlay(
-            dividerLine(isDark: isDark, isNew: isNew),
+            dividerLine(isDark: isDark, isNew: isNew, useLiquidGlass: useLiquidGlass),
             alignment: .bottom
         )
     }
 
     @ViewBuilder
-    private func dividerLine(isDark: Bool, isNew: Bool) -> some View {
-        if isNew {
+    private func dividerLine(isDark: Bool, isNew: Bool, useLiquidGlass: Bool) -> some View {
+        if useLiquidGlass {
+            LinearGradient(
+                colors: [
+                    Color.clear,
+                    isDark ? Color.white.opacity(0.20) : Color.white.opacity(0.75),
+                    Color.clear
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+            .frame(height: 0.6)
+        } else if isNew {
             EmptyView()
         } else {
             let lineColor: Color = isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.08)
@@ -566,6 +588,78 @@ struct FluxTranslucentHeader<Content: View>: View {
                 .frame(height: 0.33)
                 .foregroundStyle(lineColor)
         }
+    }
+}
+
+/// iOS 26 / iOS 27 Liquid Glass surface for selective floating chrome (tab bar, composer capsule, floating buttons).
+/// Uses native `.glassEffect(...)` on iOS 26+ and a luminous specular refraction glass fallback on iOS 16–18.
+struct FluxLiquidGlassChromeModifier<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let tint: Color
+    let isDark: Bool
+    var interactive: Bool = true
+    var elevation: CGFloat = 14
+
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            content
+                .glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
+        } else {
+            fallbackGlass(content)
+        }
+        #else
+        fallbackGlass(content)
+        #endif
+    }
+
+    @ViewBuilder
+    private func fallbackGlass(_ content: Content) -> some View {
+        content
+            .background {
+                ZStack {
+                    shape.fill(.ultraThinMaterial)
+                    shape.fill(
+                        LinearGradient(
+                            colors: isDark
+                                ? [
+                                    Color.white.opacity(0.14),
+                                    Color(argbHex: 0xFF191928).opacity(0.46),
+                                    tint.opacity(0.10)
+                                ]
+                                : [
+                                    Color.white.opacity(0.74),
+                                    Color.white.opacity(0.42),
+                                    tint.opacity(0.07)
+                                ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    // Specular Fresnel refraction rim (top bright highlight + bottom subtle caustic)
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: isDark
+                                ? [
+                                    Color.white.opacity(0.44),
+                                    Color.white.opacity(0.10),
+                                    tint.opacity(0.24),
+                                    Color.white.opacity(0.26)
+                                ]
+                                : [
+                                    Color.white.opacity(0.95),
+                                    Color.white.opacity(0.35),
+                                    Color.black.opacity(0.06),
+                                    Color.white.opacity(0.72)
+                                ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1.15
+                    )
+                }
+            }
+            .shadow(color: Color.black.opacity(isDark ? 0.42 : 0.14), radius: elevation, x: 0, y: 6)
     }
 }
 
@@ -622,5 +716,17 @@ struct FluxVerifiedBadgeView: View {
 extension View {
     func fluxCard(cornerRadius: CGFloat = 18) -> some View {
         modifier(FluxCardModifier(cornerRadius: cornerRadius))
+    }
+
+    func fluxLiquidGlassCapsule(tint: Color, isDark: Bool, interactive: Bool = true, elevation: CGFloat = 16) -> some View {
+        modifier(FluxLiquidGlassChromeModifier(shape: Capsule(style: .continuous), tint: tint, isDark: isDark, interactive: interactive, elevation: elevation))
+    }
+
+    func fluxLiquidGlassCircle(tint: Color, isDark: Bool, interactive: Bool = true, elevation: CGFloat = 12) -> some View {
+        modifier(FluxLiquidGlassChromeModifier(shape: Circle(), tint: tint, isDark: isDark, interactive: interactive, elevation: elevation))
+    }
+
+    func fluxLiquidGlassRounded(cornerRadius: CGFloat = 24, tint: Color, isDark: Bool, interactive: Bool = true, elevation: CGFloat = 10) -> some View {
+        modifier(FluxLiquidGlassChromeModifier(shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous), tint: tint, isDark: isDark, interactive: interactive, elevation: elevation))
     }
 }

@@ -63,7 +63,8 @@ data class MaxUser(
     val birthDay: Int = 0,
     val birthMonth: Int = 0,
     val birthYear: Int = 0,
-    val webAppUrl: String? = null
+    val webAppUrl: String? = null,
+    val profileLink: String = ""
 ) {
     val fullName: String
         get() = listOf(firstName, lastName).filter { it.isNotBlank() }.joinToString(" ").ifBlank {
@@ -369,7 +370,8 @@ data class MaxFolder(
     val includeGroups: Boolean = true,
     val includeChannels: Boolean = true,
     val includeContacts: Boolean = true,
-    val includeBots: Boolean = true
+    val includeBots: Boolean = true,
+    val favoriteChatIds: List<Long> = emptyList()
 )
 
 @Serializable

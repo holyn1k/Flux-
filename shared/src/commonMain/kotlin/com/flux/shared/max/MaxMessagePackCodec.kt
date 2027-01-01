@@ -124,8 +124,47 @@ object MaxMessagePackCodec {
             is JsonNull -> out.writeByte(0xC0)
             is JsonPrimitive -> writePrimitive(out, element)
             is JsonArray -> writeArray(out, element)
-            is JsonObject -> writeMap(out, element)
+            is JsonObject -> {
+                val binB64 = if (element.size == 1) {
+                    (element["\$bin"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                } else null
+                if (binB64 != null) {
+                    writeBinary(out, decodeBase64(binB64))
+                } else {
+                    writeMap(out, element)
+                }
+            }
         }
+    }
+
+    private fun decodeBase64(input: String): ByteArray {
+        val clean = input.filter { !it.isWhitespace() }
+        if (clean.isEmpty()) return ByteArray(0)
+        val table = IntArray(128) { -1 }
+        for (i in 0 until 26) table['A'.code + i] = i
+        for (i in 0 until 26) table['a'.code + i] = 26 + i
+        for (i in 0 until 10) table['0'.code + i] = 52 + i
+        table['+'.code] = 62
+        table['/'.code] = 63
+        table['-'.code] = 62
+        table['_'.code] = 63
+        val out = ByteArray((clean.length * 3) / 4 + 3)
+        var outPos = 0
+        var buf = 0
+        var bits = 0
+        for (ch in clean) {
+            if (ch == '=') break
+            val code = ch.code
+            val v = if (code in 0..127) table[code] else -1
+            if (v < 0) continue
+            buf = (buf shl 6) or v
+            bits += 6
+            if (bits >= 8) {
+                bits -= 8
+                out[outPos++] = ((buf shr bits) and 0xFF).toByte()
+            }
+        }
+        return out.copyOf(outPos)
     }
 
     private fun writePrimitive(out: ByteBufferWriter, prim: JsonPrimitive) {

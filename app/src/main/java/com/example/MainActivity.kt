@@ -39,10 +39,12 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
@@ -628,7 +630,7 @@ fun FluxRootApp(
         val activeRoute = navBackStackEntry?.destination?.route
         val useBottomBar = prefs.navigationBarStyle == NavigationBarStyle.BOTTOM_BAR
         val railPagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
-        val bottomPagerState = rememberPagerState(initialPage = 0, pageCount = { 4 })
+        var selectedBottomTab by rememberSaveable { mutableIntStateOf(0) }
         val showLiveHomeUnderlay = authState is AuthUiState.Ready &&
             !isCurrentUserBanned &&
             !isLocked &&
@@ -669,15 +671,12 @@ fun FluxRootApp(
 
                 BackHandler(
                     enabled = activeRoute == ROUTE_CHATS &&
-                        (if (useBottomBar) bottomPagerState.currentPage != 0 else railPagerState.currentPage != 0)
+                        (if (useBottomBar) selectedBottomTab != 0 else railPagerState.currentPage != 0)
                 ) {
-                    scope.launch {
-                        if (useBottomBar) {
-                            bottomPagerState.animateScrollToPage(
-                                0,
-                                animationSpec = tween(navAnimMs.coerceIn(180, 280), easing = FastOutSlowInEasing)
-                            )
-                        } else {
+                    if (useBottomBar) {
+                        selectedBottomTab = 0
+                    } else {
+                        scope.launch {
                             railPagerState.animateScrollToPage(
                                 0,
                                 animationSpec = tween(navAnimMs.coerceIn(180, 260), easing = FastOutSlowInEasing)
@@ -741,12 +740,7 @@ fun FluxRootApp(
                         },
                         onOpenContacts = {
                             if (useBottomBar) {
-                                scope.launch {
-                                    bottomPagerState.animateScrollToPage(
-                                        2,
-                                        animationSpec = tween(navAnimMs.coerceIn(180, 280), easing = FastOutSlowInEasing)
-                                    )
-                                }
+                                selectedBottomTab = 2
                             } else {
                                 navController.navigate(ROUTE_CONTACTS) {
                                     launchSingleTop = true
@@ -754,13 +748,10 @@ fun FluxRootApp(
                             }
                         },
                         onOpenSettings = {
-                            scope.launch {
-                                if (useBottomBar) {
-                                    bottomPagerState.animateScrollToPage(
-                                        3,
-                                        animationSpec = tween(navAnimMs.coerceIn(180, 280), easing = FastOutSlowInEasing)
-                                    )
-                                } else {
+                            if (useBottomBar) {
+                                selectedBottomTab = 3
+                            } else {
+                                scope.launch {
                                     railPagerState.animateScrollToPage(
                                         1,
                                         animationSpec = tween(navAnimMs.coerceIn(180, 260), easing = FastOutSlowInEasing)
@@ -770,12 +761,7 @@ fun FluxRootApp(
                         },
                         onOpenCalls = {
                             if (useBottomBar) {
-                                scope.launch {
-                                    bottomPagerState.animateScrollToPage(
-                                        1,
-                                        animationSpec = tween(navAnimMs.coerceIn(180, 280), easing = FastOutSlowInEasing)
-                                    )
-                                }
+                                selectedBottomTab = 1
                             } else {
                                 navController.navigate(ROUTE_CALLS)
                             }
@@ -815,13 +801,10 @@ fun FluxRootApp(
                         showEdgeRail = !useBottomBar,
                         onSwitchAccount = { accId -> viewModel.switchAccount(accId) },
                         onBackToChats = {
-                            scope.launch {
-                                if (useBottomBar) {
-                                    bottomPagerState.animateScrollToPage(
-                                        0,
-                                        animationSpec = tween(navAnimMs.coerceIn(180, 280), easing = FastOutSlowInEasing)
-                                    )
-                                } else {
+                            if (useBottomBar) {
+                                selectedBottomTab = 0
+                            } else {
+                                scope.launch {
                                     railPagerState.animateScrollToPage(
                                         0,
                                         animationSpec = tween(navAnimMs.coerceIn(180, 260), easing = FastOutSlowInEasing)
@@ -848,23 +831,40 @@ fun FluxRootApp(
                                     inAppNotifier.show("Цифровой ID сейчас недоступен")
                                 }
                             }
-                        }
+                        },
+                        onLogOut = { viewModel.logOut() }
                     )
                 }
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     if (useBottomBar) {
                         val callHistoryForTab by viewModel.callHistory.collectAsStateWithLifecycle()
-                        HorizontalPager(
-                            state = bottomPagerState,
-                            beyondViewportPageCount = 1,
-                            userScrollEnabled = activeRoute == ROUTE_CHATS,
-                            key = { it },
-                            modifier = Modifier.fillMaxSize()
-                        ) { page ->
-                            when (page) {
-                                0 -> openChatsContent()
-                                1 -> CallsHistoryScreen(
+                        // All 4 primary screens remain permanently mounted in memory (never disposed until app exit)
+                        // with zero overdraw and instant 0ms tab switching via conditional placement.
+                        @Composable
+                        fun PersistentTabLayer(tabIndex: Int, content: @Composable () -> Unit) {
+                            val isActive = selectedBottomTab == tabIndex
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .zIndex(if (isActive) 1f else 0f)
+                                    .layout { measurable, constraints ->
+                                        val placeable = measurable.measure(constraints)
+                                        layout(placeable.width, placeable.height) {
+                                            if (isActive) {
+                                                placeable.placeRelative(0, 0)
+                                            }
+                                        }
+                                    }
+                            ) {
+                                content()
+                            }
+                        }
+
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            PersistentTabLayer(0) { openChatsContent() }
+                            PersistentTabLayer(1) {
+                                CallsHistoryScreen(
                                     strings = strings,
                                     callHistory = callHistoryForTab,
                                     onBack = null,
@@ -879,7 +879,9 @@ fun FluxRootApp(
                                         showGroupCallSheet = true
                                     }
                                 )
-                                2 -> FluxContactsTabScreen(
+                            }
+                            PersistentTabLayer(2) {
+                                FluxContactsTabScreen(
                                     contacts = contacts,
                                     onEnsureContactsLoaded = { viewModel.ensureContactsLoaded() },
                                     onSyncPhoneContacts = { phones -> viewModel.syncPhoneBookContacts(phones) },
@@ -898,27 +900,19 @@ fun FluxRootApp(
                                         }
                                     }
                                 )
-                                else -> openSettingsContent()
                             }
+                            PersistentTabLayer(3) { openSettingsContent() }
                         }
 
                         FluxBottomNavigationPill(
-                            pagerState = bottomPagerState,
+                            selectedPage = selectedBottomTab,
                             unreadCount = totalUnread,
                             onSelectPage = { targetPage ->
-                                val clamped = targetPage.coerceIn(0, 3)
-                                scope.launch {
-                                    if (visualConfig.isUltraLite) {
-                                        bottomPagerState.scrollToPage(clamped)
-                                    } else {
-                                        bottomPagerState.animateScrollToPage(
-                                            clamped,
-                                            animationSpec = tween(navAnimMs.coerceIn(170, 250), easing = FastOutSlowInEasing)
-                                        )
-                                    }
-                                }
+                                selectedBottomTab = targetPage.coerceIn(0, 3)
                             },
-                            modifier = Modifier.align(Alignment.BottomCenter)
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .zIndex(10f)
                         )
                     } else {
                         HorizontalPager(
@@ -1088,7 +1082,8 @@ fun FluxRootApp(
                                     inAppNotifier.show("Цифровой ID сейчас недоступен")
                                 }
                             }
-                        }
+                        },
+                        onLogOut = { viewModel.logOut() }
                     )
                 }
 

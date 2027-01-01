@@ -221,6 +221,8 @@ class MaxClientEngine {
     private val localMutedOverrideByChat = LinkedHashMap<Long, Boolean>()
     private val localArchivedOverrideByChat = LinkedHashMap<Long, Boolean>()
     private val localPinnedOverrideByChat = LinkedHashMap<Long, Boolean>()
+    private val serverPinnedOrderByChat = LinkedHashMap<Long, Int>()
+    private var serverAllChatsFolderObj: JsonObject? = null
     private val deletedMessagesByChat = LinkedHashMap<Long, LinkedHashMap<Long, MaxMessage>>()
     private val editHistoryByChat = LinkedHashMap<Long, LinkedHashMap<Long, MutableList<MaxMessageEditVersion>>>()
     private val notifiedIncomingMsgIds = LinkedHashSet<Long>()
@@ -1727,8 +1729,70 @@ class MaxClientEngine {
     }
 
     private fun applyLocalPinOverride(chat: MaxChat): MaxChat {
-        val override = localPinnedOverrideByChat[chat.id] ?: return chat
-        return if (chat.isPinned != override) chat.copy(isPinned = override) else chat
+        val localOverride = localPinnedOverrideByChat[chat.id]
+        val desiredPinned = when {
+            localOverride != null -> localOverride
+            serverPinnedOrderByChat.isNotEmpty() -> chat.id in serverPinnedOrderByChat
+            else -> chat.isPinned
+        }
+        return if (chat.isPinned != desiredPinned) chat.copy(isPinned = desiredPinned) else chat
+    }
+
+    private fun extractFoldersArrayFromContainer(root: JsonObject): JsonArray? {
+        return root.arr("folders")
+            ?: root.arr("chatFolders")
+            ?: root.obj("config")?.obj("chatFolders")?.arr("FOLDERS")
+            ?: root.obj("config")?.arr("folders")
+            ?: root.obj("settings")?.obj("chatFolders")?.arr("FOLDERS")
+            ?: root.obj("chatFolders")?.arr("FOLDERS")
+    }
+
+    private fun applyFoldersAndFavorites(rawFolders: JsonArray?) {
+        if (rawFolders == null) return
+        val visibleFolders = mutableListOf<MaxFolder>()
+        var allFolderObj: JsonObject? = null
+        var discoveredFavorites: List<Long>? = null
+        for (el in rawFolders) {
+            val obj = el.asObjOrNull() ?: continue
+            val fid = obj.str("id").orEmpty()
+            if (fid == "all.chat.folder") {
+                allFolderObj = obj
+                obj.arr("favorites")?.let { favArr ->
+                    discoveredFavorites = favArr.mapNotNull { fEl ->
+                        runCatching { fEl.jsonPrimitive.longOrNull ?: fEl.jsonPrimitive.contentOrNull?.toLongOrNull() }.getOrNull()
+                    }
+                }
+                continue
+            }
+            if (fid == "chat.archive.folder") continue
+            MaxMappers.parseFolder(obj)?.takeIf { it.title.isNotBlank() }?.let { visibleFolders.add(it) }
+        }
+        if (allFolderObj != null) {
+            serverAllChatsFolderObj = allFolderObj
+        }
+        if (discoveredFavorites != null) {
+            val favs = discoveredFavorites!!
+            serverPinnedOrderByChat.clear()
+            favs.forEachIndexed { idx, cid ->
+                serverPinnedOrderByChat[cid] = idx + 1
+            }
+            // Server favorites from official MAX are the source of truth
+            localPinnedOverrideByChat.clear()
+            savePinnedChats()
+            val cur = _chats.value
+            if (cur.isNotEmpty()) {
+                val updated = sortChats(cur.map { chat ->
+                    val shouldPin = chat.id in serverPinnedOrderByChat
+                    if (chat.isPinned != shouldPin) chat.copy(isPinned = shouldPin) else chat
+                })
+                if (updated != cur) {
+                    _chats.value = updated
+                }
+            }
+        }
+        if (visibleFolders.isNotEmpty() || rawFolders.isNotEmpty()) {
+            _folders.value = visibleFolders
+        }
     }
 
     private fun restoreNotificationBaselines() {
@@ -3905,11 +3969,9 @@ class MaxClientEngine {
                 }
             }
             MaxOpcode.NOTIF_FOLDERS -> {
-                val parsedFolders = (payload.arr("folders") ?: payload.arr("chatFolders"))?.mapNotNull { el ->
-                    el.asObjOrNull()?.let { MaxMappers.parseFolder(it) }
-                }
-                if (parsedFolders != null) {
-                    _folders.value = parsedFolders
+                val rawFolders = extractFoldersArrayFromContainer(payload)
+                if (rawFolders != null) {
+                    applyFoldersAndFavorites(rawFolders)
                     saveCachedSnapshot()
                 } else {
                     fetchFolders()
@@ -4952,9 +5014,9 @@ class MaxClientEngine {
                     }
                 }
             }
-            if (!initialFoldersFetched && _folders.value.isEmpty() && rapidDisconnectStreak == 0) {
+            if (!initialFoldersFetched && rapidDisconnectStreak == 0) {
                 scope.launch {
-                    delay(11_000L)
+                    delay(1_200L)
                     if (postLoginGen == connectionGeneration && isSocketOpen && handshakeCompleted && sessionAuthenticated) {
                         initialFoldersFetched = true
                         fetchFolders()
@@ -5371,10 +5433,8 @@ class MaxClientEngine {
             mergeStories(parsedStories)
             saveLocalStories(_stories.value)
         }
-        (payload.arr("folders") ?: payload.arr("chatFolders"))?.mapNotNull { el ->
-            el.asObjOrNull()?.let { MaxMappers.parseFolder(it) }
-        }?.takeIf { it.isNotEmpty() }?.let {
-            _folders.value = it
+        extractFoldersArrayFromContainer(payload)?.let { rawFolders ->
+            applyFoldersAndFavorites(rawFolders)
         }
 
         // 5. Harvest ALL MAX PmsKeys, calls/stories/digital-id endpoints, user privacy & sticker set IDs
@@ -6812,11 +6872,10 @@ class MaxClientEngine {
                     "VIDEO" -> if (isVideoNote) {
                         listOf(
                             UploadPlan(
-                                "vnote_vmsg",
+                                "vnote_plain",
                                 MaxOpcode.VIDEO_UPLOAD,
                                 buildJsonObject {
                                     put("count", JsonPrimitive(1))
-                                    put("videoMessage", JsonPrimitive(true))
                                 },
                                 "VIDEO_NOTE"
                             ),
@@ -6826,14 +6885,6 @@ class MaxClientEngine {
                                 buildJsonObject {
                                     put("count", JsonPrimitive(1))
                                     put("videoType", JsonPrimitive(1))
-                                },
-                                "VIDEO_NOTE"
-                            ),
-                            UploadPlan(
-                                "vnote_plain",
-                                MaxOpcode.VIDEO_UPLOAD,
-                                buildJsonObject {
-                                    put("count", JsonPrimitive(1))
                                 },
                                 "VIDEO_NOTE"
                             )
@@ -7087,43 +7138,50 @@ class MaxClientEngine {
                                 if (vidId > 0L || token.isNotBlank()) {
                                     if (plan.attachMode == "VIDEO_NOTE") {
                                         if (vidId > 0L) rememberKnownVideoNoteId(vidId)
-                                        // 1. Clean canonical MAX circle video attach (no extra fields)
-                                        candidateAttaches.add(
-                                            buildJsonObject {
-                                                put("_type", JsonPrimitive("VIDEO"))
-                                                put("videoType", JsonPrimitive(1))
-                                                if (vidId > 0L) put("videoId", JsonPrimitive(vidId))
-                                                if (token.isNotBlank()) put("token", JsonPrimitive(token))
-                                            }
-                                        )
-                                        // 2. Circle video attach with duration
-                                        if (durationSec > 0) {
+                                        // 80 zero bytes in Base64 -> encoded as native MsgPack binary by MaxMessagePackCodec
+                                        val zeroWaveB64 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+                                        // 1. Exact official MAX round video-note attach: _type=VIDEO, token, videoType=1, duration, wave(80 zeros)
+                                        if (token.isNotBlank()) {
+                                            candidateAttaches.add(
+                                                buildJsonObject {
+                                                    put("_type", JsonPrimitive("VIDEO"))
+                                                    put("token", JsonPrimitive(token))
+                                                    put("videoType", JsonPrimitive(1))
+                                                    put("duration", JsonPrimitive(durMs))
+                                                    put("wave", buildJsonObject { put("\$bin", JsonPrimitive(zeroWaveB64)) })
+                                                }
+                                            )
+                                        }
+                                        // 2. Variant with videoId + wave + duration
+                                        if (vidId > 0L) {
                                             candidateAttaches.add(
                                                 buildJsonObject {
                                                     put("_type", JsonPrimitive("VIDEO"))
                                                     put("videoType", JsonPrimitive(1))
-                                                    if (vidId > 0L) put("videoId", JsonPrimitive(vidId))
+                                                    put("videoId", JsonPrimitive(vidId))
                                                     if (token.isNotBlank()) put("token", JsonPrimitive(token))
                                                     put("duration", JsonPrimitive(durMs))
+                                                    put("wave", buildJsonObject { put("\$bin", JsonPrimitive(zeroWaveB64)) })
                                                 }
                                             )
                                         }
-                                        // 3. videoMessage flag variant
+                                        // 3. Variant with videoType=1 + duration without wave
                                         candidateAttaches.add(
                                             buildJsonObject {
                                                 put("_type", JsonPrimitive("VIDEO"))
-                                                put("videoMessage", JsonPrimitive(true))
-                                                if (vidId > 0L) put("videoId", JsonPrimitive(vidId))
+                                                put("videoType", JsonPrimitive(1))
                                                 if (token.isNotBlank()) put("token", JsonPrimitive(token))
+                                                if (vidId > 0L) put("videoId", JsonPrimitive(vidId))
+                                                put("duration", JsonPrimitive(durMs))
                                             }
                                         )
-                                        // 4. Clean standard VIDEO fallback so circle never fails to deliver
+                                        // 4. Minimal videoType=1 (never downgrade circle to videoType=0 square video!)
                                         candidateAttaches.add(
                                             buildJsonObject {
                                                 put("_type", JsonPrimitive("VIDEO"))
-                                                put("videoType", JsonPrimitive(0))
-                                                if (vidId > 0L) put("videoId", JsonPrimitive(vidId))
+                                                put("videoType", JsonPrimitive(1))
                                                 if (token.isNotBlank()) put("token", JsonPrimitive(token))
+                                                if (vidId > 0L) put("videoId", JsonPrimitive(vidId))
                                             }
                                         )
                                     } else {
@@ -9382,6 +9440,17 @@ class MaxClientEngine {
     }
 
     fun togglePinChat(chatId: Long, pinned: Boolean) {
+        val nextPinnedIds = serverPinnedOrderByChat.entries
+            .sortedBy { it.value }
+            .map { it.key }
+            .toMutableList()
+        if (pinned) {
+            if (chatId !in nextPinnedIds) nextPinnedIds.add(chatId)
+        } else {
+            nextPinnedIds.remove(chatId)
+        }
+        serverPinnedOrderByChat.clear()
+        nextPinnedIds.forEachIndexed { idx, id -> serverPinnedOrderByChat[id] = idx + 1 }
         localPinnedOverrideByChat[chatId] = pinned
         savePinnedChats()
         _chats.value = sortChats(_chats.value.map {
@@ -9389,22 +9458,42 @@ class MaxClientEngine {
         })
         saveCachedSnapshot()
         scope.launch {
-            val favIndex = if (pinned) platformEpochMillis() else 0L
-            val res = sendRequest(
-                MaxOpcode.CHAT_UPDATE,
-                buildJsonObject {
-                    put("chatId", JsonPrimitive(chatId))
-                    put("favoriteIndex", JsonPrimitive(favIndex))
+            val baseFolder = serverAllChatsFolderObj
+            val folderUpdatePayload = buildJsonObject {
+                put("id", JsonPrimitive("all.chat.folder"))
+                baseFolder?.str("title")?.let { put("title", JsonPrimitive(it)) }
+                baseFolder?.str("emoji")?.let { put("emoji", JsonPrimitive(it)) }
+                baseFolder?.arr("include")?.let { put("include", it) }
+                baseFolder?.arr("exclude")?.let { put("exclude", it) }
+                baseFolder?.arr("filters")?.let { put("filters", it) }
+                baseFolder?.arr("options")?.let { put("options", it) }
+                put("favorites", buildJsonArray {
+                    nextPinnedIds.forEach { add(JsonPrimitive(it)) }
+                })
+            }
+            val folderRes = sendRequest(MaxOpcode.FOLDER_UPDATE, folderUpdatePayload)
+            if (folderRes.isSuccess) {
+                folderRes.getOrNull()?.let { resp ->
+                    extractFoldersArrayFromContainer(resp)?.let { applyFoldersAndFavorites(it) }
                 }
-            )
-            if (res.isFailure) {
-                sendRequest(
+            } else {
+                val favIndex = if (pinned) platformEpochMillis() else 0L
+                val res = sendRequest(
                     MaxOpcode.CHAT_UPDATE,
                     buildJsonObject {
                         put("chatId", JsonPrimitive(chatId))
-                        put("pinned", JsonPrimitive(pinned))
+                        put("favoriteIndex", JsonPrimitive(favIndex))
                     }
                 )
+                if (res.isFailure) {
+                    sendRequest(
+                        MaxOpcode.CHAT_UPDATE,
+                        buildJsonObject {
+                            put("chatId", JsonPrimitive(chatId))
+                            put("pinned", JsonPrimitive(pinned))
+                        }
+                    )
+                }
             }
         }
     }
@@ -10480,11 +10569,10 @@ class MaxClientEngine {
                     MaxOpcode.FOLDERS_GET,
                     buildJsonObject { put("folderSync", JsonPrimitive(0)) }
                 ).onSuccess { p ->
-                    val list = p.arr("folders")?.mapNotNull { el ->
-                        el.asObjOrNull()?.let { MaxMappers.parseFolder(it) }
-                    }.orEmpty()
-                    _folders.value = list
-                    saveCachedSnapshot()
+                    extractFoldersArrayFromContainer(p)?.let { rawFolders ->
+                        applyFoldersAndFavorites(rawFolders)
+                        saveCachedSnapshot()
+                    }
                 }
             }
         }
@@ -20652,6 +20740,7 @@ class MaxClientEngine {
     private fun sortChats(list: List<MaxChat>): List<MaxChat> =
         list.sortedWith(
             compareByDescending<MaxChat> { it.isPinned }
+                .thenBy { if (it.isPinned) (serverPinnedOrderByChat[it.id] ?: Int.MAX_VALUE) else Int.MAX_VALUE }
                 .thenByDescending { it.lastMessageTimestampSec }
         )
 }

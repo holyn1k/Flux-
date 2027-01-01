@@ -16,16 +16,16 @@ val FluxDarkMint = Color(0xFF1F382F)
 val FluxDarkLavender = Color(0xFF2B2542)
 val FluxDarkSky = Color(0xFF1E3245)
 
-// Light Theme — Crisp Luminous Air with Clear Surface Depth
-val FluxLightPrimary = Color(0xFF1A73E8)
+// Light Theme — Periwinkle Purple (Default)
+val FluxLightPrimary = Color(0xFF5A58E8)
 val FluxLightOnPrimary = Color(0xFFFFFFFF)
-val FluxLightPrimaryContainer = Color(0xFFD6E7FF)
-val FluxLightOnPrimaryContainer = Color(0xFF0A2B5C)
+val FluxLightPrimaryContainer = Color(0xFFE1E0FF)
+val FluxLightOnPrimaryContainer = Color(0xFF0E1159)
 
-val FluxLightSecondary = Color(0xFF00897B)
+val FluxLightSecondary = Color(0xFF2889D4)
 val FluxLightOnSecondary = Color(0xFFFFFFFF)
-val FluxLightSecondaryContainer = Color(0xFFCCF0E8)
-val FluxLightOnSecondaryContainer = Color(0xFF063831)
+val FluxLightSecondaryContainer = Color(0xFFD6ECFF)
+val FluxLightOnSecondaryContainer = Color(0xFF062C47)
 
 val FluxLightTertiary = Color(0xFF6B4CE6)
 val FluxLightOnTertiary = Color(0xFFFFFFFF)
@@ -40,11 +40,11 @@ val FluxLightSurfaceVariant = Color(0xFFE0E5F5)
 val FluxLightOnSurfaceVariant = Color(0xFF47546B)
 val FluxLightOutline = Color(0xFFBCC5DF)
 
-// Dark Theme — Deep Slate Aurora
-val FluxDarkPrimary = Color(0xFF83C7E8)
-val FluxDarkOnPrimary = Color(0xFF082947)
-val FluxDarkPrimaryContainer = Color(0xFF1A3F61)
-val FluxDarkOnPrimaryContainer = Color(0xFFD8ECFF)
+// Dark Theme — Deep Slate Periwinkle Purple (Default)
+val FluxDarkPrimary = Color(0xFFABA9FF)
+val FluxDarkOnPrimary = Color(0xFF1B1D4E)
+val FluxDarkPrimaryContainer = Color(0xFF34366B)
+val FluxDarkOnPrimaryContainer = Color(0xFFE3E2FF)
 
 val FluxDarkSecondary = Color(0xFF88D0AF)
 val FluxDarkOnSecondary = Color(0xFF093625)
@@ -85,6 +85,15 @@ enum class FluxAccentPreset(
         primaryDark = FluxDarkPrimary,
         secondaryLight = FluxLightSecondary,
         secondaryDark = FluxDarkSecondary,
+        stripeA = Color(0xFF5A58E8),
+        stripeB = Color(0xFFABA9FF)
+    ),
+    OCEAN_BLUE(
+        id = "ocean_blue",
+        primaryLight = Color(0xFF1A73E8),
+        primaryDark = Color(0xFF83C7E8),
+        secondaryLight = Color(0xFF00897B),
+        secondaryDark = Color(0xFF88D0AF),
         stripeA = Color(0xFF1A73E8),
         stripeB = Color(0xFF83C7E8)
     ),

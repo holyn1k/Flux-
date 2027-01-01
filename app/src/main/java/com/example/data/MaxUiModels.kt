@@ -376,7 +376,8 @@ data class UserProfileUi(
     val isBlocked: Boolean = false,
     val isBot: Boolean = false,
     val isVerified: Boolean = false,
-    val birthdate: BirthdateUi? = null
+    val birthdate: BirthdateUi? = null,
+    val profileLink: String = ""
 ) {
     val userId: Long get() = id
     val fullName: String
@@ -1129,7 +1130,8 @@ fun MaxUser.toUi(): UserProfileUi = UserProfileUi(
     isBlocked = isBlocked,
     isBot = isBot,
     isVerified = isVerified,
-    birthdate = if (birthDay > 0 && birthMonth > 0) BirthdateUi(birthDay, birthMonth, birthYear) else null
+    birthdate = if (birthDay > 0 && birthMonth > 0) BirthdateUi(birthDay, birthMonth, birthYear) else null,
+    profileLink = profileLink
 )
 
 fun MaxUser.toFullProfileUi(): UserFullProfileUi = UserFullProfileUi(
