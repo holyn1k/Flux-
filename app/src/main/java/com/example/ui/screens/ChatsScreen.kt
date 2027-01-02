@@ -286,6 +286,7 @@ fun ChatsScreen(
     var wizardInitialIsChannel by remember { mutableStateOf<Boolean?>(null) }
     var wizardContacts by remember { mutableStateOf<List<UserProfileUi>>(emptyList()) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var showConfirmMarkAllRead by remember { mutableStateOf(false) }
     var activeStory by remember { mutableStateOf<StoryStatusUi?>(null) }
     var storyEditorInput by remember { mutableStateOf<InAppMediaInput?>(null) }
     var showNewStoryCapture by remember { mutableStateOf(false) }
@@ -818,46 +819,6 @@ fun ChatsScreen(
                 )
             }
 
-            if (unreadChatsCount > 0) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        onClick = onMarkAllRead,
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("mark_all_read_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DoneAll,
-                                contentDescription = "Прочитать все",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "Прочитать все",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                }
-            }
-
             if (chatFolders.isNotEmpty()) {
                 Row(
                     modifier = Modifier
@@ -1365,6 +1326,21 @@ fun ChatsScreen(
                                         modifier = Modifier.padding(end = 4.dp)
                                     )
                                 }
+                                if (unreadChatsCount > 0 && !showFoldedStories) {
+                                    IconButton(
+                                        onClick = { showConfirmMarkAllRead = true },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("mark_all_read_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DoneAll,
+                                            contentDescription = "Прочитать все",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
                                 IconButton(
                                     onClick = {
                                         if (newSearchExpanded || searchQuery.isNotBlank()) {
@@ -1531,25 +1507,53 @@ fun ChatsScreen(
                                 }
                             }
 
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
-                                shadowElevation = 3.dp,
-                                modifier = Modifier.size(48.dp)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                IconButton(
-                                    onClick = onOpenContacts,
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("open_contacts_button")
+                                if (unreadChatsCount > 0) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
+                                        shadowElevation = 3.dp,
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        IconButton(
+                                            onClick = { showConfirmMarkAllRead = true },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("mark_all_read_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DoneAll,
+                                                contentDescription = "Прочитать все",
+                                                tint = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.size(21.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
+                                    shadowElevation = 3.dp,
+                                    modifier = Modifier.size(48.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = FluxIcons.ContactsGroup,
-                                        contentDescription = "Контакты",
-                                        tint = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(21.dp)
-                                    )
+                                    IconButton(
+                                        onClick = onOpenContacts,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("open_contacts_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = FluxIcons.ContactsGroup,
+                                            contentDescription = "Контакты",
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(21.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1850,6 +1854,35 @@ fun ChatsScreen(
             onCreated = { createdId ->
                 wizardInitialIsChannel = null
                 onOpenChat(createdId)
+            }
+        )
+    }
+
+    if (showConfirmMarkAllRead) {
+        AlertDialog(
+            onDismissRequest = { showConfirmMarkAllRead = false },
+            title = { Text("Прочитать все чаты?") },
+            text = {
+                Text("Все непрочитанные сообщения ($unreadChatsCount) будут отмечены прочитанными.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showConfirmMarkAllRead = false
+                        onMarkAllRead()
+                    },
+                    modifier = Modifier.testTag("confirm_mark_all_read_button")
+                ) {
+                    Text("Прочитать")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showConfirmMarkAllRead = false },
+                    modifier = Modifier.testTag("cancel_mark_all_read_button")
+                ) {
+                    Text("Отмена")
+                }
             }
         )
     }

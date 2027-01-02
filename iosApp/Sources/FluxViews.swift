@@ -1572,6 +1572,7 @@ private struct ChatsTabView: View {
     @State private var viewingStory: FluxStoryItem? = nil
     @State private var showFoldersSheet = false
     @State private var showAccountsSheet = false
+    @State private var showConfirmMarkAllRead = false
 
     private var subscribedChats: [FluxChatItem] {
         maxClient.chats.filter { !($0.isChannel && !$0.isSubscribed) }
@@ -1639,6 +1640,17 @@ private struct ChatsTabView: View {
                                 if showRailQuickActions, let onOpenContacts {
                                     Button(action: onOpenContacts) {
                                         Image(systemName: "person.2")
+                                            .font(.system(size: 19, weight: .medium))
+                                            .foregroundStyle(.primary)
+                                            .frame(width: 40, height: 40)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                if subscribedChats.contains(where: { !$0.isArchived && $0.unreadCount > 0 }) {
+                                    Button {
+                                        showConfirmMarkAllRead = true
+                                    } label: {
+                                        Image(systemName: "checkmark.circle")
                                             .font(.system(size: 19, weight: .medium))
                                             .foregroundStyle(.primary)
                                             .frame(width: 40, height: 40)
@@ -1723,6 +1735,18 @@ private struct ChatsTabView: View {
                                     }
                                     .buttonStyle(.plain)
                                 }
+                                if subscribedChats.contains(where: { !$0.isArchived && $0.unreadCount > 0 }) {
+                                    Button {
+                                        showConfirmMarkAllRead = true
+                                    } label: {
+                                        Image(systemName: "checkmark.circle")
+                                            .font(.system(size: showRailQuickActions ? 13 : 15, weight: .semibold))
+                                            .foregroundStyle(.primary)
+                                            .frame(width: btnSize, height: btnSize)
+                                            .background(Color.primary.opacity(0.06), in: Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
                                 Button {
                                     withAnimation(FluxMotion.spring(speed: animSpeed)) { isSearching.toggle() }
                                     if !isSearching { searchQuery = "" }
@@ -1791,29 +1815,6 @@ private struct ChatsTabView: View {
                             .buttonStyle(.plain)
                         }
                         .padding(.top, isNewDesign ? 10 : 8)
-                    }
-
-                    let unreadChatsCount = subscribedChats.filter { !$0.isArchived && $0.unreadCount > 0 }.count
-                    if unreadChatsCount > 0 {
-                        HStack {
-                            Spacer()
-                            Button {
-                                maxClient.markAllChatsRead()
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .font(.caption.weight(.semibold))
-                                    Text("Прочитать все")
-                                        .font(.caption.weight(.semibold))
-                                }
-                                .foregroundStyle(palette.primary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(palette.primary.opacity(0.14), in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(.top, 6)
                     }
                 }
 
@@ -2177,6 +2178,14 @@ private struct ChatsTabView: View {
                 }
             )
             .environmentObject(maxClient)
+        }
+        .alert("Прочитать все чаты?", isPresented: $showConfirmMarkAllRead) {
+            Button("Прочитать") {
+                maxClient.markAllChatsRead()
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Все непрочитанные сообщения будут отмечены прочитанными.")
         }
     }
 

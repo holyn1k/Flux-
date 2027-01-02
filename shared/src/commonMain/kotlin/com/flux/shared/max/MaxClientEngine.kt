@@ -358,6 +358,8 @@ class MaxClientEngine {
     private var lastStickerSyncMs = 0L
     private var stickerFetchInFlight = false
     private var lastOpenChatKnownMsgId: Long = 0L
+    private var cachedStoryPhotoUploadType: Int? = null
+    private var cachedStoryVideoUploadType: Int? = null
     private var vpnBypassEnabledState: Boolean? = null
     private var privacyHideTyping: Boolean = false
     private var privacyGhostRead: Boolean = false
@@ -7072,20 +7074,40 @@ class MaxClientEngine {
                     )
                     "VIDEO" -> if (isVideoNote) {
                         listOf(
+                            // Official MAX VIDEO_UPLOAD (op=82) byte type enum: 0=video, 1=videoNote/circle, 2=audio, 3=story
+                            UploadPlan(
+                                "vnote_type1",
+                                MaxOpcode.VIDEO_UPLOAD,
+                                buildJsonObject {
+                                    put("count", JsonPrimitive(1))
+                                    put("type", JsonPrimitive(1))
+                                },
+                                "VIDEO_NOTE"
+                            ),
+                            UploadPlan(
+                                "vnote_type1_vtype1",
+                                MaxOpcode.VIDEO_UPLOAD,
+                                buildJsonObject {
+                                    put("count", JsonPrimitive(1))
+                                    put("type", JsonPrimitive(1))
+                                    put("videoType", JsonPrimitive(1))
+                                },
+                                "VIDEO_NOTE"
+                            ),
+                            UploadPlan(
+                                "vnote_flag_msg",
+                                MaxOpcode.VIDEO_UPLOAD,
+                                buildJsonObject {
+                                    put("count", JsonPrimitive(1))
+                                    put("videoMessage", JsonPrimitive(true))
+                                },
+                                "VIDEO_NOTE"
+                            ),
                             UploadPlan(
                                 "vnote_plain",
                                 MaxOpcode.VIDEO_UPLOAD,
                                 buildJsonObject {
                                     put("count", JsonPrimitive(1))
-                                },
-                                "VIDEO_NOTE"
-                            ),
-                            UploadPlan(
-                                "vnote_vtype",
-                                MaxOpcode.VIDEO_UPLOAD,
-                                buildJsonObject {
-                                    put("count", JsonPrimitive(1))
-                                    put("videoType", JsonPrimitive(1))
                                 },
                                 "VIDEO_NOTE"
                             )
@@ -7330,11 +7352,11 @@ class MaxClientEngine {
                                     ?: initPayload.longOrNull("id")
                                     ?: parsedUpload?.longOrNull("id")
                                     ?: 0L
-                                val token = infoObj?.str("token")
-                                    ?: initPayload.str("token")
-                                    ?: parsedUpload?.str("videoToken")
+                                val token = parsedUpload?.str("videoToken")
                                     ?: parsedUpload?.str("token")
                                     ?: parsedUpload?.obj("videos")?.values?.firstOrNull()?.asObjOrNull()?.str("token")
+                                    ?: infoObj?.str("token")
+                                    ?: initPayload.str("token")
                                     ?: ""
                                 if (vidId > 0L || token.isNotBlank()) {
                                     if (plan.attachMode == "VIDEO_NOTE") {
@@ -11173,156 +11195,63 @@ class MaxClientEngine {
         data class StoryUploadPlan(
             val label: String,
             val initOpcode: Int,
-            val initPayload: JsonObject
+            val initPayload: JsonObject,
+            val uploadTypeHint: Int? = null
         )
 
+        // MAX PHOTO_UPLOAD (op=80) and VIDEO_UPLOAD (op=82) select the media bucket via integer byte field `type`.
+        // Probe valid integer byte values (caching the working bucket after first success) without skipping URLs
+        // that share the `iu.oneme.ru/uploadImage?r=...` path shape.
         val uploadPlans = if (isVideo) {
-            listOf(
-                StoryUploadPlan(
-                    "video_plain",
-                    MaxOpcode.VIDEO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                    }
-                ),
-                StoryUploadPlan(
-                    "video_stories",
-                    MaxOpcode.VIDEO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("stories", JsonPrimitive(true))
-                    }
-                ),
-                StoryUploadPlan(
-                    "video_story",
-                    MaxOpcode.VIDEO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("story", JsonPrimitive(true))
-                    }
-                ),
-                StoryUploadPlan(
-                    "video_type_story",
-                    MaxOpcode.VIDEO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("type", JsonPrimitive("STORY"))
-                    }
-                ),
-                StoryUploadPlan(
-                    "video_type3",
-                    MaxOpcode.VIDEO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("type", JsonPrimitive(3))
-                    }
-                ),
-                StoryUploadPlan(
-                    "video_type2",
-                    MaxOpcode.VIDEO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("type", JsonPrimitive(2))
-                    }
-                ),
-                StoryUploadPlan(
-                    "video_uploadType_story",
-                    MaxOpcode.VIDEO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("uploadType", JsonPrimitive("STORY"))
-                    }
-                ),
-                StoryUploadPlan(
-                    "video_plain",
-                    MaxOpcode.VIDEO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                    }
-                )
-            )
+            val order = buildList<Int> {
+                cachedStoryVideoUploadType?.let { add(it) }
+                listOf(3, 4, 5, 2, 1, 0).forEach { t -> if (t !in this) add(t) }
+            }
+            order.map { t ->
+                if (t > 0) {
+                    StoryUploadPlan(
+                        label = "video_type$t",
+                        initOpcode = MaxOpcode.VIDEO_UPLOAD,
+                        initPayload = buildJsonObject {
+                            put("count", JsonPrimitive(1))
+                            put("type", JsonPrimitive(t))
+                        },
+                        uploadTypeHint = t
+                    )
+                } else {
+                    StoryUploadPlan(
+                        label = "video_plain",
+                        initOpcode = MaxOpcode.VIDEO_UPLOAD,
+                        initPayload = buildJsonObject { put("count", JsonPrimitive(1)) },
+                        uploadTypeHint = 0
+                    )
+                }
+            }
         } else {
-            listOf(
-                StoryUploadPlan(
-                    "photo_stories",
-                    MaxOpcode.PHOTO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("stories", JsonPrimitive(true))
-                    }
-                ),
-                StoryUploadPlan(
-                    "photo_story",
-                    MaxOpcode.PHOTO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("story", JsonPrimitive(true))
-                    }
-                ),
-                StoryUploadPlan(
-                    "photo_type_story",
-                    MaxOpcode.PHOTO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("type", JsonPrimitive("STORY"))
-                    }
-                ),
-                StoryUploadPlan(
-                    "photo_type_stories",
-                    MaxOpcode.PHOTO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("type", JsonPrimitive("STORIES"))
-                    }
-                ),
-                StoryUploadPlan(
-                    "photo_type3",
-                    MaxOpcode.PHOTO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("type", JsonPrimitive(3))
-                    }
-                ),
-                StoryUploadPlan(
-                    "photo_type2",
-                    MaxOpcode.PHOTO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("type", JsonPrimitive(2))
-                    }
-                ),
-                StoryUploadPlan(
-                    "photo_uploadType_story",
-                    MaxOpcode.PHOTO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("uploadType", JsonPrimitive("STORY"))
-                    }
-                ),
-                StoryUploadPlan(
-                    "photo_isStory",
-                    MaxOpcode.PHOTO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("isStory", JsonPrimitive(true))
-                    }
-                ),
-                StoryUploadPlan(
-                    "photo_plain",
-                    MaxOpcode.PHOTO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                    }
-                ),
-                StoryUploadPlan(
-                    "photo_profile",
-                    MaxOpcode.PHOTO_UPLOAD,
-                    buildJsonObject {
-                        put("count", JsonPrimitive(1))
-                        put("profile", JsonPrimitive(true))
-                    }
-                )
-            )
+            val order = buildList<Int> {
+                cachedStoryPhotoUploadType?.let { add(it) }
+                listOf(3, 2, 1, 4, 5, 6, 7, 8, 9, 10, 0).forEach { t -> if (t !in this) add(t) }
+            }
+            order.map { t ->
+                if (t > 0) {
+                    StoryUploadPlan(
+                        label = "photo_type$t",
+                        initOpcode = MaxOpcode.PHOTO_UPLOAD,
+                        initPayload = buildJsonObject {
+                            put("count", JsonPrimitive(1))
+                            put("type", JsonPrimitive(t))
+                        },
+                        uploadTypeHint = t
+                    )
+                } else {
+                    StoryUploadPlan(
+                        label = "photo_plain",
+                        initOpcode = MaxOpcode.PHOTO_UPLOAD,
+                        initPayload = buildJsonObject { put("count", JsonPrimitive(1)) },
+                        uploadTypeHint = 0
+                    )
+                }
+            }
         }
 
         val safeStoryFileName = if (isVideo) "story_video.mp4" else "story_photo.jpg"
@@ -11338,16 +11267,9 @@ class MaxClientEngine {
                     val k = part.substringBefore("=").trim()
                     if (k.isBlank()) return@mapNotNull null
                     val v = part.substringAfter("=", "")
-                    val lowK = k.lowercase()
-                    val isSafeVal = v.length <= 16 &&
-                        !lowK.contains("sig") &&
-                        !lowK.contains("token") &&
-                        !lowK.contains("auth") &&
-                        !lowK.contains("key") &&
-                        !lowK.contains("sec")
-                    if (isSafeVal && v.isNotBlank()) "$k=$v" else k
+                    if (v.length <= 16) "$k=$v" else "$k=${v.take(8)}.."
                 }
-                .take(8)
+                .take(6)
                 .joinToString(",")
             return "$hostAndPath[$safeParams]"
         }
@@ -11360,8 +11282,6 @@ class MaxClientEngine {
             }
             return waitUntilReadyForRpc(requireLogin = true, maxWaitMs = 12_000L)
         }
-
-        val seenUploadFingerprints = HashSet<String>()
 
         suspend fun uploadWithPlan(plan: StoryUploadPlan): Boolean {
             if (!ensureLiveSession()) {
@@ -11394,13 +11314,7 @@ class MaxClientEngine {
                 uploadErrorDetail = "Сервер MAX не вернул URL загрузки истории"
                 return false
             }
-            val urlFp = summarizeUploadUrl(uploadUrl)
-            lastUploadUrlDiag = urlFp
-            // Skip duplicate upload buckets whose upload URL shape is identical to an already-rejected bucket
-            if (!seenUploadFingerprints.add(urlFp)) {
-                uploadErrorDetail = "duplicate bucket ($urlFp)"
-                return false
-            }
+            lastUploadUrlDiag = summarizeUploadUrl(uploadUrl)
             var uploadedBody = platformHttpUpload(
                 uploadUrl = uploadUrl,
                 fieldName = "file",
@@ -11723,7 +11637,14 @@ class MaxClientEngine {
                     break
                 }
             }
-            if (postRes.isSuccess || hardOffline || permBlocked) break
+            if (postRes.isSuccess) {
+                plan.uploadTypeHint?.let { workingType ->
+                    if (isVideo) cachedStoryVideoUploadType = workingType
+                    else cachedStoryPhotoUploadType = workingType
+                }
+                break
+            }
+            if (hardOffline || permBlocked) break
         }
 
         // Secondary fallback: if MAX server provided a dedicated `stories-endpoint` HTTP URL in PMS, try publishing there
