@@ -1440,6 +1440,7 @@ fun FluxRootApp(
                         onSubscribeChannel = { cid, link -> viewModel.subscribeToChannel(cid, link) },
                         onUnsubscribeChannel = { cid -> viewModel.unsubscribeFromChannel(cid) },
                         onFetchChatMedia = { cid, type -> viewModel.fetchChatMedia(cid, type) },
+                        storyArchiveEnabled = prefs.storyArchiveEnabled,
                         onOpenMediaMessage = { cid, mid ->
                             navController.navigate("chat/$cid?jumpMsgId=$mid") {
                                 launchSingleTop = true
@@ -1508,6 +1509,7 @@ fun FluxRootApp(
                         onSubscribeChannel = { cid, link -> viewModel.subscribeToChannel(cid, link) },
                         onUnsubscribeChannel = { cid -> viewModel.unsubscribeFromChannel(cid) },
                         onFetchChatMedia = { cid, type -> viewModel.fetchChatMedia(cid, type) },
+                        storyArchiveEnabled = prefs.storyArchiveEnabled,
                         onOpenMediaMessage = { cid, mid ->
                             navController.navigate("chat/$cid?jumpMsgId=$mid") {
                                 launchSingleTop = true

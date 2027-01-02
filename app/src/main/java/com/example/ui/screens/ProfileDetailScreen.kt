@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,17 +41,20 @@ import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PersonRemove
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RemoveModerator
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Videocam
@@ -163,12 +167,18 @@ fun ProfileDetailScreen(
     onUnsubscribeChannel: ((Long) -> Unit)? = null,
     onFetchChatMedia: (suspend (Long, String) -> List<com.example.data.SharedMediaItemUi>)? = null,
     onOpenMediaMessage: ((Long, Long) -> Unit)? = null,
+    storyArchiveEnabled: Boolean = false,
     initialUserId: Long = 0L
 ) {
     val badgesSnap by FluxBadgesService.snapshot.collectAsState()
+    val allArchivedStories by com.example.data.FluxStoryArchiveManager.archivedStories.collectAsState()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        com.example.data.FluxStoryArchiveManager.ensureLoaded(context)
+    }
 
     var chatProfile by remember(chatId, initialUserId) { mutableStateOf<ChatFullProfileUi?>(null) }
     var userProfile by remember(chatId, initialUserId) { mutableStateOf<UserFullProfileUi?>(null) }
@@ -180,6 +190,7 @@ fun ProfileDetailScreen(
     var isHeroExpanded by remember(chatId, initialUserId) { mutableStateOf(false) }
     var profileQrTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var showContactDialog by remember { mutableStateOf(false) }
+    var showAdminSheet by remember { mutableStateOf(false) }
     var showEditGroupDialog by remember { mutableStateOf(false) }
     var showAddMemberDialog by remember { mutableStateOf(false) }
     var editingAdminMember by remember { mutableStateOf<ChatMemberUi?>(null) }
@@ -189,10 +200,13 @@ fun ProfileDetailScreen(
     var availableContacts by remember { mutableStateOf<List<com.example.data.UserProfileUi>>(emptyList()) }
     var pendingCallArgs by remember { mutableStateOf<Pair<Long, Boolean>?>(null) }
     var selectedProfileTab by remember(chatId, initialUserId) { mutableStateOf("MEDIA") }
+    var mediaSubFilter by remember(chatId, initialUserId) { mutableStateOf("PHOTO_VIDEO") } // PHOTO_VIDEO | DOCS
     var sharedMediaItems by remember(chatId, initialUserId) { mutableStateOf<List<com.example.data.SharedMediaItemUi>>(emptyList()) }
+    var sharedDocsItems by remember(chatId, initialUserId) { mutableStateOf<List<com.example.data.SharedMediaItemUi>>(emptyList()) }
     var sharedMediaLoading by remember(chatId, initialUserId) { mutableStateOf(false) }
     var mediaTabLoadedKey by remember(chatId, initialUserId) { mutableStateOf("") }
     var fullscreenMediaUrl by remember { mutableStateOf<String?>(null) }
+    var viewingArchivedStory by remember { mutableStateOf<com.example.data.StoryStatusUi?>(null) }
     val profileListState = rememberLazyListState()
 
     // Auto-collapse expanded hero photo smoothly when scrolling down into details
@@ -265,24 +279,25 @@ fun ProfileDetailScreen(
     LaunchedEffect(effectiveMediaChatId, selectedProfileTab, onFetchChatMedia != null) {
         val fetcher = onFetchChatMedia ?: return@LaunchedEffect
         if (effectiveMediaChatId == 0L) return@LaunchedEffect
-        if (selectedProfileTab !in setOf("MEDIA", "FILES", "VOICE", "LINKS")) return@LaunchedEffect
+        if (selectedProfileTab !in setOf("MEDIA", "VOICE", "LINKS")) return@LaunchedEffect
         val key = "${effectiveMediaChatId}_$selectedProfileTab"
         if (mediaTabLoadedKey == key) return@LaunchedEffect
         sharedMediaLoading = true
-        val fetched = runCatching {
-            when (selectedProfileTab) {
-                "MEDIA" -> {
-                    val photos = fetcher(effectiveMediaChatId, "PHOTO")
-                    val videos = fetcher(effectiveMediaChatId, "VIDEO")
-                    (photos + videos).distinctBy { it.messageId }.sortedByDescending { it.timestamp }
-                }
-                "FILES" -> fetcher(effectiveMediaChatId, "FILE")
-                "VOICE" -> fetcher(effectiveMediaChatId, "AUDIO")
-                "LINKS" -> fetcher(effectiveMediaChatId, "SHARE")
-                else -> emptyList()
+        when (selectedProfileTab) {
+            "MEDIA" -> {
+                val photos = runCatching { fetcher(effectiveMediaChatId, "PHOTO") }.getOrDefault(emptyList())
+                val videos = runCatching { fetcher(effectiveMediaChatId, "VIDEO") }.getOrDefault(emptyList())
+                val docs = runCatching { fetcher(effectiveMediaChatId, "FILE") }.getOrDefault(emptyList())
+                sharedMediaItems = (photos + videos).distinctBy { it.messageId }.sortedByDescending { it.timestamp }
+                sharedDocsItems = docs.distinctBy { it.messageId }.sortedByDescending { it.timestamp }
             }
-        }.getOrDefault(emptyList())
-        sharedMediaItems = fetched
+            "VOICE" -> {
+                sharedMediaItems = runCatching { fetcher(effectiveMediaChatId, "AUDIO") }.getOrDefault(emptyList())
+            }
+            "LINKS" -> {
+                sharedMediaItems = runCatching { fetcher(effectiveMediaChatId, "SHARE") }.getOrDefault(emptyList())
+            }
+        }
         mediaTabLoadedKey = key
         sharedMediaLoading = false
     }
@@ -733,75 +748,6 @@ fun ProfileDetailScreen(
                                     }
                                 )
                             }
-                            if (cp != null && cp.canEditInfo && (cp.kind == ChatKind.GROUP || cp.kind == ChatKind.SUPERGROUP || cp.kind == ChatKind.CHANNEL)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = { showEditGroupDialog = true },
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.weight(1f).testTag("profile_admin_edit_button")
-                                    ) {
-                                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Управление", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            onRevokeInviteLink(chatId)
-                                            onShowToast("Ссылка обновлена")
-                                            scope.launch { reload() }
-                                        },
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.weight(1f).testTag("profile_admin_revoke_link_button")
-                                    ) {
-                                        Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Новая ссылка", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Lock,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "Запретить копирование",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                            Text(
-                                                text = "Блокирует копирование, пересылку и сохранение контента",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        Switch(
-                                            checked = cp.noForwards,
-                                            onCheckedChange = { enabled ->
-                                                chatProfile = cp.copy(noForwards = enabled)
-                                                onSetChatNoForwards(chatId, enabled)
-                                            },
-                                            modifier = Modifier.testTag("profile_no_forwards_switch")
-                                        )
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -907,65 +853,62 @@ fun ProfileDetailScreen(
                     }
                     if (cp.canEditInfo) {
                         Spacer(modifier = Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f),
+                            border = BorderStroke(0.75.dp, glassBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable { showAdminSheet = true }
+                                .testTag("profile_open_admin_window_button")
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                            Row(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .clickable { showJoinRequestsSheet = true }
-                                    .testTag("profile_join_requests_button")
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                    modifier = Modifier.size(38.dp)
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.PersonAdd,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.size(18.dp)
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AdminPanelSettings,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Администрирование",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "Заявки",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        text = if (cp.kind == ChatKind.CHANNEL) {
+                                            "Подписчики, права, приглашения и настройки"
+                                        } else {
+                                            "Управление участниками, правами, заявками и настройками"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clickable { showBanListSheet = true }
-                                    .testTag("profile_ban_list_button")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.Block,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onErrorContainer,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = "Чёрный список",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
                     }
@@ -973,22 +916,47 @@ fun ProfileDetailScreen(
                 }
             }
 
-            // Unified Telegram-style Profile Tabs: Media, Files, Voice, Links, Common Groups / Members
-            val showMembersTab = cp != null && (
-                cp.kind == ChatKind.GROUP ||
-                    cp.kind == ChatKind.SUPERGROUP ||
-                    (cp.kind == ChatKind.CHANNEL && (cp.canEditInfo || members.isNotEmpty())) ||
-                    members.isNotEmpty()
-                )
+            // Profile Tabs:
+            //  - 1st tab EVERYWHERE (channels, groups, direct chats, bots): "Медиа" (photos, videos & documents)
+            //  - 2nd tab in Groups ONLY: "Участники" (read-only list with accurate official MAX roles)
+            //  - 2nd tab in Users (non-bot): "Публикации" (locally archived stories) when enabled or non-empty
+            //  - Channels: NO Members tab in general profile (channel subscribers live inside "Администрирование")
+            val userTargetIds = buildSet {
+                up?.userId?.takeIf { it != 0L }?.let { add(it) }
+                cp?.peerUserId?.takeIf { it != 0L }?.let { add(it) }
+                if (initialUserId != 0L) add(initialUserId)
+                if (chatId != 0L && (cp == null || cp.kind == ChatKind.PRIVATE)) add(chatId)
+            }
+            val userArchivedPublications = if (userTargetIds.isEmpty()) emptyList()
+            else allArchivedStories
+                .filter { rec ->
+                    (rec.authorId in userTargetIds || rec.chatId in userTargetIds) &&
+                        java.io.File(rec.localFilePath).exists()
+                }
+                .sortedByDescending { it.createdAtSec.takeIf { ts -> ts > 0L } ?: (it.archivedAtMs / 1000L) }
+            val isGroupProfile = cp != null && (cp.kind == ChatKind.GROUP || cp.kind == ChatKind.SUPERGROUP)
+            val isHumanUserProfile = up != null && !up.isBot
+            val showPublicationsTab = isHumanUserProfile && (storyArchiveEnabled || userArchivedPublications.isNotEmpty())
             val profileTabs = buildList {
-                if (showMembersTab) add("MEMBERS" to "${strings.members} (${members.size})")
                 if (onFetchChatMedia != null && effectiveMediaChatId != 0L) {
                     add("MEDIA" to "Медиа")
-                    add("FILES" to "Файлы")
+                }
+                if (isGroupProfile) {
+                    add("MEMBERS" to "${strings.members} (${members.size})")
+                }
+                if (showPublicationsTab) {
+                    val pubLabel = if (userArchivedPublications.isNotEmpty()) {
+                        "Публикации (${userArchivedPublications.size})"
+                    } else {
+                        "Публикации"
+                    }
+                    add("PUBLICATIONS" to pubLabel)
+                }
+                if (onFetchChatMedia != null && effectiveMediaChatId != 0L) {
                     add("VOICE" to "Голосовые")
                     add("LINKS" to "Ссылки")
                 }
-                if (up != null) add("GROUPS" to "${strings.commonGroups} (${commonGroups.size})")
+                if (up != null && !up.isBot) add("GROUPS" to "${strings.commonGroups} (${commonGroups.size})")
             }
             val activeTabKey = if (profileTabs.any { it.first == selectedProfileTab }) {
                 selectedProfileTab
@@ -1038,6 +1006,45 @@ fun ProfileDetailScreen(
 
             when (activeTabKey) {
                 "MEDIA" -> {
+                    item(key = "profile_media_subfilter") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                "PHOTO_VIDEO" to "Фото и видео (${sharedMediaItems.size})",
+                                "DOCS" to "Документы (${sharedDocsItems.size})"
+                            ).forEach { (subKey, subLabel) ->
+                                val subSelected = mediaSubFilter == subKey
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (subSelected) {
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f)
+                                    },
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { mediaSubFilter = subKey }
+                                        .testTag("profile_media_sub_${subKey.lowercase()}")
+                                ) {
+                                    Text(
+                                        text = subLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (subSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (subSelected) {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (sharedMediaLoading) {
                         item(key = "profile_media_loading") {
                             Box(
@@ -1047,6 +1054,82 @@ fun ProfileDetailScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                            }
+                        }
+                    } else if (mediaSubFilter == "DOCS") {
+                        if (sharedDocsItems.isEmpty()) {
+                            item(key = "profile_docs_empty") {
+                                Text(
+                                    text = "Общих документов пока нет",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                                )
+                            }
+                        } else {
+                            items(sharedDocsItems, key = { "doc_${it.messageId}" }) { item ->
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.62f),
+                                    border = BorderStroke(0.6.dp, glassBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable {
+                                            if (effectiveMediaChatId != 0L && item.messageId > 0L) {
+                                                onOpenMediaMessage?.invoke(effectiveMediaChatId, item.messageId)
+                                            }
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            modifier = Modifier.size(40.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = FluxIcons.FileDoc,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = item.title.ifBlank { "Документ" },
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (item.subtitle.isNotBlank()) {
+                                                Text(
+                                                    text = item.subtitle,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        if (item.timestamp > 0) {
+                                            Text(
+                                                text = MaxUiHelpers.formatMessageTime(item.timestamp),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     } else if (sharedMediaItems.isEmpty()) {
@@ -1126,7 +1209,118 @@ fun ProfileDetailScreen(
                     }
                 }
 
-                "FILES", "VOICE", "LINKS" -> {
+                "PUBLICATIONS" -> {
+                    if (userArchivedPublications.isEmpty()) {
+                        item(key = "profile_publications_empty") {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
+                                border = BorderStroke(0.6.dp, glassBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(18.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.History,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                    Text(
+                                        text = "Публикаций пока нет",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "Истории пользователя будут автоматически сохраняться локально на телефон за 5 минут до исчезновения и появляться здесь.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        val pubRows = userArchivedPublications.chunked(3)
+                        items(pubRows, key = { row -> "pub_row_${row.first().storyId}" }) { rowRecords ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                rowRecords.forEach { rec ->
+                                    val dateStr = remember(rec.createdAtSec) {
+                                        if (rec.createdAtSec > 0L) {
+                                            java.text.SimpleDateFormat("dd.MM", java.util.Locale.getDefault())
+                                                .format(java.util.Date(rec.createdAtSec * 1000L))
+                                        } else ""
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .aspectRatio(0.68f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                            .clickable { viewingArchivedStory = rec.toStoryStatusUi() }
+                                            .testTag("profile_publication_${rec.storyId}")
+                                    ) {
+                                        coil.compose.AsyncImage(
+                                            model = java.io.File(rec.localFilePath),
+                                            contentDescription = rec.caption.ifBlank { "Публикация" },
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        if (rec.isVideo) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = Color.Black.copy(alpha = 0.56f),
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(6.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.PlayArrow,
+                                                    contentDescription = "Видео",
+                                                    tint = Color.White,
+                                                    modifier = Modifier
+                                                        .padding(3.dp)
+                                                        .size(16.dp)
+                                                )
+                                            }
+                                        }
+                                        if (dateStr.isNotBlank()) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = Color.Black.copy(alpha = 0.55f),
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomStart)
+                                                    .padding(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = dateStr,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color.White,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                repeat(3 - rowRecords.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                "VOICE", "LINKS" -> {
                     if (sharedMediaLoading) {
                         item(key = "profile_list_media_loading") {
                             Box(
@@ -1282,7 +1476,7 @@ fun ProfileDetailScreen(
                 }
 
                 "MEMBERS" -> {
-                    if (cp != null) {
+                    if (cp != null && isGroupProfile) {
                         item {
                             Row(
                                 modifier = Modifier
@@ -1296,26 +1490,11 @@ fun ProfileDetailScreen(
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold
                                 )
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (cp.canEditInfo || cp.kind != ChatKind.CHANNEL) {
-                                        TextButton(
-                                            onClick = {
-                                                showAddMemberDialog = true
-                                                scope.launch { availableContacts = onFetchContacts() }
-                                            },
-                                            modifier = Modifier.testTag("profile_add_member_button")
-                                        ) {
-                                            Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Добавить")
-                                        }
-                                    }
-                                    TextButton(
-                                        onClick = { scope.launch { reload() } },
-                                        modifier = Modifier.testTag("profile_refresh_members_button")
-                                    ) {
-                                        Text("Обновить")
-                                    }
+                                TextButton(
+                                    onClick = { scope.launch { reload() } },
+                                    modifier = Modifier.testTag("profile_refresh_members_button")
+                                ) {
+                                    Text("Обновить")
                                 }
                             }
                         }
@@ -1341,9 +1520,23 @@ fun ProfileDetailScreen(
                             }
                         } else {
                             items(members, key = { it.userId }) { m ->
-                                var memberMenuExpanded by remember(m.userId) { mutableStateOf(false) }
-                                val isOwnerRole = m.roleLabel.equals("OWNER", ignoreCase = true) || m.roleLabel.contains("Владелец", ignoreCase = true)
-                                val isAdminRole = m.roleLabel.isNotBlank()
+                                val badgeContainer = when {
+                                    m.isOwner -> MaterialTheme.colorScheme.primaryContainer
+                                    m.isAdmin -> MaterialTheme.colorScheme.secondaryContainer
+                                    m.isBot -> MaterialTheme.colorScheme.tertiaryContainer
+                                    else -> MaterialTheme.colorScheme.surfaceVariant
+                                }
+                                val badgeContent = when {
+                                    m.isOwner -> MaterialTheme.colorScheme.onPrimaryContainer
+                                    m.isAdmin -> MaterialTheme.colorScheme.onSecondaryContainer
+                                    m.isBot -> MaterialTheme.colorScheme.onTertiaryContainer
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                                val subtitleText = when {
+                                    m.isBot -> "Бот"
+                                    m.isOnline -> "в сети"
+                                    else -> "Участник"
+                                }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1363,108 +1556,37 @@ fun ProfileDetailScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                                         ) {
-                                            Text(m.displayName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                            Text(
+                                                text = m.displayName,
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                             FluxBadge(
                                                 userId = m.userId,
                                                 displayName = m.displayName,
                                                 size = 16.dp
                                             )
                                         }
+                                        Text(
+                                            text = subtitleText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (m.isOnline) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
                                     if (m.roleLabel.isNotBlank()) {
                                         Surface(
                                             shape = RoundedCornerShape(8.dp),
-                                            color = MaterialTheme.colorScheme.primaryContainer
+                                            color = badgeContainer
                                         ) {
                                             Text(
                                                 text = m.roleLabel,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = badgeContent,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                             )
-                                        }
-                                    }
-                                    if (cp.canEditInfo && !isOwnerRole) {
-                                        Box {
-                                            IconButton(
-                                                onClick = { memberMenuExpanded = true }
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.MoreVert,
-                                                    contentDescription = "Управление участником",
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                            }
-                                            DropdownMenu(
-                                                expanded = memberMenuExpanded,
-                                                onDismissRequest = { memberMenuExpanded = false }
-                                            ) {
-                                                DropdownMenuItem(
-                                                    text = { Text("Настроить права админа") },
-                                                    leadingIcon = {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.AdminPanelSettings,
-                                                            contentDescription = null
-                                                        )
-                                                    },
-                                                    onClick = {
-                                                        memberMenuExpanded = false
-                                                        editingAdminMember = m
-                                                    }
-                                                )
-                                                DropdownMenuItem(
-                                                    text = { Text(if (isAdminRole) "Снять права админа" else "Быстро назначить админом") },
-                                                    leadingIcon = {
-                                                        Icon(
-                                                            imageVector = if (isAdminRole) Icons.Rounded.RemoveModerator else Icons.Rounded.AdminPanelSettings,
-                                                            contentDescription = null
-                                                        )
-                                                    },
-                                                    onClick = {
-                                                        memberMenuExpanded = false
-                                                        val promote = !isAdminRole
-                                                        onSetChatMemberAdmin(chatId, m.userId, promote)
-                                                        members = members.map {
-                                                            if (it.userId == m.userId) it.copy(roleLabel = if (promote) "Админ" else "") else it
-                                                        }
-                                                        onShowToast(if (promote) "Назначен администратором" else "Права администратора сняты")
-                                                    }
-                                                )
-                                                DropdownMenuItem(
-                                                    text = { Text("Заблокировать в чате", color = MaterialTheme.colorScheme.error) },
-                                                    leadingIcon = {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.Block,
-                                                            contentDescription = null,
-                                                            tint = MaterialTheme.colorScheme.error
-                                                        )
-                                                    },
-                                                    onClick = {
-                                                        memberMenuExpanded = false
-                                                        scope.launch {
-                                                            onBanChatMember(chatId, m.userId, true)
-                                                            members = members.filterNot { it.userId == m.userId }
-                                                        }
-                                                    }
-                                                )
-                                                DropdownMenuItem(
-                                                    text = { Text("Удалить участника", color = MaterialTheme.colorScheme.error) },
-                                                    leadingIcon = {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.PersonRemove,
-                                                            contentDescription = null,
-                                                            tint = MaterialTheme.colorScheme.error
-                                                        )
-                                                    },
-                                                    onClick = {
-                                                        memberMenuExpanded = false
-                                                        onRemoveChatMember(chatId, m.userId)
-                                                        members = members.filterNot { it.userId == m.userId }
-                                                        onShowToast("Участник удалён")
-                                                    }
-                                                )
-                                            }
                                         }
                                     }
                                 }
@@ -1683,17 +1805,17 @@ fun ProfileDetailScreen(
                             } else if (cp != null) {
                                 if (cp.canEditInfo) {
                                     DropdownMenuItem(
-                                        text = { Text("Редактировать", fontWeight = FontWeight.Medium) },
+                                        text = { Text("Администрирование", fontWeight = FontWeight.Medium) },
                                         leadingIcon = {
                                             Icon(
-                                                imageVector = FluxIcons.Edit,
+                                                imageVector = Icons.Rounded.AdminPanelSettings,
                                                 contentDescription = null,
                                                 modifier = Modifier.size(20.dp)
                                             )
                                         },
                                         onClick = {
                                             showProfileMoreMenu = false
-                                            showEditGroupDialog = true
+                                            showAdminSheet = true
                                         }
                                     )
                                 }
@@ -1779,6 +1901,447 @@ fun ProfileDetailScreen(
         }
     }
 
+    if (showAdminSheet && chatProfile != null && chatProfile!!.canEditInfo) {
+        val adminCp = chatProfile!!
+        Dialog(
+            onDismissRequest = { showAdminSheet = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+        ) {
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                topBar = {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shadowElevation = 2.dp
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = { showAdminSheet = false },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("admin_window_close_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = "Закрыть"
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Администрирование",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = adminCp.title,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            ) { adminPad ->
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(adminPad)
+                        .navigationBarsPadding(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item(key = "admin_quick_actions") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { showEditGroupDialog = true },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f).testTag("profile_admin_edit_button")
+                            ) {
+                                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Изменить", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    onRevokeInviteLink(chatId)
+                                    onShowToast("Ссылка обновлена")
+                                    scope.launch { reload() }
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f).testTag("profile_admin_revoke_link_button")
+                            ) {
+                                Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Новая ссылка", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+
+                    item(key = "admin_requests_bans") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { showJoinRequestsSheet = true }
+                                    .testTag("profile_join_requests_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.PersonAdd,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Заявки",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { showBanListSheet = true }
+                                    .testTag("profile_ban_list_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Block,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Чёрный список",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    item(key = "admin_no_forwards") {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.75f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Запретить копирование",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "Блокирует копирование, пересылку и сохранение контента",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = adminCp.noForwards,
+                                    onCheckedChange = { enabled ->
+                                        chatProfile = adminCp.copy(noForwards = enabled)
+                                        onSetChatNoForwards(chatId, enabled)
+                                    },
+                                    modifier = Modifier.testTag("profile_no_forwards_switch")
+                                )
+                            }
+                        }
+                    }
+
+                    item(key = "admin_members_header") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (adminCp.kind == ChatKind.CHANNEL) {
+                                    "Подписчики и администраторы (${members.size})"
+                                } else {
+                                    "Участники и права (${members.size})"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    onClick = {
+                                        showAddMemberDialog = true
+                                        scope.launch { availableContacts = onFetchContacts() }
+                                    },
+                                    modifier = Modifier.testTag("profile_add_member_button")
+                                ) {
+                                    Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Добавить")
+                                }
+                                TextButton(
+                                    onClick = { scope.launch { reload() } }
+                                ) {
+                                    Text("Обновить")
+                                }
+                            }
+                        }
+                    }
+
+                    if (members.isEmpty()) {
+                        item(key = "admin_members_empty") {
+                            Text(
+                                text = "Список пока пуст. Нажмите «Обновить».",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        items(members, key = { "admin_member_${it.userId}" }) { m ->
+                            var memberMenuExpanded by remember(m.userId) { mutableStateOf(false) }
+                            val badgeContainer = when {
+                                m.isOwner -> MaterialTheme.colorScheme.primaryContainer
+                                m.isAdmin -> MaterialTheme.colorScheme.secondaryContainer
+                                m.isBot -> MaterialTheme.colorScheme.tertiaryContainer
+                                else -> MaterialTheme.colorScheme.surfaceVariant
+                            }
+                            val badgeContent = when {
+                                m.isOwner -> MaterialTheme.colorScheme.onPrimaryContainer
+                                m.isAdmin -> MaterialTheme.colorScheme.onSecondaryContainer
+                                m.isBot -> MaterialTheme.colorScheme.onTertiaryContainer
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    FluxAvatar(title = m.displayName, localPath = m.avatarPath, size = 40.dp, isOnline = m.isOnline)
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = m.displayName,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = when {
+                                                m.isOwner -> "Владелец"
+                                                m.isAdmin -> m.roleLabel.ifBlank { "Администратор" }
+                                                m.isBot -> "Бот"
+                                                else -> "Участник"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (m.isOwner || m.isAdmin) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (m.roleLabel.isNotBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = badgeContainer
+                                        ) {
+                                            Text(
+                                                text = m.roleLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = badgeContent,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                    if (!m.isOwner) {
+                                        Box {
+                                            IconButton(
+                                                onClick = { memberMenuExpanded = true }
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.MoreVert,
+                                                    contentDescription = "Управление участником",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                            DropdownMenu(
+                                                expanded = memberMenuExpanded,
+                                                onDismissRequest = { memberMenuExpanded = false }
+                                            ) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Настроить права админа") },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.AdminPanelSettings,
+                                                            contentDescription = null
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        memberMenuExpanded = false
+                                                        editingAdminMember = m
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text(if (m.isAdmin) "Снять права админа" else "Назначить админом") },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = if (m.isAdmin) Icons.Rounded.RemoveModerator else Icons.Rounded.AdminPanelSettings,
+                                                            contentDescription = null
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        memberMenuExpanded = false
+                                                        val promote = !m.isAdmin
+                                                        onSetChatMemberAdmin(chatId, m.userId, promote)
+                                                        members = members.map {
+                                                            if (it.userId == m.userId) {
+                                                                it.copy(
+                                                                    isAdmin = promote,
+                                                                    roleCode = if (promote) "ADMIN" else if (it.isBot) "BOT" else "MEMBER",
+                                                                    roleLabel = if (promote) "Администратор" else if (it.isBot) "Бот" else ""
+                                                                )
+                                                            } else it
+                                                        }
+                                                        onShowToast(if (promote) "Назначен администратором" else "Права администратора сняты")
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Заблокировать в чате", color = MaterialTheme.colorScheme.error) },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Block,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.error
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        memberMenuExpanded = false
+                                                        scope.launch {
+                                                            onBanChatMember(chatId, m.userId, true)
+                                                            members = members.filterNot { it.userId == m.userId }
+                                                        }
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Удалить участника", color = MaterialTheme.colorScheme.error) },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.PersonRemove,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.error
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        memberMenuExpanded = false
+                                                        onRemoveChatMember(chatId, m.userId)
+                                                        members = members.filterNot { it.userId == m.userId }
+                                                        onShowToast("Участник удалён")
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    viewingArchivedStory?.let { storyToView ->
+        val archivedUid = userProfile?.userId?.takeIf { it != 0L }
+            ?: chatProfile?.peerUserId?.takeIf { it != 0L }
+            ?: initialUserId.takeIf { it != 0L }
+            ?: chatId
+        val allUserPubs = remember(allArchivedStories, archivedUid, chatId) {
+            com.example.data.FluxStoryArchiveManager.archivedForUser(context, archivedUid, chatId)
+                .map { it.toStoryStatusUi() }
+                .ifEmpty { listOf(storyToView) }
+        }
+        val curIdx = allUserPubs.indexOfFirst { it.storyId == storyToView.storyId }.coerceAtLeast(0)
+        FluxNewStoryViewerDialog(
+            story = storyToView,
+            storyIndex = curIdx,
+            totalStories = allUserPubs.size.coerceAtLeast(1),
+            isOwnStory = false,
+            strings = strings,
+            onDismiss = { viewingArchivedStory = null },
+            onPrev = if (curIdx > 0) {
+                { viewingArchivedStory = allUserPubs[curIdx - 1] }
+            } else null,
+            onNext = if (curIdx < allUserPubs.lastIndex) {
+                { viewingArchivedStory = allUserPubs[curIdx + 1] }
+            } else null,
+            onOpenChat = {
+                viewingArchivedStory = null
+            },
+            onReact = null,
+            onFetchStats = null,
+            onEditCaption = null,
+            onDelete = {
+                com.example.data.FluxStoryArchiveManager.deleteArchivedStory(context, storyToView.storyId)
+                viewingArchivedStory = null
+                onShowToast("Удалено из архива")
+            },
+            onSaveToGallery = { src, isVid ->
+                saveStoryMediaToGallery(context, src, isVid)
+            }
+        )
+    }
+
     editingAdminMember?.let { targetMember ->
         AdminPermissionsEditorSheet(
             member = targetMember,
@@ -1787,10 +2350,12 @@ fun ProfileDetailScreen(
             onSave = { isAdmin, perms ->
                 onUpdateChatMemberAdminPermissions(chatId, targetMember.userId, isAdmin, perms)
                 val bitmask = if (isAdmin) perms.toMax().toBitmask() else 0
-                val newRole = if (isAdmin) perms.customTitle.ifBlank { "Админ" } else ""
+                val newRole = if (isAdmin) perms.customTitle.ifBlank { "Администратор" } else if (targetMember.isBot) "Бот" else ""
                 members = members.map {
                     if (it.userId == targetMember.userId) {
                         it.copy(
+                            isAdmin = isAdmin,
+                            roleCode = if (isAdmin) "ADMIN" else if (it.isBot) "BOT" else "MEMBER",
                             roleLabel = newRole,
                             permissionsBitmask = bitmask,
                             customTitle = if (isAdmin) perms.customTitle else ""

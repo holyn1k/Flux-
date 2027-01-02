@@ -16510,7 +16510,8 @@ class MaxClientEngine {
     }
 
     suspend fun fetchChatMembers(chatId: Long): List<MaxChatMember> {
-        val res = sendRequest(
+        val cachedChat = _chats.value.firstOrNull { it.id == chatId }
+        val membersRes = sendRequest(
             MaxOpcode.CHAT_MEMBERS,
             buildJsonObject {
                 put("chatId", JsonPrimitive(chatId))
@@ -16518,108 +16519,160 @@ class MaxClientEngine {
                 put("marker", JsonPrimitive(0))
                 put("count", JsonPrimitive(100))
             }
-        )
-        val payload = res.getOrNull()
-        payload?.arr("contacts")?.forEach { el ->
-            el.asObjOrNull()?.let { uObj ->
-                MaxMappers.parseUser(uObj, usersById[uObj.longOrNull("id") ?: -1L])?.let { usersById[it.id] = it }
-            }
-        }
-        val cachedPermsMap = localAdminPermsByChat[chatId]
-        val parsed = payload?.arr("members")?.mapNotNull { el ->
-            val obj = el.asObjOrNull() ?: return@mapNotNull null
-            val contactObj = obj.obj("contact") ?: obj
-            val user = MaxMappers.parseUser(contactObj, usersById[contactObj.longOrNull("id") ?: -1L])
-                ?: obj.longOrNull("userId")?.let { usersById[it] }
-                ?: obj.longOrNull("id")?.let { usersById[it] }
-                ?: return@mapNotNull null
-            usersById[user.id] = user
-            val typeStr = obj.str("type")?.uppercase() ?: obj.str("role")?.uppercase() ?: "MEMBER"
-            val serverMask = obj.intOrNull("permissions") ?: 0
-            val serverAlias = obj.str("alias") ?: obj.str("title") ?: obj.str("customTitle") ?: ""
-            val cachedPerms = cachedPermsMap?.get(user.id)
-            val resolvedMask = when {
-                serverMask > 0 -> serverMask
-                cachedPerms != null -> cachedPerms.toBitmask()
-                typeStr == "OWNER" || typeStr == "ADMIN" -> MaxAdminPermissions().toBitmask()
-                else -> 0
-            }
-            val resolvedTitle = serverAlias.ifBlank { cachedPerms?.customTitle.orEmpty() }
-            val admin = typeStr == "OWNER" || typeStr == "ADMIN" || resolvedMask > 0
-            MaxChatMember(
-                user = user,
-                role = typeStr,
-                isAdmin = admin,
-                permissionsBitmask = resolvedMask,
-                customTitle = resolvedTitle
-            )
-        }.orEmpty()
-        if (parsed.isNotEmpty()) {
-            val mergedIds = LinkedHashSet<Long>().apply {
-                chatParticipantIds[chatId]?.let { addAll(it) }
-                parsed.forEach { if (it.user.id != 0L) add(it.user.id) }
-            }.toList()
-            if (mergedIds.isNotEmpty()) {
-                chatParticipantIds[chatId] = mergedIds
-                _groupMembersRevision.value = _groupMembersRevision.value + 1L
-            }
-            return parsed.sortedByDescending { it.isAdmin }
-        }
-
-        // Fallback to participants returned in CHAT_INFO + cached participant IDs + CONTACT_INFO hydration
-        val infoRes = sendRequest(
-            MaxOpcode.CHAT_INFO,
-            buildJsonObject { put("chatIds", buildJsonArray { add(JsonPrimitive(chatId)) }) }
         ).getOrNull()
-        infoRes?.arr("contacts")?.forEach { el ->
-            el.asObjOrNull()?.let { uObj ->
-                MaxMappers.parseUser(uObj, usersById[uObj.longOrNull("id") ?: -1L])?.let { usersById[it.id] = it }
+        val adminsRes = sendRequest(
+            MaxOpcode.CHAT_MEMBERS,
+            buildJsonObject {
+                put("chatId", JsonPrimitive(chatId))
+                put("type", JsonPrimitive("ADMIN"))
+                put("marker", JsonPrimitive(0))
+                put("count", JsonPrimitive(100))
+            }
+        ).getOrNull()
+
+        fun ingestContacts(payload: JsonObject?) {
+            payload?.arr("contacts")?.forEach { el ->
+                el.asObjOrNull()?.let { uObj ->
+                    MaxMappers.parseUser(uObj, usersById[uObj.longOrNull("id") ?: -1L])?.let { usersById[it.id] = it }
+                }
             }
         }
+        ingestContacts(membersRes)
+        ingestContacts(adminsRes)
+
+        // Hydrate official CHAT_INFO when owner/adminParticipants are missing or members came back empty
+        val needChatInfo = cachedChat == null || cachedChat.ownerId <= 0L || membersRes?.arr("members").isNullOrEmpty()
+        val infoRes = if (needChatInfo) {
+            sendRequest(
+                MaxOpcode.CHAT_INFO,
+                buildJsonObject { put("chatIds", buildJsonArray { add(JsonPrimitive(chatId)) }) }
+            ).getOrNull()
+        } else null
+        ingestContacts(infoRes)
         val chatObj = infoRes?.arr("chats")?.firstOrNull()?.asObjOrNull()
         if (chatObj != null) {
             recordChatParticipants(chatObj)
         }
-        val ownerId = chatObj?.longOrNull("owner") ?: 0L
-        val adminIds = buildSet {
-            if (ownerId > 0L) add(ownerId)
-            chatObj?.obj("admins")?.keys?.mapNotNull { it.toLongOrNull() }?.let { addAll(it) }
-            chatObj?.arr("admins")?.mapNotNull {
-                runCatching { it.jsonPrimitive.longOrNull }.getOrNull()
-            }?.let { addAll(it) }
+
+        val resolvedOwnerId = chatObj?.longOrNull("owner")?.takeIf { it > 0L }
+            ?: cachedChat?.ownerId?.takeIf { it > 0L }
+            ?: 0L
+
+        val officialAdminPerms = mutableMapOf<Long, Pair<Int, String>>()
+        fun ingestAdminEntry(uid: Long, obj: JsonObject?) {
+            if (uid <= 0L) return
+            val mask = obj?.intOrNull("permissions") ?: 0
+            val alias = obj?.str("alias") ?: obj?.str("title") ?: obj?.str("customTitle") ?: ""
+            val prev = officialAdminPerms[uid]
+            officialAdminPerms[uid] = Pair(
+                if (mask > 0) mask else (prev?.first ?: 0),
+                alias.ifBlank { prev?.second.orEmpty() }
+            )
         }
-        val participantIds = LinkedHashSet<Long>().apply {
-            chatObj?.obj("participants")?.keys?.mapNotNull { it.toLongOrNull() }?.let { addAll(it) }
-            chatParticipantIds[chatId]?.let { addAll(it) }
-            addAll(adminIds)
+
+        val officialAdminIds = LinkedHashSet<Long>()
+        if (resolvedOwnerId > 0L) officialAdminIds.add(resolvedOwnerId)
+        cachedChat?.adminIds?.forEach { if (it > 0L) officialAdminIds.add(it) }
+        chatObj?.obj("admins")?.forEach { (k, v) ->
+            k.toLongOrNull()?.let { uid ->
+                officialAdminIds.add(uid)
+                ingestAdminEntry(uid, v.asObjOrNull())
+            }
+        }
+        chatObj?.arr("admins")?.forEach { el ->
+            runCatching { el.jsonPrimitive.longOrNull }.getOrNull()?.let { uid ->
+                if (uid > 0L) officialAdminIds.add(uid)
+            }
+        }
+        chatObj?.obj("adminParticipants")?.forEach { (k, v) ->
+            k.toLongOrNull()?.let { uid ->
+                officialAdminIds.add(uid)
+                ingestAdminEntry(uid, v.asObjOrNull())
+            }
+        }
+
+        // Parse official ADMIN response entries
+        val memberUsersById = LinkedHashMap<Long, MaxUser>()
+        fun parseMembersList(payload: JsonObject?, fromAdminQuery: Boolean) {
+            payload?.arr("members")?.forEach { el ->
+                val obj = el.asObjOrNull() ?: return@forEach
+                val contactObj = obj.obj("contact") ?: obj
+                val user = MaxMappers.parseUser(contactObj, usersById[contactObj.longOrNull("id") ?: -1L])
+                    ?: obj.longOrNull("userId")?.let { usersById[it] }
+                    ?: obj.longOrNull("id")?.let { usersById[it] }
+                    ?: return@forEach
+                usersById[user.id] = user
+                memberUsersById[user.id] = user
+                val typeStr = obj.str("type")?.uppercase() ?: obj.str("role")?.uppercase() ?: ""
+                val serverMask = obj.intOrNull("permissions") ?: 0
+                if (fromAdminQuery || typeStr == "OWNER" || typeStr == "ADMIN" || serverMask > 0) {
+                    officialAdminIds.add(user.id)
+                    ingestAdminEntry(user.id, obj)
+                }
+            }
+        }
+        parseMembersList(adminsRes, fromAdminQuery = true)
+        parseMembersList(membersRes, fromAdminQuery = false)
+
+        // Include any participants from CHAT_INFO if CHAT_MEMBERS didn't return everyone
+        val allIds = LinkedHashSet<Long>().apply {
+            if (resolvedOwnerId > 0L) add(resolvedOwnerId)
+            addAll(officialAdminIds)
+            addAll(memberUsersById.keys)
+            if (memberUsersById.isEmpty()) {
+                chatObj?.obj("participants")?.keys?.mapNotNull { it.toLongOrNull() }?.let { addAll(it) }
+                chatParticipantIds[chatId]?.let { addAll(it) }
+            }
         }.toList()
 
-        if (participantIds.isEmpty()) return emptyList()
+        if (allIds.isEmpty()) return emptyList()
 
-        val missingIds = participantIds.filter { usersById[it] == null }
+        val missingIds = allIds.filter { usersById[it] == null }
         if (missingIds.isNotEmpty()) {
             hydrateUsersByIds(missingIds)
         }
-        chatParticipantIds[chatId] = participantIds
+        chatParticipantIds[chatId] = LinkedHashSet<Long>().apply {
+            chatParticipantIds[chatId]?.let { addAll(it) }
+            addAll(allIds)
+        }.toList()
         _groupMembersRevision.value = _groupMembersRevision.value + 1L
 
-        return participantIds.map { uid ->
-            val user = usersById[uid] ?: MaxUser(id = uid, firstName = "Участник #$uid")
+        val cachedPermsMap = localAdminPermsByChat[chatId]
+        fun roleRank(role: String): Int = when (role) {
+            "OWNER" -> 0
+            "ADMIN" -> 1
+            "BOT" -> 2
+            else -> 3
+        }
+
+        return allIds.map { uid ->
+            val user = memberUsersById[uid] ?: usersById[uid] ?: MaxUser(id = uid, firstName = "Участник #$uid")
+            val officialEntry = officialAdminPerms[uid]
+            val cachedPerms = cachedPermsMap?.get(uid)
+            val isOwner = resolvedOwnerId > 0L && uid == resolvedOwnerId
+            val isAdmin = isOwner || uid in officialAdminIds
             val role = when {
-                uid == ownerId && ownerId > 0L -> "OWNER"
-                uid in adminIds -> "ADMIN"
+                isOwner -> "OWNER"
+                isAdmin -> "ADMIN"
+                user.isBot -> "BOT"
                 else -> "MEMBER"
             }
-            val cachedPerms = localAdminPermsByChat[chatId]?.get(uid)
-            val mask = cachedPerms?.toBitmask() ?: if (role != "MEMBER") MaxAdminPermissions().toBitmask() else 0
+            val resolvedMask = when {
+                (officialEntry?.first ?: 0) > 0 -> officialEntry!!.first
+                cachedPerms != null -> cachedPerms.toBitmask()
+                isOwner || isAdmin -> MaxAdminPermissions().toBitmask()
+                else -> 0
+            }
+            val resolvedTitle = officialEntry?.second?.takeIf { it.isNotBlank() }
+                ?: cachedPerms?.customTitle.orEmpty()
             MaxChatMember(
                 user = user,
                 role = role,
-                isAdmin = role != "MEMBER",
-                permissionsBitmask = mask,
-                customTitle = cachedPerms?.customTitle.orEmpty()
+                isAdmin = isAdmin,
+                permissionsBitmask = resolvedMask,
+                customTitle = resolvedTitle
             )
-        }.sortedByDescending { it.isAdmin }
+        }.sortedWith(compareBy<MaxChatMember> { roleRank(it.role) }.thenBy { it.user.firstName.lowercase() })
     }
 
     fun loadChatMembers(chatId: Long, completion: (List<MaxChatMember>) -> Unit) {

@@ -4895,7 +4895,8 @@ struct FluxProfileDetailSheet: View {
 
     @State private var photoUrls: [String] = []
     @State private var selectedPhotoIndex = 0
-    @State private var selectedTab = 0 // 0=Фото, 1=Видео, 2=Файлы, 3=Аудио, 4=Участники
+    @State private var selectedTab = 0 // 0=Медиа, 1=Участники (группы) / Публикации (пользователи), 2=Аудио
+    @State private var mediaSubTab = 0 // 0=Фото и видео, 1=Документы
     @State private var sharedPhotos: [FluxSharedMediaItem] = []
     @State private var sharedVideos: [FluxSharedMediaItem] = []
     @State private var sharedFiles: [FluxSharedMediaItem] = []
@@ -4904,6 +4905,7 @@ struct FluxProfileDetailSheet: View {
     @State private var isLoadingMedia = false
     @State private var lightbox: FluxLightboxPayload? = nil
     @State private var isBlocked = false
+    @State private var showAdminSheet = false
     @State private var showEditChatSheet = false
     @State private var editTitle = ""
     @State private var editDescription = ""
@@ -4913,6 +4915,7 @@ struct FluxProfileDetailSheet: View {
     @State private var showBanListSheet = false
     @State private var isHeroExpanded = false
     @State private var showProfileQrSheet = false
+    @State private var viewingArchivedStoryIndex: Int? = nil
 
     private var liveChat: FluxChatItem {
         maxClient.chats.first(where: { $0.id == chat.id }) ?? chat
@@ -4921,6 +4924,32 @@ struct FluxProfileDetailSheet: View {
     private var peerUser: FluxUserItem? {
         guard let uid = liveChat.peerUserId else { return nil }
         return maxClient.contacts.first(where: { $0.id == uid })
+    }
+
+    private var userArchivedStories: [FluxStoryItem] {
+        guard !liveChat.isGroup && !liveChat.isChannel && !liveChat.isBot else { return [] }
+        let uid = liveChat.peerUserId ?? 0
+        return maxClient.archivedStoriesForUser(userId: uid, chatId: liveChat.id)
+    }
+
+    private var showPublicationsTab: Bool {
+        !liveChat.isGroup && !liveChat.isChannel && !liveChat.isBot &&
+            (maxClient.storyArchiveEnabled || !userArchivedStories.isEmpty)
+    }
+
+    private func memberRoleDisplay(_ m: FluxChatMemberItem) -> (label: String, isElevated: Bool) {
+        let up = m.role.uppercased()
+        if up == "OWNER" || up == "CREATOR" {
+            return ("Владелец", true)
+        }
+        if up == "ADMIN" || m.isAdmin || m.permissionsBitmask != 0 {
+            let title = m.customTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (title.isEmpty ? "Администратор" : title, true)
+        }
+        if up == "BOT" || m.user.isBot {
+            return ("Бот", false)
+        }
+        return ("Участник", false)
     }
 
     private var profileQrUrl: String {
@@ -5065,7 +5094,7 @@ struct FluxProfileDetailSheet: View {
                         .padding(.top, 16)
                     }
 
-                    // Quick Action Buttons
+                    // Quick Action Buttons (clean: no admin clutter in public profile!)
                     HStack(spacing: 12) {
                         if let uid = chat.peerUserId, !chat.isGroup && !chat.isChannel {
                             if chat.id == 0 {
@@ -5109,8 +5138,8 @@ struct FluxProfileDetailSheet: View {
                             }
                         }
                         if chat.id != 0 {
-                            profileActionPill(icon: chat.isMuted ? "bell.fill" : "bell.slash.fill", title: chat.isMuted ? "Вкл. звук" : "Без звука") {
-                                maxClient.toggleMute(chatId: chat.id, muted: !chat.isMuted)
+                            profileActionPill(icon: liveChat.isMuted ? "bell.fill" : "bell.slash.fill", title: liveChat.isMuted ? "Вкл. звук" : "Без звука") {
+                                maxClient.toggleMute(chatId: chat.id, muted: !liveChat.isMuted)
                             }
                         }
                         if let uid = chat.peerUserId, !chat.isGroup && !chat.isChannel {
@@ -5119,32 +5148,45 @@ struct FluxProfileDetailSheet: View {
                                 maxClient.blockUser(userId: uid, block: isBlocked)
                             }
                         }
-                        if chat.isGroup || chat.isChannel {
-                            profileActionPill(icon: "pencil", title: "Изменить") {
-                                editTitle = chat.title
-                                editDescription = chat.chatDescription
-                                showEditChatSheet = true
-                            }
-                            profileActionPill(icon: "person.badge.plus", title: "Добавить") {
-                                showAddMemberSheet = true
-                            }
-                        }
                     }
                     .padding(.horizontal, 16)
 
-                    if liveChat.isGroup || liveChat.isChannel {
-                        HStack(spacing: 10) {
-                            profileActionPill(icon: "person.badge.clock", title: "Заявки") {
-                                showJoinRequestsSheet = true
+                    // Dedicated Administration entry card — visible ONLY to admins/owners
+                    if liveChat.isAdmin && (liveChat.isGroup || liveChat.isChannel) {
+                        Button {
+                            showAdminSheet = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(palette.primary.opacity(0.16))
+                                        .frame(width: 40, height: 40)
+                                    Image(systemName: "shield.lefthalf.filled")
+                                        .font(.system(size: 18, weight: .semibold))
+                                        .foregroundStyle(palette.primary)
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Администрирование")
+                                        .font(.subheadline.bold())
+                                        .foregroundStyle(.primary)
+                                    Text(liveChat.isChannel ? "Управление каналом, подписчиками и правами" : "Настройки группы, участники, заявки и бан-лист")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.secondary)
                             }
-                            profileActionPill(icon: "hand.raised.fill", title: "Бан-лист", destructive: true) {
-                                showBanListSheet = true
-                            }
+                            .padding(14)
+                            .fluxCard(cornerRadius: 18)
                         }
+                        .buttonStyle(.plain)
                         .padding(.horizontal, 16)
                     }
 
-                    // Info Card (Bio / Phone / Invite Link / Chat Management)
+                    // Info Card (Bio / Phone / Invite Link / Chat Actions)
                     VStack(alignment: .leading, spacing: 12) {
                         if let u = peerUser, !u.phone.isEmpty {
                             VStack(alignment: .leading, spacing: 2) {
@@ -5171,7 +5213,7 @@ struct FluxProfileDetailSheet: View {
                                         .font(.caption.monospaced())
                                         .foregroundStyle(palette.primary)
                                         .lineLimit(1)
-                                    Text("Пригласительная ссылка")
+                                    Text("Ссылка")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 }
@@ -5188,22 +5230,6 @@ struct FluxProfileDetailSheet: View {
                                             .foregroundStyle(palette.primary)
                                     }
                                 }
-                                if liveChat.isAdmin {
-                                    Button {
-                                        maxClient.revokeChatInviteLink(chatId: liveChat.id)
-                                    } label: {
-                                        Image(systemName: "arrow.triangle.2.circlepath")
-                                            .foregroundStyle(.orange)
-                                    }
-                                }
-                            }
-                        } else if (liveChat.isGroup || liveChat.isChannel) && liveChat.isAdmin {
-                            Button {
-                                maxClient.revokeChatInviteLink(chatId: liveChat.id)
-                            } label: {
-                                Label("Создать пригласительную ссылку", systemImage: "link.badge.plus")
-                                    .font(.caption.bold())
-                                    .foregroundStyle(palette.primary)
                             }
                         }
                         if chat.id != 0 {
@@ -5260,15 +5286,20 @@ struct FluxProfileDetailSheet: View {
                     .fluxCard(cornerRadius: 18)
                     .padding(.horizontal, 16)
 
-                    // Shared Media & Members Tabs
+                    // Unified Profile Tabs:
+                    // Tab 0 EVERYWHERE = "Медиа" (Фото и видео + Документы)
+                    // Tab 1 in Groups ONLY = "Участники" (read-only clean list)
+                    // Tab 1 in Users (non-bot) = "Публикации" (local story archive)
+                    // Channels: NO "Участники" tab in general profile!
+                    // Tab 2 = "Аудио"
                     Picker("", selection: $selectedTab) {
-                        Text("Фото").tag(0)
-                        Text("Видео").tag(1)
-                        Text("Файлы").tag(2)
-                        Text("Аудио").tag(3)
-                        if chat.isGroup || chat.isChannel {
-                            Text("Участники").tag(4)
+                        Text("Медиа").tag(0)
+                        if liveChat.isGroup && !liveChat.isChannel {
+                            Text("Участники").tag(1)
+                        } else if showPublicationsTab {
+                            Text("Публикации").tag(1)
                         }
+                        Text("Аудио").tag(2)
                     }
                     .pickerStyle(.segmented)
                     .padding(.horizontal, 16)
@@ -5294,6 +5325,9 @@ struct FluxProfileDetailSheet: View {
                     Button("Готово") { dismiss() }
                         .foregroundStyle(palette.primary)
                 }
+            }
+            .sheet(isPresented: $showAdminSheet) {
+                adminPanelSheet
             }
             .sheet(isPresented: $showProfileQrSheet) {
                 NavigationStack {
@@ -5348,6 +5382,29 @@ struct FluxProfileDetailSheet: View {
             }
             .fullScreenCover(item: $lightbox) { payload in
                 FluxPhotoLightboxSheet(urls: payload.urls, initialIndex: payload.initialIndex)
+            }
+            .fullScreenCover(isPresented: Binding(
+                get: { viewingArchivedStoryIndex != nil },
+                set: { if !$0 { viewingArchivedStoryIndex = nil } }
+            )) {
+                let pubs = userArchivedStories
+                if let idx = viewingArchivedStoryIndex, pubs.indices.contains(idx) {
+                    let story = pubs[idx]
+                    FluxStoryViewerSheet(
+                        story: story,
+                        palette: palette,
+                        storyIndex: idx,
+                        totalStories: pubs.count,
+                        isOwnStory: false,
+                        onMarkViewed: {},
+                        onPrev: idx > 0 ? { viewingArchivedStoryIndex = idx - 1 } : nil,
+                        onNext: idx < pubs.count - 1 ? { viewingArchivedStoryIndex = idx + 1 } : nil,
+                        onDelete: {
+                            maxClient.deleteArchivedStory(storyId: story.id)
+                            viewingArchivedStoryIndex = nil
+                        }
+                    )
+                }
             }
             .sheet(isPresented: $showEditChatSheet) {
                 NavigationStack {
@@ -5484,23 +5541,32 @@ struct FluxProfileDetailSheet: View {
                 }
                 if chat.id != 0 {
                     maxClient.refreshChatInfo(chatId: chat.id)
-                    if chat.isGroup || chat.isChannel {
+                    if chat.isGroup || (chat.isChannel && liveChat.isAdmin) {
                         members = await maxClient.loadChatMembers(chat.id)
                     }
                     isLoadingMedia = true
-                    sharedPhotos = await maxClient.fetchChatMedia(chatId: chat.id, attachType: "PHOTO")
+                    async let photosTask = maxClient.fetchChatMedia(chatId: chat.id, attachType: "PHOTO")
+                    async let videosTask = maxClient.fetchChatMedia(chatId: chat.id, attachType: "VIDEO")
+                    sharedPhotos = await photosTask
+                    sharedVideos = await videosTask
                     isLoadingMedia = false
                 }
             }
             .onChange(of: selectedTab) { tab in
                 guard chat.id != 0 else { return }
                 Task {
-                    if tab == 1 && sharedVideos.isEmpty {
-                        sharedVideos = await maxClient.fetchChatMedia(chatId: chat.id, attachType: "VIDEO")
-                    } else if tab == 2 && sharedFiles.isEmpty {
-                        sharedFiles = await maxClient.fetchChatMedia(chatId: chat.id, attachType: "FILE")
-                    } else if tab == 3 && sharedAudio.isEmpty {
+                    if tab == 2 && sharedAudio.isEmpty {
                         sharedAudio = await maxClient.fetchChatMedia(chatId: chat.id, attachType: "AUDIO")
+                    } else if tab == 1 && liveChat.isGroup && members.isEmpty {
+                        members = await maxClient.loadChatMembers(chat.id)
+                    }
+                }
+            }
+            .onChange(of: mediaSubTab) { sub in
+                guard chat.id != 0 else { return }
+                if sub == 1 && sharedFiles.isEmpty {
+                    Task {
+                        sharedFiles = await maxClient.fetchChatMedia(chatId: chat.id, attachType: "FILE")
                     }
                 }
             }
@@ -5529,64 +5595,321 @@ struct FluxProfileDetailSheet: View {
     }
 
     @ViewBuilder
-    private var sharedTabContent: some View {
-        if selectedTab == 0 {
-            if isLoadingMedia && sharedPhotos.isEmpty {
-                ProgressView().padding(24)
-            } else if sharedPhotos.isEmpty {
-                Text("Нет общих фотографий").font(.caption).foregroundStyle(.secondary).padding(24)
-            } else {
-                let urls = sharedPhotos.compactMap { $0.url ?? $0.thumbUrl }.filter { !$0.isEmpty }
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)], spacing: 4) {
-                    ForEach(Array(sharedPhotos.enumerated()), id: \.element.id) { idx, item in
-                        FluxRemoteImageView(urlString: item.thumbUrl ?? item.url, contentMode: .fill)
-                            .frame(height: 108)
-                            .clipped()
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                            .onTapGesture {
-                                if !urls.isEmpty {
-                                    lightbox = FluxLightboxPayload(urls: urls, initialIndex: min(idx, urls.count - 1))
+    private var adminPanelSheet: some View {
+        NavigationStack {
+            List {
+                Section("Основные настройки") {
+                    Button {
+                        showAdminSheet = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            editTitle = liveChat.title
+                            editDescription = liveChat.chatDescription
+                            showEditChatSheet = true
+                        }
+                    } label: {
+                        Label(liveChat.isChannel ? "Редактировать канал" : "Редактировать группу", systemImage: "pencil")
+                    }
+
+                    Button {
+                        maxClient.revokeChatInviteLink(chatId: liveChat.id)
+                    } label: {
+                        Label(
+                            liveChat.inviteLink.isEmpty ? "Создать пригласительную ссылку" : "Обновить пригласительную ссылку",
+                            systemImage: "arrow.triangle.2.circlepath"
+                        )
+                    }
+
+                    Button {
+                        showAdminSheet = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            showJoinRequestsSheet = true
+                        }
+                    } label: {
+                        Label("Заявки на вступление", systemImage: "person.badge.clock")
+                    }
+
+                    Button {
+                        showAdminSheet = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            showBanListSheet = true
+                        }
+                    } label: {
+                        Label("Чёрный список", systemImage: "hand.raised.fill")
+                            .foregroundStyle(.red)
+                    }
+
+                    Button {
+                        showAdminSheet = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            showAddMemberSheet = true
+                        }
+                    } label: {
+                        Label(liveChat.isChannel ? "Добавить подписчика" : "Добавить участника", systemImage: "person.badge.plus")
+                    }
+                }
+
+                Section(liveChat.isChannel ? "Подписчики и администраторы (\(members.count))" : "Участники и права (\(members.count))") {
+                    if members.isEmpty {
+                        Text("Список пуст")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(members) { m in
+                            let roleInfo = memberRoleDisplay(m)
+                            let isOwnerRole = m.role.uppercased() == "OWNER" || m.role.uppercased() == "CREATOR"
+                            HStack(spacing: 12) {
+                                FluxAvatarView(
+                                    urlString: m.user.avatarUrl,
+                                    initials: String(m.user.fullName.prefix(1)),
+                                    size: 38,
+                                    palette: palette,
+                                    isOnline: m.user.isBot ? false : m.user.isOnline
+                                )
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(m.user.fullName)
+                                        .font(.subheadline.bold())
+                                    Text(roleInfo.label)
+                                        .font(.caption2.weight(roleInfo.isElevated ? .semibold : .regular))
+                                        .foregroundStyle(roleInfo.isElevated ? palette.primary : .secondary)
+                                }
+                                Spacer()
+                                if m.user.id != maxClient.me.id && !isOwnerRole {
+                                    Menu {
+                                        Button {
+                                            showAdminSheet = false
+                                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                                editingAdminMember = m
+                                            }
+                                        } label: {
+                                            Label("Настроить права админа", systemImage: "slider.horizontal.3")
+                                        }
+                                        Button {
+                                            let makeAdmin = !m.isAdmin
+                                            maxClient.setChatMemberAdmin(chatId: chat.id, userId: m.user.id, makeAdmin: makeAdmin)
+                                            Task {
+                                                try? await Task.sleep(nanoseconds: 550_000_000)
+                                                members = await maxClient.loadChatMembers(chat.id)
+                                            }
+                                        } label: {
+                                            Label(
+                                                m.isAdmin ? "Снять с админов" : "Назначить админом",
+                                                systemImage: m.isAdmin ? "person.badge.minus" : "crown.fill"
+                                            )
+                                        }
+                                        Button(role: .destructive) {
+                                            Task {
+                                                _ = await maxClient.banChatMember(chatId: chat.id, userId: m.user.id, ban: true)
+                                                members.removeAll { $0.user.id == m.user.id }
+                                            }
+                                        } label: {
+                                            Label("Заблокировать", systemImage: "hand.raised.fill")
+                                        }
+                                        Button(role: .destructive) {
+                                            maxClient.removeChatMember(chatId: chat.id, userId: m.user.id)
+                                            members.removeAll { $0.user.id == m.user.id }
+                                        } label: {
+                                            Label("Удалить из чата", systemImage: "person.fill.xmark")
+                                        }
+                                    } label: {
+                                        Image(systemName: "ellipsis.circle")
+                                            .font(.title3)
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                             }
-                    }
-                }
-            }
-        } else if selectedTab == 1 {
-            if sharedVideos.isEmpty {
-                Text("Нет общих видео").font(.caption).foregroundStyle(.secondary).padding(24)
-            } else {
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)], spacing: 4) {
-                    ForEach(sharedVideos) { item in
-                        ZStack {
-                            FluxRemoteImageView(urlString: item.thumbUrl ?? item.url, contentMode: .fill)
-                                .frame(height: 108)
-                                .clipped()
-                            Image(systemName: "play.circle.fill")
-                                .font(.title2)
-                                .foregroundStyle(.white.opacity(0.9))
                         }
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
                 }
             }
-        } else if selectedTab == 2 {
-            if sharedFiles.isEmpty {
-                Text("Нет общих файлов").font(.caption).foregroundStyle(.secondary).padding(24)
+            .navigationTitle("Администрирование")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Готово") { showAdminSheet = false }
+                        .foregroundStyle(palette.primary)
+                }
+            }
+            .task {
+                if members.isEmpty {
+                    members = await maxClient.loadChatMembers(chat.id)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var sharedTabContent: some View {
+        if selectedTab == 0 {
+            // Unified "Медиа" tab (Фото и видео + Документы)
+            VStack(spacing: 12) {
+                HStack(spacing: 8) {
+                    Button {
+                        mediaSubTab = 0
+                    } label: {
+                        Text("Фото и видео")
+                            .font(.caption.bold())
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(mediaSubTab == 0 ? palette.primary : Color.secondary.opacity(0.14), in: Capsule())
+                            .foregroundStyle(mediaSubTab == 0 ? .white : .primary)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        mediaSubTab = 1
+                    } label: {
+                        Text("Документы")
+                            .font(.caption.bold())
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(mediaSubTab == 1 ? palette.primary : Color.secondary.opacity(0.14), in: Capsule())
+                            .foregroundStyle(mediaSubTab == 1 ? .white : .primary)
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+                }
+
+                if mediaSubTab == 0 {
+                    let combined = (sharedPhotos + sharedVideos).sorted { $0.timestampSec > $1.timestampSec }
+                    if isLoadingMedia && combined.isEmpty {
+                        ProgressView().padding(24)
+                    } else if combined.isEmpty {
+                        Text("Нет фото и видео").font(.caption).foregroundStyle(.secondary).padding(24)
+                    } else {
+                        let photoUrlsOnly = sharedPhotos.compactMap { $0.url ?? $0.thumbUrl }.filter { !$0.isEmpty }
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)], spacing: 4) {
+                            ForEach(combined) { item in
+                                let isVideo = sharedVideos.contains(where: { $0.id == item.id })
+                                ZStack {
+                                    FluxRemoteImageView(urlString: item.thumbUrl ?? item.url, contentMode: .fill)
+                                        .frame(height: 108)
+                                        .clipped()
+                                    if isVideo {
+                                        Image(systemName: "play.circle.fill")
+                                            .font(.title2)
+                                            .foregroundStyle(.white.opacity(0.9))
+                                    }
+                                }
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .onTapGesture {
+                                    if !isVideo, let target = item.url ?? item.thumbUrl,
+                                       let idx = photoUrlsOnly.firstIndex(of: target) {
+                                        lightbox = FluxLightboxPayload(urls: photoUrlsOnly, initialIndex: idx)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    if sharedFiles.isEmpty {
+                        Text("Нет документов").font(.caption).foregroundStyle(.secondary).padding(24)
+                    } else {
+                        VStack(spacing: 8) {
+                            ForEach(sharedFiles) { item in
+                                HStack(spacing: 12) {
+                                    Image(systemName: "doc.fill").foregroundStyle(palette.primary)
+                                    Text(item.title.isEmpty ? "Документ" : item.title).font(.subheadline).lineLimit(1)
+                                    Spacer()
+                                    Text(formatUnixTime(item.timestampSec)).font(.caption2).foregroundStyle(.secondary)
+                                }
+                                .padding(12)
+                                .fluxCard(cornerRadius: 14)
+                            }
+                        }
+                    }
+                }
+            }
+        } else if selectedTab == 1 && liveChat.isGroup && !liveChat.isChannel {
+            // Clean read-only group Members list with Russian roles
+            if members.isEmpty {
+                Text("Нет участников").font(.caption).foregroundStyle(.secondary).padding(24)
             } else {
                 VStack(spacing: 8) {
-                    ForEach(sharedFiles) { item in
+                    ForEach(members) { m in
+                        let roleInfo = memberRoleDisplay(m)
                         HStack(spacing: 12) {
-                            Image(systemName: "doc.fill").foregroundStyle(palette.primary)
-                            Text(item.title.isEmpty ? "Файл" : item.title).font(.subheadline).lineLimit(1)
+                            FluxAvatarView(
+                                urlString: m.user.avatarUrl,
+                                initials: String(m.user.fullName.prefix(1)),
+                                size: 40,
+                                palette: palette,
+                                isOnline: m.user.isBot ? false : m.user.isOnline
+                            )
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(m.user.fullName).font(.subheadline.bold())
+                                Text(roleInfo.label)
+                                    .font(.caption2.weight(roleInfo.isElevated ? .semibold : .regular))
+                                    .foregroundStyle(roleInfo.isElevated ? palette.primary : .secondary)
+                            }
                             Spacer()
-                            Text(formatUnixTime(item.timestampSec)).font(.caption2).foregroundStyle(.secondary)
                         }
                         .padding(12)
                         .fluxCard(cornerRadius: 14)
                     }
                 }
             }
-        } else if selectedTab == 3 {
+        } else if selectedTab == 1 && showPublicationsTab {
+            // User "Публикации" tab (locally archived stories)
+            let pubs = userArchivedStories
+            if pubs.isEmpty {
+                VStack(spacing: 6) {
+                    Image(systemName: "photo.stack")
+                        .font(.title2)
+                        .foregroundStyle(.secondary)
+                    Text("Публикаций пока нет")
+                        .font(.subheadline.bold())
+                    Text("Истории сохраняются локально за 5 минут до истечения срока, пока включён архив в настройках приватности.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(24)
+            } else {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                    ForEach(Array(pubs.enumerated()), id: \.element.id) { idx, st in
+                        ZStack(alignment: .bottomLeading) {
+                            if let localPath = st.localPath, let uiImg = UIImage(contentsOfFile: localPath) {
+                                Image(uiImage: uiImg)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(height: 148)
+                                    .clipped()
+                            } else {
+                                FluxRemoteImageView(urlString: st.mediaUrl, contentMode: .fill)
+                                    .frame(height: 148)
+                                    .clipped()
+                            }
+
+                            LinearGradient(
+                                colors: [Color.clear, Color.black.opacity(0.65)],
+                                startPoint: .center,
+                                endPoint: .bottom
+                            )
+
+                            HStack(spacing: 4) {
+                                if st.isVideo {
+                                    Image(systemName: "play.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(.white)
+                                }
+                                Text(formatUnixTime(st.createdAtSec))
+                                    .font(.caption2.bold())
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                            }
+                            .padding(6)
+                        }
+                        .frame(height: 148)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .onTapGesture {
+                            viewingArchivedStoryIndex = idx
+                        }
+                    }
+                }
+            }
+        } else {
+            // Audio tab
             if sharedAudio.isEmpty {
                 Text("Нет общих аудио").font(.caption).foregroundStyle(.secondary).padding(24)
             } else {
@@ -5601,84 +5924,6 @@ struct FluxProfileDetailSheet: View {
                         .padding(12)
                         .fluxCard(cornerRadius: 14)
                     }
-                }
-            }
-        } else {
-            VStack(spacing: 8) {
-                Button {
-                    showAddMemberSheet = true
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "person.badge.plus")
-                            .font(.headline)
-                        Text("Добавить участника")
-                            .font(.subheadline.bold())
-                        Spacer()
-                    }
-                    .foregroundStyle(palette.primary)
-                    .padding(12)
-                    .fluxCard(cornerRadius: 14)
-                }
-                .buttonStyle(.plain)
-
-                ForEach(members) { m in
-                    let isOwnerRole = m.role.uppercased() == "OWNER" || m.role.uppercased() == "CREATOR"
-                    HStack(spacing: 12) {
-                        FluxAvatarView(urlString: m.user.avatarUrl, initials: String(m.user.fullName.prefix(1)), size: 40, palette: palette, isOnline: m.user.isBot ? false : m.user.isOnline)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(m.user.fullName).font(.subheadline.bold())
-                            if isOwnerRole {
-                                Text("Владелец").font(.caption2.bold()).foregroundStyle(palette.primary)
-                            } else if m.isAdmin {
-                                Text(m.customTitle.isEmpty ? "Администратор" : m.customTitle)
-                                    .font(.caption2)
-                                    .foregroundStyle(palette.primary)
-                            }
-                        }
-                        Spacer()
-                        if m.user.id != maxClient.me.id && !isOwnerRole {
-                            Menu {
-                                Button {
-                                    editingAdminMember = m
-                                } label: {
-                                    Label("Настроить права админа", systemImage: "slider.horizontal.3")
-                                }
-                                Button {
-                                    let makeAdmin = !m.isAdmin
-                                    maxClient.setChatMemberAdmin(chatId: chat.id, userId: m.user.id, makeAdmin: makeAdmin)
-                                    Task {
-                                        try? await Task.sleep(nanoseconds: 550_000_000)
-                                        members = await maxClient.loadChatMembers(chat.id)
-                                    }
-                                } label: {
-                                    Label(
-                                        m.isAdmin ? "Снять с админов" : "Быстро назначить админом",
-                                        systemImage: m.isAdmin ? "person.badge.minus" : "crown.fill"
-                                    )
-                                }
-                                Button(role: .destructive) {
-                                    Task {
-                                        _ = await maxClient.banChatMember(chatId: chat.id, userId: m.user.id, ban: true)
-                                        members.removeAll { $0.user.id == m.user.id }
-                                    }
-                                } label: {
-                                    Label("Заблокировать в чате", systemImage: "hand.raised.fill")
-                                }
-                                Button(role: .destructive) {
-                                    maxClient.removeChatMember(chatId: chat.id, userId: m.user.id)
-                                    members.removeAll { $0.user.id == m.user.id }
-                                } label: {
-                                    Label("Удалить из чата", systemImage: "person.fill.xmark")
-                                }
-                            } label: {
-                                Image(systemName: "ellipsis.circle")
-                                    .font(.title3)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .padding(12)
-                    .fluxCard(cornerRadius: 14)
                 }
             }
         }

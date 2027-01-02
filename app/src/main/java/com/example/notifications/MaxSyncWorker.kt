@@ -64,6 +64,17 @@ class MaxSyncWorker(
             } else if (!showBanner) {
                 MaxBackgroundService.stop(applicationContext)
             }
+            if (prefs?.storyArchiveEnabled == true) {
+                runCatching {
+                    com.example.data.FluxStoryArchiveManager.processStories(
+                        context = applicationContext,
+                        activeStories = app.maxEngine.stories.value,
+                        enabled = true,
+                        // WorkManager periodic interval is ~15m; use extra 10m lead in background so Doze doesn't miss the 5m window.
+                        extraLeadWindowMs = 10L * 60L * 1000L
+                    )
+                }
+            }
             // Allow emitted incomingMessageAlerts to finish dispatching to NotificationManager
             // before OEM power managers (Huawei PowerGenie / Xiaomi MIUI) freeze the worker.
             if (!app.isUiInForeground) {

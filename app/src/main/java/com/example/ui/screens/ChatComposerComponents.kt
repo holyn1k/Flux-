@@ -7,6 +7,7 @@ import android.util.Rational
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.MirrorMode
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.ViewPort
@@ -2374,7 +2375,9 @@ fun InlineVideoNoteRecorderOverlay(
             .build()
     }
     val videoCaptureUseCase = remember {
-        VideoCapture.withOutput(recorder)
+        VideoCapture.Builder(recorder)
+            .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
+            .build()
     }
 
     LaunchedEffect(hasPermissions, lensFacing) {

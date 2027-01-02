@@ -10,6 +10,7 @@ enum class FluxCacheCategory(val label: String) {
     VIDEOS("Видео и кружки"),
     AUDIO("Голосовые и аудио"),
     FILES("Файлы и загрузки"),
+    STORIES_ARCHIVE("Архив историй (Публикации)"),
     STICKERS_OTHER("Стикеры и прочее")
 }
 
@@ -21,22 +22,25 @@ data class FluxCacheStats(
     val videosBytes: Long = 0L,
     val audioBytes: Long = 0L,
     val filesBytes: Long = mediaTempBytes,
+    val storiesArchiveBytes: Long = 0L,
     val stickersOtherBytes: Long = otherCacheBytes,
     val photosCount: Int = 0,
     val videosCount: Int = 0,
     val audioCount: Int = 0,
     val filesCount: Int = 0,
+    val storiesArchiveCount: Int = 0,
     val stickersOtherCount: Int = 0
 ) {
     val totalBytes: Long
-        get() = (photosBytes + videosBytes + audioBytes + filesBytes + stickersOtherBytes)
-            .coerceAtLeast(imageCacheBytes + mediaTempBytes + otherCacheBytes)
+        get() = (photosBytes + videosBytes + audioBytes + filesBytes + storiesArchiveBytes + stickersOtherBytes)
+            .coerceAtLeast(imageCacheBytes + mediaTempBytes + otherCacheBytes + storiesArchiveBytes)
 
     fun bytesFor(category: FluxCacheCategory): Long = when (category) {
         FluxCacheCategory.PHOTOS -> photosBytes
         FluxCacheCategory.VIDEOS -> videosBytes
         FluxCacheCategory.AUDIO -> audioBytes
         FluxCacheCategory.FILES -> filesBytes
+        FluxCacheCategory.STORIES_ARCHIVE -> storiesArchiveBytes
         FluxCacheCategory.STICKERS_OTHER -> stickersOtherBytes
     }
 
@@ -45,6 +49,7 @@ data class FluxCacheStats(
         FluxCacheCategory.VIDEOS -> videosCount
         FluxCacheCategory.AUDIO -> audioCount
         FluxCacheCategory.FILES -> filesCount
+        FluxCacheCategory.STORIES_ARCHIVE -> storiesArchiveCount
         FluxCacheCategory.STICKERS_OTHER -> stickersOtherCount
     }
 }
@@ -115,6 +120,7 @@ object FluxCacheManager {
                     filesBytes += len
                     filesCount++
                 }
+                FluxCacheCategory.STORIES_ARCHIVE -> Unit
                 FluxCacheCategory.STICKERS_OTHER -> {
                     stickersOtherBytes += len
                     stickersOtherCount++
@@ -138,6 +144,8 @@ object FluxCacheManager {
             ?.sumOf { dirSize(it) }
             ?: 0L
 
+        val (storiesArchiveBytes, storiesArchiveCount) = FluxStoryArchiveManager.measureArchive(context)
+
         return FluxCacheStats(
             imageCacheBytes = imageBytes,
             mediaTempBytes = mediaBytes,
@@ -146,11 +154,13 @@ object FluxCacheManager {
             videosBytes = videosBytes,
             audioBytes = audioBytes,
             filesBytes = filesBytes,
+            storiesArchiveBytes = storiesArchiveBytes,
             stickersOtherBytes = stickersOtherBytes,
             photosCount = photosCount,
             videosCount = videosCount,
             audioCount = audioCount,
             filesCount = filesCount,
+            storiesArchiveCount = storiesArchiveCount,
             stickersOtherCount = stickersOtherCount
         )
     }
@@ -221,6 +231,9 @@ object FluxCacheManager {
                 runCatching { file.delete() }
             }
         }
+        if (FluxCacheCategory.STORIES_ARCHIVE in categories) {
+            FluxStoryArchiveManager.clearArchive(context)
+        }
         if (FluxCacheCategory.STICKERS_OTHER in categories) {
             runCatching { File(cacheRoot, LOTTIE_DIR).deleteRecursively() }
             engine?.trimMemoryCaches()
@@ -234,6 +247,7 @@ object FluxCacheManager {
             loader.memoryCache?.clear()
             loader.diskCache?.clear()
         }
+        FluxStoryArchiveManager.clearArchive(context)
         val cacheRoot = context.cacheDir
         cacheRoot.listFiles()?.forEach { entry ->
             if (entry.name == STORIES_DIR) {

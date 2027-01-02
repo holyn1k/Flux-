@@ -152,6 +152,51 @@ class FluxApp : Application(), ImageLoaderFactory {
                 }
             }
         }
+
+        // Local-only story archive ("Публикации"): tracks active stories and saves them locally
+        // ~5 minutes before expiration (never uses Firebase/Cloudflare).
+        com.example.data.FluxStoryArchiveManager.ensureLoaded(this)
+        var storyArchiveOn = false
+        appScope.launch {
+            preferencesRepository.preferencesFlow.collect { p ->
+                val wasOn = storyArchiveOn
+                storyArchiveOn = p.storyArchiveEnabled
+                if (storyArchiveOn && !wasOn) {
+                    launch(Dispatchers.IO) {
+                        com.example.data.FluxStoryArchiveManager.processStories(
+                            context = this@FluxApp,
+                            activeStories = maxEngine.stories.value,
+                            enabled = true
+                        )
+                    }
+                }
+            }
+        }
+        appScope.launch {
+            maxEngine.stories.collect { active ->
+                if (storyArchiveOn) {
+                    launch(Dispatchers.IO) {
+                        com.example.data.FluxStoryArchiveManager.processStories(
+                            context = this@FluxApp,
+                            activeStories = active,
+                            enabled = true
+                        )
+                    }
+                }
+            }
+        }
+        appScope.launch(Dispatchers.IO) {
+            while (true) {
+                kotlinx.coroutines.delay(60_000L)
+                if (storyArchiveOn) {
+                    com.example.data.FluxStoryArchiveManager.processStories(
+                        context = this@FluxApp,
+                        activeStories = maxEngine.stories.value,
+                        enabled = true
+                    )
+                }
+            }
+        }
     }
 
     override fun onTrimMemory(level: Int) {

@@ -417,7 +417,11 @@ data class ChatMemberUi(
     val isOnline: Boolean,
     val permissionsBitmask: Int = 0,
     val customTitle: String = "",
-    val isBanned: Boolean = false
+    val isBanned: Boolean = false,
+    val roleCode: String = "MEMBER",
+    val isOwner: Boolean = false,
+    val isAdmin: Boolean = false,
+    val isBot: Boolean = false
 )
 
 @Immutable
@@ -1263,16 +1267,37 @@ fun MaxGroupCall.toUi(): GroupCallUi = GroupCallUi(
     participants = participants.map { it.toUi() }
 )
 
-fun MaxChatMember.toUi(): ChatMemberUi = ChatMemberUi(
-    userId = user.id,
-    displayName = user.fullName,
-    avatarPath = user.avatarUrl,
-    roleLabel = customTitle.ifBlank { role },
-    isOnline = if (user.isBot) false else user.isOnline,
-    permissionsBitmask = permissionsBitmask,
-    customTitle = customTitle,
-    isBanned = isBanned
-)
+fun MaxChatMember.toUi(): ChatMemberUi {
+    val normalizedRole = role.uppercase()
+    val owner = normalizedRole == "OWNER" || normalizedRole == "CREATOR"
+    val admin = owner || isAdmin || normalizedRole == "ADMIN"
+    val bot = user.isBot || normalizedRole == "BOT"
+    val cleanLabel = when {
+        owner -> "Владелец"
+        admin -> customTitle.ifBlank { "Администратор" }
+        bot -> "Бот"
+        else -> ""
+    }
+    return ChatMemberUi(
+        userId = user.id,
+        displayName = user.fullName,
+        avatarPath = user.avatarUrl,
+        roleLabel = cleanLabel,
+        isOnline = if (bot) false else user.isOnline,
+        permissionsBitmask = permissionsBitmask,
+        customTitle = customTitle,
+        isBanned = isBanned,
+        roleCode = when {
+            owner -> "OWNER"
+            admin -> "ADMIN"
+            bot -> "BOT"
+            else -> "MEMBER"
+        },
+        isOwner = owner,
+        isAdmin = admin,
+        isBot = bot
+    )
+}
 
 fun MaxStoryViewer.toUi(): StoryViewerUi = StoryViewerUi(
     userId = userId,

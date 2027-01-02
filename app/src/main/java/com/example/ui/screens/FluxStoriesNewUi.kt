@@ -16,6 +16,7 @@ import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.MirrorMode
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
@@ -860,7 +861,9 @@ fun FluxNewStoryCaptureDialog(
                             )
                         )
                         .build()
-                    val vidCap = VideoCapture.withOutput(recorder)
+                    val vidCap = VideoCapture.Builder(recorder)
+                        .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
+                        .build()
                     val cam = provider.bindToLifecycle(lifecycleOwner, selector, preview, vidCap)
                     boundCamera = cam
                     videoCapture = vidCap
@@ -887,7 +890,12 @@ fun FluxNewStoryCaptureDialog(
         if (isTakingPhoto) return
         isTakingPhoto = true
         val outFile = File(context.cacheDir, "story_cam_${System.currentTimeMillis()}.jpg")
-        val outputOptions = ImageCapture.OutputFileOptions.Builder(outFile).build()
+        val metadata = ImageCapture.Metadata().apply {
+            isReversedHorizontal = (lensFacing == CameraSelector.LENS_FACING_FRONT)
+        }
+        val outputOptions = ImageCapture.OutputFileOptions.Builder(outFile)
+            .setMetadata(metadata)
+            .build()
         cap.takePicture(
             outputOptions,
             mainExecutor,

@@ -387,6 +387,7 @@ data class MaxStory(
     val isVideo: Boolean = false,
     val caption: String = "",
     val createdAtSec: Long = 0L,
+    val expiresAtSec: Long = 0L,
     val isViewed: Boolean = false,
     val isPublishedToServer: Boolean = false,
     val ownerType: Int = 0,

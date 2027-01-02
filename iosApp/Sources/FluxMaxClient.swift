@@ -279,10 +279,61 @@ struct FluxStoryItem: Identifiable {
     let isVideo: Bool
     let caption: String
     let createdAtSec: Int64
+    var expiresAtSec: Int64 = 0
     let isViewed: Bool
     var isPublishedToServer: Bool = false
     var authorId: Int64 = 0
     var ownerType: Int = 0
+}
+
+struct FluxArchivedStoryRecord: Codable, Identifiable {
+    let id: Int64
+    let authorId: Int64
+    let chatId: Int64
+    let authorName: String
+    let authorAvatarUrl: String?
+    let localFilePath: String
+    let mediaUrl: String?
+    let isVideo: Bool
+    let caption: String
+    let createdAtSec: Int64
+    let expiresAtSec: Int64
+    let archivedAtSec: Int64
+
+    func toStoryItem() -> FluxStoryItem {
+        let localValid = FileManager.default.fileExists(atPath: localFilePath) ? localFilePath : nil
+        return FluxStoryItem(
+            id: id,
+            chatId: chatId != 0 ? chatId : authorId,
+            authorName: authorName,
+            authorAvatarUrl: authorAvatarUrl,
+            mediaUrl: mediaUrl,
+            localPath: localValid,
+            isVideo: isVideo,
+            caption: caption,
+            createdAtSec: createdAtSec,
+            expiresAtSec: expiresAtSec,
+            isViewed: true,
+            isPublishedToServer: true,
+            authorId: authorId,
+            ownerType: 0
+        )
+    }
+}
+
+private struct FluxPendingStoryRecord: Codable {
+    let id: Int64
+    let authorId: Int64
+    let chatId: Int64
+    let authorName: String
+    let authorAvatarUrl: String?
+    let mediaUrl: String?
+    let localPath: String?
+    let isVideo: Bool
+    let caption: String
+    let createdAtSec: Int64
+    let expiresAtSec: Int64
+    let firstSeenSec: Int64
 }
 
 struct FluxActiveCall: Identifiable {
@@ -517,6 +568,9 @@ final class FluxMaxClient: ObservableObject {
     @Published var keepEditHistory: Bool = true
     @Published var hideTyping: Bool = false
     @Published var ghostRead: Bool = false
+    @Published var storyArchiveEnabled: Bool = false
+    @Published var archivedStories: [FluxArchivedStoryRecord] = []
+    private var storyArchiveTimer: Timer? = nil
     @Published var pendingDeepLinkChat: FluxChatItem? = nil
     @Published var pendingDeepLinkBanner: String? = nil
     @Published var inAppBanner: FluxInAppBannerItem? = nil
@@ -736,6 +790,16 @@ final class FluxMaxClient: ObservableObject {
         let savedKeepEdits = UserDefaults.standard.object(forKey: "flux_keep_edit_history") as? Bool ?? true
         keepEditHistory = savedKeepEdits
         engine.setKeepEditHistory(enabled: savedKeepEdits)
+
+        storyArchiveEnabled = UserDefaults.standard.bool(forKey: "flux_story_archive_enabled")
+        reloadArchivedStories()
+        storyArchiveTimer = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { [weak self] _ in
+            guard let self, self.storyArchiveEnabled else { return }
+            let snapshot = self.stories
+            Task.detached(priority: .utility) { [weak self] in
+                await self?.processStoryArchive(activeStories: snapshot)
+            }
+        }
         refreshNetworkRouteInfo()
 
         watchers.append(engine.watchAuthStage { [weak self] stage in
@@ -813,7 +877,8 @@ final class FluxMaxClient: ObservableObject {
 
         watchers.append(engine.watchStories { [weak self] list in
             DispatchQueue.main.async {
-                self?.stories = list.filter { $0.isPublishedToServer }.map {
+                guard let self else { return }
+                let mapped = list.filter { $0.isPublishedToServer }.map {
                     FluxStoryItem(
                         id: $0.id,
                         chatId: $0.chatId,
@@ -824,11 +889,18 @@ final class FluxMaxClient: ObservableObject {
                         isVideo: $0.isVideo,
                         caption: $0.caption,
                         createdAtSec: $0.createdAtSec,
+                        expiresAtSec: $0.expiresAtSec,
                         isViewed: $0.isViewed,
                         isPublishedToServer: $0.isPublishedToServer,
                         authorId: $0.authorId,
                         ownerType: Int($0.ownerType)
                     )
+                }
+                self.stories = mapped
+                if self.storyArchiveEnabled {
+                    Task.detached(priority: .utility) { [weak self] in
+                        await self?.processStoryArchive(activeStories: mapped)
+                    }
                 }
             }
         })
@@ -1268,6 +1340,193 @@ final class FluxMaxClient: ObservableObject {
     func setHideTypingEnabled(_ enabled: Bool) {
         hideTypingEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: "flux_hide_typing")
+    }
+
+    func setStoryArchiveEnabled(_ enabled: Bool) {
+        storyArchiveEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "flux_story_archive_enabled")
+        if enabled {
+            let snapshot = stories
+            Task.detached(priority: .utility) { [weak self] in
+                await self?.processStoryArchive(activeStories: snapshot)
+            }
+        }
+    }
+
+    static func storyArchiveDirectory() -> URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("flux_story_archive", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    func reloadArchivedStories() {
+        let dir = Self.storyArchiveDirectory()
+        let indexUrl = dir.appendingPathComponent("index.json")
+        guard let data = try? Data(contentsOf: indexUrl),
+              let decoded = try? JSONDecoder().decode([FluxArchivedStoryRecord].self, from: data) else {
+            DispatchQueue.main.async { self.archivedStories = [] }
+            return
+        }
+        let valid = decoded
+            .filter { FileManager.default.fileExists(atPath: $0.localFilePath) }
+            .sorted { ($0.createdAtSec > 0 ? $0.createdAtSec : $0.archivedAtSec) > ($1.createdAtSec > 0 ? $1.createdAtSec : $1.archivedAtSec) }
+        DispatchQueue.main.async {
+            self.archivedStories = valid
+        }
+    }
+
+    func archivedStoriesForUser(userId: Int64, chatId: Int64 = 0) -> [FluxStoryItem] {
+        var targets = Set<Int64>()
+        if userId != 0 { targets.insert(userId) }
+        if chatId != 0 { targets.insert(chatId) }
+        guard !targets.isEmpty else { return [] }
+        return archivedStories
+            .filter { (targets.contains($0.authorId) || targets.contains($0.chatId)) && FileManager.default.fileExists(atPath: $0.localFilePath) }
+            .map { $0.toStoryItem() }
+    }
+
+    func clearStoryArchive() {
+        let dir = Self.storyArchiveDirectory()
+        try? FileManager.default.removeItem(at: dir)
+        DispatchQueue.main.async {
+            self.archivedStories = []
+        }
+    }
+
+    func deleteArchivedStory(storyId: Int64) {
+        let dir = Self.storyArchiveDirectory()
+        let indexUrl = dir.appendingPathComponent("index.json")
+        let fm = FileManager.default
+        if let target = archivedStories.first(where: { $0.id == storyId }) {
+            try? fm.removeItem(atPath: target.localFilePath)
+        }
+        let updated = archivedStories.filter { $0.id != storyId }
+        if let data = try? JSONEncoder().encode(updated) {
+            try? data.write(to: indexUrl, options: .atomic)
+        }
+        DispatchQueue.main.async {
+            self.archivedStories = updated
+        }
+    }
+
+    private func processStoryArchive(activeStories: [FluxStoryItem]) async {
+        let nowSec = Int64(Date().timeIntervalSince1970)
+        let dir = Self.storyArchiveDirectory()
+        let indexUrl = dir.appendingPathComponent("index.json")
+        let pendingUrl = dir.appendingPathComponent("pending.json")
+        let fm = FileManager.default
+
+        var archived: [FluxArchivedStoryRecord] = {
+            guard let d = try? Data(contentsOf: indexUrl),
+                  let arr = try? JSONDecoder().decode([FluxArchivedStoryRecord].self, from: d) else { return [] }
+            return arr.filter { fm.fileExists(atPath: $0.localFilePath) }
+        }()
+        var archivedIds = Set(archived.map(\.id))
+
+        var pendingMap: [Int64: FluxPendingStoryRecord] = {
+            guard let d = try? Data(contentsOf: pendingUrl),
+                  let arr = try? JSONDecoder().decode([FluxPendingStoryRecord].self, from: d) else { return [:] }
+            return Dictionary(uniqueKeysWithValues: arr.map { ($0.id, $0) })
+        }()
+
+        var activeIds = Set<Int64>()
+        for s in activeStories where s.id != 0 {
+            activeIds.insert(s.id)
+            if archivedIds.contains(s.id) {
+                pendingMap.removeValue(forKey: s.id)
+                continue
+            }
+            let createdSec = s.createdAtSec > 0 ? s.createdAtSec : nowSec
+            let expiresSec = s.expiresAtSec > createdSec ? s.expiresAtSec : (createdSec + 86_400)
+            let prev = pendingMap[s.id]
+            pendingMap[s.id] = FluxPendingStoryRecord(
+                id: s.id,
+                authorId: s.authorId != 0 ? s.authorId : s.chatId,
+                chatId: s.chatId != 0 ? s.chatId : s.authorId,
+                authorName: s.authorName.isEmpty ? (prev?.authorName ?? "Пользователь") : s.authorName,
+                authorAvatarUrl: s.authorAvatarUrl ?? prev?.authorAvatarUrl,
+                mediaUrl: (s.mediaUrl?.isEmpty == false ? s.mediaUrl : nil) ?? prev?.mediaUrl,
+                localPath: (s.localPath?.isEmpty == false ? s.localPath : nil) ?? prev?.localPath,
+                isVideo: s.isVideo,
+                caption: s.caption.isEmpty ? (prev?.caption ?? "") : s.caption,
+                createdAtSec: createdSec,
+                expiresAtSec: expiresSec,
+                firstSeenSec: prev?.firstSeenSec ?? nowSec
+            )
+        }
+
+        let leadWindowSec: Int64 = 300 // 5 minutes before expiry
+        var changed = false
+        var removeKeys: [Int64] = []
+
+        for (sid, item) in pendingMap {
+            if archivedIds.contains(sid) {
+                removeKeys.append(sid)
+                continue
+            }
+            let expiresSec = item.expiresAtSec > 0 ? item.expiresAtSec : (item.createdAtSec + 86_400)
+            let remainingSec = expiresSec - nowSec
+            let disappearedEarly = !activeStories.isEmpty && !activeIds.contains(sid)
+            guard remainingSec <= leadWindowSec || disappearedEarly else { continue }
+
+            let ext = item.isVideo ? "mp4" : "jpg"
+            let destUrl = dir.appendingPathComponent("story_\(sid).\(ext)")
+            var saved = fm.fileExists(atPath: destUrl.path)
+            if !saved, let lp = item.localPath, fm.fileExists(atPath: lp) {
+                try? fm.copyItem(atPath: lp, toPath: destUrl.path)
+                saved = fm.fileExists(atPath: destUrl.path)
+            }
+            if !saved, let urlStr = item.mediaUrl, let url = URL(string: urlStr) {
+                if let (data, resp) = try? await URLSession.shared.data(from: url),
+                   let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                   data.count > 128 {
+                    try? data.write(to: destUrl, options: .atomic)
+                    saved = fm.fileExists(atPath: destUrl.path)
+                }
+            }
+            if saved {
+                archived.insert(
+                    FluxArchivedStoryRecord(
+                        id: item.id,
+                        authorId: item.authorId,
+                        chatId: item.chatId,
+                        authorName: item.authorName,
+                        authorAvatarUrl: item.authorAvatarUrl,
+                        localFilePath: destUrl.path,
+                        mediaUrl: item.mediaUrl,
+                        isVideo: item.isVideo,
+                        caption: item.caption,
+                        createdAtSec: item.createdAtSec,
+                        expiresAtSec: expiresSec,
+                        archivedAtSec: nowSec
+                    ),
+                    at: 0
+                )
+                archivedIds.insert(sid)
+                removeKeys.append(sid)
+                changed = true
+            } else if nowSec - expiresSec > 129_600 {
+                removeKeys.append(sid)
+            }
+        }
+
+        for k in removeKeys { pendingMap.removeValue(forKey: k) }
+        if let pData = try? JSONEncoder().encode(Array(pendingMap.values)) {
+            try? pData.write(to: pendingUrl, options: .atomic)
+        }
+        if changed {
+            var seen = Set<Int64>()
+            let dedup = archived.filter { seen.insert($0.id).inserted }
+                .sorted { ($0.createdAtSec > 0 ? $0.createdAtSec : $0.archivedAtSec) > ($1.createdAtSec > 0 ? $1.createdAtSec : $1.archivedAtSec) }
+            if let iData = try? JSONEncoder().encode(dedup) {
+                try? iData.write(to: indexUrl, options: .atomic)
+            }
+            await MainActor.run {
+                self.archivedStories = dedup
+            }
+        }
     }
 
     func cacheSizeDescription() -> String {

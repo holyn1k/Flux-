@@ -4271,6 +4271,20 @@ private struct FluxPrivacySettingsView: View {
                 .tint(palette.primary)
 
                 Toggle(isOn: Binding(
+                    get: { maxClient.storyArchiveEnabled },
+                    set: { maxClient.setStoryArchiveEnabled($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Архив историй (Публикации)")
+                            .font(.subheadline.weight(.semibold))
+                        Text("Локально скачивает истории за 5 минут до исчезновения и показывает во вкладке «Публикации» в профиле (очищается в «Данные и кеш»)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(palette.primary)
+
+                Toggle(isOn: Binding(
                     get: { maxClient.hideTypingEnabled },
                     set: { maxClient.setHideTypingEnabled($0) }
                 )) {

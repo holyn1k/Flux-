@@ -2050,6 +2050,22 @@ object MaxMappers {
             ?: obj.obj("myReaction")?.str("id")
             ?: obj.str("myReaction")
             ?: ""
+        val createdAtNormalized = normalizeTimestampSec(rawTime)
+        val rawExpiration = obj.longOrNull("expireTime")
+            ?: obj.longOrNull("expiresAt")
+            ?: obj.longOrNull("expireDate")
+            ?: obj.longOrNull("expirationTime")
+            ?: obj.longOrNull("expiration")
+            ?: obj.longOrNull("ttl")
+        val parsedExpiresAtSec = when {
+            rawExpiration == null || rawExpiration <= 0L -> createdAtNormalized + 86_400L
+            // Relative TTL in milliseconds (e.g. 86400000)
+            rawExpiration in 60_000L..604_800_000L -> createdAtNormalized + (rawExpiration / 1000L)
+            // Relative TTL in seconds (e.g. 86400)
+            rawExpiration in 60L..604_800L -> createdAtNormalized + rawExpiration
+            // Absolute epoch seconds or milliseconds
+            else -> normalizeTimestampSec(rawExpiration)
+        }
         return MaxStory(
             id = id,
             chatId = obj.longOrNull("chatId") ?: authorId,
@@ -2059,7 +2075,8 @@ object MaxMappers {
             mediaUrl = mediaUrl,
             isVideo = isVideo,
             caption = obj.str("caption") ?: obj.str("text") ?: obj.str("description").orEmpty(),
-            createdAtSec = normalizeTimestampSec(rawTime),
+            createdAtSec = createdAtNormalized,
+            expiresAtSec = parsedExpiresAtSec,
             isViewed = obj.boolOrNull("viewed") ?: obj.boolOrNull("isViewed") ?: obj.boolOrNull("seen") ?: false,
             isPublishedToServer = true,
             ownerType = ownerType,

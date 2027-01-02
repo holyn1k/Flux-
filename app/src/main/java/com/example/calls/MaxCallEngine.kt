@@ -1073,9 +1073,50 @@ class MaxCallEngine(
             val capturer = enumerator.createCapturer(camName, null) ?: return
             val helper = SurfaceTextureHelper.create("MaxCallCapture", eglCtx)
             val vSource = pcf.createVideoSource(capturer.isScreencast)
-            // Pass frames directly to WebRTC without pre-rotation matrix flips
-            // (pre-scaling X before 270° sensor rotation flipped portrait video upside down).
-            capturer.initialize(helper, context.applicationContext, vSource.capturerObserver)
+            // Mirror outgoing front-camera video horizontally so remote peers see the exact
+            // same orientation as our mirrored preview. WebRTC applies transformMatrix in
+            // unrotated buffer UV space BEFORE rotating by frame.rotation:
+            //  - Portrait (rotation 90°/270°): buffer Y maps to final display X -> flip Y
+            //  - Landscape (rotation 0°/180°): buffer X maps to final display X -> flip X
+            val flipLandscape = android.graphics.Matrix().apply {
+                preTranslate(0.5f, 0.5f)
+                preScale(-1f, 1f)
+                preTranslate(-0.5f, -0.5f)
+            }
+            val flipPortrait = android.graphics.Matrix().apply {
+                preTranslate(0.5f, 0.5f)
+                preScale(1f, -1f)
+                preTranslate(-0.5f, -0.5f)
+            }
+            val targetObserver = vSource.capturerObserver
+            val mirroringObserver = object : CapturerObserver {
+                override fun onCapturerStarted(success: Boolean) {
+                    targetObserver.onCapturerStarted(success)
+                }
+
+                override fun onCapturerStopped() {
+                    targetObserver.onCapturerStopped()
+                }
+
+                override fun onFrameCaptured(frame: VideoFrame?) {
+                    if (frame == null) return
+                    val buf = frame.buffer
+                    if (isFrontCameraFacing && buf is TextureBufferImpl) {
+                        val rot = ((frame.rotation % 360) + 360) % 360
+                        val flipMatrix = if (rot == 90 || rot == 270) flipPortrait else flipLandscape
+                        val mirroredBuf = buf.applyTransformMatrix(flipMatrix, buf.width, buf.height)
+                        val mirroredFrame = VideoFrame(mirroredBuf, frame.rotation, frame.timestampNs)
+                        try {
+                            targetObserver.onFrameCaptured(mirroredFrame)
+                        } finally {
+                            mirroredFrame.release()
+                        }
+                    } else {
+                        targetObserver.onFrameCaptured(frame)
+                    }
+                }
+            }
+            capturer.initialize(helper, context.applicationContext, mirroringObserver)
             capturer.startCapture(640, 480, 24)
 
             val vTrack = pcf.createVideoTrack("ARDAMSv0", vSource)

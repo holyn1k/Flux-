@@ -2603,6 +2603,14 @@ fun PrivacySettingsScreen(
                             )
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                             PrivacyToggleRow(
+                                title = "Архив историй (Публикации)",
+                                subtitle = "Локально скачивать истории за 5 минут до их исчезновения и показывать во вкладке «Публикации» в профиле (очищается в «Данные и кеш»)",
+                                checked = prefs.storyArchiveEnabled,
+                                testTag = "privacy_story_archive_switch",
+                                onCheckedChange = { onUpdatePrivacyToggle("story_archive", it) }
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                            PrivacyToggleRow(
                                 title = "Следить за онлайном",
                                 subtitle = "Запоминать, когда собеседник был в сети, даже если время скрыто",
                                 checked = prefs.privacyTrackOnline,
@@ -2847,6 +2855,7 @@ fun StorageCacheSettingsScreen(
             FluxCacheCategory.VIDEOS to Color(0xFFA855F7),
             FluxCacheCategory.AUDIO to Color(0xFF10B981),
             FluxCacheCategory.FILES to Color(0xFFF59E0B),
+            FluxCacheCategory.STORIES_ARCHIVE to Color(0xFF06B6D4),
             FluxCacheCategory.STICKERS_OTHER to Color(0xFFEC4899)
         )
     }

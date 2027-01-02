@@ -97,6 +97,7 @@ data class UserAppPreferences(
     val privacyBlockScreenshots: Boolean = false,
     val privacyLockScreenHidePreview: Boolean = true,
     val privacyTrackOnline: Boolean = false,
+    val storyArchiveEnabled: Boolean = false,
     val cacheAutoCleanEnabled: Boolean = true,
     val cacheMaxSizeMb: Int = 100,
     val ultraOptimizationEnabled: Boolean = false
@@ -171,6 +172,7 @@ class PreferencesRepository(private val context: Context) {
         val PRIVACY_BLOCK_SCREENSHOTS = booleanPreferencesKey("privacy_block_screenshots")
         val PRIVACY_LOCK_HIDE_PREVIEW = booleanPreferencesKey("privacy_lock_hide_preview")
         val PRIVACY_TRACK_ONLINE = booleanPreferencesKey("privacy_track_online")
+        val STORY_ARCHIVE_ENABLED = booleanPreferencesKey("story_archive_enabled")
         val CACHE_AUTO_CLEAN = booleanPreferencesKey("cache_auto_clean")
         val CACHE_MAX_SIZE_MB = intPreferencesKey("cache_max_size_mb")
         val ULTRA_OPTIMIZATION = booleanPreferencesKey("ultra_optimization_enabled")
@@ -315,6 +317,7 @@ class PreferencesRepository(private val context: Context) {
             privacyBlockScreenshots = prefs[Keys.PRIVACY_BLOCK_SCREENSHOTS] ?: false,
             privacyLockScreenHidePreview = prefs[Keys.PRIVACY_LOCK_HIDE_PREVIEW] ?: true,
             privacyTrackOnline = prefs[Keys.PRIVACY_TRACK_ONLINE] ?: false,
+            storyArchiveEnabled = prefs[Keys.STORY_ARCHIVE_ENABLED] ?: false,
             cacheAutoCleanEnabled = prefs[Keys.CACHE_AUTO_CLEAN] ?: true,
             cacheMaxSizeMb = prefs[Keys.CACHE_MAX_SIZE_MB] ?: 100,
             ultraOptimizationEnabled = prefs[Keys.ULTRA_OPTIMIZATION] ?: false
@@ -518,6 +521,7 @@ class PreferencesRepository(private val context: Context) {
                 "block_screenshots" -> it[Keys.PRIVACY_BLOCK_SCREENSHOTS] = enabled
                 "lock_hide_preview" -> it[Keys.PRIVACY_LOCK_HIDE_PREVIEW] = enabled
                 "track_online" -> it[Keys.PRIVACY_TRACK_ONLINE] = enabled
+                "story_archive" -> it[Keys.STORY_ARCHIVE_ENABLED] = enabled
             }
         }
     }

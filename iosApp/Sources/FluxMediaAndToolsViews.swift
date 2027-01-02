@@ -2213,6 +2213,7 @@ private enum FluxIosCacheCategory: String, CaseIterable, Identifiable {
     case videos
     case audio
     case files
+    case storyArchive
     case stickersOther
 
     var id: String { rawValue }
@@ -2223,6 +2224,7 @@ private enum FluxIosCacheCategory: String, CaseIterable, Identifiable {
         case .videos: return "Видео и кружки"
         case .audio: return "Голосовые и аудио"
         case .files: return "Документы и загрузки"
+        case .storyArchive: return "Архив историй (Публикации)"
         case .stickersOther: return "Стикеры и прочее"
         }
     }
@@ -2233,6 +2235,7 @@ private enum FluxIosCacheCategory: String, CaseIterable, Identifiable {
         case .videos: return "video.fill"
         case .audio: return "waveform"
         case .files: return "doc.fill"
+        case .storyArchive: return "clock.arrow.circlepath"
         case .stickersOther: return "face.smiling"
         }
     }
@@ -2243,12 +2246,14 @@ private enum FluxIosCacheCategory: String, CaseIterable, Identifiable {
         case .videos: return Color(red: 0.55, green: 0.36, blue: 0.96)
         case .audio: return Color(red: 0.06, green: 0.72, blue: 0.50)
         case .files: return Color(red: 0.96, green: 0.62, blue: 0.05)
+        case .storyArchive: return Color(red: 0.02, green: 0.71, blue: 0.83)
         case .stickersOther: return Color(red: 0.92, green: 0.28, blue: 0.60)
         }
     }
 }
 
 struct FluxCacheManagerView: View {
+    @EnvironmentObject var maxClient: FluxMaxClient
     let palette: FluxPalette
 
     @State private var bytesByCat: [FluxIosCacheCategory: Int64] = [:]
@@ -2392,6 +2397,9 @@ struct FluxCacheManagerView: View {
     private func classify(url: URL) -> FluxIosCacheCategory {
         let lowPath = url.path.lowercased()
         let ext = url.pathExtension.lowercased()
+        if lowPath.contains("flux_story_archive") {
+            return .storyArchive
+        }
         if lowPath.contains("flux_lottie_stickers") || ext == "tgs" || ext == "json" || ext == "webp" {
             return .stickersOther
         }
@@ -2426,7 +2434,9 @@ struct FluxCacheManagerView: View {
                     let lowPath = fileURL.path.lowercased()
                     let ext = fileURL.pathExtension.lowercased()
                     let cat: FluxIosCacheCategory
-                    if lowPath.contains("flux_lottie_stickers") || ext == "tgs" || ext == "json" || ext == "webp" {
+                    if lowPath.contains("flux_story_archive") {
+                        cat = .storyArchive
+                    } else if lowPath.contains("flux_lottie_stickers") || ext == "tgs" || ext == "json" || ext == "webp" {
                         cat = .stickersOther
                     } else if ["jpg", "jpeg", "png", "heic", "gif", "bmp"].contains(ext) {
                         cat = .photos
@@ -2468,7 +2478,9 @@ struct FluxCacheManagerView: View {
                     let lowPath = fileURL.path.lowercased()
                     let ext = fileURL.pathExtension.lowercased()
                     let cat: FluxIosCacheCategory
-                    if lowPath.contains("flux_lottie_stickers") || ext == "tgs" || ext == "json" || ext == "webp" {
+                    if lowPath.contains("flux_story_archive") {
+                        cat = .storyArchive
+                    } else if lowPath.contains("flux_lottie_stickers") || ext == "tgs" || ext == "json" || ext == "webp" {
                         cat = .stickersOther
                     } else if ["jpg", "jpeg", "png", "heic", "gif", "bmp"].contains(ext) {
                         cat = .photos
@@ -2495,6 +2507,9 @@ struct FluxCacheManagerView: View {
             }
             return freed
         }.value
+        if categories.contains(.storyArchive) || categories.count == FluxIosCacheCategory.allCases.count {
+            maxClient.clearStoryArchive()
+        }
         statusMessage = "Очищено \(formatBytes(clearedBytes))"
         isClearing = false
         await scanCache()

@@ -3321,7 +3321,7 @@ private fun StoryViewerDialog(
     }
 }
 
-private suspend fun saveStoryMediaToGallery(
+internal suspend fun saveStoryMediaToGallery(
     context: android.content.Context,
     mediaSrc: String,
     isVideo: Boolean

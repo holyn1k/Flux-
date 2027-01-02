@@ -414,7 +414,7 @@ fun AdminPermissionsEditorSheet(
 ) {
     val scope = rememberCoroutineScope()
     val initial = remember(member) {
-        val isExistingAdmin = member.roleLabel.isNotBlank()
+        val isExistingAdmin = member.isAdmin || member.permissionsBitmask != 0
         if (member.permissionsBitmask != 0) {
             AdminPermissionsUi.fromBitmask(member.permissionsBitmask, member.customTitle)
         } else if (isExistingAdmin) {
